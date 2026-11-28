@@ -70,17 +70,17 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="mx-2 mb-2.5 flex h-11 shrink-0 items-center justify-between border-b border-hairline pr-1 pl-1.5">
+      <div className="mx-2 mb-2.5 flex h-[46px] shrink-0 items-center justify-between border-b border-hairline pr-1 pl-1.5">
         <h2 className="text-ui font-semibold">{copy.sidebar.title}</h2>
         <TooltipIconButton
           label={copy.sidebar.addProject}
           onClick={() => askAddProject(true)}
         >
-          <FolderSimpleIcon weight="regular" />
+          <FolderSimpleIcon weight="regular" className="size-3.5" />
         </TooltipIconButton>
       </div>
       {!empty && (
-        <div className="flex flex-col items-start gap-1 px-2 pb-2">
+        <div className="flex flex-col items-start gap-2 px-2 pb-2">
           <div className="relative w-full">
             <MagnifyingGlassIcon
               aria-hidden
@@ -96,7 +96,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
               onKeyDown={(event) => {
                 if (event.key === "Escape") setQuery("");
               }}
-              className="h-8 border-hairline bg-muted/35 pl-7 text-nested shadow-none focus-visible:bg-muted/60"
+              className="h-[34px] border-hairline bg-muted/35 pl-7 text-nested shadow-none focus-visible:bg-muted/60"
             />
           </div>
           <FilterStrip

@@ -1368,3 +1368,39 @@ describe("team open terminals", () => {
     expect(store().openIds).toHaveLength(shown.length - 1);
   });
 });
+
+describe("picking a note or a member", () => {
+  it("a note pick and a member pick replace each other, and clearing the pick clears both", () => {
+    store().select("builder");
+    store().selectNote({ worktree: "/work/auth", name: "Plan" });
+    expect(store().selectedId).toBeNull();
+    expect(store().selectedNote).toEqual({
+      worktree: "/work/auth",
+      name: "Plan",
+    });
+
+    store().select("reviewer");
+    expect(store().selectedId).toBe("reviewer");
+    expect(store().selectedNote).toBeNull();
+
+    store().select(null);
+    expect(store().selectedId).toBeNull();
+    expect(store().selectedNote).toBeNull();
+  });
+
+  it("counts every pick, a repeated one included, and a clear does not count", () => {
+    const before = store().pickSerial;
+    store().select("builder");
+    store().select("builder");
+    store().selectNote({ worktree: "/work/auth", name: "Plan" });
+    expect(store().pickSerial).toBe(before + 3);
+
+    store().select("reviewer", { revealContext: false });
+    expect(store().selectedId).toBe("reviewer");
+    expect(store().pickSerial).toBe(before + 3);
+
+    store().select(null);
+    store().selectNote(null);
+    expect(store().pickSerial).toBe(before + 3);
+  });
+});

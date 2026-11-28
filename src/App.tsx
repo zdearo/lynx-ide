@@ -58,7 +58,8 @@ function App() {
 
   const toggleFilesPanel = useCallback(() => {
     const panel = useRightPanelStore.getState();
-    if (panel.dockedOpen && panel.activeTab === "files") panel.toggle(true);
+    if (panel.dockedOpen && panel.workspaceSection === "files")
+      panel.toggle(true);
     else panel.show("files", true);
   }, []);
   useAppShortcuts(toggleSidebar, toggleFilesPanel);
@@ -246,7 +247,12 @@ function App() {
   return (
     <TooltipProvider delayDuration={400}>
       <div className="flex h-full bg-background text-foreground">
-        {wide && <NavigationRail wide panelVisible={panelVisible} />}
+        <div className="flex shrink-0 max-[580px]:hidden">
+          <NavigationRail
+            wide={wide}
+            panelVisible={wide ? panelVisible : drawerOpen}
+          />
+        </div>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {wide && panelVisible && <NavigationPanel />}

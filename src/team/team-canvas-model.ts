@@ -18,7 +18,10 @@ export const CARD_DEFAULT_SIZE: CardSize = {
   height: TEAM_CARD_HEIGHT,
 };
 /** The smallest a card may be resized to: a title, a summary and a footer still fit (the padding gives way first). */
-export const CARD_MIN_SIZE: CardSize = { width: 200, height: 120 };
+export const CARD_MIN_SIZE: CardSize = {
+  width: 200,
+  height: TEAM_CARD_HEIGHT,
+};
 /** The largest a card may be resized to. */
 export const CARD_MAX_SIZE: CardSize = { width: 560, height: 420 };
 /** A member's terminal on the map when it is open and was not resized: a terminal that reads well. */
@@ -152,11 +155,11 @@ export function boxOf(centre: { x: number; y: number }, size: CardSize): Box {
   };
 }
 
-/** The zoom and pan that fit the boxes in the area with the padding around them; the zoom stays in range. */
+/** The zoom and pan that fit the boxes in the area, with the padding on each side; the zoom stays in range. */
 export function fitView(
   boxes: readonly Box[],
   area: CardSize,
-  padding: number,
+  padding: { x: number; y: number },
   zoomRange: { min: number; max: number },
 ): { zoom: number; pan: { x: number; y: number } } {
   if (boxes.length === 0) return { zoom: 1, pan: { x: 0, y: 0 } };
@@ -165,8 +168,8 @@ export function fitView(
   const x2 = Math.max(...boxes.map((box) => box.x2));
   const y2 = Math.max(...boxes.map((box) => box.y2));
   const fitting = Math.min(
-    (area.width - 2 * padding) / Math.max(x2 - x1, 1),
-    (area.height - 2 * padding) / Math.max(y2 - y1, 1),
+    (area.width - 2 * padding.x) / Math.max(x2 - x1, 1),
+    (area.height - 2 * padding.y) / Math.max(y2 - y1, 1),
   );
   const zoom = Math.min(Math.max(fitting, zoomRange.min), zoomRange.max);
   return {

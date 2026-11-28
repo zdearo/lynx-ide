@@ -114,6 +114,10 @@ interface TeamState {
   /** The members whose own members are listed under them: each member's flag from the backend's snapshot. */
   expanded: string[];
   selectedId: string | null;
+  /** The note picked on the map, by worktree and name: the side panel shows its context instead of a member's. */
+  selectedNote: { worktree: string; name: string } | null;
+  /** Counts every pick on the map, a member already picked included: the side panel opens its sheet on each one. */
+  pickSerial: number;
   /** How many rows each member sits below its default row, by id. */
   extraRows: Record<string, number>;
   /** The size of each card the user resized, by id. A card not listed has the default size. */
@@ -144,7 +148,9 @@ interface TeamState {
   closeAll: () => void;
   setTerminalSize: (id: string, size: CardSize) => void;
   setMoving: (id: string, moving: boolean) => void;
-  select: (id: string | null) => void;
+  select: (id: string | null, options?: { revealContext?: boolean }) => void;
+  /** Picks a note on the map. It replaces a member's pick, and a member's pick replaces it. */
+  selectNote: (note: { worktree: string; name: string } | null) => void;
   /** Opens or closes a member's branch in the backend. Shows nothing until the team is read again. */
   toggle: (id: string) => Promise<void>;
   /** The changes below change the backend and show nothing until its event brings the team again. A refused one changes nothing. */
@@ -631,6 +637,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   expanded: [],
   // The mock opens on its seeded pick; the real app starts with nothing picked.
   selectedId: isMockBackend() ? TEAM_NEEDS_YOU_ID : null,
+  selectedNote: null,
+  pickSerial: 0,
   extraRows: {},
   cardSizes: {},
   siblingOrder: {},
@@ -730,13 +738,27 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         ? [...state.movingIds.filter((moved) => moved !== id), id]
         : state.movingIds.filter((moved) => moved !== id),
     })),
-  select: (selectedId) => {
-    set({ selectedId });
+  select: (selectedId, { revealContext = true } = {}) => {
+    set((state) => ({
+      selectedId,
+      selectedNote: null,
+      pickSerial:
+        selectedId !== null && revealContext
+          ? state.pickSerial + 1
+          : state.pickSerial,
+    }));
     // The picked agent's terminal is the worktree's active one, so keys typed for the worktree reach what is on screen.
     const picked = get().members.find((member) => member.id === selectedId);
     if (picked?.kind === "agent" && picked.sessionId)
       useTerminalStore.getState().setActive(picked.worktree, picked.sessionId);
   },
+  selectNote: (selectedNote) =>
+    set((state) => ({
+      selectedNote,
+      selectedId: null,
+      pickSerial:
+        selectedNote === null ? state.pickSerial : state.pickSerial + 1,
+    })),
   toggle: async (id) => {
     const open = get().expanded.includes(id);
     const done = await change(() => teamBackend.setExpanded(id, !open));

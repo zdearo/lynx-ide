@@ -5,6 +5,7 @@ import { brokenChecksPrompt } from "@/agents/fix-prompts";
 import { fixWithAgent, useHasFixAgent } from "@/agents/fix-with-agent";
 import { commands, type PullRequest } from "@/bindings";
 import {
+  ArrowLeftIcon,
   ArrowsClockwiseIcon,
   GitPullRequestIcon,
   SparkleIcon,
@@ -48,6 +49,13 @@ const BADGE_TEXT: Record<PullRequestBadge, string> = {
   closed: copy.pullRequest.badge.closed,
 };
 
+const BADGE_DOT: Record<PullRequestBadge, string> = {
+  draft: "bg-muted-foreground",
+  open: "bg-diff-added",
+  merged: "bg-diff-added",
+  closed: "bg-diff-removed",
+};
+
 /** What a failed read says, by the kind the backend named. */
 function errorText(
   view: Extract<PullRequestView, { status: "error" }>,
@@ -64,6 +72,27 @@ function errorText(
     default:
       return copy.pullRequest.error.internal;
   }
+}
+
+/** The state as a chip: the dot and the word, so the colour is never the only signal. */
+function StateChip({ badge }: { badge: PullRequestBadge }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-1.5 py-0.5 text-meta font-medium">
+      <span
+        aria-hidden
+        className={cn("size-1.5 rounded-full", BADGE_DOT[badge])}
+      />
+      {BADGE_TEXT[badge]}
+    </span>
+  );
+}
+
+function BranchPill({ name }: { name: string }) {
+  return (
+    <span className="min-w-0 truncate rounded-sm border border-hairline px-1.5 py-px font-mono text-foreground">
+      {name}
+    </span>
+  );
 }
 
 /** The pull request of the selected worktree's branch, with its checks. */
@@ -147,7 +176,6 @@ export function PullRequestPanel({
         <ScrollArea className="min-h-0 flex-1">
           <PullRequestDetails
             compact={embedded && !full}
-            full={full}
             worktreePath={path}
             pullRequest={view.pullRequest}
             onCleanUp={
@@ -172,10 +200,9 @@ function PullRequestDetails({
   pullRequest,
   onCleanUp,
   compact,
-  full,
 }: {
+  /** The side panel: a summary, with the merge and the clean up. */
   compact: boolean;
-  full: boolean;
   worktreePath: string;
   pullRequest: PullRequest;
   /** Present when the pull request is merged and this worktree can be removed. */
@@ -214,6 +241,26 @@ function PullRequestDetails({
         : review === "reviewRequired"
           ? copy.pullRequest.review.reviewRequired
           : copy.pullRequest.review.none;
+  const reviewClass =
+    review === "approved"
+      ? "text-diff-added"
+      : review === "changesRequested"
+        ? "text-diff-removed"
+        : "text-muted-foreground";
+  const checksText =
+    pullRequest.checks.length === 0
+      ? copy.pullRequest.checks.short
+      : copy.pullRequest.checks.summary(
+          counts.passed,
+          counts.failed,
+          counts.pending,
+        );
+  const checksClass =
+    counts.failed > 0
+      ? "text-diff-removed"
+      : pullRequest.checks.length > 0 && counts.pending === 0
+        ? "text-diff-added"
+        : "text-muted-foreground";
 
   async function openOnGitHub() {
     try {
@@ -225,161 +272,246 @@ function PullRequestDetails({
     }
   }
 
-  return (
-    <div
-      className={cn(
-        "min-w-0 space-y-3 px-3 pt-2 pb-3",
-        full && "mx-auto w-full max-w-5xl",
-      )}
-    >
-      <div className="min-w-0 space-y-1">
-        <p className="flex items-center gap-1.5 text-meta font-medium text-muted-foreground uppercase">
-          <GitPullRequestIcon aria-hidden className="size-3.5 shrink-0" />
-          {BADGE_TEXT[badge]}
-        </p>
-        <h3 className="text-ui font-medium break-words">
-          #{pullRequest.number} {pullRequest.title}
-        </h3>
-        <p className="text-meta text-muted-foreground">
-          {copy.pullRequest.branch(pullRequest.headBranch)}
-        </p>
-        <p className="text-meta text-muted-foreground">{reviewText}</p>
-      </div>
-
-      {!compact && (
-        <Button variant="outline" size="sm" onClick={() => void openOnGitHub()}>
-          {copy.pullRequest.openOnGitHub}
-        </Button>
-      )}
-
-      <PullRequestActions
-        worktreePath={worktreePath}
-        pullRequest={pullRequest}
-        compact={compact}
+  const branches = (
+    <>
+      <BranchPill name={pullRequest.baseBranch} />
+      <ArrowLeftIcon
+        aria-hidden
+        weight="regular"
+        className="size-3 shrink-0 text-muted-foreground"
       />
+      <BranchPill name={pullRequest.headBranch} />
+    </>
+  );
 
-      {onCleanUp && (
-        <div className="space-y-1.5">
-          <p className="text-meta text-muted-foreground">
-            {copy.cleanUp.merged}
+  const cleanUp = onCleanUp && (
+    <div className="space-y-1.5">
+      <p className="text-meta text-muted-foreground">{copy.cleanUp.merged}</p>
+      <Button
+        variant="outline"
+        size="sm"
+        className="w-full"
+        onClick={onCleanUp}
+      >
+        {copy.cleanUp.button}
+      </Button>
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <div className="min-w-0 space-y-3 px-3 pt-2 pb-3">
+        <header className="min-w-0 space-y-2">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="font-mono text-meta text-muted-foreground">
+              #{pullRequest.number}
+            </span>
+            <StateChip badge={badge} />
+          </div>
+          <h3 className="text-ui font-semibold break-words">
+            {pullRequest.title}
+          </h3>
+          <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta">
+            {branches}
           </p>
-          <Button variant="outline" size="sm" onClick={onCleanUp}>
-            {copy.cleanUp.button}
+        </header>
+
+        <dl className="grid gap-1.5 border-t border-hairline pt-2.5 text-ui">
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-muted-foreground">
+              {copy.pullRequest.review.title}
+            </dt>
+            <dd className={cn("text-right", reviewClass)}>{reviewText}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-muted-foreground">
+              {copy.pullRequest.discussion.checksTab}
+            </dt>
+            <dd className={cn("text-right tabular-nums", checksClass)}>
+              {checksText}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="border-t border-hairline pt-2.5">
+          <PullRequestActions
+            worktreePath={worktreePath}
+            pullRequest={pullRequest}
+            compact
+          />
+        </div>
+        {cleanUp}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto w-full min-w-0 max-w-[90rem] space-y-5 px-[clamp(0.875rem,3vw,2.375rem)] pt-6 pb-8">
+      <header className="min-w-0 space-y-2.5">
+        <div className="flex min-w-0 items-start justify-between gap-3">
+          <h3 className="flex min-w-0 items-start gap-2.5 text-xl leading-snug font-semibold break-words">
+            <GitPullRequestIcon
+              aria-hidden
+              weight="regular"
+              className="mt-1.5 size-5 shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0">
+              {pullRequest.title}{" "}
+              <span className="font-normal text-muted-foreground">
+                #{pullRequest.number}
+              </span>
+            </span>
+          </h3>
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            onClick={() => void openOnGitHub()}
+          >
+            {copy.pullRequest.openOnGitHub}
           </Button>
         </div>
-      )}
+        <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-meta">
+          <StateChip badge={badge} />
+          {branches}
+        </p>
+      </header>
 
-      {!compact && (
-        <>
-          <FilterStrip
-            label={copy.pullRequest.discussion.viewGroup}
-            options={[
-              {
-                value: "discussion",
-                label: `${copy.pullRequest.discussion.tab} (${discussionCount})`,
-              },
-              ...(full
-                ? [
-                    {
-                      value: "files",
-                      label: copy.pullRequest.files.tab,
-                    } as const,
-                  ]
-                : []),
-              {
-                value: "checks",
-                label: `${copy.pullRequest.discussion.checksTab} (${pullRequest.checks.length})`,
-              },
-            ]}
-            value={subview}
-            onChange={setSubview}
-          />
+      <FilterStrip
+        label={copy.pullRequest.discussion.viewGroup}
+        options={[
+          {
+            value: "discussion",
+            label: `${copy.pullRequest.discussion.tab} (${discussionCount})`,
+          },
+          {
+            value: "files",
+            label: copy.pullRequest.files.tab,
+          },
+          {
+            value: "checks",
+            label: `${copy.pullRequest.discussion.checksTab} (${pullRequest.checks.length})`,
+          },
+        ]}
+        value={subview}
+        onChange={setSubview}
+      />
 
-          {subview === "files" && (
-            <PullRequestFiles
-              key={JSON.stringify([
-                worktreePath,
-                pullRequest.number,
-                pullRequest.headSha,
-              ])}
-              worktreePath={worktreePath}
-              number={pullRequest.number}
-              head={pullRequest.headSha}
-            />
-          )}
+      {subview === "files" ? (
+        <PullRequestFiles
+          key={JSON.stringify([
+            worktreePath,
+            pullRequest.number,
+            pullRequest.headSha,
+          ])}
+          worktreePath={worktreePath}
+          number={pullRequest.number}
+          head={pullRequest.headSha}
+        />
+      ) : (
+        // The side card holds the review and the actions. The files view has no side card, so its diff keeps the full width.
+        <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(13.25rem,15.625rem)]">
+          <div className="min-w-0">
+            {subview === "discussion" && (
+              <PullRequestDiscussion
+                worktreePath={worktreePath}
+                number={pullRequest.number}
+              />
+            )}
 
-          {subview === "discussion" && (
-            <PullRequestDiscussion
-              worktreePath={worktreePath}
-              number={pullRequest.number}
-            />
-          )}
-
-          {subview === "checks" && (
-            <section
-              aria-labelledby="pull-request-checks"
-              className="space-y-1"
-            >
-              <h4
-                id="pull-request-checks"
-                className="text-meta font-medium tracking-wide text-muted-foreground uppercase"
+            {subview === "checks" && (
+              <section
+                aria-labelledby="pull-request-checks"
+                className="space-y-1"
               >
-                {copy.pullRequest.checks.title}
-              </h4>
-              {pullRequest.checks.length === 0 ? (
-                <p className="text-meta text-muted-foreground">
-                  {copy.pullRequest.checks.none}
-                </p>
-              ) : (
-                <>
-                  <p className="text-meta text-muted-foreground tabular-nums">
-                    {copy.pullRequest.checks.summary(
-                      counts.passed,
-                      counts.failed,
-                      counts.pending,
-                    )}
+                <h4
+                  id="pull-request-checks"
+                  className="text-meta font-medium tracking-wide text-muted-foreground uppercase"
+                >
+                  {copy.pullRequest.checks.title}
+                </h4>
+                {pullRequest.checks.length === 0 ? (
+                  <p className="text-meta text-muted-foreground">
+                    {copy.pullRequest.checks.none}
                   </p>
-                  {counts.failed > 0 && hasFixAgent && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      title={copy.fixWithAi.hint}
-                      onClick={() =>
-                        void fixWithAgent(
-                          worktreePath,
-                          brokenChecksPrompt({
-                            number: pullRequest.number,
-                            title: pullRequest.title,
-                            branch: pullRequest.headBranch,
-                            checks: pullRequest.checks
-                              .filter((check) => check.state === "failed")
-                              .map((check) => ({
-                                name: check.name,
-                                url: check.detailsUrl,
-                              })),
-                          }),
-                        )
-                      }
-                    >
-                      <SparkleIcon aria-hidden />
-                      {copy.fixWithAi.fixChecks}
-                    </Button>
-                  )}
-                  <ul className="grid grid-cols-1 gap-1">
-                    {sortChecks(pullRequest.checks).map((check, index) => (
-                      <CheckRow
-                        key={`${check.name}-${index}`}
-                        worktreePath={worktreePath}
-                        check={check}
-                      />
-                    ))}
-                  </ul>
-                </>
-              )}
+                ) : (
+                  <>
+                    {counts.failed > 0 && hasFixAgent && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        title={copy.fixWithAi.hint}
+                        onClick={() =>
+                          void fixWithAgent(
+                            worktreePath,
+                            brokenChecksPrompt({
+                              number: pullRequest.number,
+                              title: pullRequest.title,
+                              branch: pullRequest.headBranch,
+                              checks: pullRequest.checks
+                                .filter((check) => check.state === "failed")
+                                .map((check) => ({
+                                  name: check.name,
+                                  url: check.detailsUrl,
+                                })),
+                            }),
+                          )
+                        }
+                      >
+                        <SparkleIcon aria-hidden />
+                        {copy.fixWithAi.fixChecks}
+                      </Button>
+                    )}
+                    <ul className="grid grid-cols-1 gap-1">
+                      {sortChecks(pullRequest.checks).map((check, index) => (
+                        <CheckRow
+                          key={`${check.name}-${index}`}
+                          worktreePath={worktreePath}
+                          check={check}
+                        />
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </section>
+            )}
+          </div>
+
+          <aside className="min-w-0 overflow-hidden rounded-lg border border-hairline bg-card">
+            <section className="space-y-1 px-3 py-2.5">
+              <h3 className="text-meta font-semibold">
+                {copy.pullRequest.review.title}
+              </h3>
+              <p className={cn("text-ui", reviewClass)}>{reviewText}</p>
             </section>
-          )}
-        </>
+            <div className="border-t border-hairline p-1.5">
+              <button
+                type="button"
+                aria-current={subview === "checks" ? "true" : undefined}
+                onClick={() => setSubview("checks")}
+                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-ui hover:bg-sidebar-accent/60 focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-sidebar-accent"
+              >
+                <span>{copy.pullRequest.discussion.checksTab}</span>
+                <span className={cn("text-meta tabular-nums", checksClass)}>
+                  {checksText}
+                </span>
+              </button>
+            </div>
+            <section className="space-y-2 border-t border-hairline px-3 py-2.5">
+              <PullRequestActions
+                worktreePath={worktreePath}
+                pullRequest={pullRequest}
+                compact={false}
+              />
+            </section>
+            {cleanUp && (
+              <section className="border-t border-hairline px-3 py-2.5">
+                {cleanUp}
+              </section>
+            )}
+          </aside>
+        </div>
       )}
     </div>
   );

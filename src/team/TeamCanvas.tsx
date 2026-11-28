@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type PointerEvent,
 } from "react";
 import { webglBudget } from "@/terminal/terminal-renderer";
@@ -46,6 +47,7 @@ import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
 import { pushApart, type PushItem } from "@/team/team-push";
 import { canOrchestrate, linkOf } from "@/team/team-hierarchy";
 import { cn } from "@/lib/utils";
+import { TeamMapActions, TeamZoomControls } from "@/team/TeamMapControls";
 import { TeamNodeCard } from "@/team/TeamNodeCard";
 import { TeamNoteNode } from "@/team/TeamNoteNode";
 import {
@@ -64,10 +66,26 @@ import { stepStateOf, taskStatesOf } from "@/team/team-steps";
 import { waitEdgesOf } from "@/team/team-waits";
 import { useTeamStore } from "@/team/team-store";
 import { useGlidedPositions } from "@/team/use-glided-positions";
+import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { copy } from "@/ui-copy";
 
-/** Empty space around the team when the map fits the screen, in screen pixels. */
-const FIT_PADDING = 40;
+/**
+ * Empty space around the team when the map fits the screen, in screen pixels: a side gap, and a top and a bottom one
+ * that keep the team clear of the bars over the map's corners.
+ */
+const FIT_PADDING = { x: 18, y: 52 };
+/** The largest zoom a fit takes: a small team stays at the size of a card, as in the reference. */
+const FIT_MAX_ZOOM = 1.1;
+/** Fallbacks for the context panel's width and margin, for when TerminalWorkspace has not set them on the surface. */
+const CONTEXT_PANEL_WIDTH = 282;
+const CONTEXT_PANEL_EDGE = 17;
+/** The map's dots: one every 22 px, offset by 11 px, fixed to the map. */
+const DOT_GRID: CSSProperties = {
+  backgroundImage:
+    "radial-gradient(circle, color-mix(in oklab, var(--foreground) 9%, transparent) 1px, transparent 1.1px)",
+  backgroundSize: "22px 22px",
+  backgroundPosition: "11px 11px",
+};
 /** How far the pointer must move before a press on a card is a drag, in screen pixels. */
 const DRAG_THRESHOLD = 4;
 /** How long a card's size takes to change, in ms: the DOM card's transition, and the terminal's hold. */
@@ -80,6 +98,45 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 
 function reducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * The room the context panel takes at the map's right edge: its width and its margin, as TerminalWorkspace sets them on
+ * the surface. A fit reads them when it runs, never on a frame.
+ */
+function contextRoom(element: HTMLElement): number {
+  const style = getComputedStyle(element);
+  const width = parseFloat(style.getPropertyValue("--workspace-context-width"));
+  const edge = parseFloat(style.getPropertyValue("--workspace-context-edge"));
+  return (
+    (Number.isFinite(width) ? width : CONTEXT_PANEL_WIDTH) +
+    (Number.isFinite(edge) ? edge : CONTEXT_PANEL_EDGE)
+  );
+}
+
+/** The part of the map a fit may use: the map, less the context panel's room when `reserve` asks for it. */
+function fitArea(element: HTMLElement, reserve: boolean): CardSize {
+  return {
+    width: Math.max(
+      element.clientWidth - (reserve ? contextRoom(element) : 0),
+      100,
+    ),
+    height: element.clientHeight,
+  };
+}
+
+/** Fits every card in the part of the map that `reserve` keeps clear of the context panel. */
+function fitTeam(cy: cytoscape.Core, element: HTMLElement, reserve: boolean) {
+  const boxes = cy
+    .nodes()
+    .map((node) =>
+      boxOf(node.position(), { width: node.width(), height: node.height() }),
+    );
+  const view = fitView(boxes, fitArea(element, reserve), FIT_PADDING, {
+    min: cy.minZoom(),
+    max: FIT_MAX_ZOOM,
+  });
+  cy.viewport({ zoom: view.zoom, pan: view.pan });
 }
 
 /** Longest a terminal holds its size for a card's change, if the card's transition never ends. */
@@ -100,13 +157,13 @@ function holdForChange(id: string) {
 }
 
 /**
- * A colour of a design token in the form Cytoscape reads. Cytoscape parses rgb and hex only, and the tokens are oklch,
- * so the browser paints the colour on a pixel and the pixel is read back as rgb. A browser that cannot paint oklch
- * keeps the fallback.
+ * A CSS colour in the form Cytoscape reads. Cytoscape parses rgb and hex only, and the tokens are oklch, so the browser
+ * paints the colour on a pixel and the pixel is read back as rgb. A browser that cannot paint it keeps the fallback.
  */
-function tokenColor(token: string, fallback: string): string {
+function cssColor(value: string, fallback: string): string {
+  if (!CSS.supports("color", value)) return fallback;
   const probe = document.createElement("span");
-  probe.style.color = `var(${token})`;
+  probe.style.color = value;
   document.body.append(probe);
   const css = getComputedStyle(probe).color;
   probe.remove();
@@ -124,8 +181,16 @@ function tokenColor(token: string, fallback: string): string {
 }
 
 function canvasStyle(): cytoscape.StylesheetStyle[] {
-  const line = tokenColor("--muted-foreground", "#888888");
-  const ink = tokenColor("--foreground", "#ffffff");
+  // The lines are a quiet grey; the selected member's line takes the accent.
+  const line = cssColor(
+    "color-mix(in oklab, var(--foreground) 23%, transparent)",
+    "#454545",
+  );
+  const accent = cssColor(
+    "color-mix(in oklab, var(--agent) 55%, var(--muted-foreground))",
+    "#b89575",
+  );
+  const ink = cssColor("var(--foreground)", "#ffffff");
   return [
     // Cards are drawn over the canvas; a node here is only where a line starts and ends, so it is the card's size.
     {
@@ -140,7 +205,7 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
     {
       selector: "edge",
       style: {
-        width: 1.5,
+        width: 1.4,
         "line-color": line,
         "curve-style": "taxi",
         "taxi-direction": "downward",
@@ -178,8 +243,8 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
         "arrow-scale": 0.9,
       },
     },
-    { selector: "edge.focus", style: { "line-color": ink } },
-    { selector: "edge.dim", style: { opacity: 0.25 } },
+    { selector: "edge.focus", style: { "line-color": accent, width: 1.7 } },
+    { selector: "edge:selected", style: { "line-color": accent, width: 1.7 } },
   ];
 }
 
@@ -231,8 +296,11 @@ const HANDLE_PLACE: Record<HandleName, string> = {
   right: "top-1/2 right-0 translate-x-1/2 -translate-y-1/2",
 };
 
+// The link points: a card's top and bottom ones show on it; the side ones show with the mouse over the card or focus in it.
 const HANDLE_STYLE =
-  "pointer-events-auto absolute size-2 cursor-crosshair rounded-full border border-ring bg-background opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100";
+  "pointer-events-auto absolute size-2 cursor-crosshair rounded-full border border-muted-foreground/40 bg-card transition-opacity";
+const HANDLE_HOVER =
+  "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
 
 /** A card's handle: it shows with the mouse over the card or focus inside it, and a press on it starts a line. */
 function HandleDot({
@@ -247,7 +315,11 @@ function HandleDot({
       aria-hidden
       data-handle={handle}
       onPointerDown={onStart}
-      className={cn(HANDLE_STYLE, HANDLE_PLACE[handle])}
+      className={cn(
+        HANDLE_STYLE,
+        HANDLE_PLACE[handle],
+        (handle === "left" || handle === "right") && HANDLE_HOVER,
+      )}
     />
   );
 }
@@ -340,6 +412,8 @@ export function TeamCanvas({
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(new Set());
   // The map's area, measured as it changes: the newest open terminal keeps the screen's centre.
   const [area, setArea] = useState<CardSize | null>(null);
+  // The zoom in per cent, shown by the zoom controls.
+  const [zoomPercent, setZoomPercent] = useState(100);
 
   const cardSizes = useTeamStore((state) => state.cardSizes);
   const terminalSizes = useTeamStore((state) => state.terminalSizes);
@@ -583,7 +657,7 @@ export function TeamCanvas({
           box.y2 > bounds.height
         );
       });
-      if (offScreen) cy.fit(cy.nodes(), FIT_PADDING);
+      if (offScreen) fitTeam(cy, element, true);
       const box = element.getBoundingClientRect();
       setArea({ width: box.width, height: box.height });
     });
@@ -674,6 +748,7 @@ export function TeamCanvas({
     cy.on("tap", (event) => {
       if (event.target === cy) useTeamStore.getState().select(null);
     });
+    cy.on("zoom", () => setZoomPercent(Math.round(cy.zoom() * 100)));
 
     return () => {
       canvas.current = null;
@@ -689,7 +764,9 @@ export function TeamCanvas({
     if (!selected) return;
     const fit = () => {
       const cy = canvas.current;
-      if (cy) cy.fit(cy.nodes(), FIT_PADDING);
+      const element = surface.current;
+      if (cy && element)
+        fitTeam(cy, element, useRightPanelStore.getState().dockedOpen);
     };
     useTeamStore.setState({ fitMap: fit });
     return () => {
@@ -712,6 +789,18 @@ export function TeamCanvas({
     }
   }, [selected]);
 
+  // Zoom keeps the middle of the free part of the map where it is.
+  const zoomBy = (factor: number) => {
+    const cy = canvas.current;
+    const element = surface.current;
+    if (!cy || !element) return;
+    const area = fitArea(element, useRightPanelStore.getState().dockedOpen);
+    cy.zoom({
+      level: Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor)),
+      renderedPosition: { x: area.width / 2, y: area.height / 2 },
+    });
+  };
+
   // The camera: a terminal that opens is centred at zoom 1; when the terminals close, or the map is expanded, the map
   // fits the team. The cards move and grow over the same time, so the camera goes where they end.
   const openedBefore = useRef<readonly string[]>([]);
@@ -725,8 +814,7 @@ export function TeamCanvas({
     if (!cy || !element || sameIds(before, openList)) return;
     // A team kept hidden keeps its camera: it is centred when it is shown, not while it is out of sight.
     if (!latest.current.selected) return;
-    const measured = element.getBoundingClientRect();
-    const bounds = { width: measured.width, height: measured.height };
+    const bounds = fitArea(element, true);
     const { placed: places, sizeNowOf: sizeAt } = latest.current;
     const duration = reducedMotion() ? 0 : CARD_OPEN_MS;
     const motion = { duration, easing: CARD_OPEN_EASING, queue: false };
@@ -760,7 +848,7 @@ export function TeamCanvas({
     });
     const view = fitView(boxes, bounds, FIT_PADDING, {
       min: cy.minZoom(),
-      max: cy.maxZoom(),
+      max: FIT_MAX_ZOOM,
     });
     viewTo(view.zoom, view.pan);
   }, [openList, openingPending]);
@@ -777,7 +865,7 @@ export function TeamCanvas({
     if (node.empty()) return;
     const view = fitView(
       [boxOf(node.position(), { width: node.width(), height: node.height() })],
-      { width: element.clientWidth, height: element.clientHeight },
+      fitArea(element, true),
       FIT_PADDING,
       { min: cy.minZoom(), max: 1 },
     );
@@ -898,7 +986,7 @@ export function TeamCanvas({
     );
   }, [members, base, pairs, noteLinks, notes, worktree]);
 
-  // The lines of the selected member's line of work stay solid; the rest fade.
+  // The lines of the selected member's line of work take the accent; nothing else is faded.
   useEffect(() => {
     const cy = canvas.current;
     if (!cy) return;
@@ -908,7 +996,6 @@ export function TeamCanvas({
         focus.has(edge.source().id()) &&
         focus.has(edge.target().id());
       edge.toggleClass("focus", inFocus);
-      edge.toggleClass("dim", focus !== null && !inFocus);
     });
   }, [focus, members, base, pairs]);
 
@@ -916,7 +1003,9 @@ export function TeamCanvas({
   // new cards first; shortcut: a fixed 50 ms, upgrade to an event if a slow machine misses it.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      if (latest.current.selected) useTeamStore.getState().fitMap?.();
+      const cy = canvas.current;
+      const element = surface.current;
+      if (latest.current.selected && cy && element) fitTeam(cy, element, true);
     }, 50);
     return () => window.clearTimeout(timer);
   }, [memberIds, noteIds]);
@@ -1175,6 +1264,7 @@ export function TeamCanvas({
       ref={root}
       role="group"
       className="relative size-full"
+      style={DOT_GRID}
       aria-label={copy.team.mapLabel}
     >
       {/* Cytoscape sets the position of its own container, so the box that sizes it is this one. */}
@@ -1242,7 +1332,6 @@ export function TeamCanvas({
                 )}
                 expanded={expanded.includes(member.id)}
                 selected={member.id === selectedId}
-                dimmed={focus !== null && !focus.has(member.id)}
                 open={open}
                 canOpen={!open}
                 onScreen={onScreen.has(member.id)}
@@ -1365,6 +1454,12 @@ export function TeamCanvas({
           );
         })}
       </div>
+      <TeamMapActions />
+      <TeamZoomControls
+        percent={zoomPercent}
+        onZoom={zoomBy}
+        onFit={() => useTeamStore.getState().fitMap?.()}
+      />
     </div>
   );
 }

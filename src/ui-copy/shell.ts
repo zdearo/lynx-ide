@@ -13,6 +13,11 @@ export const shellCopy = {
     close: "Close context panel",
     back: "Back to context",
     expand: (name: string) => `Open ${name} in workspace`,
+    chooseCommitFile: "Choose a file from a commit to view its diff.",
+    agents: "Agents",
+    latestActivity: "Latest activity",
+    activityOf: (role: string, text: string) => `${role} ${text}`,
+    noPullRequest: "No pull request",
   },
 
   shortcuts: {

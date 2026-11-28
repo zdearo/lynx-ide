@@ -79,7 +79,7 @@ export function ChangeRow({
           : file.path
       }
       className={cn(
-        "group/change flex h-6 cursor-default items-center gap-1.5 rounded-md pr-2 text-ui outline-none",
+        "group/change flex h-6.5 cursor-default items-center gap-1.5 rounded-md pr-2 text-nested outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
         open
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
@@ -89,7 +89,7 @@ export function ChangeRow({
       <ChangeMark kind={kind} />
       <span
         className={cn(
-          "min-w-0 truncate",
+          "min-w-0 truncate font-medium",
           kind === "deleted" && "line-through decoration-1",
         )}
       >
@@ -124,7 +124,7 @@ export function ChangeRow({
                 : copy.changes.unstage(name)
             }
             tabIndex={-1}
-            className="size-5 opacity-0 group-hover/change:opacity-100 focus-visible:opacity-100"
+            className="size-5"
             onClick={(event) => {
               event.stopPropagation();
               index.onRun();

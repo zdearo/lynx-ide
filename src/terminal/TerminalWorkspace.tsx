@@ -1,8 +1,7 @@
-import { lazy, Suspense, useMemo, useState } from "react";
-import { ArrowLeftIcon, FolderSimpleIcon } from "@phosphor-icons/react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { BotArea, BotTopBar } from "@/bots/BotMain";
 import {
   selectedBotOf,
@@ -11,10 +10,18 @@ import {
 } from "@/bots/bots-store";
 import { BrowserView } from "@/browser/BrowserView";
 import { useBrowserStore } from "@/browser/browser-store";
+import { changeSections } from "@/changes/change-sections";
+import { useChangesStore } from "@/changes/changes-store";
+import { useChangesViewStore } from "@/changes/changes-view-store";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import { useDialogStore } from "@/dialog-store";
 import { FileTabs } from "@/editor/FileTabs";
-import { activeFileOf, useEditorStore } from "@/editor/editor-store";
+import { isImagePath } from "@/editor/image-file";
+import {
+  activeFileOf,
+  useEditorStore,
+  type OpenFile,
+} from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
@@ -22,6 +29,7 @@ import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { TeamTopBar } from "@/team/TeamTopBar";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
+import "@/terminal/workspace-layout.css";
 
 const WorkspaceContext = lazy(() =>
   import("@/right-panel/WorkspaceContext").then((m) => ({
@@ -80,6 +88,9 @@ export function TerminalWorkspace({
 
   const returnToTeam = () => {
     if (path) useEditorStore.getState().show(path, null);
+    leaveWorkspaceSurface();
+  };
+  const leaveWorkspaceSurface = () => {
     useBrowserStore.getState().setOpen(false);
     useRightPanelStore.getState().expandSection(null);
   };
@@ -96,25 +107,25 @@ export function TerminalWorkspace({
           onToggleRightPanel={toggleContext}
         />
       ) : (
-        !browserOpen && (
-          <TeamTopBar
-            path={path}
-            onToggleSidebar={onToggleSidebar}
-            showTeamActions={mapVisible}
-          >
-            {!mapVisible && (
-              <TooltipIconButton
-                label={copy.team.switchToTeam}
-                onClick={returnToTeam}
-              >
-                <ArrowLeftIcon weight="regular" />
-              </TooltipIconButton>
-            )}
-            {path && !expanded && <FileTabs worktreePath={path} />}
-          </TeamTopBar>
-        )
+        <TeamTopBar
+          path={path}
+          current={mapVisible}
+          onReturn={returnToTeam}
+          onToggleSidebar={onToggleSidebar}
+        >
+          {path && (
+            <FileTabs
+              worktreePath={path}
+              onSelectFile={leaveWorkspaceSurface}
+              editorActive={editorVisible}
+            />
+          )}
+        </TeamTopBar>
       )}
-      <div className="relative min-h-0 flex-1">
+      <div
+        data-workspace-view={editorVisible && !botsView ? "editor" : undefined}
+        className="relative min-h-0 flex-1 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]"
+      >
         {paths.map((teamPath) => {
           const shown = mapVisible && teamPath === path;
           return (
@@ -145,21 +156,14 @@ export function TerminalWorkspace({
         ) : expanded === "pull-request" ? (
           <PullRequestPanel embedded full />
         ) : expanded === "changes" ? (
-          <div className="grid h-full min-h-0 grid-cols-[min(16rem,40%)_minmax(0,1fr)]">
-            <aside className="min-h-0 border-r border-hairline bg-sidebar">
-              <ChangesPanel embedded />
-            </aside>
-            {path && openFile && (
-              <Suspense fallback={null}>
-                <FileEditor worktreePath={path} file={openFile} />
-              </Suspense>
-            )}
-          </div>
+          <ExpandedChanges path={path} openFile={openFile} />
         ) : editorVisible && path && openFile ? (
           <div
+            data-workspace-file-editor
             className={cn(
               "absolute inset-0 transition-[right] duration-200 ease-out motion-reduce:transition-none",
-              contextOpen && "right-[min(18rem,calc(100%-3rem))]",
+              contextOpen &&
+                "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
             )}
           >
             <Suspense fallback={null}>
@@ -174,10 +178,72 @@ export function TerminalWorkspace({
                   <RightSidebar />
                 </aside>
               )
-            : !browserOpen && <WorkspaceContext />}
+            : !browserOpen && !expanded && <WorkspaceContext />}
         </Suspense>
       </div>
     </main>
+  );
+}
+
+function ExpandedChanges({
+  path,
+  openFile,
+}: {
+  path: string | null;
+  openFile: OpenFile | null;
+}) {
+  const view = useChangesViewStore((state) => state.view);
+  const changes = useChangesStore((state) =>
+    path ? state.byWorktree[path] : undefined,
+  );
+  const first = useMemo(
+    () => changeSections(changes?.files ?? [])[0]?.entries[0]?.file,
+    [changes?.files],
+  );
+  const currentChange =
+    openFile && !openFile.commit
+      ? changes?.files.find((file) => file.path === openFile.path)
+      : undefined;
+  const shownFile =
+    openFile &&
+    (view === "commits"
+      ? openFile.commit !== null
+      : currentChange &&
+        (openFile.view === "diff" || isImagePath(openFile.path)))
+      ? openFile
+      : undefined;
+  const initialChange = currentChange ?? first;
+
+  useEffect(() => {
+    if (view !== "changes" || shownFile || !path || !initialChange) return;
+    void useEditorStore.getState().open(path, initialChange.path, {
+      preview: true,
+      view: "diff",
+      originalPath: initialChange.originalPath,
+    });
+  }, [view, path, initialChange, shownFile]);
+
+  return (
+    <div className="@container h-full min-h-0">
+      <div className="grid h-full min-h-0 grid-rows-[min(42%,17.5rem)_minmax(0,1fr)] @min-[36rem]:grid-cols-[min(14.625rem,32%)_minmax(0,1fr)] @min-[36rem]:grid-rows-1">
+        <aside className="min-h-0 border-b border-hairline bg-sidebar @min-[36rem]:border-r @min-[36rem]:border-b-0">
+          <ChangesPanel embedded />
+        </aside>
+        {path && shownFile ? (
+          <Suspense fallback={null}>
+            <FileEditor worktreePath={path} file={shownFile} />
+          </Suspense>
+        ) : (
+          <p className="px-4 pt-3 text-ui text-muted-foreground">
+            {view === "commits"
+              ? copy.rightPanel.chooseCommitFile
+              : changes?.status === "ready" && !first
+                ? copy.changes.clean
+                : null}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 

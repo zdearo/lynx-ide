@@ -22,8 +22,7 @@ async function installDevBackend() {
 void installDevBackend().then(() => {
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      {/* The 18 px and the filled weight the icons are drawn with; a prop on an icon still wins. */}
-      <IconContext.Provider value={{ size: 18, weight: "fill" }}>
+      <IconContext.Provider value={{ size: 18, weight: "regular" }}>
         {isBrowserWindow() ? <DetachedBrowserApp /> : <App />}
       </IconContext.Provider>
     </React.StrictMode>,

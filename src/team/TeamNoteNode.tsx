@@ -1,3 +1,4 @@
+import { NoteIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -5,6 +6,8 @@ import { PencilSimpleIcon, XIcon } from "@/components/icons/line-icons";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { StepState } from "@/team/team-steps";
+import { useTeamStore } from "@/team/team-store";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { copy } from "@/ui-copy";
 
 /** A member a note can be linked to: its id and its role. */
@@ -74,6 +77,12 @@ export function TeamNoteNode({
     }
   };
 
+  // The side panel shows the note in its context: the worktree is the one whose map the note is drawn on.
+  const showDetails = () => {
+    const worktree = useWorkspaceStore.getState().selectedWorktreePath;
+    if (worktree) useTeamStore.getState().selectNote({ worktree, name });
+  };
+
   return (
     <section
       aria-label={copy.team.note.label(name)}
@@ -81,6 +90,13 @@ export function TeamNoteNode({
     >
       <header className="flex h-6 items-center gap-1.5">
         <h3 className="min-w-0 flex-1 truncate text-ui font-medium">{name}</h3>
+        <TooltipIconButton
+          label={copy.team.note.details}
+          className="size-6 shrink-0"
+          onClick={showDetails}
+        >
+          <NoteIcon />
+        </TooltipIconButton>
         {!editing && (
           <>
             <TooltipIconButton

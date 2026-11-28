@@ -10,7 +10,7 @@ interface NavigationState {
   activeView: NavigationViewId;
   /** Wide layout: the side panel is hidden and only the primary bar remains. */
   panelCollapsed: boolean;
-  /** Narrow layout: the primary bar and side panel slide in over the terminal. */
+  /** Narrow layout: the side panel slides over the workspace. */
   drawerOpen: boolean;
   settingsOpen: boolean;
   /** The settings section to open on, when something elsewhere links to one. Null: the first. */
@@ -35,7 +35,7 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
   selectView(view, wide) {
     const { activeView, panelCollapsed } = get();
     if (!wide) {
-      set({ activeView: view });
+      set({ activeView: view, drawerOpen: true });
     } else if (view === activeView && !panelCollapsed) {
       set({ panelCollapsed: true });
     } else {

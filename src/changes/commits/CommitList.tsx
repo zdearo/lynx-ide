@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { CaretRightIcon } from "@/components/icons/line-icons";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { useBranchSyncStore } from "@/changes/branch-sync-store";
 import { ChangeMark } from "@/changes/ChangeMark";
 import { relativeTime } from "@/changes/commits/commit-time";
@@ -73,6 +72,7 @@ function CommitFiles({
               }
               className="flex h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-ui outline-none hover:bg-sidebar-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60"
             >
+              <ChangeMark kind={file.kind} />
               <span className="min-w-0 truncate">
                 {name}
                 {folder && (
@@ -98,7 +98,6 @@ function CommitFiles({
                       )}
                     </span>
                   )}
-                <ChangeMark kind={file.kind} />
               </span>
             </button>
           </li>
@@ -148,9 +147,14 @@ function CommitRow({
             <span className="min-w-0 truncate">
               {commit.author} · {relativeTime(commit.timestamp, readAt)}
             </span>
-            {hasRemote && !commit.pushed && (
-              <span className="ml-auto shrink-0 font-medium text-diff-modified">
-                {copy.commits.notPushed}
+            {hasRemote && (
+              <span
+                className={cn(
+                  "ml-auto shrink-0 font-medium",
+                  commit.pushed ? "text-diff-added" : "text-diff-modified",
+                )}
+              >
+                {commit.pushed ? copy.commits.pushed : copy.commits.notPushed}
               </span>
             )}
           </span>
@@ -161,7 +165,7 @@ function CommitRow({
   );
 }
 
-/** The commits already made on the branch, newest first, with the ones the remote lacks marked. */
+/** The commits already made on the branch, newest first, with their push status. */
 export function CommitList({ worktreePath }: { worktreePath: string }) {
   const read = useCommitsStore((state) => state.byWorktree[worktreePath]);
   // With no remote there is nothing to be "not pushed" to.
@@ -196,7 +200,7 @@ export function CommitList({ worktreePath }: { worktreePath: string }) {
   }
 
   return (
-    <ScrollArea className="min-h-0 flex-1">
+    <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
       <ul
         aria-label={copy.commits.list}
         className="grid grid-cols-1 px-1.5 pb-2"
@@ -213,6 +217,6 @@ export function CommitList({ worktreePath }: { worktreePath: string }) {
           />
         ))}
       </ul>
-    </ScrollArea>
+    </div>
   );
 }

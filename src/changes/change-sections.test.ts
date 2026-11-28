@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChangedFile } from "@/bindings";
 import {
+  adjacentChange,
   changeLetter,
   changeSections,
   changeTone,
@@ -60,6 +61,26 @@ describe("changeSections", () => {
 
   it("has no sections for a clean worktree", () => {
     expect(changeSections([])).toEqual([]);
+  });
+});
+
+describe("adjacentChange", () => {
+  it("steps in list order, and a file in both sections counts once", () => {
+    const files = [
+      file("m.txt", null, "modified"),
+      file("a.txt", "added", "modified"),
+    ];
+
+    expect(adjacentChange(files, "a.txt", 1)?.path).toBe("m.txt");
+    expect(adjacentChange(files, "m.txt", -1)?.path).toBe("a.txt");
+  });
+
+  it("is null at either end and for a file that is not changed", () => {
+    const files = [file("a.txt", "added", null)];
+
+    expect(adjacentChange(files, "a.txt", 1)).toBeNull();
+    expect(adjacentChange(files, "a.txt", -1)).toBeNull();
+    expect(adjacentChange(files, "b.txt", 1)).toBeNull();
   });
 });
 

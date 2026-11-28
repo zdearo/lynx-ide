@@ -36,6 +36,8 @@ interface RightPanelState {
   toggle: (canDock: boolean) => void;
   /** Opens the panel on `tab`, whichever way it is shown. */
   show: (tab: RightPanelTabId, canDock: boolean) => void;
+  /** Opens the docked panel and keeps its tab: picking a member or a note on the map shows its sheet. */
+  openDocked: () => void;
   setDrawerOpen: (open: boolean) => void;
 }
 
@@ -57,6 +59,11 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
     } else {
       set((state) => ({ drawerOpen: !state.drawerOpen }));
     }
+  },
+
+  openDocked: () => {
+    set({ dockedOpen: true });
+    remember(true);
   },
 
   show(tab, canDock) {

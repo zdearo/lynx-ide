@@ -92,6 +92,7 @@ export function PullRequestActions({
         <Button
           variant="outline"
           size="sm"
+          className="w-full"
           disabled={busy}
           onClick={() => void run({ kind: "reopen" }, text.reopened)}
         >
@@ -118,13 +119,14 @@ export function PullRequestActions({
       {pullRequest.isDraft ? (
         <Button
           size="sm"
+          className="w-full"
           disabled={busy}
           onClick={() => void run({ kind: "markReady" }, text.markedReady)}
         >
           {text.markReady}
         </Button>
       ) : (
-        <div className="flex items-center gap-1.5">
+        <div className="grid grid-cols-1 gap-1.5">
           <Select
             value={method ?? ""}
             onValueChange={(value) => {
@@ -135,7 +137,7 @@ export function PullRequestActions({
           >
             <SelectTrigger
               aria-label={text.methodLabel}
-              className="min-w-0 flex-1"
+              className="w-full min-w-0"
             >
               <SelectValue />
             </SelectTrigger>
@@ -149,6 +151,7 @@ export function PullRequestActions({
           </Select>
           <Button
             size="sm"
+            className="w-full"
             disabled={busy || !canMerge}
             onClick={() => {
               if (!confirmMerge) {
@@ -181,6 +184,7 @@ export function PullRequestActions({
             <Button
               variant="outline"
               size="sm"
+              className="w-full"
               disabled={busy || method === null}
               onClick={() =>
                 method &&
@@ -197,11 +201,12 @@ export function PullRequestActions({
       )}
 
       {!compact && (
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-1 gap-1.5">
           {!pullRequest.isDraft && (
             <Button
               variant="ghost"
               size="sm"
+              className="w-full"
               disabled={busy}
               onClick={() => void run({ kind: "markDraft" }, text.markedDraft)}
             >
@@ -211,6 +216,7 @@ export function PullRequestActions({
           <Button
             variant="ghost"
             size="sm"
+            className="w-full"
             disabled={busy}
             onClick={() => void run({ kind: "close" }, text.closed)}
           >

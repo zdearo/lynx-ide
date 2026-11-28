@@ -1,7 +1,7 @@
-import type { TeamPosition } from "@/team/team-layout";
+import { TEAM_CARD_WIDTH, type TeamPosition } from "@/team/team-layout";
 import type { CardSize } from "@/team/team-canvas-model";
 
-export const NOTE_WIDTH = 264;
+export const NOTE_WIDTH = TEAM_CARD_WIDTH;
 const NOTE_GAP = 40;
 const NOTE_PREFIX = "note:";
 

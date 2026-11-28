@@ -3,6 +3,7 @@ export const browserCopy = {
     toggle: "Browser",
     tab: "Browser",
     panel: {
+      selectTab: "Select browser tab",
       title: "Browser",
       newTab: "New tab",
       count: (count: number) => (count === 1 ? "1 tab" : `${count} tabs`),

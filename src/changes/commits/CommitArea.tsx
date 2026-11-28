@@ -266,7 +266,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
         event.preventDefault();
         void (action.kind === "commit" ? commit() : remoteAction());
       }}
-      className="shrink-0 space-y-1.5 border-b border-sidebar-border p-2"
+      className="shrink-0 space-y-1.5 border-t border-sidebar-border p-2"
     >
       <div className="relative">
         <Input

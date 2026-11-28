@@ -113,6 +113,8 @@ function TeamNodeCardBase({
           color={bot?.color ?? "graphite"}
           size="xs"
         />
+      ) : !member.harness && member.sessionId ? (
+        <TerminalWindowIcon aria-hidden className="size-3.5 shrink-0" />
       ) : (
         <AgentBrandIcon
           harness={member.harness}

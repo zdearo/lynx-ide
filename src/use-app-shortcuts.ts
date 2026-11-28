@@ -2,22 +2,12 @@ import { useEffect } from "react";
 
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { matchShortcut } from "@/platform-shortcuts";
-import { teamModeOf, useTeamStore } from "@/team/team-store";
+import { useTeamStore } from "@/team/team-store";
 import {
-  closeActiveTerminal,
+  requestCloseTerminal,
   startShellInSelectedWorktree,
 } from "@/terminal/terminal-actions";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
-
-/** The tabs are not on the screen while the team is, so the close shortcut would end a session out of sight. */
-function teamIsShown() {
-  return (
-    teamModeOf(
-      useTeamStore.getState().modeByWorktree,
-      useWorkspaceStore.getState().selectedWorktreePath,
-    ) === "team"
-  );
-}
 
 function openNewWorktreeForSelection() {
   const { repos, worktrees, selectedWorktreePath, openNewWorktree } =
@@ -38,7 +28,16 @@ export function useAppShortcuts(
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchShortcut(event);
       if (!action) return;
-      if (action === "closeTerminal" && teamIsShown()) return;
+      const team = useTeamStore.getState();
+      const selected = team.members.find(
+        (member) =>
+          member.kind === "agent" &&
+          member.id === team.selectedId &&
+          team.openIds.includes(member.id) &&
+          member.worktree === useWorkspaceStore.getState().selectedWorktreePath,
+      );
+      const sessionId = selected?.kind === "agent" ? selected.sessionId : null;
+      if (action === "closeTerminal" && !sessionId) return;
       event.preventDefault();
       event.stopPropagation();
 
@@ -47,7 +46,7 @@ export function useAppShortcuts(
           void startShellInSelectedWorktree();
           break;
         case "closeTerminal":
-          void closeActiveTerminal();
+          if (sessionId) requestCloseTerminal(sessionId);
           break;
         case "newWorktree":
           openNewWorktreeForSelection();

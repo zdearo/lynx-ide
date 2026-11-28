@@ -1040,13 +1040,20 @@ describe("team sessions", () => {
     );
   });
 
-  it("does not add a plain shell", () => {
+  it("adds a plain shell to its worktree as a canvas node", () => {
     onTerminalChange(
       { sessions: [session("sh1", { harness: null, command: null })] } as never,
       { sessions: [] } as never,
     );
 
-    expect(api.addMember).not.toHaveBeenCalled();
+    expect(api.addMember).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worktree: AUTH,
+        role: "Shell",
+        harness: null,
+        sessionId: "sh1",
+      }),
+    );
   });
 
   it("does not add a session a member already runs in, even when a restart reloads it", async () => {

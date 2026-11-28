@@ -23,13 +23,18 @@ import { copy } from "@/ui-copy";
 
 const text = copy.pullRequest.actions;
 
-/** What can be done to the pull request now: merge, auto-merge, draft state, close or reopen. */
+/**
+ * What can be done to the pull request now: merge, auto-merge, draft state, close or reopen. The compact view keeps
+ * only merging (and marking a draft ready), the rest waits for the expanded view.
+ */
 export function PullRequestActions({
   worktreePath,
   pullRequest,
+  compact = false,
 }: {
   worktreePath: string;
   pullRequest: PullRequest;
+  compact?: boolean;
 }) {
   const [methods, setMethods] = useState<MergeMethod[]>([]);
   const [method, setMethod] = useState<MergeMethod | null>(null);
@@ -166,7 +171,7 @@ export function PullRequestActions({
         </p>
       )}
 
-      {!pullRequest.isDraft && waiting && (
+      {!compact && !pullRequest.isDraft && waiting && (
         <div>
           {pullRequest.autoMerge ? (
             <p className="text-meta text-muted-foreground">
@@ -191,26 +196,28 @@ export function PullRequestActions({
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5">
-        {!pullRequest.isDraft && (
+      {!compact && (
+        <div className="flex flex-wrap gap-1.5">
+          {!pullRequest.isDraft && (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run({ kind: "markDraft" }, text.markedDraft)}
+            >
+              {text.markDraft}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
             disabled={busy}
-            onClick={() => void run({ kind: "markDraft" }, text.markedDraft)}
+            onClick={() => void run({ kind: "close" }, text.closed)}
           >
-            {text.markDraft}
+            {text.close}
           </Button>
-        )}
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => void run({ kind: "close" }, text.closed)}
-        >
-          {text.close}
-        </Button>
-      </div>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="text-meta break-words text-destructive">

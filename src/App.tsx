@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { toast } from "sonner";
 
 import { events } from "@/bindings";
@@ -13,18 +13,12 @@ import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { Toaster } from "@/components/ui/sonner";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { DOCK_RIGHT_QUERY, WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
+import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { errorMessage } from "@/lib/error-message";
 import { handleTerminalExit } from "@/terminal/terminal-actions";
 import { useTerminalStore } from "@/terminal/terminal-store";
 
-// The side panel brings its file explorer with it, so it loads when first shown.
-const RightSidebar = lazy(() =>
-  import("@/right-panel/RightSidebar").then((m) => ({
-    default: m.RightSidebar,
-  })),
-);
 import { TerminalWorkspace } from "@/terminal/TerminalWorkspace";
 import { StatusBar } from "@/status-bar/StatusBar";
 import { copy } from "@/ui-copy";
@@ -62,22 +56,11 @@ function App() {
     useNavigationStore.getState().togglePanel(wide);
   }, [wide]);
 
-  const canDockRight = useMediaQuery(DOCK_RIGHT_QUERY);
-  const rightDocked = useRightPanelStore((state) => state.dockedOpen);
-  const rightDrawerOpen = useRightPanelStore((state) => state.drawerOpen);
-  const setRightDrawerOpen = useRightPanelStore((state) => state.setDrawerOpen);
-  const rightPanelOpen = canDockRight ? rightDocked : rightDrawerOpen;
-
-  const toggleRightPanel = useCallback(() => {
-    useRightPanelStore.getState().toggle(canDockRight);
-  }, [canDockRight]);
-  // The shortcut always lands on Files: open it if the panel is closed, close it if it is open.
   const toggleFilesPanel = useCallback(() => {
     const panel = useRightPanelStore.getState();
-    const open = canDockRight ? panel.dockedOpen : panel.drawerOpen;
-    if (open && panel.activeTab === "files") panel.toggle(canDockRight);
-    else panel.show("files", canDockRight);
-  }, [canDockRight]);
+    if (panel.dockedOpen && panel.activeTab === "files") panel.toggle(true);
+    else panel.show("files", true);
+  }, []);
   useAppShortcuts(toggleSidebar, toggleFilesPanel);
   useQuitGuard();
   // The team is read from the start, not only while its view is open: a session closed meanwhile still leaves it.
@@ -267,22 +250,7 @@ function App() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {wide && panelVisible && <NavigationPanel />}
-            <TerminalWorkspace
-              sidebarVisible={panelVisible}
-              onToggleSidebar={toggleSidebar}
-              rightPanelOpen={rightPanelOpen}
-              onToggleRightPanel={toggleRightPanel}
-            />
-            {canDockRight && rightDocked && (
-              <aside
-                aria-label={copy.rightPanel.label}
-                className="w-72 shrink-0 border-l border-sidebar-border"
-              >
-                <Suspense fallback={null}>
-                  <RightSidebar />
-                </Suspense>
-              </aside>
-            )}
+            <TerminalWorkspace onToggleSidebar={toggleSidebar} />
           </div>
           <StatusBar />
         </div>
@@ -310,30 +278,6 @@ function App() {
               panelVisible
               onNavigate={() => setDrawerOpen(false)}
             />
-          </SheetContent>
-        </Sheet>
-      )}
-
-      {!canDockRight && (
-        <Sheet open={rightDrawerOpen} onOpenChange={setRightDrawerOpen}>
-          <SheetContent
-            side="right"
-            showCloseButton={false}
-            onOpenAutoFocus={(event) => {
-              // Land in the tree, not on the first button (which would pop its tooltip).
-              event.preventDefault();
-              document
-                .querySelector<HTMLElement>(
-                  '[data-slot="sheet-content"] [role="tree"] [tabindex="0"]',
-                )
-                ?.focus();
-            }}
-            className="gap-0 p-0 data-[side=right]:w-80 data-[side=right]:sm:max-w-80"
-          >
-            <SheetTitle className="sr-only">{copy.rightPanel.label}</SheetTitle>
-            <Suspense fallback={null}>
-              <RightSidebar />
-            </Suspense>
           </SheetContent>
         </Sheet>
       )}

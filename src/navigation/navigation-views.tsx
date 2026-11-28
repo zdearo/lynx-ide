@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { FolderSimpleIcon, RobotIcon } from "@phosphor-icons/react";
+import { SquaresFourIcon, RobotIcon } from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
 import { BotsPanel } from "@/bots/BotsPanel";
@@ -20,7 +20,7 @@ export const NAVIGATION_VIEWS: readonly NavigationView[] = [
   {
     id: "projects",
     label: copy.navigation.projects,
-    icon: FolderSimpleIcon,
+    icon: SquaresFourIcon,
     panel: ProjectsPanel,
   },
   {

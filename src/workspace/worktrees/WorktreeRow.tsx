@@ -2,13 +2,9 @@ import {
   LockIcon,
   StarIcon,
   TrashIcon,
-  TreeStructureIcon,
   WarningIcon,
 } from "@phosphor-icons/react";
-import {
-  DotsThreeIcon,
-  TerminalWindowIcon,
-} from "@/components/icons/line-icons";
+import { DotsThreeIcon } from "@/components/icons/line-icons";
 
 import type { WorktreeInfo } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -26,11 +22,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useDialogStore } from "@/dialog-store";
 import { cn } from "@/lib/utils";
-import { teamModeOf, useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
-import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 interface WorktreeRowProps {
   repoId: string;
@@ -53,7 +47,6 @@ function RemoveWorktreeItem() {
 /**
  * The worktree's own line. It draws no background, selected or hovered: the
  * surrounding `WorktreeGroup` paints one surface for the line and its agents.
- * Its mode button switches this worktree between its terminals and its team.
  */
 export function WorktreeRow({
   repoId,
@@ -63,11 +56,7 @@ export function WorktreeRow({
   onSelect,
 }: WorktreeRowProps) {
   const askRemoveWorktree = useDialogStore((state) => state.askRemoveWorktree);
-  const mode = useTeamStore((state) =>
-    teamModeOf(state.modeByWorktree, worktree.path),
-  );
   const label = worktreeLabel(worktree);
-  const inTeam = mode === "team";
 
   const row = (
     <div className="group/row flex items-center">
@@ -121,7 +110,6 @@ export function WorktreeRow({
       </button>
 
       <div className="flex shrink-0 items-center">
-        {/* Before the mode button, so that button sits in the same column on every row. */}
         {!worktree.isMain && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -142,18 +130,6 @@ export function WorktreeRow({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <TooltipIconButton
-          label={inTeam ? copy.team.switchToTerminals : copy.team.switchToTeam}
-          onClick={() => {
-            useTeamStore
-              .getState()
-              .setMode(worktree.path, inTeam ? "terminal" : "team");
-            // The mode is the view of the selected worktree: the one switched comes to the front.
-            useWorkspaceStore.getState().selectWorktree(worktree.path);
-          }}
-        >
-          {inTeam ? <TreeStructureIcon /> : <TerminalWindowIcon />}
-        </TooltipIconButton>
       </div>
     </div>
   );

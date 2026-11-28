@@ -22,6 +22,7 @@ import { refreshWorktreeGit } from "@/changes/refresh-worktree-git";
 import { useChangesStore } from "@/changes/changes-store";
 import { useDialogStore } from "@/dialog-store";
 import { useEditorStore } from "@/editor/editor-store";
+import { FilterStrip } from "@/components/SegmentedControl";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
@@ -43,7 +44,7 @@ const rowKey = (entry: ChangeEntry, section: string) =>
   `${section}:${entry.file.path}`;
 
 /** The files that changed in the selected worktree, grouped as Git groups them. */
-export function ChangesPanel() {
+export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
   const selected = useSelectedWorktree();
   const worktreePath = selected?.worktree.path ?? null;
   const changes = useChangesStore((state) =>
@@ -130,199 +131,191 @@ export function ChangesPanel() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
-        <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
-          {copy.changes.title}
-          <span className="font-normal">
-            {" "}
-            · {worktreeLabel(selected.worktree).text}
-          </span>
-        </h2>
-        <TooltipIconButton
-          label={copy.changes.refresh}
-          onClick={() => void refreshWorktreeGit(path)}
-        >
-          <ArrowsClockwiseIcon />
-        </TooltipIconButton>
-      </div>
-
-      <CommitArea worktreePath={path} stagedCount={stagedCount} />
-
-      <div
-        role="group"
-        aria-label={copy.changes.views.label}
-        className="flex shrink-0 gap-1 border-b border-sidebar-border px-2 py-1.5"
-      >
-        {(["changes", "commits"] as const).map((id) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={view === id}
-            onClick={() => setView(id)}
-            className={cn(
-              "h-6 rounded-md px-2 text-meta font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-              view === id
-                ? "bg-sidebar-accent text-sidebar-accent-foreground"
-                : "text-muted-foreground hover:bg-sidebar-accent/50",
-            )}
+      {!embedded && (
+        <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
+          <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
+            {copy.changes.title}
+            <span className="font-normal">
+              {" "}
+              · {worktreeLabel(selected.worktree).text}
+            </span>
+          </h2>
+          <TooltipIconButton
+            label={copy.changes.refresh}
+            onClick={() => void refreshWorktreeGit(path)}
           >
-            {copy.changes.views[id]}
-            {id === "changes" && count > 0 && (
-              <span className="ml-1 font-normal tabular-nums">{count}</span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {view === "commits" ? (
-        <CommitList worktreePath={path} />
-      ) : changes?.status === "error" && !count ? (
-        <div className="px-3 pt-1" role="alert">
-          <p className="text-ui text-destructive">{copy.changes.loadFailed}</p>
-          <p className="mt-1 text-meta break-words text-muted-foreground">
-            {changes.error}
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="mt-2"
-            onClick={() => void useChangesStore.getState().refresh(path)}
-          >
-            {copy.changes.retry}
-          </Button>
+            <ArrowsClockwiseIcon />
+          </TooltipIconButton>
         </div>
-      ) : loadingFirstTime ? (
-        <p className="px-3 pt-1 text-ui text-muted-foreground" aria-busy="true">
-          {copy.changes.loading}
-        </p>
-      ) : sections.length === 0 ? (
-        <p className="px-3 pt-1 text-ui text-muted-foreground">
-          {copy.changes.clean}
-        </p>
-      ) : (
-        <ScrollArea className="min-h-0 flex-1">
-          <div
-            role="group"
-            aria-label={copy.changes.list}
-            onKeyDown={onKeyDown}
-            className="px-1.5 pb-2"
+      )}
+
+      <FilterStrip
+        label={copy.changes.views.label}
+        options={(["changes", "commits"] as const).map((id) => ({
+          value: id,
+          label: copy.changes.views[id],
+        }))}
+        value={view}
+        onChange={setView}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col">
+        {view === "commits" ? (
+          <CommitList worktreePath={path} />
+        ) : changes?.status === "error" && !count ? (
+          <div className="px-3 pt-1" role="alert">
+            <p className="text-ui text-destructive">
+              {copy.changes.loadFailed}
+            </p>
+            <p className="mt-1 text-meta break-words text-muted-foreground">
+              {changes.error}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="mt-2"
+              onClick={() => void useChangesStore.getState().refresh(path)}
+            >
+              {copy.changes.retry}
+            </Button>
+          </div>
+        ) : loadingFirstTime ? (
+          <p
+            className="px-3 pt-1 text-ui text-muted-foreground"
+            aria-busy="true"
           >
-            {sections.map((section, sectionIndex) => {
-              const foldable = FOLDABLE.has(section.id);
-              const open = !foldable || !collapsed[section.id];
-              const listId = `changes-${section.id}-list`;
-              const title = (
-                <>
-                  {copy.changes.sections[section.id]}
-                  <span className="font-normal tabular-nums">
-                    {section.entries.length}
-                  </span>
-                </>
-              );
-              return (
-                <div
-                  key={section.id}
-                  className={cn(sectionIndex > 0 && "mt-2")}
-                >
-                  <div className="flex h-6 items-center">
-                    <h3
-                      id={`changes-${section.id}`}
-                      className="flex h-6 min-w-0 flex-1 items-center text-meta font-medium tracking-wide text-muted-foreground uppercase"
-                    >
-                      {foldable ? (
-                        <button
-                          type="button"
-                          aria-expanded={open}
-                          aria-controls={open ? listId : undefined}
-                          onClick={() => toggleSection(section.id)}
-                          className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1.5 text-left uppercase outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+            {copy.changes.loading}
+          </p>
+        ) : sections.length === 0 ? (
+          <p className="px-3 pt-1 text-ui text-muted-foreground">
+            {copy.changes.clean}
+          </p>
+        ) : (
+          <ScrollArea className="min-h-0 flex-1">
+            <div
+              role="group"
+              aria-label={copy.changes.list}
+              onKeyDown={onKeyDown}
+              className="px-1.5 pb-2"
+            >
+              {sections.map((section, sectionIndex) => {
+                const foldable = FOLDABLE.has(section.id);
+                const open = !foldable || !collapsed[section.id];
+                const listId = `changes-${section.id}-list`;
+                const title = (
+                  <>
+                    {copy.changes.sections[section.id]}
+                    <span className="font-normal tabular-nums">
+                      {section.entries.length}
+                    </span>
+                  </>
+                );
+                return (
+                  <div
+                    key={section.id}
+                    className={cn(sectionIndex > 0 && "mt-2")}
+                  >
+                    <div className="flex h-6 items-center">
+                      <h3
+                        id={`changes-${section.id}`}
+                        className="flex h-6 min-w-0 flex-1 items-center text-meta font-medium tracking-wide text-muted-foreground uppercase"
+                      >
+                        {foldable ? (
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-controls={open ? listId : undefined}
+                            onClick={() => toggleSection(section.id)}
+                            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1.5 text-left uppercase outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+                          >
+                            <CaretRightIcon
+                              aria-hidden
+                              className={cn(
+                                "size-3.5 shrink-0 transition-transform",
+                                open && "rotate-90",
+                              )}
+                            />
+                            {title}
+                          </button>
+                        ) : (
+                          <span className="flex items-center gap-1.5 pl-1.5">
+                            {title}
+                          </span>
+                        )}
+                      </h3>
+                      {STAGE_ALL.has(section.id) && (
+                        <TooltipIconButton
+                          label={copy.changes.discard.all(
+                            copy.changes.sections[section.id],
+                          )}
+                          className="size-5 shrink-0"
+                          onClick={() =>
+                            useDialogStore.getState().askDiscard({
+                              worktreePath: path,
+                              paths: section.entries.map(
+                                (entry) => entry.file.path,
+                              ),
+                            })
+                          }
                         >
-                          <CaretRightIcon
-                            aria-hidden
-                            className={cn(
-                              "size-3.5 shrink-0 transition-transform",
-                              open && "rotate-90",
-                            )}
-                          />
-                          {title}
-                        </button>
-                      ) : (
-                        <span className="flex items-center gap-1.5 pl-1.5">
-                          {title}
-                        </span>
+                          <ArrowUUpLeftIcon />
+                        </TooltipIconButton>
                       )}
-                    </h3>
-                    {STAGE_ALL.has(section.id) && (
-                      <TooltipIconButton
-                        label={copy.changes.discard.all(
-                          copy.changes.sections[section.id],
-                        )}
-                        className="size-5 shrink-0"
-                        onClick={() =>
-                          useDialogStore.getState().askDiscard({
-                            worktreePath: path,
-                            paths: section.entries.map(
-                              (entry) => entry.file.path,
-                            ),
-                          })
-                        }
+                      {STAGE_ALL.has(section.id) && (
+                        <TooltipIconButton
+                          label={copy.changes.stageAll(
+                            copy.changes.sections[section.id],
+                          )}
+                          className="mr-1 size-5 shrink-0"
+                          onClick={() =>
+                            void stageFiles(
+                              path,
+                              section.entries.map((entry) => entry.file.path),
+                            )
+                          }
+                        >
+                          <PlusIcon />
+                        </TooltipIconButton>
+                      )}
+                    </div>
+                    {open && (
+                      <div
+                        id={listId}
+                        role="tree"
+                        aria-labelledby={`changes-${section.id}`}
                       >
-                        <ArrowUUpLeftIcon />
-                      </TooltipIconButton>
-                    )}
-                    {STAGE_ALL.has(section.id) && (
-                      <TooltipIconButton
-                        label={copy.changes.stageAll(
-                          copy.changes.sections[section.id],
-                        )}
-                        className="mr-1 size-5 shrink-0"
-                        onClick={() =>
-                          void stageFiles(
-                            path,
-                            section.entries.map((entry) => entry.file.path),
-                          )
-                        }
-                      >
-                        <PlusIcon />
-                      </TooltipIconButton>
+                        {section.entries.map((entry) => (
+                          <ChangeRow
+                            key={rowKey(entry, section.id)}
+                            entry={entry}
+                            open={entry.file.path === activePath}
+                            focusable={
+                              sectionIndex === 0 && entry === section.entries[0]
+                            }
+                            index={indexActionFor(section.id, entry)}
+                            onDiscard={
+                              STAGE_ALL.has(section.id)
+                                ? () =>
+                                    useDialogStore.getState().askDiscard({
+                                      worktreePath: path,
+                                      paths: [entry.file.path],
+                                    })
+                                : undefined
+                            }
+                            onPreview={() => show(entry, true)}
+                            onPin={() => show(entry, false)}
+                          />
+                        ))}
+                      </div>
                     )}
                   </div>
-                  {open && (
-                    <div
-                      id={listId}
-                      role="tree"
-                      aria-labelledby={`changes-${section.id}`}
-                    >
-                      {section.entries.map((entry) => (
-                        <ChangeRow
-                          key={rowKey(entry, section.id)}
-                          entry={entry}
-                          open={entry.file.path === activePath}
-                          focusable={
-                            sectionIndex === 0 && entry === section.entries[0]
-                          }
-                          index={indexActionFor(section.id, entry)}
-                          onDiscard={
-                            STAGE_ALL.has(section.id)
-                              ? () =>
-                                  useDialogStore.getState().askDiscard({
-                                    worktreePath: path,
-                                    paths: [entry.file.path],
-                                  })
-                              : undefined
-                          }
-                          onPreview={() => show(entry, true)}
-                          onPin={() => show(entry, false)}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </ScrollArea>
-      )}
+                );
+              })}
+            </div>
+          </ScrollArea>
+        )}
+      </div>
+      <CommitArea worktreePath={path} stagedCount={stagedCount} />
     </div>
   );
 }

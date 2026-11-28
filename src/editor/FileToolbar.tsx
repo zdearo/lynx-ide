@@ -1,5 +1,4 @@
 import type { DiffSource } from "@/bindings";
-import { changeLetter } from "@/changes/change-sections";
 import { changeOf, useChangesStore } from "@/changes/changes-store";
 import { useDiffModeStore, type DiffMode } from "@/editor/diff-mode";
 import {
@@ -67,13 +66,6 @@ export function FileToolbar({
   );
   const mode = useDiffModeStore((state) => state.mode);
   const setMode = useDiffModeStore((state) => state.setMode);
-  const kind = change?.unstaged ?? change?.staged ?? null;
-
-  // A tab of an old commit has an internal id; the toolbar shows the real path.
-  const shownPath = file.commit?.path ?? file.path;
-  const slash = shownPath.lastIndexOf("/");
-  const folder = slash >= 0 ? shownPath.slice(0, slash + 1) : "";
-  const shownName = slash >= 0 ? shownPath.slice(slash + 1) : shownPath;
 
   return (
     <div
@@ -81,30 +73,7 @@ export function FileToolbar({
       aria-label={copy.editor.toolbar}
       className="flex h-8 shrink-0 items-center gap-3 border-b border-border bg-background px-3 text-ui"
     >
-      <span
-        className="flex min-w-0 flex-1 items-center gap-2"
-        title={shownPath}
-      >
-        <span className="min-w-0 truncate">
-          <span className="text-muted-foreground">{folder}</span>
-          {shownName}
-        </span>
-        {kind && (
-          <span
-            title={copy.changes.kinds[kind]}
-            className={cn(
-              "shrink-0 text-meta font-medium tabular-nums",
-              kind === "deleted" || kind === "conflicted"
-                ? "text-diff-removed"
-                : "text-diff-added",
-            )}
-          >
-            {changeLetter(kind)}
-            <span className="sr-only">{copy.changes.kinds[kind]}</span>
-          </span>
-        )}
-      </span>
-
+      <span className="flex-1" aria-hidden />
       {file.commit && (
         <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta font-mono text-muted-foreground">
           {copy.diff.commitTab(file.commit.hash)}

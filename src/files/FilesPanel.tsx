@@ -7,6 +7,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeMarks } from "@/changes/change-marks";
 import { useChangesRefresh } from "@/changes/use-changes-refresh";
 import { useChangesStore } from "@/changes/changes-store";
+import { useBrowserStore } from "@/browser/browser-store";
+import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useExplorerStore } from "@/files/explorer-store";
 import { FileRow } from "@/files/FileRow";
@@ -34,7 +36,7 @@ function focusRow(container: HTMLElement | null, path: string) {
 }
 
 /** The files of the selected worktree, as a tree that loads folders when they are opened. */
-export function FilesPanel() {
+export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
   const selectedWorktree = useSelectedWorktree();
   const worktreePath = selectedWorktree?.worktree.path ?? null;
   const tree = useExplorerStore((state) =>
@@ -82,7 +84,10 @@ export function FilesPanel() {
   };
 
   const openFile = (row: EntryRow) => {
-    if (!row.isDirectory) void useEditorStore.getState().open(path, row.path);
+    if (row.isDirectory) return;
+    useBrowserStore.getState().setOpen(false);
+    useRightPanelStore.getState().expandSection(null);
+    void useEditorStore.getState().open(path, row.path);
   };
 
   const moveTo = (row: EntryRow | undefined) => {
@@ -160,14 +165,16 @@ export function FilesPanel() {
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
-        <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
-          {copy.files.title}
-          <span className="font-normal">
-            {" "}
-            · {worktreeLabel(selectedWorktree.worktree).text}
-          </span>
-        </h2>
-        <div className="flex items-center">
+        {!embedded && (
+          <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
+            {copy.files.title}
+            <span className="font-normal">
+              {" "}
+              · {worktreeLabel(selectedWorktree.worktree).text}
+            </span>
+          </h2>
+        )}
+        <div className="ml-auto flex items-center">
           <TooltipIconButton
             label={copy.files.refresh}
             onClick={() => void store.refresh(path)}

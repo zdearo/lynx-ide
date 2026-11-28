@@ -7,5 +7,6 @@ pub mod pull_request_commands;
 pub mod pull_request_create;
 pub mod pull_request_discussion;
 pub mod pull_request_draft;
+mod pull_request_files;
 pub mod pull_request_logs;
 pub mod pull_request_lookup;

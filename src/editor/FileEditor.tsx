@@ -37,7 +37,9 @@ export function FileEditor({
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <FileToolbar worktreePath={worktreePath} file={file} />
+      {file.view === "diff" && (
+        <FileToolbar worktreePath={worktreePath} file={file} />
+      )}
       <div className="min-h-0 flex-1">
         {file.view === "diff" ? (
           <FileDiffView

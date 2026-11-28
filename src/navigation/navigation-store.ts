@@ -18,6 +18,7 @@ interface NavigationState {
 
   /** Clicking the active view again hides the panel, like the VS Code activity bar. */
   selectView: (view: NavigationViewId, wide: boolean) => void;
+  showProjects: (wide: boolean) => void;
   togglePanel: (wide: boolean) => void;
   setDrawerOpen: (open: boolean) => void;
   openSettings: (section?: string) => void;
@@ -42,6 +43,14 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
     }
     remember(ACTIVE_VIEW_KEY, get().activeView);
     remember(PANEL_COLLAPSED_KEY, String(get().panelCollapsed));
+  },
+
+  showProjects(wide) {
+    set({
+      activeView: "projects",
+      ...(wide ? { panelCollapsed: false } : { drawerOpen: true }),
+    });
+    if (wide) remember(PANEL_COLLAPSED_KEY, "false");
   },
 
   togglePanel(wide) {

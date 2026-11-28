@@ -38,7 +38,6 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { copy } from "@/ui-copy";
 
 /** A worktree's central area: its terminals, or the team. */
-export type TeamMode = "terminal" | "team";
 
 /** Omit over each variant of a union, so the fields of one kind are not lost. */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
@@ -121,7 +120,6 @@ interface TeamState {
   cardSizes: Record<string, CardSize>;
   /** The left-to-right order of each member's own members, once the user has moved one sideways. */
   siblingOrder: SiblingOrder;
-  modeByWorktree: Record<string, TeamMode>;
   /** Fits the drawn map on screen. Set while the map is on screen, null otherwise. */
   fitMap: (() => void) | null;
   /** The members whose terminal is open on the map, in the order they were opened. Kept per member, across reloads. */
@@ -139,7 +137,7 @@ interface TeamState {
 
   /** Reads the team from the backend. A read that a newer one overtakes is dropped. */
   load: () => Promise<void>;
-  setMode: (path: string, mode: TeamMode) => void;
+  showSession: (sessionId: string) => void;
   openTerminal: (id: string) => void;
   closeTerminal: (id: string) => void;
   openAll: () => void;
@@ -392,16 +390,17 @@ function closeVanishedSessions(
  * taken again.
  */
 const takenSessionIds = new Set<string>();
+let sessionToShow: string | null = null;
 
 /**
- * Adds each terminal agent that no member has as a loose member of its own worktree's team, as "No one" does. A
+ * Adds each PTY that no member has as a loose member of its own worktree's team, as "No one" does. A
  * session the team's own add is starting is left to that add. Nothing is added before the team has been read once,
  * since a member the team already has would be taken twice; the next read or terminal change tries again.
  */
-function adoptLooseAgents(sessions: readonly TerminalInfo[]): void {
+function adoptLooseSessions(sessions: readonly TerminalInfo[]): void {
   const { loaded, members, addingSession } = useTeamStore.getState();
   for (const session of sessions) {
-    if (!session.harness || takenSessionIds.has(session.id)) continue;
+    if (takenSessionIds.has(session.id)) continue;
     if (
       members.some(
         (member) => member.kind === "agent" && member.sessionId === session.id,
@@ -412,20 +411,17 @@ function adoptLooseAgents(sessions: readonly TerminalInfo[]): void {
     }
     if (!loaded || addingSession) continue;
     takenSessionIds.add(session.id);
-    void adoptSession(session, session.harness);
+    void adoptSession(session);
   }
 }
 
-/** Adds a terminal agent to the team of the worktree it runs in. Silent when the team refuses it: the terminal tab already shows the session. */
-async function adoptSession(
-  session: TerminalInfo,
-  harness: HarnessId,
-): Promise<void> {
+/** Give an existing PTY a canvas node in its own worktree. */
+async function adoptSession(session: TerminalInfo): Promise<void> {
   try {
     const member = await teamBackend.addMember({
       kind: "agent",
-      role: agentNameOf(harness),
-      harness,
+      role: session.harness ? agentNameOf(session.harness) : copy.team.shell,
+      harness: session.harness,
       parentId: null,
       orchestrator: false,
       dependsOn: [],
@@ -439,9 +435,13 @@ async function adoptSession(
       !useTerminalStore.getState().sessions.some((s) => s.id === session.id)
     ) {
       void dismissClosedAgent(member.id);
+      return;
     }
-  } catch {
-    // Silent on purpose: see above.
+    if (sessionToShow === session.id)
+      useTeamStore.getState().showSession(session.id);
+  } catch (error) {
+    takenSessionIds.delete(session.id);
+    toast.error(copy.team.loadFailed, { description: errorMessage(error) });
   }
 }
 
@@ -461,7 +461,11 @@ export function engineOf(
   bots: readonly BotSummary[] | null,
 ): string {
   if (member.kind === "agent") {
-    return member.harness ? agentNameOf(member.harness) : copy.team.noAgentYet;
+    return member.harness
+      ? agentNameOf(member.harness)
+      : member.sessionId
+        ? ""
+        : copy.team.noAgentYet;
   }
   const bot = botOf(member, bots);
   if (!bot) return "";
@@ -535,23 +539,6 @@ export function agentNameOf(harness: HarnessId): string {
   return (
     TERMINAL_PRESETS.find((preset) => preset.harness === harness)?.label ??
     harness
-  );
-}
-
-/** The mode of a worktree; a worktree nobody has switched shows its terminals. */
-export function teamModeOf(
-  modeByWorktree: Record<string, TeamMode>,
-  path: string | null,
-): TeamMode {
-  return path ? (modeByWorktree[path] ?? "terminal") : "terminal";
-}
-
-/** The worktrees whose central area is the team. Each keeps its team mounted, hidden, while the sidebar is elsewhere. */
-export function teamWorktreesOf(
-  modeByWorktree: Record<string, TeamMode>,
-): string[] {
-  return Object.keys(modeByWorktree).filter(
-    (path) => modeByWorktree[path] === "team",
   );
 }
 
@@ -647,7 +634,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   extraRows: {},
   cardSizes: {},
   siblingOrder: {},
-  modeByWorktree: {},
   fitMap: null,
   openIds: [],
   openingPending: 0,
@@ -674,16 +660,31 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       if (kept.length !== openIds.length) set({ openIds: kept });
       // The first read has no earlier team, so no member can have left it.
       if (loaded) closeVanishedSessions(before, get().members);
+      if (
+        sessionToShow &&
+        members.some(
+          (member) =>
+            member.kind === "agent" && member.sessionId === sessionToShow,
+        )
+      ) {
+        get().showSession(sessionToShow);
+      }
       // A read makes the team ready for the sessions that waited for it.
-      adoptLooseAgents(useTerminalStore.getState().sessions);
+      adoptLooseSessions(useTerminalStore.getState().sessions);
     } catch (error) {
       toast.error(copy.team.loadFailed, { description: errorMessage(error) });
     }
   },
-  setMode: (path, mode) =>
-    set((state) => ({
-      modeByWorktree: { ...state.modeByWorktree, [path]: mode },
-    })),
+  showSession: (sessionId) => {
+    const member = get().members.find(
+      (entry) => entry.kind === "agent" && entry.sessionId === sessionId,
+    );
+    sessionToShow = member ? null : sessionId;
+    if (member) {
+      get().openTerminal(member.id);
+      get().select(member.id);
+    }
+  },
   openTerminal: (id) => {
     set((state) => ({
       openIds: [...state.openIds.filter((open) => open !== id), id],
@@ -729,7 +730,13 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         ? [...state.movingIds.filter((moved) => moved !== id), id]
         : state.movingIds.filter((moved) => moved !== id),
     })),
-  select: (selectedId) => set({ selectedId }),
+  select: (selectedId) => {
+    set({ selectedId });
+    // The picked agent's terminal is the worktree's active one, so keys typed for the worktree reach what is on screen.
+    const picked = get().members.find((member) => member.id === selectedId);
+    if (picked?.kind === "agent" && picked.sessionId)
+      useTerminalStore.getState().setActive(picked.worktree, picked.sessionId);
+  },
   toggle: async (id) => {
     const open = get().expanded.includes(id);
     const done = await change(() => teamBackend.setExpanded(id, !open));
@@ -950,7 +957,7 @@ function syncSessionStatus(sessions: readonly TerminalInfo[]): void {
 useTerminalStore.subscribe((state, previous) => {
   if (state.sessions === previous.sessions) return;
   syncSessionStatus(state.sessions);
-  adoptLooseAgents(state.sessions);
+  adoptLooseSessions(state.sessions);
   // A worker's card keeps the state the backend gave it, so when a worker's process starts or ends, read the team again.
   const running = (sessions: readonly TerminalInfo[], id: string) =>
     sessions.find((session) => session.id === id)?.running ?? false;

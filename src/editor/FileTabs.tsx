@@ -7,7 +7,7 @@ import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
-/** The strip under the terminal tabs: the files open in this worktree. */
+/** The shared workspace tab strip: the files open in this worktree. */
 export function FileTabs({ worktreePath }: { worktreePath: string }) {
   const files = useEditorStore((state) => state.files[worktreePath]);
   const activePath = useEditorStore((state) => state.active[worktreePath]);
@@ -30,7 +30,7 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
       role="tablist"
       aria-label={copy.editor.tabs}
       onKeyDown={moveTab}
-      className="flex h-8 shrink-0 items-stretch overflow-x-auto border-t border-border bg-sidebar"
+      className="flex h-full min-w-0 items-stretch overflow-x-auto border-l border-hairline bg-sidebar"
     >
       {files.map((file) => {
         const active = file.path === activePath;
@@ -42,7 +42,7 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
             id={`file-tab-${file.path}`}
             aria-selected={active}
             aria-keyshortcuts="Delete"
-            tabIndex={active ? 0 : -1}
+            tabIndex={active || (!activePath && file === files[0]) ? 0 : -1}
             title={file.path}
             onDoubleClick={() =>
               useEditorStore.getState().pin(worktreePath, file.path)

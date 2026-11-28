@@ -198,6 +198,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             pull_request::get_pull_request,
             pull_request::clean_up_merged_worktree,
             pull_request::get_check_log,
+            pull_request::get_pull_request_files,
             pull_request::get_pull_request_discussion,
             pull_request::comment_on_pull_request,
             pull_request::reply_to_review_thread,

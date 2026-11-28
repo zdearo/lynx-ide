@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
 
+use super::page_control::Holder;
 use super::page_owner::PageOwner;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -57,6 +58,16 @@ pub struct BrowserPageInfo {
     pub detached: bool,
     /// The owner's agents use this tab.
     pub agent_page: bool,
+    /// Who may act on the tab now: the agent, or the person who took it over.
+    pub holder: Holder,
+}
+
+/// Sent when the person takes a tab from the agent, or gives it back.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserControlChanged {
+    pub page: u32,
+    pub holder: Holder,
 }
 
 /// The last picture of a page, as a PNG at most 240 pixels wide.

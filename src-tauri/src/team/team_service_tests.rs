@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
+use super::team_model::TeamExchange;
 use crate::agents::harness::HarnessId;
+use crate::changes::turn_changes::{TurnChangeKind, TurnChanges, TurnFile};
 use crate::persistence::AppDatabase;
 
 use super::team_error::TeamError;
 use super::team_model::{
     MessageKind, NewTeamMember, TeamLastMessage, TeamMember, TeamMemberKind, TeamMessage, TeamNote,
-    TeamPair,
+    TeamNoteLink, TeamPair,
 };
 use super::team_service::TeamService;
 
@@ -1031,6 +1033,7 @@ fn the_snapshot_shows_each_members_newest_message_and_the_team_notes() {
     assert_eq!(
         shown.last_message,
         Some(TeamLastMessage {
+            id: "second".to_owned(),
             kind: "done".to_owned(),
             body: "Segunda".to_owned(),
             created_at: 20,
@@ -1043,5 +1046,315 @@ fn the_snapshot_shows_each_members_newest_message_and_the_team_notes() {
             name: "plano".to_owned(),
             body: "Use o guia".to_owned(),
         }]
+    );
+}
+
+#[test]
+fn a_note_links_to_several_members_of_its_worktree_and_changes_no_task() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    let reviewer = add(&service, agent("Reviewer", Some(&lead.id), false));
+    service
+        .write_note(WORKTREE, "plano", "Objetivo geral")
+        .expect("the note is saved");
+    let writer_before = get(&service, &writer.id);
+
+    service
+        .link_note(WORKTREE, "plano", &writer.id)
+        .expect("the writer is linked");
+    service
+        .link_note(WORKTREE, "plano", &reviewer.id)
+        .expect("the reviewer is linked");
+    service
+        .link_note(WORKTREE, "plano", &reviewer.id)
+        .expect("a link that is there already changes nothing");
+
+    let mut both = vec![writer.id.clone(), reviewer.id.clone()];
+    both.sort();
+    assert_eq!(
+        service.linked_members(WORKTREE, "plano").expect("links"),
+        both
+    );
+    assert_eq!(
+        service.linked_notes(&writer.id).expect("links"),
+        vec!["plano".to_owned()]
+    );
+    assert_eq!(get(&service, &writer.id), writer_before);
+    assert_eq!(
+        service.note(WORKTREE, "plano").expect("the note"),
+        "Objetivo geral"
+    );
+}
+
+#[test]
+fn a_note_links_only_a_member_of_its_own_worktree_and_a_note_that_exists() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let other = add(&service, agent_in(OTHER_WORKTREE, "Docs", None, true));
+    service
+        .write_note(WORKTREE, "plano", "Objetivo")
+        .expect("the note is saved");
+
+    assert!(matches!(
+        service.link_note(WORKTREE, "plano", &other.id),
+        Err(TeamError::OtherWorktree)
+    ));
+    assert!(matches!(
+        service.link_note(WORKTREE, "fora", &lead.id),
+        Err(TeamError::NoNote(name)) if name == "fora"
+    ));
+    assert!(matches!(
+        service.link_note(WORKTREE, "plano", "sem-membro"),
+        Err(TeamError::MemberNotFound(_))
+    ));
+    assert!(
+        service
+            .linked_members(WORKTREE, "plano")
+            .expect("links")
+            .is_empty()
+    );
+    assert!(service.linked_notes(&other.id).expect("links").is_empty());
+}
+
+#[test]
+fn a_rewritten_note_keeps_its_links_and_a_removed_note_or_member_takes_its_links_away() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    let reviewer = add(&service, agent("Reviewer", Some(&lead.id), false));
+    service
+        .write_note(WORKTREE, "plano", "Primeiro")
+        .expect("the note is saved");
+    service
+        .write_note(WORKTREE, "guia", "Guia")
+        .expect("the other note is saved");
+    service
+        .link_note(WORKTREE, "plano", &writer.id)
+        .expect("linked");
+    service
+        .link_note(WORKTREE, "plano", &reviewer.id)
+        .expect("linked");
+    service
+        .link_note(WORKTREE, "guia", &writer.id)
+        .expect("linked");
+
+    service
+        .write_note(WORKTREE, "plano", "Segundo")
+        .expect("the note is rewritten");
+    assert_eq!(
+        service
+            .linked_members(WORKTREE, "plano")
+            .expect("links")
+            .len(),
+        2,
+        "rewriting the text keeps the links"
+    );
+
+    service
+        .dismiss_member(&reviewer.id)
+        .expect("the reviewer is dismissed");
+    assert_eq!(
+        service.linked_members(WORKTREE, "plano").expect("links"),
+        vec![writer.id.clone()]
+    );
+
+    service
+        .delete_note(WORKTREE, "plano")
+        .expect("the note is removed");
+    assert!(
+        service
+            .linked_members(WORKTREE, "plano")
+            .expect("links")
+            .is_empty()
+    );
+    assert_eq!(
+        service.linked_notes(&writer.id).expect("links"),
+        vec!["guia".to_owned()],
+        "the other note keeps its link"
+    );
+
+    service
+        .write_note(WORKTREE, "plano", "Novo")
+        .expect("a note with the same name is made again");
+    assert!(
+        service
+            .linked_members(WORKTREE, "plano")
+            .expect("links")
+            .is_empty(),
+        "the old link does not come back with the name"
+    );
+}
+
+#[test]
+fn unlinking_removes_only_that_link_and_is_not_an_error_when_there_is_none() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    service
+        .write_note(WORKTREE, "plano", "Objetivo")
+        .expect("the note is saved");
+    service
+        .write_note(WORKTREE, "guia", "Guia")
+        .expect("the other note is saved");
+    service
+        .link_note(WORKTREE, "plano", &writer.id)
+        .expect("linked");
+    service
+        .link_note(WORKTREE, "guia", &writer.id)
+        .expect("linked");
+
+    service
+        .unlink_note(WORKTREE, "plano", &writer.id)
+        .expect("unlinked");
+    service
+        .unlink_note(WORKTREE, "plano", &writer.id)
+        .expect("a link that is not there is not an error");
+
+    assert!(
+        service
+            .linked_members(WORKTREE, "plano")
+            .expect("links")
+            .is_empty()
+    );
+    assert_eq!(
+        service.linked_notes(&writer.id).expect("links"),
+        vec!["guia".to_owned()]
+    );
+}
+
+#[test]
+fn a_note_is_saved_only_while_it_still_reads_what_the_screen_had() {
+    let (service, _dir) = service();
+    assert!(
+        service
+            .save_note_if(WORKTREE, "plano", None, "Primeiro")
+            .expect("a new note is created")
+    );
+    assert!(
+        !service
+            .save_note_if(WORKTREE, "plano", None, "Outro")
+            .expect("a note that exists is not created again"),
+        "creating over an existing note writes nothing"
+    );
+    assert!(
+        service
+            .save_note_if(WORKTREE, "plano", Some("Primeiro"), "Segundo")
+            .expect("an edit of the text the screen had is saved")
+    );
+
+    service
+        .write_note(WORKTREE, "plano", "Escrito pelo orquestrador")
+        .expect("the orchestrator writes meanwhile");
+    assert!(
+        !service
+            .save_note_if(WORKTREE, "plano", Some("Segundo"), "Edicao da tela")
+            .expect("a stale edit is refused"),
+        "the screen read the text before the other write"
+    );
+    assert_eq!(
+        service.note(WORKTREE, "plano").expect("the note"),
+        "Escrito pelo orquestrador",
+        "the other write is kept, and the refused edit is not written"
+    );
+}
+
+#[test]
+fn the_snapshot_carries_the_links_of_every_worktree() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    service
+        .write_note(WORKTREE, "plano", "Objetivo")
+        .expect("the note is saved");
+    service
+        .link_note(WORKTREE, "plano", &writer.id)
+        .expect("the writer is linked");
+
+    let snapshot = service.snapshot().expect("the snapshot");
+    assert_eq!(
+        snapshot.note_links,
+        vec![TeamNoteLink {
+            worktree: WORKTREE.to_owned(),
+            note: "plano".to_owned(),
+            member_id: writer.id.clone(),
+        }]
+    );
+    assert_eq!(snapshot.notes.len(), 1, "the note itself is still there");
+}
+
+#[test]
+fn the_changes_of_a_turn_are_kept_with_its_message_and_leave_with_it() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    service
+        .add_message(&TeamMessage {
+            id: "relatorio".to_owned(),
+            member_id: writer.id.clone(),
+            kind: MessageKind::Done,
+            body: "Pronto".to_owned(),
+            created_at: 1,
+        })
+        .expect("the report is added");
+    assert_eq!(service.turn_changes_of("relatorio").expect("read"), None);
+
+    let changes = TurnChanges {
+        started_at: 1,
+        ended_at: 2,
+        shared: false,
+        truncated: false,
+        files: vec![TurnFile {
+            path: "a.txt".to_owned(),
+            original_path: None,
+            kind: TurnChangeKind::Modified,
+        }],
+    };
+    service
+        .record_turn_changes("relatorio", &changes)
+        .expect("the changes are kept");
+    assert_eq!(
+        service.turn_changes_of("relatorio").expect("read"),
+        Some(changes)
+    );
+
+    service
+        .dismiss_member(&writer.id)
+        .expect("the writer is dismissed");
+    assert_eq!(
+        service.turn_changes_of("relatorio").expect("read"),
+        None,
+        "the changes leave with their message"
+    );
+}
+
+#[test]
+fn a_question_kept_before_queries_stays_in_the_history_and_shows_no_state() {
+    let (service, _dir) = service();
+    let lead = add(&service, agent("Lead", None, true));
+    let writer = add(&service, agent("Writer", Some(&lead.id), false));
+    let reviewer = add(&service, agent("Reviewer", Some(&lead.id), false));
+    service
+        .add_exchange(&TeamExchange {
+            id: "antiga".to_owned(),
+            kind: MessageKind::Question,
+            from_member_id: writer.id.clone(),
+            to_member_id: reviewer.id.clone(),
+            body: "Pergunta de antes?".to_owned(),
+            created_at: 1,
+        })
+        .expect("the old question is kept");
+
+    assert_eq!(
+        service.exchanges_of(&writer.id).expect("exchanges").len(),
+        1,
+        "the history keeps it"
+    );
+    assert!(
+        service
+            .queries_of_worktree(WORKTREE)
+            .expect("queries")
+            .is_empty(),
+        "a question with no query has no state to show"
     );
 }

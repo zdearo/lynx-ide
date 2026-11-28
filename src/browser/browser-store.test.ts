@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { commands, type BrowserState, type EngineStatus } from "@/bindings";
+import {
+  commands,
+  type BrowserPageInfo,
+  type BrowserState,
+  type EngineStatus,
+} from "@/bindings";
 import { STOPPED, useBrowserStore } from "@/browser/browser-store";
 import { failure, ok } from "@/test-support";
 
@@ -10,6 +15,8 @@ vi.mock("@/bindings", () => ({
     browserNavigate: vi.fn(),
     browserPageDetach: vi.fn(),
     browserPageAssignAgent: vi.fn(),
+    browserPageTakeControl: vi.fn(),
+    browserPageHandBack: vi.fn(),
     browserPageAttach: vi.fn(),
     browserEngineStatus: vi.fn(),
     browserEngineInstall: vi.fn(),
@@ -324,5 +331,54 @@ describe("the browser engine", () => {
       .applyEngineProgress({ phase: "downloading", received: 5, total: 10 });
 
     expect(useBrowserStore.getState().engineProgress?.received).toBe(5);
+  });
+});
+
+describe("taking the agent's tab", () => {
+  const agentTab = (holder: BrowserPageInfo["holder"]): BrowserPageInfo => ({
+    id: 3,
+    owner: { kind: "workspace", worktreePath: "/work/a" },
+    url: "https://docs.example.com/api/tokens",
+    title: "API tokens",
+    loading: false,
+    agent: "claude",
+    detached: false,
+    agentPage: true,
+    holder,
+  });
+
+  it("follows who holds each tab, as the backend reports it", () => {
+    useBrowserStore.setState({ pages: [agentTab("agent")] });
+
+    useBrowserStore.getState().applyControl(3, "person");
+    expect(useBrowserStore.getState().pages[0].holder).toBe("person");
+
+    useBrowserStore.getState().applyControl(3, "agent");
+    expect(useBrowserStore.getState().pages[0].holder).toBe("agent");
+  });
+
+  it("keeps the reason when the backend refuses to take the tab", async () => {
+    api.browserPageTakeControl.mockResolvedValue(
+      failure("browser", "only the tab an agent uses can be taken over"),
+    );
+
+    await useBrowserStore.getState().takeControl(3);
+
+    expect(api.browserPageTakeControl).toHaveBeenCalledWith(3);
+    expect(useBrowserStore.getState().failure?.message).toBe(
+      "only the tab an agent uses can be taken over",
+    );
+  });
+
+  it("gives the tab back and clears an earlier failure", async () => {
+    useBrowserStore.setState({
+      failure: { kind: "browser", message: "earlier" },
+    });
+    api.browserPageHandBack.mockResolvedValue(ok(null));
+
+    await useBrowserStore.getState().handBack(3);
+
+    expect(api.browserPageHandBack).toHaveBeenCalledWith(3);
+    expect(useBrowserStore.getState().failure).toBeNull();
   });
 });

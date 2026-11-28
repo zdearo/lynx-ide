@@ -769,7 +769,7 @@ mod tests {
         let set = AppConfig {
             orchestration: OrchestrationConfig {
                 enabled: true,
-                release_finished_workers: false,
+                release_finished_workers: true,
             },
             ..AppConfig::default()
         };
@@ -777,7 +777,7 @@ mod tests {
         store.update(set).expect("set");
         assert_eq!(
             file_json(&store),
-            json!({ "orchestration": { "enabled": true, "releaseFinishedWorkers": false } })
+            json!({ "orchestration": { "enabled": true, "releaseFinishedWorkers": true } })
         );
 
         store.update(AppConfig::default()).expect("reset");

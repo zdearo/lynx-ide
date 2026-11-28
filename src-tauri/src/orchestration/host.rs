@@ -1,6 +1,7 @@
 //! The app's side of the orchestration: its terminals, worktrees, prompt files and settings, read
 //! from the managed services when a call needs them.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::agents::hook_targets::HookTargets;
 use crate::agents::launch_line::launch_line_with_effort;
 use crate::bots::bot_bridge::{bot_of_session, parse_session};
 use crate::bots::bot_chat::BotChat;
+use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
 use crate::git::git_command::git;
@@ -199,6 +201,21 @@ impl WorkerHost for AppWorkers {
         self.terminals()
             .info(session)
             .is_ok_and(|info| info.running)
+    }
+
+    fn begin_turn(&self, worktree: &str) -> Result<TurnSnapshot, String> {
+        turn_changes::capture(Path::new(worktree), &BTreeSet::new())
+            .map_err(|error| error.to_string())
+    }
+
+    fn end_turn(
+        &self,
+        worktree: &str,
+        begin: &TurnSnapshot,
+        window: TurnWindow,
+    ) -> Result<TurnChanges, String> {
+        turn_changes::summarize(Path::new(worktree), begin, window)
+            .map_err(|error| error.to_string())
     }
 
     fn status(&self, session: &str) -> Option<AgentStatus> {

@@ -56,13 +56,23 @@ pub enum HookInstallError {
 /// The command a harness runs for each event: the app's own executable in relay mode, for one
 /// harness. Quoted so a path with spaces or quotes still works in the harness's shell.
 pub fn relay_command(executable: &Path, harness: &str) -> String {
+    quoted_command(executable, "--agent-hook", harness)
+}
+
+/// The command a bot's turn runs before a tool call that the call gate decides on. Same executable and
+/// quoting as `relay_command`, but the relay answers with a verdict instead of observing.
+pub fn gate_command(executable: &Path, harness: &str) -> String {
+    quoted_command(executable, "--agent-gate", harness)
+}
+
+fn quoted_command(executable: &Path, flag: &str, harness: &str) -> String {
     let path = executable.to_string_lossy();
     let quoted = if cfg!(windows) {
         format!("\"{path}\"")
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
     };
-    format!("{quoted} --agent-hook {harness}")
+    format!("{quoted} {flag} {harness}")
 }
 
 pub fn invalid_config(path: &Path) -> HookInstallError {

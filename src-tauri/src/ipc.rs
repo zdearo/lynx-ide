@@ -5,13 +5,16 @@ use tauri_specta::{Builder, collect_commands, collect_events};
 
 use crate::agents::agent_commands as agents;
 use crate::app_info;
+use crate::bots::bot_turn_ipc::BotTurnsChanged;
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
     BotReplyDelta, ChannelStatus, ChatGptAuthChanged, ChatMessageAdded,
 };
+use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
+use crate::browser::recording_commands as recording;
 use crate::browser::{
-    BrowserAgentActivity, BrowserAgentReleased, BrowserEngineProgress, BrowserPagesChanged,
-    BrowserStateChanged, BrowserThumbnailChanged, browser_commands as browser,
+    BrowserAgentActivity, BrowserAgentReleased, BrowserControlChanged, BrowserEngineProgress,
+    BrowserPagesChanged, BrowserStateChanged, BrowserThumbnailChanged, browser_commands as browser,
     engine_commands as engine,
 };
 use crate::changes::changes_commands as changes;
@@ -73,6 +76,13 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_thread_rename,
             bots::bots_thread_delete,
             bots::bots_stop,
+            bots::bots_turns,
+            bots::bots_queue_send,
+            bots::bots_stop_and_send,
+            bots::bots_stop_turn,
+            bots::bots_queue_cancel,
+            bots::bots_retry,
+            bots::bots_queue_run,
             bots::channels_stop,
             bots::bots_skills,
             bots::bots_skill_add,
@@ -80,6 +90,13 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_mcp_servers,
             bots::bots_mcp_add,
             bots::bots_mcp_remove,
+            mcp::bots_mcp_rules,
+            mcp::bots_mcp_set_rule,
+            mcp::bots_mcp_grants,
+            mcp::bots_mcp_grant,
+            mcp::bots_mcp_revoke_grant,
+            mcp::bots_mcp_pending,
+            mcp::bots_mcp_answer,
             bots::channels_update_members,
             bots::channels_delete,
             bots::channels_list,
@@ -104,6 +121,14 @@ pub fn builder() -> Builder<tauri::Wry> {
             browser::browser_page_detach,
             browser::browser_page_attach,
             browser::browser_page_assign_agent,
+            browser::browser_page_take_control,
+            browser::browser_page_hand_back,
+            recording::browser_page_recording_state,
+            recording::browser_page_recording_start,
+            recording::browser_page_recording_stop,
+            recording::browser_page_recording_discard,
+            recording::browser_page_share,
+            recording::browser_page_recording_save_skill,
             browser::browser_close,
             engine::browser_engine_status,
             engine::browser_engine_install,
@@ -201,6 +226,13 @@ pub fn builder() -> Builder<tauri::Wry> {
             team::team_set_linked,
             team::team_set_dependencies,
             team::team_set_expanded,
+            team::team_note_save,
+            team::team_note_delete,
+            team::team_note_link,
+            team::team_note_unlink,
+            team::team_worker_progress,
+            team::team_turn_changes,
+            team::team_queries,
         ])
         .events(collect_events![
             TerminalCreated,
@@ -216,12 +248,15 @@ pub fn builder() -> Builder<tauri::Wry> {
             BrowserThumbnailChanged,
             BrowserAgentActivity,
             BrowserAgentReleased,
+            BrowserControlChanged,
             BrowserEngineProgress,
             UpdateStatusChanged,
             ChatGptAuthChanged,
             BotReplyDelta,
+            BotTurnsChanged,
             ChannelStatus,
             ChatMessageAdded,
+            McpApprovalsChanged,
             TeamChanged,
         ])
 }

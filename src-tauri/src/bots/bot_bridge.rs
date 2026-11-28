@@ -2,6 +2,7 @@
 //! one turn, and the folders of the repositories the bot was granted. A bot is never a terminal, so
 //! its session exists only while it answers.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
@@ -9,6 +10,7 @@ use crate::agents::agent_monitor::AgentInput;
 use crate::agents::hook_hub::HookHub;
 
 use super::bot_access::RegisteredRepos;
+use super::mcp_gate::{GatedServer, McpGate, TurnGuard};
 
 /// The name of the bot's MCP server. Its tools are named `mcp__lynx-bot__<tool>`, apart from the
 /// agents' `lynx` server, so the bot's permissions and the logs say which one a call came from.
@@ -19,15 +21,34 @@ pub struct BotBridge {
     /// The app's own executable, started in MCP mode for the bot.
     executable: PathBuf,
     repos: Arc<dyn RegisteredRepos>,
+    /// Decides the MCP calls of the bots' protected servers; the hub answers its gate requests.
+    gate: Arc<McpGate>,
 }
 
 impl BotBridge {
-    pub fn new(hub: HookHub, executable: PathBuf, repos: Arc<dyn RegisteredRepos>) -> Self {
+    pub fn new(
+        hub: HookHub,
+        executable: PathBuf,
+        repos: Arc<dyn RegisteredRepos>,
+        gate: Arc<McpGate>,
+    ) -> Self {
         Self {
             hub,
             executable,
             repos,
+            gate,
         }
+    }
+
+    /// Registers a turn's gated servers with the gate until the guard drops, so the gate answers for its
+    /// calls only while the turn runs. `confidential` marks a turn that runs in protected mode.
+    pub fn open_turn(
+        &self,
+        session: &str,
+        servers: HashMap<String, GatedServer>,
+        confidential: bool,
+    ) -> TurnGuard {
+        self.gate.open_turn(session, servers, confidential)
     }
 
     pub fn repos(&self) -> &dyn RegisteredRepos {
@@ -114,6 +135,7 @@ mod tests {
             HookHub::start(),
             PathBuf::from("/opt/lynx/lynx"),
             Arc::new(Nothing),
+            Arc::new(McpGate::default()),
         );
 
         let env: std::collections::HashMap<String, String> = bridge

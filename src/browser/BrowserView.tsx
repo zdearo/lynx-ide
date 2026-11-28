@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { EngineProgressBar } from "@/browser/EngineProgressBar";
 import { useBrowserStore } from "@/browser/browser-store";
+import { RecordingSection } from "@/browser/demonstration/RecordingSection";
 import { isBrowserWindow } from "@/browser/browser-window";
 import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
@@ -35,6 +36,15 @@ export function BrowserView() {
   // The engine runs but no tab is shown: the page area offers to open one instead.
   const showing = running && state.page !== null && !detachedHere;
   const page = state.page;
+  // The recording belongs to an agent's tab: the person records what they do on the tab they hold.
+  const agentTab = useBrowserStore(
+    (s) =>
+      s.pages.find((entry) => entry.id === s.state.page)?.agentPage === true,
+  );
+  const holding = useBrowserStore(
+    (s) =>
+      s.pages.find((entry) => entry.id === s.state.page)?.holder === "person",
+  );
 
   // Where the page goes follows this box. Polling every frame is deliberate: a resized window or
   // a moved panel shifts the box without resizing it, and an observer would miss that.
@@ -75,6 +85,9 @@ export function BrowserView() {
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
       <Toolbar />
+      {showing && agentTab && page !== null && (
+        <RecordingSection page={page} holding={holding} />
+      )}
       <div ref={slot} className="relative min-h-0 flex-1">
         {!running && (
           <Notice starting={starting || state.status === "starting"} />
@@ -113,6 +126,11 @@ function Toolbar() {
       s.pages.find((entry) => entry.id === s.state.page)?.agentPage === true,
   );
   const agentAction = useBrowserStore((s) => s.agentAction);
+  const holder = useBrowserStore(
+    (s) => s.pages.find((entry) => entry.id === s.state.page)?.holder ?? null,
+  );
+  const takeControl = useBrowserStore((s) => s.takeControl);
+  const handBack = useBrowserStore((s) => s.handBack);
   const reload = () => void commands.browserReload(false);
   const stop = () => void commands.browserStop();
 
@@ -177,6 +195,40 @@ function Toolbar() {
       >
         <SparkleIcon />
       </TooltipIconButton>
+      {isAgentPage && hasPage && (
+        <>
+          {/* Always mounted, so the change of text is announced when the person takes the tab. */}
+          <span
+            aria-live="polite"
+            className="min-w-0 truncate text-meta text-foreground"
+          >
+            {holder === "person" ? copy.browser.control.inHand : ""}
+          </span>
+          {holder === "person" ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                if (state.page !== null) void handBack(state.page);
+              }}
+            >
+              {copy.browser.control.giveBack}
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              onClick={() => {
+                if (state.page !== null) void takeControl(state.page);
+              }}
+            >
+              {copy.browser.control.takeOver}
+            </Button>
+          )}
+        </>
+      )}
       {agentAction && !detachedHere && (
         <span
           role="status"

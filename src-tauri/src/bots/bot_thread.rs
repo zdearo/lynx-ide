@@ -140,6 +140,14 @@ pub fn latest(bot_dir: &Path) -> Result<String, BotError> {
     Ok(list(bot_dir)?.remove(0).id)
 }
 
+/// The ids of the bot's threads, in no order. Unlike `list`, it makes no thread.
+pub fn ids(bot_dir: &Path) -> Vec<String> {
+    read_all(bot_dir)
+        .into_iter()
+        .map(|thread| thread.id)
+        .collect()
+}
+
 fn read_all(bot_dir: &Path) -> Vec<ThreadSummary> {
     let Ok(entries) = fs::read_dir(bot_dir.join(THREADS_DIR)) else {
         return Vec::new();

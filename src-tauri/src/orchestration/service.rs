@@ -25,8 +25,14 @@ use crate::team::team_rules::MAX_EXCHANGE_CHARS;
 use crate::team::team_service::{TeamService, new_id};
 
 use super::agent_wake::free_to_type;
+use super::dependency_results::{DependencyResult, compose_results};
+use super::member_queries::{self, QueryView, display_of, report_request, typed_question};
+use super::note_context::{LinkedNote, compose_notes};
 use super::reports::{Line, ReportSource, Reports, compose};
 use super::tools::AGENTS;
+use super::worker_progress::{WorkerFacts, WorkerProgress, progress_of};
+use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
+use crate::team::team_model::{QueryState, TeamQuery};
 use crate::terminal::pasted_text::sanitize;
 
 const MAX_REPORT_CHARS: usize = 4_000;
@@ -130,6 +136,19 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn running(&self, session: &str) -> bool;
     /// The agent status of the session, when it reports one.
     fn status(&self, session: &str) -> Option<AgentStatus>;
+    /// The state of a worktree when a worker's turn starts. A host that cannot read it leaves the turn without a summary.
+    fn begin_turn(&self, _worktree: &str) -> Result<TurnSnapshot, String> {
+        Err("the changes of a turn are not read here".to_owned())
+    }
+    /// The changes of the turn that ended, against the state `begin` holds.
+    fn end_turn(
+        &self,
+        _worktree: &str,
+        _begin: &TurnSnapshot,
+        _window: TurnWindow,
+    ) -> Result<TurnChanges, String> {
+        Err("the changes of a turn are not read here".to_owned())
+    }
     /// What the session printed lately, as text.
     fn output(&self, session: &str) -> Result<String, String>;
     /// Closes the session, so it leaves the terminal list the way a tab the person closed does.
@@ -341,6 +360,24 @@ pub struct LaunchSetup {
     pub effort: Option<AgentEffort>,
 }
 
+/// Where the reminder of a worker's task stands: typed, the worker started a turn after it, or the task's questions have
+/// already ended without an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reminder {
+    Requested,
+    Picked,
+    Spent,
+}
+
+/// A worker's turn that has started and not ended: where it ran, and the state of that worktree when it began. The
+/// state is missing when the capture failed, and then the turn has no summary.
+struct OpenTurn {
+    worktree: String,
+    shared: bool,
+    started_at: i64,
+    begin: Option<TurnSnapshot>,
+}
+
 pub struct Orchestration {
     team: Arc<TeamService>,
     host: Arc<dyn WorkerHost>,
@@ -359,6 +396,10 @@ pub struct Orchestration {
     pub(super) done_settle: Duration,
     /// The workers whose turn ended without a report was already said. A new turn (`Working`) clears its worker.
     ended_turns: Mutex<HashSet<String>>,
+    /// The turns in progress, by worker member.
+    turns: Mutex<HashMap<String, OpenTurn>>,
+    /// The reminder each worker got for its current task, if any.
+    chased: Mutex<HashMap<String, Reminder>>,
 }
 
 impl Orchestration {
@@ -373,6 +414,8 @@ impl Orchestration {
             noticing: Mutex::new(()),
             done_settle: DONE_SETTLES,
             ended_turns: Mutex::new(HashSet::new()),
+            turns: Mutex::new(HashMap::new()),
+            chased: Mutex::new(HashMap::new()),
         }
     }
 
@@ -611,6 +654,73 @@ impl Orchestration {
         }
     }
 
+    /// The reports of the finished tasks `member` waits for. They are read, not taken: the orchestrator still gets each
+    /// one at its next check.
+    fn finished_dependencies(
+        &self,
+        member: &TeamMember,
+    ) -> Result<Vec<DependencyResult>, OrchestrationError> {
+        let members = self.team.members()?;
+        let mut results = Vec::new();
+        for done in member.depends_on.iter().filter_map(|id| {
+            members
+                .iter()
+                .find(|other| &other.id == id && other.task_state == Some(TaskState::Done))
+        }) {
+            let report = self
+                .team
+                .messages_of(&done.id)?
+                .into_iter()
+                .rev()
+                .find(|message| message.kind == MessageKind::Done);
+            if let Some(report) = report {
+                results.push(DependencyResult {
+                    member_id: done.id.clone(),
+                    role: done.role.clone(),
+                    body: report.body,
+                });
+            }
+        }
+        Ok(results)
+    }
+
+    /// The members that wait for a failed task and cannot start, said in the failure's own message so the orchestrator
+    /// decides how to go on. Empty when nothing waits for it.
+    fn held_back_by(&self, failed: &TeamMember) -> Result<String, OrchestrationError> {
+        let held: Vec<String> = self
+            .team
+            .members()?
+            .iter()
+            .filter(|member| {
+                member.task_state == Some(TaskState::Pending)
+                    && member.depends_on.contains(&failed.id)
+            })
+            .map(|member| {
+                format!(
+                    "The task of {} ({}) cannot start: it waits for this one, which failed.",
+                    member.role, member.id
+                )
+            })
+            .collect();
+        if held.is_empty() {
+            return Ok(String::new());
+        }
+        Ok(followed_by(
+            &held.join("\n"),
+            "Decide how to go on: reassign the failed task (lynx_assign, then lynx_worker_start), or change the task that waits.",
+        ))
+    }
+
+    /// The notes linked to `member`, with their text now, for the worker that takes its task.
+    fn linked_notes_of(&self, member: &TeamMember) -> Result<Vec<LinkedNote>, OrchestrationError> {
+        let mut notes = Vec::new();
+        for name in self.team.linked_notes(&member.id)? {
+            let body = self.team.note(&member.worktree, &name)?;
+            notes.push(LinkedNote { name, body });
+        }
+        Ok(notes)
+    }
+
     /// What can refuse an agent before anything is changed: the project's permission, the agent's hooks, the model.
     fn check_can_launch(
         &self,
@@ -663,7 +773,12 @@ impl Orchestration {
             }
         };
         let role = self.team.role_prompt(&member.role)?;
-        let task = worker_task(member, continuing);
+        let notes = compose_notes(&self.linked_notes_of(member)?);
+        let results = compose_results(&self.finished_dependencies(member)?);
+        let task = followed_by(
+            &followed_by(&worker_task(member, continuing), &notes),
+            &results,
+        );
         let text = worker_prompt(harness, role.as_deref(), &task);
         let prompt = self
             .host
@@ -698,6 +813,8 @@ impl Orchestration {
             self.host
                 .submit_when_shown(&session, &first.shown, first.echoed);
         }
+        self.open_turn(member, &execution);
+        self.new_task(&member.id);
         self.host.changed();
         Ok(WorkerStart {
             member_id: member.id.clone(),
@@ -734,8 +851,9 @@ impl Orchestration {
             task_state: Some(TaskState::Pending),
             ..member.clone()
         };
+        // A reused worker starts the task too, so the task's waits hold for it as well.
+        self.check_can_start(&new)?;
         if !alive {
-            self.check_can_start(&new)?;
             self.team
                 .retask(&member.id, &task, acceptance, TaskState::Pending)?;
             self.host.changed();
@@ -744,9 +862,12 @@ impl Orchestration {
         let (Some(session), Some(harness)) = (member.session_id.as_deref(), member.harness) else {
             return Err(OrchestrationError::NoWorker);
         };
+        // Only what the new task waits for: the worker already has its own earlier work.
+        let notes = compose_notes(&self.linked_notes_of(&new)?);
+        let results = compose_results(&self.finished_dependencies(&new)?);
         let task_for_worker = format!(
             "This is a new task for the same session, so what you learned stays with you.\n\n{}",
-            worker_task(&new, false)
+            followed_by(&followed_by(&worker_task(&new, false), &notes), &results)
         );
         let role = self.team.role_prompt(&member.role)?;
         let text = worker_prompt(harness, role.as_deref(), &task_for_worker);
@@ -758,6 +879,12 @@ impl Orchestration {
             .retask(&member.id, &task, acceptance, TaskState::Running)?;
         self.team
             .set_dispatch_state(&member.id, DispatchState::Running)?;
+        let worktree = member
+            .execution_worktree
+            .clone()
+            .unwrap_or_else(|| member.worktree.clone());
+        self.open_turn(&member, &worktree);
+        self.new_task(&member.id);
         self.host.changed();
         Ok(Assignment::Sent)
     }
@@ -888,6 +1015,15 @@ impl Orchestration {
         Ok(self.team.note(worktree, name)?)
     }
 
+    /// The ids of the members a note is linked to.
+    pub fn linked_members(
+        &self,
+        worktree: &str,
+        name: &str,
+    ) -> Result<Vec<String>, OrchestrationError> {
+        Ok(self.team.linked_members(worktree, name)?)
+    }
+
     pub fn write_note(
         &self,
         worktree: &str,
@@ -944,6 +1080,11 @@ impl Orchestration {
                 "a report needs a summary of 1 to {MAX_REPORT_CHARS} characters"
             )));
         }
+        let waiting = self.team.waiting_queries_of(&worker.id)?;
+        if let Some(query) = member_queries::answered_by(&waiting, summary) {
+            let id = query.id.clone();
+            return self.answer_question(&worker, &id, summary);
+        }
         if worker.task_state != Some(TaskState::Running) {
             return Err(OrchestrationError::AlreadyReported(
                 worker
@@ -952,15 +1093,22 @@ impl Orchestration {
                     .to_owned(),
             ));
         }
+        let held = if outcome == Outcome::Failed {
+            self.held_back_by(&worker)?
+        } else {
+            String::new()
+        };
+        let changes = self.close_turn(&worker.id);
         let message = TeamMessage {
             id: new_id(),
             member_id: worker.id.clone(),
             kind: outcome.message_kind(),
-            body: summary.to_owned(),
+            body: followed_by(summary, &held),
             created_at: now(),
         };
         self.team
             .record_report(&worker.id, outcome.task_state(), &message)?;
+        self.attach_changes(&message.id, changes);
         // A member that waited for this task may start now; a start that fails leaves it pending.
         self.start_released()?;
         // The worker's card shows Done from this report, even while its process still runs.
@@ -1027,26 +1175,65 @@ impl Orchestration {
                     .is_some_and(|parent| parents.iter().any(|mine| &mine.id == parent))
             })
             .collect();
-        if let Some(member) = children.iter().find(|member| member.id == member_ref) {
-            return Ok(member.clone());
-        }
-        let wanted = member_ref.trim();
-        let named: Vec<&TeamMember> = children
-            .iter()
-            .filter(|member| member.role.eq_ignore_ascii_case(wanted))
+        named_member(children, member_ref)
+    }
+
+    /// The member of `worktree` that `member_ref` names, whoever its orchestrator is.
+    fn member_in(
+        &self,
+        worktree: &str,
+        member_ref: &str,
+    ) -> Result<TeamMember, OrchestrationError> {
+        let members = self
+            .team
+            .members()?
+            .into_iter()
+            .filter(|member| member.worktree == worktree)
             .collect();
-        match named.as_slice() {
-            [only] => Ok((*only).clone()),
-            [] => Err(OrchestrationError::UnknownMember(member_ref.to_owned())),
-            several => Err(OrchestrationError::AmbiguousMember(
-                wanted.to_owned(),
-                several
-                    .iter()
-                    .map(|member| member.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )),
+        named_member(members, member_ref)
+    }
+
+    /// The member a note link names, when the caller orchestrates `worktree`. A worker and an orchestrator of
+    /// another worktree are refused.
+    fn linkable_member(
+        &self,
+        caller: &str,
+        worktree: &str,
+        member_ref: &str,
+    ) -> Result<TeamMember, OrchestrationError> {
+        if !self
+            .orchestrators(caller)?
+            .iter()
+            .any(|member| member.worktree == worktree)
+        {
+            return Err(OrchestrationError::NotAnOrchestrator);
         }
+        self.member_in(worktree, member_ref)
+    }
+
+    /// Links a note of the team to a member of its worktree, which gets the note as context when it starts or takes
+    /// a task. A link changes no task and starts nothing. Bots may be linked too.
+    pub fn link_note(
+        &self,
+        caller: &str,
+        worktree: &str,
+        name: &str,
+        member_ref: &str,
+    ) -> Result<(), OrchestrationError> {
+        let member = self.linkable_member(caller, worktree, member_ref)?;
+        Ok(self.team.link_note(worktree, name, &member.id)?)
+    }
+
+    /// Takes the link between a note and a member away.
+    pub fn unlink_note(
+        &self,
+        caller: &str,
+        worktree: &str,
+        name: &str,
+        member_ref: &str,
+    ) -> Result<(), OrchestrationError> {
+        let member = self.linkable_member(caller, worktree, member_ref)?;
+        Ok(self.team.unlink_note(worktree, name, &member.id)?)
     }
 
     /// Whether a member's worker is running now: its dispatch runs and its process is alive.
@@ -1068,21 +1255,281 @@ impl Orchestration {
     }
 
     /// Adds a message for an orchestrator about one of its workers, and tells it.
+    /// Records a question as waiting for its answer, then writes its exchange so the asker's orchestrator hears it.
+    fn open_question(
+        &self,
+        id: &str,
+        asker: &TeamMember,
+        target: &TeamMember,
+        text: &str,
+    ) -> Result<(), OrchestrationError> {
+        self.team.open_query(&TeamQuery {
+            id: id.to_owned(),
+            worktree: asker.worktree.clone(),
+            asker_id: asker.id.clone(),
+            target_id: target.id.clone(),
+            state: QueryState::Waiting,
+            question: text.to_owned(),
+            answer: None,
+            report_asked: false,
+            created_at: now(),
+            answered_at: None,
+        })?;
+        self.record(MessageKind::Question, &asker.id, &target.id, text, false)
+    }
+
+    /// A question that never reached its target ends, so it does not wait for an answer that cannot come.
+    fn end_unsent_question(&self, id: &str) {
+        if let Err(error) = self.team.end_query(id) {
+            log::error!("could not end the unsent question {id}: {error}");
+        }
+    }
+
+    /// The answer of a question, as a report, once it is answered.
+    fn answer_message(&self, id: &str) -> Result<Option<TeamMessage>, OrchestrationError> {
+        let Some(query) = self.team.query(id)? else {
+            return Ok(None);
+        };
+        if query.state != QueryState::Answered {
+            return Ok(None);
+        }
+        Ok(query.answer.map(|body| TeamMessage {
+            id: query.id,
+            member_id: query.target_id,
+            kind: MessageKind::Done,
+            body,
+            created_at: query.answered_at.unwrap_or_default(),
+        }))
+    }
+
+    /// Closes a question with the answer its target sent, and writes the exchange for the asker's orchestrator. The
+    /// task of the target is not touched: an answer is not its report.
+    fn answer_question(
+        &self,
+        target: &TeamMember,
+        id: &str,
+        body: &str,
+    ) -> Result<(), OrchestrationError> {
+        let Some(query) = self.team.query(id)? else {
+            return Ok(());
+        };
+        // The mark only ties the answer to its question: the answer kept is the text after it.
+        let mark = member_queries::query_mark(id);
+        let text = body
+            .replacen(&format!("[{mark}]"), "", 1)
+            .replacen(&mark, "", 1)
+            .trim()
+            .to_owned();
+        let text = if text.is_empty() {
+            body.to_owned()
+        } else {
+            text
+        };
+        if !self.team.answer_query(id, &text, now())? {
+            return Err(OrchestrationError::InvalidText(
+                "that question is already answered or ended".to_owned(),
+            ));
+        }
+        self.record(
+            MessageKind::Answer,
+            &target.id,
+            &query.asker_id,
+            &text,
+            false,
+        )?;
+        self.host.changed();
+        Ok(())
+    }
+
+    /// Ends questions without an answer, and tells each asker once. A question ends once: its state says so.
+    fn end_questions(&self, queries: &[TeamQuery], reason: &str) -> Result<(), OrchestrationError> {
+        let members = self.team.members()?;
+        for query in queries {
+            if !self.team.end_query(&query.id)? {
+                continue;
+            }
+            let role = members
+                .iter()
+                .find(|member| member.id == query.target_id)
+                .map(|member| member.role.clone())
+                .unwrap_or_default();
+            self.team.add_message(&TeamMessage {
+                id: new_id(),
+                member_id: query.asker_id.clone(),
+                kind: MessageKind::NoReport,
+                body: format!(
+                    "The question to {role} ({}) got no answer: {reason}.",
+                    member_queries::query_mark(&query.id)
+                ),
+                created_at: now(),
+            })?;
+        }
+        self.host.changed();
+        Ok(())
+    }
+
+    /// The reminder of the task a worker is doing, when one was sent: once per task, whatever the number of questions.
+    fn reminder_of(&self, member_id: &str) -> Option<Reminder> {
+        self.chased
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(member_id)
+            .copied()
+    }
+
+    fn set_reminder(&self, member_id: &str, reminder: Reminder) {
+        self.chased
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(member_id.to_owned(), reminder);
+    }
+
+    /// Chases the questions to a worker whose turn ended without an answer. The task gets one reminder, typed when the
+    /// worker is free and no draft is in its input: it names the questions' marks and starts no task. The worker's next
+    /// turn is the chance to answer; if that turn ends too, the questions end and their askers hear it once. A worker
+    /// that is gone ends them at once. Nothing is typed twice for one task.
+    fn chase_questions(
+        &self,
+        worker: &TeamMember,
+        session: &str,
+        status: Option<AgentStatus>,
+    ) -> Result<(), OrchestrationError> {
+        let waiting = self.team.waiting_queries_of(&worker.id)?;
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        if !self.host.running(session) {
+            self.set_reminder(&worker.id, Reminder::Spent);
+            return self.end_questions(&waiting, "its worker ended");
+        }
+        match (self.reminder_of(&worker.id), status) {
+            (Some(Reminder::Requested), Some(AgentStatus::Working)) => {
+                self.set_reminder(&worker.id, Reminder::Picked);
+            }
+            (Some(Reminder::Picked | Reminder::Spent), Some(AgentStatus::Done)) => {
+                self.set_reminder(&worker.id, Reminder::Spent);
+                return self.end_questions(
+                    &waiting,
+                    "its turn ended again without an answer after the reminder",
+                );
+            }
+            (None, Some(AgentStatus::Done)) if self.host.ready_for_input(session) => {
+                if let Err(error) = self.host.send_pasted(session, &report_request(&waiting)) {
+                    // Nothing was typed, so the reminder is not spent: the next check tries again.
+                    log::error!("could not remind {} of its answers: {error}", worker.id);
+                    return Ok(());
+                }
+                for query in &waiting {
+                    self.team.mark_report_asked(&query.id)?;
+                }
+                self.set_reminder(&worker.id, Reminder::Requested);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The questions of a worktree's team, each with what it shows now.
+    pub fn queries_of(&self, worktree: &str) -> Result<Vec<QueryView>, OrchestrationError> {
+        let members = self.team.members()?;
+        let mut views = Vec::new();
+        for query in self.team.queries_of_worktree(worktree)? {
+            let status = members
+                .iter()
+                .find(|member| member.id == query.target_id)
+                .and_then(|member| member.session_id.as_deref())
+                .and_then(|session| self.host.status(session));
+            let display = display_of(query.state, status);
+            views.push(QueryView { query, display });
+        }
+        Ok(views)
+    }
+
+    /// A new task starts unchased: its questions may ask for the report once more.
+    fn new_task(&self, member_id: &str) {
+        self.chased
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(member_id);
+    }
+
+    /// Starts a turn of `worker` in `worktree`. A capture that fails starts it without a summary, and the work goes on.
+    fn open_turn(&self, worker: &TeamMember, worktree: &str) {
+        let begin = match self.host.begin_turn(worktree) {
+            Ok(snapshot) => Some(snapshot),
+            Err(error) => {
+                log::error!(
+                    "could not read the worktree when {} started a turn: {error}",
+                    worker.id
+                );
+                None
+            }
+        };
+        self.turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                worker.id.clone(),
+                OpenTurn {
+                    worktree: worktree.to_owned(),
+                    shared: worktree == worker.worktree,
+                    started_at: now(),
+                    begin,
+                },
+            );
+    }
+
+    /// Ends the turn of `member_id` and returns what it changed, or nothing when it was not opened or its end could not
+    /// be read.
+    fn close_turn(&self, member_id: &str) -> Option<TurnChanges> {
+        let open = self
+            .turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(member_id)?;
+        let window = TurnWindow {
+            started_at: open.started_at,
+            ended_at: now(),
+            shared: open.shared,
+        };
+        match self
+            .host
+            .end_turn(&open.worktree, open.begin.as_ref()?, window)
+        {
+            Ok(changes) => Some(changes),
+            Err(error) => {
+                log::error!("could not read the changes of turn {member_id}: {error}");
+                None
+            }
+        }
+    }
+
+    /// Keeps the changes of a turn with the message that ended it. A failure is logged: the message stands without them.
+    fn attach_changes(&self, message_id: &str, changes: Option<TurnChanges>) {
+        if let Some(changes) = changes
+            && let Err(error) = self.team.record_turn_changes(message_id, &changes)
+        {
+            log::error!("could not keep the changes of message {message_id}: {error}");
+        }
+    }
+
     fn note(
         &self,
         worker: &TeamMember,
         kind: MessageKind,
         body: &str,
-    ) -> Result<(), OrchestrationError> {
+    ) -> Result<String, OrchestrationError> {
+        let id = new_id();
         self.team.add_message(&TeamMessage {
-            id: new_id(),
+            id: id.clone(),
             member_id: worker.id.clone(),
             kind,
             body: body.to_owned(),
             created_at: now(),
         })?;
         self.host.changed();
-        self.tell(worker)
+        self.tell(worker)?;
+        Ok(id)
     }
 
     /// Forgets nothing when a bot is deleted: its members go with it in the team. Stops every worker of the bot
@@ -1147,40 +1594,54 @@ impl Orchestration {
     }
 
     /// Fills each worker member's state on a team snapshot. Members that never started a worker have none.
-    pub fn fill_worker_states(
-        &self,
-        snapshot: &mut TeamSnapshot,
-    ) -> Result<(), OrchestrationError> {
-        self.fill_states(&mut snapshot.members)
+    pub fn fill_worker_states(&self, snapshot: &mut TeamSnapshot) {
+        self.fill_states(&mut snapshot.members);
     }
 
-    fn fill_states(&self, members: &mut [TeamMember]) -> Result<(), OrchestrationError> {
+    /// The progress of the workers a bot's thread started. `origin` is that thread's session, so another thread of the
+    /// same bot, or a channel, sees none of them. Only read: the reports stay unread for the coordinator.
+    pub fn worker_progress(&self, origin: &str) -> Result<Vec<WorkerProgress>, OrchestrationError> {
+        if crate::bots::bot_bridge::parse_session(origin).is_none() {
+            return Err(OrchestrationError::InvalidText(
+                "only a bot's thread has workers to show".to_owned(),
+            ));
+        }
+        let mut rows = Vec::new();
+        for (member, last_report) in self.team.started_by(origin)? {
+            // A member with no task is not a step, so it has no progress.
+            let Some(task) = member.task_state else {
+                continue;
+            };
+            let session = member.session_id.as_deref();
+            let facts = WorkerFacts {
+                task,
+                process_running: session.is_some_and(|session| self.host.running(session)),
+                agent: session.and_then(|session| self.host.status(session)),
+                last_report,
+            };
+            rows.push(WorkerProgress {
+                member_id: member.id,
+                role: member.role,
+                state: progress_of(facts),
+            });
+        }
+        Ok(rows)
+    }
+
+    fn fill_states(&self, members: &mut [TeamMember]) {
         for member in members {
             let Some(dispatch_state) = member.dispatch_state else {
                 member.worker_state = None;
                 continue;
             };
-            let report = self
-                .team
-                .messages_of(&member.id)?
-                .iter()
-                .rev()
-                .find_map(|message| match message.kind {
-                    MessageKind::Done => Some(Outcome::Done),
-                    MessageKind::Failed => Some(Outcome::Failed),
-                    MessageKind::NoReport
-                    | MessageKind::NeedsYou
-                    | MessageKind::Question
-                    | MessageKind::Answer => None,
-                });
             let process_running = member
                 .session_id
                 .as_deref()
                 .is_some_and(|session| self.host.running(session));
-            member.worker_state =
-                Some(worker_card_state(report, dispatch_state, process_running).to_owned());
+            member.worker_state = Some(
+                worker_card_state(member.task_state, dispatch_state, process_running).to_owned(),
+            );
         }
-        Ok(())
     }
 
     /// The team the caller is in, in every worktree the caller is in: the whole tree, with each worker's state.
@@ -1196,7 +1657,7 @@ impl Orchestration {
             .into_iter()
             .filter(|member| mine.iter().any(|own| own.worktree == member.worktree))
             .collect();
-        self.fill_states(&mut members)?;
+        self.fill_states(&mut members);
         Ok(members)
     }
 
@@ -1309,9 +1770,14 @@ impl Orchestration {
         }
         let _asking = self.start_ask(&from, &member.id)?;
         let deadline = Instant::now() + wait;
-        let report = self.ask_session(&member, &session, &text, deadline, || {
-            self.record(MessageKind::Question, &from, &member.id, &text, true)
-        })?;
+        let report = self.ask_session(
+            &member,
+            &session,
+            &text,
+            deadline,
+            || self.record(MessageKind::Question, &from, &member.id, &text, true),
+            |before| self.report_after(&member.id, before),
+        )?;
         // The report goes to the caller now, so the next check does not say it again.
         let report = match report {
             Some(message) => {
@@ -1364,13 +1830,17 @@ impl Orchestration {
                 "the worker has ended, so there is no one to answer".to_owned(),
             ));
         }
+        // The question's id is its mark: an answer that starts with it, and no other, closes this question.
+        let id = new_id();
+        let typed = typed_question(&text, &id);
         if wait.is_zero() {
-            // Nothing waits here: the question is typed and recorded, and the teammate's answer reaches the orchestrator
-            // as its report.
-            self.host
-                .send_pasted(&session, &text)
-                .map_err(OrchestrationError::Host)?;
-            self.record(MessageKind::Question, &asker.id, &target.id, &text, false)?;
+            // Nothing waits here: the question is recorded as waiting and typed; its answer reaches the asker's
+            // orchestrator at its next check, when the target sends it.
+            self.open_question(&id, &asker, &target, &text)?;
+            if let Err(error) = self.host.send_pasted(&session, &typed) {
+                self.end_unsent_question(&id);
+                return Err(OrchestrationError::Host(error));
+            }
             return Ok(AskAnswer {
                 report: None,
                 output: self.screen_of(&session)?,
@@ -1380,20 +1850,27 @@ impl Orchestration {
         }
         let _asking = self.start_ask(&asker.id, &target.id)?;
         let deadline = Instant::now() + wait;
-        let report = self.ask_session(&target, &session, &text, deadline, || {
-            self.record(MessageKind::Question, &asker.id, &target.id, &text, false)
-        })?;
+        let answered = self.ask_session(
+            &target,
+            &session,
+            &typed,
+            deadline,
+            || self.open_question(&id, &asker, &target, &text),
+            |_| self.answer_message(&id),
+        );
+        let answered = match answered {
+            Ok(answered) => answered,
+            Err(error) => {
+                // A question that timed out still waits: its answer, when it comes, is still its own.
+                if !matches!(error, OrchestrationError::AskNoAnswer) {
+                    self.end_unsent_question(&id);
+                }
+                return Err(error);
+            }
+        };
         let output = self.screen_of(&session)?;
-        let report = report.map(|message| message.body);
-        self.record(
-            MessageKind::Answer,
-            &target.id,
-            &asker.id,
-            &answer_body(report.as_deref(), &output),
-            false,
-        )?;
         Ok(AskAnswer {
-            report,
+            report: answered.map(|message| message.body),
             output,
             running: self.host.running(&session),
             status: self.host.status(&session),
@@ -1410,6 +1887,7 @@ impl Orchestration {
         text: &str,
         deadline: Instant,
         on_typed: impl FnOnce() -> Result<(), OrchestrationError>,
+        answer: impl Fn(&HashSet<String>) -> Result<Option<TeamMessage>, OrchestrationError>,
     ) -> Result<Option<TeamMessage>, OrchestrationError> {
         let gate = self.ask_gate(&member.id);
         let _turn = poll_until(deadline, || {
@@ -1445,7 +1923,7 @@ impl Orchestration {
         let over = poll_until(deadline, || {
             let status = self.host.status(session);
             busy |= matches!(status, Some(AgentStatus::Working | AgentStatus::NeedsYou));
-            report = self.report_after(&member.id, &before)?;
+            report = answer(&before)?;
             if report.is_some() || !self.host.running(session) {
                 return Ok(Some(()));
             }
@@ -1571,6 +2049,11 @@ impl Orchestration {
     pub fn stop_worker(&self, caller: &str, member_id: &str) -> Result<(), OrchestrationError> {
         let parents = self.orchestrators(caller)?;
         let member = self.child_of(&parents, member_id)?;
+        // A stopped turn has no end to compare, so it keeps no summary.
+        self.turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&member.id);
         if member.dispatch_state == Some(DispatchState::Running) {
             if let Some(session) = &member.session_id {
                 self.host.stop(session);
@@ -1581,6 +2064,9 @@ impl Orchestration {
         if member.task_state == Some(TaskState::Running) {
             self.team.set_task_state(&member.id, TaskState::Cancelled)?;
         }
+        // A stopped worker answers nothing more: its waiting questions end now, since no turn will show it.
+        let waiting = self.team.waiting_queries_of(&member.id)?;
+        self.end_questions(&waiting, "its worker was stopped")?;
         self.host.changed();
         Ok(())
     }
@@ -1639,6 +2125,19 @@ impl Orchestration {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&worker.id);
+            // A task that goes on after a turn ended without a report starts a turn of its own.
+            let open = self
+                .turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&worker.id);
+            if !open && worker.task_state == Some(TaskState::Running) {
+                let worktree = worker
+                    .execution_worktree
+                    .clone()
+                    .unwrap_or_else(|| worker.worktree.clone());
+                self.open_turn(worker, &worktree);
+            }
         }
         let waiting = self.host.running(session) && status == Some(AgentStatus::NeedsYou);
         let was_waiting = self
@@ -1658,24 +2157,41 @@ impl Orchestration {
             self.team
                 .set_dispatch_state(&worker.id, DispatchState::Stopped)?;
             self.team.set_task_state(&worker.id, TaskState::Failed)?;
-            self.note(
+            let held = self.held_back_by(worker)?;
+            let changes = self.close_turn(&worker.id);
+            let note = self.note(
                 worker,
                 MessageKind::NoReport,
-                "The worker's process ended without a report, so nothing more comes from it. Read its output to see how far it got.",
+                &followed_by(
+                    "The worker's process ended without a report, so nothing more comes from it. Read its output to see how far it got.",
+                    &held,
+                ),
             )?;
+            self.attach_changes(&note, changes);
         } else if status == Some(AgentStatus::Done) && !self.said_turn_ended(&worker.id) {
             // The turn ended while the task still runs and no report came. The worker may still have work in the
             // background and may report later, so the orchestrator waits for that report before it counts a failure.
-            self.note(
+            let changes = self.close_turn(&worker.id);
+            let note = self.note(
                 worker,
                 MessageKind::NoReport,
                 "The worker's turn ended without a report. It may still have work running in the background, and it may report later. Wait for its next report, and count it as failed only if none comes. Read its output to see what it did.",
             )?;
+            self.attach_changes(&note, changes);
+            // The task may go on: the next turn starts here, so what changes before its first `Working` is still its own.
+            if worker.task_state == Some(TaskState::Running) {
+                let worktree = worker
+                    .execution_worktree
+                    .clone()
+                    .unwrap_or_else(|| worker.worktree.clone());
+                self.open_turn(worker, &worktree);
+            }
             self.ended_turns
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(worker.id.clone());
         }
+        self.chase_questions(worker, session, status)?;
         Ok(())
     }
 
@@ -1852,6 +2368,42 @@ pub fn agent_status_name(status: AgentStatus) -> String {
     .to_owned()
 }
 
+/// `text`, then after a blank line `block` when there is one.
+fn followed_by(text: &str, block: &str) -> String {
+    if block.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{text}\n\n{block}")
+    }
+}
+
+/// The member `member_ref` names among `candidates`, by id or by role. A role shared by several must be told apart by id.
+fn named_member(
+    candidates: Vec<TeamMember>,
+    member_ref: &str,
+) -> Result<TeamMember, OrchestrationError> {
+    if let Some(member) = candidates.iter().find(|member| member.id == member_ref) {
+        return Ok(member.clone());
+    }
+    let wanted = member_ref.trim();
+    let named: Vec<&TeamMember> = candidates
+        .iter()
+        .filter(|member| member.role.eq_ignore_ascii_case(wanted))
+        .collect();
+    match named.as_slice() {
+        [only] => Ok((*only).clone()),
+        [] => Err(OrchestrationError::UnknownMember(member_ref.to_owned())),
+        several => Err(OrchestrationError::AmbiguousMember(
+            wanted.to_owned(),
+            several
+                .iter()
+                .map(|member| member.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        )),
+    }
+}
+
 /// The task a worker is told. A replacement is told that another agent began it.
 fn worker_task(member: &TeamMember, continuing: bool) -> String {
     if continuing {
@@ -1871,7 +2423,7 @@ fn worker_prompt(harness: HarnessId, role: Option<&str>, task: &str) -> String {
     // Read by an agent as its input: control characters are taken out once, here.
     sanitize(&if reports_through_tools(harness) {
         format!(
-            "{role}{task}\n\nThe team shares notes: lynx_note_read lists them and reads one, lynx_note_write and lynx_note_edit change them.\n\nTo ask a member of your team something, call lynx_member_ask with its id or role and your question. Without waitSeconds the question is sent and the call answers at once, and the member's answer reaches your orchestrator; with waitSeconds (up to 540) the call waits for the answer, so ask only what you need.\n\nWhen you finish, or if you cannot, report to your orchestrator with lynx_report (outcome \"done\" or \"failed\" and a short summary). lynx_report is a Lynx tool: call it from your shell through the lynx skill, as the skill describes."
+            "{role}{task}\n\nThe team shares notes: lynx_note_read lists them and reads one, lynx_note_write and lynx_note_edit change them.\n\nTo ask a member of your team something, call lynx_member_ask with its id or role and your question. Without waitSeconds the question is sent and the call answers at once, and the member's answer reaches your orchestrator; with waitSeconds (up to 540) the call waits for the answer, so ask only what you need. A question from a teammate carries a mark such as [q-1a2b3c4d]: start your lynx_report with that mark, so the answer closes that question.\n\nWhen you finish, or if you cannot, report to your orchestrator with lynx_report (outcome \"done\" or \"failed\" and a short summary). lynx_report is a Lynx tool: call it from your shell through the lynx skill, as the skill describes."
         )
     } else {
         format!("{role}{task}")

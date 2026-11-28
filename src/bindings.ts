@@ -81,6 +81,29 @@ export const commands = {
 	botsThreadDelete: (id: string, thread: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_thread_delete", { id, thread })),
 	/**  Stops the answer a bot is writing in a thread. What it had written stays there, marked as stopped. */
 	botsStop: (id: string, thread: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_stop", { id, thread })),
+	/**  The turns of a bot's thread that are not finished, oldest first: queued, running, or interrupted. */
+	botsTurns: (id: string, thread: string) => typedError<TurnRecord_Serialize[], IpcError>(__TAURI_INVOKE("bots_turns", { id, thread })),
+	/**
+	 *  Sends the person's message as turn `turn`. A free thread answers it now and streams the answer; a thread
+	 *  that is answering takes the message into its queue and returns at once as `queued`.
+	 */
+	botsQueueSend: (id: string, thread: string, turn: string, text: string) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_queue_send", { id, thread, turn, text })),
+	/**
+	 *  Parar e enviar, as one command: stops `stop_turn` while it is still the turn answered, then queues `turn`
+	 *  behind what was queued before it, or answers it now when the thread is free.
+	 */
+	botsStopAndSend: (id: string, thread: string, stopTurn: string | null, turn: string, text: string) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_stop_and_send", { id, thread, stopTurn, turn, text })),
+	/**  Stops the turn `turn`, only while it is the one being answered. Returns whether the stop was asked. */
+	botsStopTurn: (id: string, thread: string, turn: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_stop_turn", { id, thread, turn })),
+	/**  Takes a queued message out of the queue, before its turn starts. */
+	botsQueueCancel: (id: string, thread: string, turn: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_queue_cancel", { id, thread, turn })),
+	/**
+	 *  Asks again for an interrupted turn, on purpose. It streams its answer when the thread is free, and waits
+	 *  in the queue, in its place, when it is not.
+	 */
+	botsRetry: (id: string, thread: string, turn: string) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_retry", { id, thread, turn })),
+	/**  Runs the queued messages of a thread that is free, as after the app was reopened, streaming each answer. */
+	botsQueueRun: (id: string, thread: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_queue_run", { id, thread })),
 	/**  Stops the answer of a channel: who is writing, and who was waiting. What was written stays. */
 	channelsStop: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("channels_stop", { id })),
 	/**  The skills a bot has, for the details tab. */
@@ -95,6 +118,20 @@ export const commands = {
 	botsMcpAdd: (id: string, config: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add", { id, config })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
 	botsMcpRemove: (id: string, name: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_remove", { id, name })),
+	botsMcpRules: (bot: string) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_rules", { bot })),
+	/**
+	 *  Sets one server's rule. `none` leaves its calls to the bot's own permissions, `all` holds every call, and
+	 *  `tools` holds only the named ones.
+	 */
+	botsMcpSetRule: (bot: string, server: string, mode: RuleMode, tools: string[]) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_set_rule", { bot, server, mode, tools })),
+	botsMcpGrants: (bot: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grants", { bot })),
+	/**  Grants the named tools of one of a bot's servers, for the connection the server has now. */
+	botsMcpGrant: (bot: string, server: string, tools: string[]) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grant", { bot, server, tools })),
+	botsMcpRevokeGrant: (bot: string, server: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_revoke_grant", { bot, server })),
+	/**  The requests a conversation's bot waits on. A channel shows none for a bot with a confidential source. */
+	botsMcpPending: (bot: string, conversation: ConversationRef) => typedError<PendingView[], IpcError>(__TAURI_INVOKE("bots_mcp_pending", { bot, conversation })),
+	/**  The person's answer to one request the bot waits on in that conversation. Anything else is refused. */
+	botsMcpAnswer: (bot: string, conversation: ConversationRef, id: string, decision: ApprovalDecision) => typedError<null, IpcError>(__TAURI_INVOKE("bots_mcp_answer", { bot, conversation, id, decision })),
 	/**  Replaces a channel's members, and returns the channel as it now is. */
 	channelsUpdateMembers: (id: string, members: string[]) => typedError<ChannelSummary, IpcError>(__TAURI_INVOKE("channels_update_members", { id, members })),
 	/**  Removes a channel with its conversation. Refused while the channel is answering. */
@@ -153,6 +190,32 @@ export const commands = {
 	browserPageAttach: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_attach", { page })),
 	/**  Makes a tab the one the agents of its worktree use. The tab they used before stays open. */
 	browserPageAssignAgent: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_assign_agent", { page })),
+	/**
+	 *  The person takes the agent's tab. Waits for a tool call the agent is in the middle of, so the
+	 *  two never act at once; from the moment of the call the agent is refused.
+	 */
+	browserPageTakeControl: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_take_control", { page })),
+	/**  The person gives the agent's tab back. The agent's next call starts by reading the page. */
+	browserPageHandBack: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_hand_back", { page })),
+	/**  Reads the recording of a tab. Fails when the tab is gone. */
+	browserPageRecordingState: (page: number) => typedError<RecordingState, IpcError>(__TAURI_INVOKE("browser_page_recording_state", { page })),
+	/**  Starts recording what the person does on the tab they hold. */
+	browserPageRecordingStart: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_start", { page })),
+	/**  Stops the recording: its steps become the draft to review. Nothing is saved yet. */
+	browserPageRecordingStop: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_stop", { page })),
+	/**  Drops the running recording and the draft. Nothing is kept. */
+	browserPageRecordingDiscard: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_discard", { page })),
+	/**
+	 *  The person shares the page with the agent, so it may read the page again. Only the person's own
+	 *  action does this; nothing in the browser does it for them.
+	 */
+	browserPageShare: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_share", { page })),
+	/**
+	 *  Saves the reviewed steps of this tab as a skill. The bot is the one the tab belongs to, or the one
+	 *  the person chose for a worktree tab. Refuses to overwrite a skill of that name, and writes nothing
+	 *  outside the bots folder.
+	 */
+	browserPageRecordingSaveSkill: (page: number, bot: string | null, name: string, description: string, body: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("browser_page_recording_save_skill", { page, bot, name, description, body })),
 	/**  Stops the engine. The next open starts a new one, and every tab window closes with it. */
 	browserClose: () => typedError<null, IpcError>(__TAURI_INVOKE("browser_close")),
 	browserEngineStatus: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_status")),
@@ -383,14 +446,40 @@ export const commands = {
 	teamSetDependencies: (memberId: string, dependsOn: string[]) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_dependencies", { memberId, dependsOn })),
 	/**  Opens or closes a member's branch in the team tree. */
 	teamSetExpanded: (memberId: string, expanded: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_expanded", { memberId, expanded })),
+	/**
+	 *  Creates a note, or replaces its text when the note still reads `expected` (None for a new note). Returns false and
+	 *  writes nothing when the note moved on meanwhile, so the screen keeps the text it has and shows the current one.
+	 */
+	teamNoteSave: (worktree: string, name: string, expected: string | null, content: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("team_note_save", { worktree, name, expected, content })),
+	teamNoteDelete: (worktree: string, name: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_delete", { worktree, name })),
+	/**  Links a note to a member of its worktree, which gets the note as context. Changes no task and starts nothing. */
+	teamNoteLink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_link", { worktree, name, memberId })),
+	teamNoteUnlink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_unlink", { worktree, name, memberId })),
+	/**
+	 *  The progress of the workers a bot's thread started: `origin` is that thread's session. Read only, and not yet
+	 *  registered in the command table, which the IPC owner does.
+	 */
+	teamWorkerProgress: (origin: string) => typedError<WorkerProgress[], IpcError>(__TAURI_INVOKE("team_worker_progress", { origin })),
+	/**  The changes a turn made, kept with the report that ended it. None when no summary was kept for that message. */
+	teamTurnChanges: (messageId: string) => typedError<{
+	startedAt: number | null,
+	endedAt: number | null,
+	shared: boolean,
+	truncated: boolean,
+	files: TurnFile[],
+} | null, IpcError>(__TAURI_INVOKE("team_turn_changes", { messageId })),
+	/**  The questions of a worktree's team, each with the state it shows now. */
+	teamQueries: (worktree: string) => typedError<QueryView[], IpcError>(__TAURI_INVOKE("team_queries", { worktree })),
 };
 
 /** Events */
 export const events = {
 	agentStatusChanged: makeEvent<AgentStatusChanged>("agent-status-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
+	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
 	browserAgentReleased: makeEvent<BrowserAgentReleased>("browser-agent-released"),
+	browserControlChanged: makeEvent<BrowserControlChanged>("browser-control-changed"),
 	browserEngineProgress: makeEvent<BrowserEngineProgress>("browser-engine-progress"),
 	browserPagesChanged: makeEvent<BrowserPagesChanged>("browser-pages-changed"),
 	browserStateChanged: makeEvent<BrowserStateChanged>("browser-state-changed"),
@@ -399,6 +488,7 @@ export const events = {
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
+	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
 	terminalClosed: makeEvent<TerminalClosed>("terminal-closed"),
 	terminalCreated: makeEvent<TerminalCreated>("terminal-created"),
@@ -482,6 +572,9 @@ export type AppInfo = {
 	version: string,
 };
 
+/**  The person's answer to one request. */
+export type ApprovalDecision = "approve" | "reject";
+
 /**  Who wrote a message. */
 export type Author = "user" | "bot" | 
 /**  A reply that did not come: kept for the user to see, never sent back to the engine. */
@@ -549,6 +642,14 @@ export type BotSummary = {
 	team: string | null,
 };
 
+/**
+ *  A bot's turns changed: one was queued, started, answered, cancelled, or interrupted. The screen reads
+ *  the turns and the conversation again. `thread` is the chat's key, `bot:<id>:<thread>`.
+ */
+export type BotTurnsChanged = {
+	thread: string,
+};
+
 /**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
 export type BotsConfig = {
 	chatgpt: ChatGptBotsConfig,
@@ -595,6 +696,12 @@ export type BrowserConfig = {
 	allowedSites: string[],
 };
 
+/**  Sent when the person takes a tab from the agent, or gives it back. */
+export type BrowserControlChanged = {
+	page: number,
+	holder: Holder,
+};
+
 /**  Sent while the engine downloads and unpacks. */
 export type BrowserEngineProgress = {
 	progress: EngineProgress,
@@ -613,6 +720,8 @@ export type BrowserPageInfo = {
 	detached: boolean,
 	/**  The owner's agents use this tab. */
 	agentPage: boolean,
+	/**  Who may act on the tab now: the agent, or the person who took it over. */
+	holder: Holder,
 };
 
 /**  Sent when the list of pages changes, for every owner. */
@@ -836,6 +945,14 @@ export type ConfigSnapshot = {
 	fileBroken: boolean,
 };
 
+export type ConversationKind = "thread" | "channel";
+
+/**  A conversation a person answers in, as the screens name it: a thread of the bot, or a channel it is in. */
+export type ConversationRef = {
+	kind: ConversationKind,
+	id: string,
+};
+
 export type CreatePullRequestRequest = {
 	base: string,
 	title: string,
@@ -1026,7 +1143,21 @@ export type Grant = {
 	name: string,
 };
 
+/**
+ *  One confidential grant of a bot's server, as the grant screen shows it. `current` says whether the connection
+ *  is still the one the grant was made for; a stale grant does nothing until the person grants again.
+ */
+export type GrantView = {
+	server: string,
+	tools: string[],
+	fingerprint: string,
+	current: boolean,
+};
+
 export type HarnessId = "claude" | "codex" | "opencode" | "omp";
+
+/**  Who may act on a page. */
+export type Holder = "agent" | "person";
 
 export type HookInstallState = "notInstalled" | "partial" | "installed" | "error";
 
@@ -1052,6 +1183,14 @@ export type IpcError = {
 };
 
 export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktreeNotFound" | "invalidName" | "invalidCommit" | "commitDraft" | "ghNotInstalled" | "ghNotLoggedIn" | "ghNoRemote" | "pullRequest" | "invalidLink" | "pushUnavailable" | "changeRefused" | "invalidRepoName" | "invalidPullRequest" | "pullRequestExists" | "noDifference" | "remoteNameTaken" | "remoteAlreadyExists" | "gitHub" | "alreadyExists" | "worktreeHasChanges" | "cannotRemoveMainWorktree" | "folderNotFound" | "folderCycle" | "linkedFolder" | "git" | "storage" | "invalidConfig" | "invalidPath" | "pathNotFound" | "notADirectory" | "notAFile" | "fileTooLarge" | "binaryFile" | "fileChanged" | "fileSystem" | "brokenConfigFile" | "terminalNotFound" | "terminalNotRunning" | "terminal" | "orchestration" | "agentHooks" | "browserEngineMissing" | "browserEngineOutdated" | "browser" | "update" | "invalidBot" | 
+/**  The bot is answering: the message is queued or the turn is refused until its answer is written. */
+"botBusy" | 
+/**  The answer to that message was interrupted; the person retries it on purpose. */
+"turnInterrupted" | 
+/**  The message is not interrupted, so there is nothing to retry. */
+"turnNotInterrupted" | 
+/**  The message is no longer queued: it started, was answered, or was cancelled. */
+"turnNotQueued" | 
 /**  The team has no member with that id. */
 "teamNotFound" | 
 /**  A team value is malformed: a role, a text, a bot id, a worktree or a session id that is not valid. */
@@ -1094,6 +1233,12 @@ export type LinkedFolderPreview = {
 	projects: number,
 	/**  A limit cut the scan short, so there may be more. */
 	truncated: boolean,
+};
+
+/**  A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again. */
+export type McpApprovalsChanged = {
+	bot: string,
+	conversation: ConversationRef,
 };
 
 /**  How a server is reached: a command it starts, or an address it is called at. */
@@ -1195,6 +1340,19 @@ export type PageOwner =
 /**  A bot, which lives outside any project. */
 { kind: "bot"; id: string };
 
+/**  A request the person can answer. Built only for the screen that answers it. */
+export type PendingView = {
+	id: string,
+	server: string,
+	tool: string,
+	/**  Where the server is reached: its command, or its address. Never its secrets. */
+	target: string,
+	/**  The short form of the connection's identity, to compare with what the person expects. */
+	fingerprint: string,
+	/**  The exact arguments the approval would run, as JSON text. */
+	argumentsText: string,
+};
+
 export type PlanUsage = {
 	harness: HarnessId,
 	/**  The plan's name as the provider writes it, such as `free` or `plus`. */
@@ -1223,6 +1381,17 @@ export type PlanWindow = {
 	/**  Unix seconds when the window starts over. */
 	resetsAt: number | null,
 };
+
+/**  What a worker shows in the thread that started it. */
+export type ProgressState = 
+/**  Its task waits for the tasks it depends on. */
+"waiting" | "running" | 
+/**  The worker waits for an answer that only a person can give, in its terminal. */
+"needsYou" | 
+/**  The worker's turn ended and it sent no report. It may still have work, so the task is not finished. */
+"turnEnded" | "done" | "failed" | 
+/**  Cancelled, or its process ended while the task still ran. */
+"stopped";
 
 /**  How a pull joins the remote's commits. */
 export type PullKind = 
@@ -1279,6 +1448,40 @@ export type PullRequestForm = {
 };
 
 export type PullRequestState = "open" | "closed" | "merged";
+
+/**  What a question shows on the team's map. */
+export type QueryDisplay = "waiting" | 
+/**  Waiting, and the target waits for a person in its terminal. */
+"needsYou" | "answered" | "endedWithoutAnswer";
+
+/**
+ *  Where a question between two members stands. A question is answered by a report of its target that carries the
+ *  question's mark; one that ends without an answer is kept with that state, never removed.
+ */
+export type QueryState = "waiting" | "answered" | "endedWithoutAnswer";
+
+/**  A question with what it shows now. */
+export type QueryView = {
+	query: TeamQuery,
+	display: QueryDisplay,
+};
+
+/**  What the recording panel shows about a tab. */
+export type RecordingState = {
+	status: RecordingStatus,
+	/**  The steps of the last recording stopped, as Markdown for the person to review and edit. */
+	markdown: string | null,
+	/**
+	 *  Whether the agent may read this tab now. It is false once the person typed, navigated or took
+	 *  the tab, until the agent navigates to a page of its own or the person shares the page.
+	 */
+	agentReadsPage: boolean,
+	/**  The bot the tab belongs to, whose skills a draft from this tab goes to. None for a worktree tab. */
+	bot: string | null,
+};
+
+/**  Where a person's recording of a tab stands. */
+export type RecordingStatus = "idle" | "recording" | "draft";
 
 export type RemoveWorktreeResult = {
 	branch: string | null,
@@ -1343,6 +1546,9 @@ export type ReviewThread = {
 
 export type ReviewVerdict = "approved" | "changesRequested" | "commented" | "dismissed" | "pending";
 
+/**  How a server's tools are protected, as the screen chooses it. */
+export type RuleMode = "none" | "all" | "tools";
+
 /**  A command a bot started, as the Agents tab shows it. */
 export type RunningCommand = {
 	session: string,
@@ -1354,6 +1560,16 @@ export type RunningCommand = {
 	output: string,
 };
 
+/**  One of a bot's servers with its rule. */
+export type ServerRule = {
+	server: string,
+	mode: RuleMode,
+	tools: string[],
+};
+
+/**  What became of a message the person sent: answered now, or waiting in the thread's queue. */
+export type Submitted = { status: "answered"; reply: BotReply } | { status: "queued" };
+
 /**  Where a member's task stands. A member with an orchestrator above it has one, and it starts pending. */
 export type TaskState = "pending" | "running" | "done" | "failed" | "cancelled";
 
@@ -1362,6 +1578,8 @@ export type TeamChanged = Record<string, never>;
 
 /**  The newest message kept for a member, as the screen shows it. The kind is the stored text. */
 export type TeamLastMessage = {
+	/**  The message's id. A turn's summary is kept by it, so the screen can ask for the changes of the turn behind a report. */
+	id: string,
 	kind: string,
 	body: string,
 	/**  When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers. */
@@ -1426,10 +1644,35 @@ export type TeamNote = {
 	body: string,
 };
 
+/**  A note linked to a member of its worktree's team: the member gets the note as context. */
+export type TeamNoteLink = {
+	worktree: string,
+	note: string,
+	memberId: string,
+};
+
 /**  A permission for two members to talk. Stored once, with the lower id first. */
 export type TeamPair = {
 	a: string,
 	b: string,
+};
+
+/**
+ *  A question one member asks another, with its state and, once it is answered, the answer's text. Questions kept
+ *  before this record existed stay in the exchanges, with no query.
+ */
+export type TeamQuery = {
+	id: string,
+	worktree: string,
+	askerId: string,
+	targetId: string,
+	state: QueryState,
+	question: string,
+	answer: string | null,
+	/**  Whether the target was asked, once, for its report after its turn ended without one. */
+	reportAsked: boolean,
+	createdAt: number | null,
+	answeredAt: number | null,
 };
 
 /**  Every worktree's members, lines and notes, in the order they were made. The screen filters by worktree. */
@@ -1437,6 +1680,8 @@ export type TeamSnapshot = {
 	members: TeamMember[],
 	pairs: TeamPair[],
 	notes: TeamNote[],
+	/**  The links between notes and members, in every worktree. */
+	noteLinks: TeamNoteLink[],
 };
 
 /**
@@ -1528,6 +1773,55 @@ export type ThreadSummary = {
 	updatedAt: number,
 };
 
+export type TurnChangeKind = "added" | "modified" | 
+/**  Only the index changed: the file was staged during the turn. */
+"staged" | "deleted" | 
+/**  Committed during the turn. */
+"committed" | 
+/**  It matches HEAD again without a commit, so the turn undid it. */
+"reverted";
+
+/**  The files a turn changed, with its window. `truncated` says some files were not listed. */
+export type TurnChanges = {
+	startedAt: number | null,
+	endedAt: number | null,
+	shared: boolean,
+	truncated: boolean,
+	files: TurnFile[],
+};
+
+export type TurnFile = {
+	/**  Relative to the worktree, with `/`. */
+	path: string,
+	/**  Where a renamed file came from. */
+	originalPath: string | null,
+	kind: TurnChangeKind,
+};
+
+/**  A turn that is not finished: the message the person sent, whose id is the turn's id, and where it stands. */
+export type TurnRecord = TurnRecord_Serialize | TurnRecord_Deserialize;
+
+/**  A turn that is not finished: the message the person sent, whose id is the turn's id, and where it stands. */
+export type TurnRecord_Deserialize = {
+	question: ChatMessage_Deserialize,
+	state: TurnState,
+};
+
+/**  A turn that is not finished: the message the person sent, whose id is the turn's id, and where it stands. */
+export type TurnRecord_Serialize = {
+	question: ChatMessage_Serialize,
+	state: TurnState,
+};
+
+/**  Where a turn stands. A turn leaves the file once its answer is in the conversation. */
+export type TurnState = 
+/**  Sent by the person and waiting for its turn in the thread's queue. Nothing has been asked of the engine. */
+"queued" | 
+/**  The engine is writing the answer, in this process. */
+"running" | 
+/**  The answer was not written. Only the person's retry runs the turn again. */
+"interrupted";
+
 /**  Where an update stands. The screen shows each case in its own words. */
 export type UpdatePhase = 
 /**  This copy cannot replace itself, so Lynx does not look for updates. */
@@ -1586,6 +1880,13 @@ export type UsageLayout = "compact" | "detailed";
 export type WindowKind = "session" | "weekly" | "monthly" | 
 /**  A window of a length Lynx does not name; the minutes still say how long it is. */
 "other";
+
+/**  One worker of the thread, with the state it shows. Its output and its reports are not part of it. */
+export type WorkerProgress = {
+	memberId: string,
+	role: string,
+	state: ProgressState,
+};
 
 /**  One worker of a bot's team, as the bot's agents tab shows it. */
 export type WorkerRow = {

@@ -15,7 +15,7 @@ use super::bot_chat::{Turn, reply_of};
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotDetail, BotError};
 use super::channel::{self, ChannelSettings, ChannelSummary, NewChannel};
-use super::claude_cli::ClaudeCli;
+use super::claude_cli::{ClaudeAnswer, ClaudeCli};
 use super::jev_decider::{Member, Question, RoomDecider, Route};
 use super::turn_note;
 
@@ -23,6 +23,9 @@ use super::turn_note;
 const ROUTER_INSTRUCTIONS: &str = "Você escolhe quais membros de um canal respondem à última mensagem da pessoa. Responda somente com JSON, no formato {\"answer\": [\"id\", ...]}, com os ids dos membros que devem responder, na ordem em que devem falar. Use uma lista vazia se ninguém deve responder. Não escreva mais nada.";
 /// How much of a member's instructions the router reads, in characters.
 const MEMBER_SUMMARY: usize = 160;
+/// Most hand-offs one message of the person can start, so two members who name each other stop. The
+/// members the message names with @ are not hand-offs, and always answer.
+const MAX_HANDOFFS: usize = 5;
 
 /// What a channel's send reports while it runs. The app turns each call into an event.
 pub trait ChannelSink {
@@ -152,20 +155,51 @@ impl ChannelChat {
         text: &str,
         sink: &mut dyn ChannelSink,
     ) -> Result<(), BotError> {
+        let label = run_label(id);
+        self.send_with(id, text, sink, |bot, prompt, sink| {
+            self.claude
+                .ask_streaming(bot, &label, prompt, &mut |piece| sink.text(bot, piece))
+        })
+    }
+
+    fn send_with(
+        &self,
+        id: &str,
+        text: &str,
+        sink: &mut dyn ChannelSink,
+        mut answer_member: impl FnMut(&str, &str, &mut dyn ChannelSink) -> ClaudeAnswer,
+    ) -> Result<(), BotError> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_MESSAGE {
             return Err(BotError::InvalidMessage);
         }
         let (dir, settings, _turn) = self.begin(id)?;
-        let members = self.members(&settings.members);
+        // A channel cannot keep what a confidential bot reads or writes, so those bots take no part in it.
+        let (members, confidential): (Vec<BotDetail>, Vec<BotDetail>) = self
+            .members(&settings.members)
+            .into_iter()
+            .partition(|bot| !self.claude.plan_of(&bot.id).confidential);
         let mut context = self.history_of(&dir)?;
         let message = ChatMessage::new(Author::User, text);
         self.save(&dir, message.clone(), sink)?;
         context.push(message);
+        for bot in &confidential {
+            self.save(
+                &dir,
+                ChatMessage::new(Author::Error, &confidential_notice(bot)),
+                sink,
+            )?;
+        }
+        if members.is_empty() {
+            sink.status("idle", None, &[]);
+            return Ok(());
+        }
 
         sink.status("routing", None, &[]);
         let order = self.order(&dir, &settings.name, text, &context, &members, sink)?;
         let mut queue: VecDeque<String> = order.into();
+        let mut used = 0;
+        let mut warned = false;
         let stop = Arc::new(StopState::default());
         self.stops
             .lock()
@@ -186,19 +220,34 @@ impl ChannelChat {
             sink.status("answering", Some(bot.id.as_str()), &waiting);
             let prompt = answer_prompt(Local::now().fixed_offset(), &context, &members, bot);
             *stop.speaker.lock().unwrap_or_else(PoisonError::into_inner) = Some(bot.id.clone());
-            let answer =
-                self.claude
-                    .ask_streaming(&bot.id, &run_label(id), &prompt, &mut |piece| {
-                        sink.text(&bot.id, piece)
-                    });
+            let answer = answer_member(&bot.id, &prompt, sink);
             *stop.speaker.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            if self.claude.plan_of(&bot.id).confidential {
+                // The bot took a confidential source while it answered: its answer stays out of the channel.
+                self.save(
+                    &dir,
+                    ChatMessage::new(Author::Error, &confidential_notice(bot)),
+                    sink,
+                )?;
+                break;
+            }
             let reply = reply_of(&answer).spoken_by(&bot.id);
+            let mut notice = None;
             if answer.ok && !answer.stopped {
-                let handed = handoffs(&answer.text, &bot.id, &members, &queue);
+                let mut handed = handoffs(&answer.text, &bot.id, &members, &queue);
+                let cut = handed.split_off(handed.len().min(MAX_HANDOFFS - used));
+                used += handed.len();
                 queue.extend(handed);
+                if !cut.is_empty() && !warned {
+                    warned = true;
+                    notice = Some(limit_notice(&members, &cut));
+                }
             }
             self.save(&dir, reply.clone(), sink)?;
             context.push(reply);
+            if let Some(text) = notice {
+                self.save(&dir, ChatMessage::new(Author::Error, &text), sink)?;
+            }
             if answer.stopped {
                 break;
             }
@@ -449,10 +498,35 @@ fn handoffs(
         .collect()
 }
 
+/// The line the person reads when the hand-off limit keeps some members from being asked.
+fn confidential_notice(bot: &BotDetail) -> String {
+    format!(
+        "{} has confidential sources, and a channel cannot keep what they read or write: {} does not answer here.",
+        bot.name, bot.name
+    )
+}
+
+fn limit_notice(members: &[BotDetail], cut: &[String]) -> String {
+    let names: Vec<&str> = members
+        .iter()
+        .filter(|bot| cut.contains(&bot.id))
+        .map(|bot| bot.name.as_str())
+        .collect();
+    format!(
+        "Automatic @ handoff limit reached ({MAX_HANDOFFS} per message). Not asked: {}. Mention them with @ to ask again.",
+        names.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
+    use serde_json::json;
     use tempfile::TempDir;
+
+    use crate::bots::bot_mcp;
+    use crate::bots::mcp_confidential::{self, ConfidentialSources};
+    use crate::bots::mcp_gate::connection_identity;
 
     use super::*;
 
@@ -479,9 +553,18 @@ mod tests {
         }
     }
 
+    /// The CLI as the app builds it: its confidential sources are attached, empty unless a test grants something.
+    fn attached_cli(bots: PathBuf, root: &Path) -> Arc<ClaudeCli> {
+        let cli = ClaudeCli::new(bots, root.to_path_buf());
+        cli.attach_confidential(Arc::new(ConfidentialSources::new(
+            root.join(mcp_confidential::FILE_NAME),
+        )));
+        Arc::new(cli)
+    }
+
     fn chat_in(root: &Path) -> ChannelChat {
         let bots = root.join("bots");
-        let claude = Arc::new(ClaudeCli::new(bots.clone(), root.to_path_buf()));
+        let claude = attached_cli(bots.clone(), root);
         ChannelChat::new(bots, root.join("channels"), claude)
     }
 
@@ -661,7 +744,7 @@ mod tests {
         let chat = ChannelChat::new(
             bots.clone(),
             root.path().join("channels"),
-            Arc::new(ClaudeCli::new(bots, root.path().to_path_buf())),
+            attached_cli(bots, root.path()),
         );
 
         assert!(matches!(
@@ -681,7 +764,7 @@ mod tests {
         let chat = ChannelChat::new(
             bots.clone(),
             root.path().join("channels"),
-            Arc::new(ClaudeCli::new(bots, root.path().to_path_buf())),
+            attached_cli(bots, root.path()),
         );
         chat.create(NewChannel {
             name: "Infra".to_owned(),
@@ -731,6 +814,257 @@ mod tests {
         }
     }
 
+    /// A channel of two bots, Ada and Bento. Returns the channel's id and the bots' ids.
+    fn two_bot_channel(chat: &ChannelChat) -> (String, Vec<String>) {
+        use super::super::bot_folder::NewBot;
+
+        let members = ["Ada", "Bento"].map(|name| {
+            bot_folder::create(
+                &chat.bots_dir,
+                NewBot {
+                    name: name.to_owned(),
+                    color: "sky".to_owned(),
+                    provider: "claude".to_owned(),
+                    model: None,
+                    instructions: "Ajude.".to_owned(),
+                    team: None,
+                },
+            )
+            .expect("create a bot")
+            .id
+        });
+        let channel = chat
+            .create(NewChannel {
+                name: "Loop".to_owned(),
+                members: members.to_vec(),
+            })
+            .expect("create a channel");
+        (channel.id, members.to_vec())
+    }
+
+    #[test]
+    fn a_two_bot_cycle_ends_at_the_handoff_limit_for_each_message() {
+        let root = TempDir::new().expect("temp dir");
+        let chat = chat_in(root.path());
+        let (channel, members) = two_bot_channel(&chat);
+
+        for original in ["@Ada @Bento start", "@Ada @Bento again"] {
+            let before = chat.history(&channel).expect("history").len();
+            let mut heard = Heard::default();
+            let mut speakers = Vec::new();
+            chat.send_with(&channel, original, &mut heard, |id, prompt, _| {
+                assert!(
+                    speakers.len() < members.len() + MAX_HANDOFFS,
+                    "the channel started a reply beyond its handoff limit"
+                );
+                speakers.push(id.to_owned());
+                assert!(!prompt.contains("Automatic @ handoff limit"));
+                ClaudeAnswer {
+                    ok: true,
+                    text: if id == members[0] { "@Bento" } else { "@Ada" }.to_owned(),
+                    stopped: false,
+                }
+            })
+            .expect("send to the channel");
+
+            let expected: Vec<_> = members
+                .iter()
+                .cycle()
+                .take(members.len() + MAX_HANDOFFS)
+                .cloned()
+                .collect();
+            assert_eq!(speakers, expected);
+            let history = chat.history(&channel).expect("history");
+            let turn = &history[before..];
+            assert_eq!(turn[0].text, original);
+            assert_eq!(turn.len(), 1 + expected.len() + 1);
+            let notice = turn.last().expect("limit notice");
+            assert_eq!(notice.author, Author::Error);
+            assert!(notice.text.contains("Automatic @ handoff limit"));
+            assert_eq!(
+                heard
+                    .0
+                    .iter()
+                    .filter(|event| *event == "message Error -")
+                    .count(),
+                1
+            );
+            assert!(
+                heard
+                    .0
+                    .ends_with(&["message Error -".into(), "status idle -".into()])
+            );
+        }
+    }
+
+    #[test]
+    fn a_chain_that_ends_under_the_limit_has_no_notice() {
+        let root = TempDir::new().expect("temp dir");
+        let chat = chat_in(root.path());
+        let (channel, members) = two_bot_channel(&chat);
+        let mut heard = Heard::default();
+        let mut speakers = Vec::new();
+        chat.send_with(&channel, "@Ada oi", &mut heard, |id, _, _| {
+            speakers.push(id.to_owned());
+            let text = if id == members[0] {
+                "@Bento, e você?"
+            } else {
+                "Pronto."
+            };
+            ClaudeAnswer {
+                ok: true,
+                text: text.to_owned(),
+                stopped: false,
+            }
+        })
+        .expect("send to the channel");
+
+        assert_eq!(speakers, members);
+        assert!(!heard.0.iter().any(|event| event == "message Error -"));
+    }
+
+    /// Gives a bot's `crm` server the grant the person would give: `tool`, on the connection the bot has now.
+    fn grant_crm(bots: &Path, sources: &ConfidentialSources, bot: &str, tool: &str) {
+        let entry = json!({ "command": "crm" });
+        bot_mcp::add(
+            &bots.join(bot),
+            &json!({ "mcpServers": { "crm": entry.clone() } }).to_string(),
+        )
+        .expect("the server is added");
+        sources
+            .grant(
+                bot,
+                "crm",
+                &[tool.to_owned()],
+                &connection_identity("crm", &entry),
+            )
+            .expect("granted");
+    }
+
+    /// A channel of two bots, Ada and Bento; Ada has a `crm` server, and the confidential sources are attached and
+    /// empty. Returns the chat, the channel's id, the sources, the bots' folder and Ada's id.
+    fn channel_with_ada_and_bento(
+        root: &TempDir,
+    ) -> (
+        ChannelChat,
+        String,
+        Arc<ConfidentialSources>,
+        PathBuf,
+        String,
+    ) {
+        use crate::bots::bot_folder::NewBot;
+
+        let (bots, channels) = (root.path().join("bots"), root.path().join("channels"));
+        let make = |name: &str| {
+            bot_folder::create(
+                &bots,
+                NewBot {
+                    name: name.to_owned(),
+                    color: "sky".to_owned(),
+                    provider: "claude".to_owned(),
+                    model: None,
+                    instructions: "Responda.".to_owned(),
+                    team: None,
+                },
+            )
+            .expect("the bot is made")
+            .id
+        };
+        let ada = make("Ada");
+        let bento = make("Bento");
+        bot_mcp::add(
+            &bots.join(&ada),
+            &json!({ "mcpServers": { "crm": { "command": "crm" } } }).to_string(),
+        )
+        .expect("the server is added");
+        let sources = Arc::new(ConfidentialSources::new(
+            root.path().join(mcp_confidential::FILE_NAME),
+        ));
+        let claude = ClaudeCli::new(bots.clone(), root.path().to_path_buf());
+        claude.attach_confidential(Arc::clone(&sources));
+        let channel = channel::create(
+            &channels,
+            &bots,
+            NewChannel {
+                name: "Teste".to_owned(),
+                members: vec![ada.clone(), bento],
+            },
+        )
+        .expect("the channel is made")
+        .id;
+        let chat = ChannelChat::new(bots.clone(), channels, Arc::new(claude));
+        (chat, channel, sources, bots, ada)
+    }
+
+    #[test]
+    fn a_confidential_bot_takes_no_part_in_a_channel_and_nothing_of_it_is_called_or_relayed() {
+        let root = TempDir::new().expect("a temporary folder");
+        let (chat, channel, sources, bots, ada) = channel_with_ada_and_bento(&root);
+        grant_crm(&bots, &sources, &ada, "get_contact");
+
+        let mut asked = Vec::new();
+        chat.send_with(
+            &channel,
+            "@Ada, @Bento, sigam",
+            &mut Heard::default(),
+            |bot, prompt, _| {
+                asked.push((bot.to_owned(), prompt.to_owned()));
+                ClaudeAnswer {
+                    ok: true,
+                    text: "Oi!".to_owned(),
+                    stopped: false,
+                }
+            },
+        )
+        .expect("the message is sent");
+
+        assert_eq!(asked.len(), 1, "Ada is never asked; Bento is");
+        assert_ne!(asked[0].0, ada);
+        assert!(
+            !asked[0].1.contains("get_contact"),
+            "nothing of Ada's confidential source reaches what Bento reads"
+        );
+        let history = chat.history(&channel).expect("history");
+        assert!(
+            history.iter().any(|message| message.author == Author::Error
+                && message.text.starts_with("Ada has confidential sources")),
+            "the refusal is said in the channel"
+        );
+    }
+
+    #[test]
+    fn a_bot_that_takes_a_confidential_source_while_it_answers_has_its_answer_kept_out_of_the_channel()
+     {
+        let root = TempDir::new().expect("a temporary folder");
+        let (chat, channel, sources, bots, _ada) = channel_with_ada_and_bento(&root);
+
+        chat.send_with(
+            &channel,
+            "@Ada, responda",
+            &mut Heard::default(),
+            |bot, _, _| {
+                // The person grants Ada a source while she answers: the answer must not reach the channel.
+                grant_crm(&bots, &sources, bot, "get_contact");
+                ClaudeAnswer {
+                    ok: true,
+                    text: "segredo da fonte".to_owned(),
+                    stopped: false,
+                }
+            },
+        )
+        .expect("the message is sent");
+
+        let history = chat.history(&channel).expect("history");
+        assert!(
+            !history
+                .iter()
+                .any(|message| message.text.contains("segredo da fonte")),
+            "the answer is not kept in the channel"
+        );
+        assert!(history.iter().any(|message| message.author == Author::Error
+            && message.text.starts_with("Ada has confidential sources")));
+    }
+
     /// Runs the real Claude CLI with two members. Each answer comes in pieces, and a member's message is
     /// saved before the next member starts. It needs the CLI signed in, so it is ignored by default:
     /// `cargo test members_answer -- --ignored --nocapture`.
@@ -766,11 +1100,7 @@ mod tests {
             },
         )
         .expect("the channel is made");
-        let chat = ChannelChat::new(
-            bots.clone(),
-            channels,
-            Arc::new(ClaudeCli::new(bots, root.path().to_path_buf())),
-        );
+        let chat = ChannelChat::new(bots.clone(), channels, attached_cli(bots, root.path()));
 
         let mut heard = Heard::default();
         chat.send_streaming("teste", "Olá, quem são vocês?", &mut heard)

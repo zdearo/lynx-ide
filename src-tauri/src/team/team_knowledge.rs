@@ -1,11 +1,11 @@
-//! What a team keeps besides its members: role presets (a name and the prompt of that role, for every team)
-//! and the notes each team shares, by worktree.
+//! What a team keeps besides its members: role presets (a name and the prompt of that role, for every team),
+//! the notes each team shares, by worktree, and which of its members each note is linked to.
 
 use rusqlite::{OptionalExtension, params};
 
 use crate::persistence::{AppDatabase, DatabaseError};
 
-use super::team_model::TeamNote;
+use super::team_model::{TeamNote, TeamNoteLink};
 
 impl AppDatabase {
     /// Every role preset as (name, prompt), by name.
@@ -97,11 +97,78 @@ impl AppDatabase {
         Ok(())
     }
 
-    /// Removes the note. Returns whether there was one.
+    /// Removes the note and its links. Returns whether there was one.
     pub fn delete_team_note(&self, worktree: &str, name: &str) -> Result<bool, DatabaseError> {
         Ok(self.lock().execute(
             "DELETE FROM team_notes WHERE worktree = ?1 AND name = ?2",
             params![worktree, name],
         )? > 0)
+    }
+
+    /// Links a note to a member of its worktree's team. A link that is there already changes nothing.
+    pub fn link_team_note(
+        &self,
+        worktree: &str,
+        name: &str,
+        member_id: &str,
+    ) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT INTO team_note_members (worktree, note, member_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT (worktree, note, member_id) DO NOTHING",
+            params![worktree, name, member_id],
+        )?;
+        Ok(())
+    }
+
+    /// Takes the link away. Returns whether there was one.
+    pub fn unlink_team_note(
+        &self,
+        worktree: &str,
+        name: &str,
+        member_id: &str,
+    ) -> Result<bool, DatabaseError> {
+        Ok(self.lock().execute(
+            "DELETE FROM team_note_members WHERE worktree = ?1 AND note = ?2 AND member_id = ?3",
+            params![worktree, name, member_id],
+        )? > 0)
+    }
+
+    /// Every link between a note and a member, in every worktree, in the order the snapshot lists them.
+    pub fn team_note_links(&self) -> Result<Vec<TeamNoteLink>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT worktree, note, member_id FROM team_note_members ORDER BY worktree, note, member_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(TeamNoteLink {
+                worktree: row.get(0)?,
+                note: row.get(1)?,
+                member_id: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The ids of the members a note is linked to, by id.
+    pub fn team_note_member_ids(
+        &self,
+        worktree: &str,
+        name: &str,
+    ) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT member_id FROM team_note_members WHERE worktree = ?1 AND note = ?2 ORDER BY member_id",
+        )?;
+        let rows = statement.query_map(params![worktree, name], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// The names of the notes linked to a member, by name.
+    pub fn member_note_names(&self, member_id: &str) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT note FROM team_note_members WHERE member_id = ?1 ORDER BY note")?;
+        let rows = statement.query_map([member_id], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 }

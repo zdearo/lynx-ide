@@ -16,6 +16,14 @@ pub enum BrowserError {
     InvalidAddress,
     #[error("the browser is not running")]
     NotRunning,
+    #[error("only the tab an agent uses can be taken over")]
+    NotAgentTab,
+    #[error("the person is using the agent's tab; they must give it back first")]
+    HeldByPerson,
+    #[error("the person must hold the tab to record what they do on it")]
+    NotHeldByPerson,
+    #[error("the tab is linked to another thread of its bot")]
+    TabBoundToOtherThread,
     #[error("the browser engine failed: {0}")]
     EngineFailed(String),
     #[error("could not open the browser window: {0}")]

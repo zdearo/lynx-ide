@@ -1,3 +1,4 @@
+import type { TeamLastMessage } from "@/bindings";
 import type { AgentStatus, HarnessId, TaskState } from "@/bindings";
 
 /** A member's card status: the agent's own status while its session runs, "closed" once the session is gone or its program ended. A worker's card shows its worker state instead. */
@@ -41,6 +42,8 @@ export interface TeamMemberBase {
   dependsOn: string[];
   /** The worktree the worker runs in, when it is not the team's own. */
   executionWorktree: string | null;
+  /** The newest message the member has, with its id. Null when it has none, or in the fixtures. */
+  lastMessage?: TeamLastMessage | null;
   /** What the member did last, and when. */
   activity: TeamActivity;
   branch: string | null;

@@ -128,6 +128,12 @@ fn write(bot_dir: &Path, servers: &Map<String, Value>) -> Result<(), BotError> {
     Ok(())
 }
 
+/// Where a server is reached, for a screen: the command it starts, or its address. Its arguments,
+/// headers and environment stay out, so a connection can be shown without its secrets.
+pub fn target_of(entry: &Value) -> Option<String> {
+    transport(entry.as_object()?).map(|(_, target)| target)
+}
+
 /// A server's kind and where it is reached, from the fields it has. `type` defaults to `http` when
 /// there is a `url`, and to `stdio` otherwise, as Claude Code reads it.
 fn transport(entry: &Map<String, Value>) -> Option<(McpKind, String)> {

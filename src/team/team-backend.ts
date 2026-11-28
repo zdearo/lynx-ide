@@ -20,6 +20,23 @@ export const teamBackend = {
   /** Opens or closes a member's branch in the team tree. The flag comes back with the team. */
   setExpanded: (memberId: string, expanded: boolean) =>
     unwrap(commands.teamSetExpanded(memberId, expanded)),
+  /**
+   * Creates a note, or replaces its text when it still reads `expected` (null for a new note). False means it moved
+   * on meanwhile: nothing was written, and the screen keeps its text.
+   */
+  saveNote: (
+    worktree: string,
+    name: string,
+    expected: string | null,
+    content: string,
+  ): Promise<boolean> =>
+    unwrap(commands.teamNoteSave(worktree, name, expected, content)),
+  deleteNote: (worktree: string, name: string) =>
+    unwrap(commands.teamNoteDelete(worktree, name)),
+  linkNote: (worktree: string, name: string, memberId: string) =>
+    unwrap(commands.teamNoteLink(worktree, name, memberId)),
+  unlinkNote: (worktree: string, name: string, memberId: string) =>
+    unwrap(commands.teamNoteUnlink(worktree, name, memberId)),
 };
 
 /** Calls `handler` each time the backend changed the team. Returns the function that stops listening. */

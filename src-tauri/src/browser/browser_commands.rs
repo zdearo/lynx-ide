@@ -201,6 +201,30 @@ pub async fn browser_page_assign_agent(
         .map_err(|error| IpcError::from(AppError::from(error)))
 }
 
+/// The person takes the agent's tab. Waits for a tool call the agent is in the middle of, so the
+/// two never act at once; from the moment of the call the agent is refused.
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_page_take_control(
+    service: State<'_, Arc<BrowserService>>,
+    page: u32,
+) -> Result<(), IpcError> {
+    let service = Arc::clone(&service);
+    run_blocking(move || Ok(service.take_control(page)?)).await
+}
+
+/// The person gives the agent's tab back. The agent's next call starts by reading the page.
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_page_hand_back(
+    service: State<'_, Arc<BrowserService>>,
+    page: u32,
+) -> Result<(), IpcError> {
+    service
+        .hand_back(page)
+        .map_err(|error| IpcError::from(AppError::from(error)))
+}
+
 /// Shows the page in the window this is called from, over the rectangle the interface reserved
 /// for it: logical pixels, relative to the top-left corner of the window's content.
 #[tauri::command]

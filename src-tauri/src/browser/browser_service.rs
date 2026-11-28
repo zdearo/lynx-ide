@@ -18,15 +18,176 @@ use lynx_browser_protocol::message::{FromHost, PageCommand, PageEvent, PageId, T
 use super::agent_pointer::{AgentPointer, Controller, CursorShape, Sweep};
 use super::browser_error::BrowserError;
 use super::browser_state::{BrowserPageInfo, BrowserState, BrowserStatus, BrowserThumbnail};
+use super::demonstration::{Step, press_point, step_of, target_at};
 use super::engine_files::{self, EngineStatus};
 use super::engine_install_error::EngineInstallError;
 use super::engine_installer::{EngineInstallLock, EngineProgress, install};
 use super::engine_location::locate;
 use super::engine_manifest::manifest_url;
+use super::page_control::{Holder, PageControl};
 use super::page_log::PageLog;
 use super::page_owner::PageOwner;
 use super::page_thumbnail;
 use super::web_address::normalize;
+
+/// The agent's own page load, while it runs: the ask ends when the guard drops, however the call ends.
+pub struct AgentLoading<'a> {
+    service: &'a BrowserService,
+    page: PageId,
+}
+
+impl Drop for AgentLoading<'_> {
+    fn drop(&mut self) {
+        self.service
+            .with_control(self.page, PageControl::agent_load_done);
+    }
+}
+
+/// How long the page has to say what a click landed on, before the step is kept without it.
+const CLICK_TARGET_TIMEOUT: Duration = Duration::from_secs(2);
+
+impl BrowserService {
+    /// The person starts recording what they do on the tab they hold.
+    pub fn start_recording(&self, page: PageId) -> Result<(), BrowserError> {
+        let address = self
+            .lock()
+            .pages
+            .get(&page)
+            .map(|entry| entry.content.url.clone())
+            .ok_or(BrowserError::NotRunning)?;
+        let started = self
+            .with_control(page, |control| control.start_recording(address))
+            .ok_or(BrowserError::NotRunning)?;
+        if started {
+            Ok(())
+        } else {
+            Err(BrowserError::NotHeldByPerson)
+        }
+    }
+
+    /// Stops the recording: what it kept is the draft to review.
+    pub fn stop_recording(&self, page: PageId) -> Result<(), BrowserError> {
+        self.with_control(page, PageControl::stop_recording)
+            .ok_or(BrowserError::NotRunning)
+    }
+
+    /// Drops the recording and the draft, if any.
+    pub fn discard_recording(&self, page: PageId) -> Result<(), BrowserError> {
+        self.with_control(page, PageControl::discard_recording)
+            .ok_or(BrowserError::NotRunning)
+    }
+
+    /// The person shares the page with the agent: it may read the page again.
+    pub fn share_page(&self, page: PageId) -> Result<(), BrowserError> {
+        self.with_control(page, PageControl::share)
+            .ok_or(BrowserError::NotRunning)
+    }
+
+    /// Whether the agent may read this tab now. False once the person typed, navigated or took it,
+    /// until the agent navigates to a page of its own or the person shares the page.
+    pub fn agent_may_read(&self, page: PageId) -> bool {
+        !self.hides_values(page)
+    }
+
+    /// The run of this service: the identity a pause keeps for the page ids it holds.
+    pub fn engine_run(&self) -> String {
+        self.run.clone()
+    }
+
+    /// The tab the agents of an owner use, if there is one.
+    pub fn agent_page_of(&self, owner: &PageOwner) -> Option<PageId> {
+        self.lock().agent_pages.get(owner).copied()
+    }
+
+    /// The tabs of an owner linked to a thread, oldest first.
+    pub fn linked_pages(&self, owner: &PageOwner, thread: &str) -> Vec<PageId> {
+        let inner = self.lock();
+        let mut pages: Vec<PageId> = inner
+            .pages
+            .iter()
+            .filter(|(_, entry)| &entry.owner == owner && entry.thread.as_deref() == Some(thread))
+            .map(|(id, _)| *id)
+            .collect();
+        pages.sort_unstable();
+        pages
+    }
+
+    /// The tabs of an owner that no thread has linked yet, oldest first.
+    pub fn unlinked_pages(&self, owner: &PageOwner) -> Vec<PageId> {
+        let inner = self.lock();
+        let mut pages: Vec<PageId> = inner
+            .pages
+            .iter()
+            .filter(|(_, entry)| &entry.owner == owner && entry.thread.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        pages.sort_unstable();
+        pages
+    }
+
+    /// Whether a call is running on the tab right now: it holds the tab's turn.
+    pub fn tab_is_busy(&self, page: PageId) -> bool {
+        self.turn_of(page)
+            .is_some_and(|turn| turn.try_lock().is_err())
+    }
+
+    /// The thread a tab is linked to, if one has used it.
+    pub fn thread_of(&self, page: PageId) -> Option<String> {
+        self.lock()
+            .pages
+            .get(&page)
+            .and_then(|entry| entry.thread.clone())
+    }
+
+    /// Links a tab to a thread the first time it is used. Linking again to the same thread changes nothing;
+    /// a tab linked to another thread is refused.
+    pub fn bind_thread(&self, page: PageId, thread: &str) -> Result<(), BrowserError> {
+        let mut inner = self.lock();
+        let entry = inner.pages.get_mut(&page).ok_or(BrowserError::NotRunning)?;
+        match entry.thread.as_deref() {
+            None => {
+                entry.thread = Some(thread.to_owned());
+                Ok(())
+            }
+            Some(linked) if linked == thread => Ok(()),
+            Some(_) => Err(BrowserError::TabBoundToOtherThread),
+        }
+    }
+
+    /// The owner of a tab. A skill kept from its script goes to a bot, so the owner says where it can go.
+    pub fn owner_of(&self, page: PageId) -> Option<PageOwner> {
+        self.lock()
+            .pages
+            .get(&page)
+            .map(|entry| entry.owner.clone())
+    }
+
+    /// Whether the person is recording on this tab.
+    pub fn is_recording(&self, page: PageId) -> bool {
+        self.with_control(page, |control| control.is_recording())
+            .unwrap_or(false)
+    }
+
+    /// The draft of the last recording stopped on this tab, as the Markdown the person reviews.
+    pub fn draft_markdown(&self, page: PageId) -> Option<String> {
+        self.with_control(page, |control| {
+            control.draft().map(|draft| draft.to_markdown())
+        })
+        .flatten()
+    }
+}
+
+/// A name for one run of the service: the start time and a counter, never a process id.
+fn new_run_id() -> String {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    format!(
+        "{nanos:x}-{:x}",
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
 
 /// How long a freshly started engine has to say it is ready.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -65,6 +226,9 @@ pub trait BrowserEvents: Send + Sync + 'static {
 
     /// No agent is in control of a page any more.
     fn agent_released(&self) {}
+
+    /// Who may act on a page changed: the person took it, or gave it back.
+    fn control_changed(&self, _page: PageId, _holder: Holder) {}
 }
 
 /// Where frames go to be shown. Called on the link's thread, so it must not block.
@@ -103,11 +267,15 @@ struct Page {
     detached: bool,
     /// The size the person's area of this page has, once a view has given one.
     view: Option<View>,
+    /// Who may act on the page: the agent, or the person who took it over.
+    control: PageControl,
     /// The harness of the agent in control of the page, while it is.
     agent: Option<String>,
     /// The last picture of the page, as base64 PNG, and when it was made.
     thumbnail: Option<String>,
     thumbnail_at: Option<Instant>,
+    /// The bot thread the tab is linked to, once that thread has used it. A tab belongs to one thread.
+    thread: Option<String>,
 }
 
 impl Page {
@@ -121,9 +289,11 @@ impl Page {
             pointer: Arc::new(AgentPointer::default()),
             turn: Arc::new(Mutex::new(())),
             watching: Arc::new(AtomicBool::new(false)),
+            control: PageControl::default(),
             agent: None,
             thumbnail: None,
             thumbnail_at: None,
+            thread: None,
             detached: false,
             view: None,
         }
@@ -139,6 +309,7 @@ impl Page {
             agent: self.agent.clone(),
             detached: self.detached,
             agent_page,
+            holder: self.control.holder(),
         }
     }
 }
@@ -216,6 +387,9 @@ pub struct BrowserService {
     next_cdp_id: AtomicU32,
     /// One engine install at a time.
     installing: EngineInstallLock,
+    /// Names this run of the service. A new run, after the app starts again, never shares a page id
+    /// with an earlier one, so a page id kept from before is not mistaken for a tab of this run.
+    run: String,
 }
 
 impl BrowserService {
@@ -247,6 +421,7 @@ impl BrowserService {
             cdp_waiting: Mutex::new(HashMap::new()),
             next_cdp_id: AtomicU32::new(1),
             installing: EngineInstallLock::default(),
+            run: new_run_id(),
         }
     }
 
@@ -480,6 +655,16 @@ impl BrowserService {
         else {
             return Err(BrowserError::NotRunning);
         };
+        // A tab the person holds keeps its agent until they give it back: the agent could not act
+        // on it, and the person could not give it back from a tab that is no longer the agent's.
+        if let Some(current) = inner.agent_pages.get(&owner).copied()
+            && inner
+                .pages
+                .get(&current)
+                .is_some_and(|entry| entry.control.holder() == Holder::Person)
+        {
+            return Err(BrowserError::HeldByPerson);
+        }
         inner.agent_pages.insert(owner, page);
         self.publish(&mut inner);
         Ok(())
@@ -677,6 +862,9 @@ impl BrowserService {
     /// Sends one command to the shown page.
     pub fn send_shown(&self, command: PageCommand) -> Result<(), BrowserError> {
         let page = self.lock().shown.ok_or(BrowserError::NotRunning)?;
+        // The person's own navigation, from the address or the toolbar. Only the person sends these:
+        // the agent sends to its own page. What they entered may show in the page's address.
+        self.with_control(page, PageControl::typed_by_person);
         self.send(page, command)
     }
 
@@ -727,6 +915,153 @@ impl BrowserService {
             .pages
             .get(&page)
             .map(|entry| Arc::clone(&entry.turn))
+    }
+
+    fn with_control<T>(
+        &self,
+        page: PageId,
+        change: impl FnOnce(&mut PageControl) -> T,
+    ) -> Option<T> {
+        self.lock()
+            .pages
+            .get_mut(&page)
+            .map(|entry| change(&mut entry.control))
+    }
+
+    /// Who may act on the page now.
+    pub fn holder_of(&self, page: PageId) -> Holder {
+        self.with_control(page, |control| control.holder())
+            .unwrap_or_default()
+    }
+
+    /// Whether the agent must read the page again before its next call, because the person gave
+    /// the page back. Answers true once.
+    pub fn take_returned(&self, page: PageId) -> bool {
+        self.with_control(page, PageControl::take_returned)
+            .unwrap_or(false)
+    }
+
+    /// Whether field values must be left out of what the agent reads: the person typed in the
+    /// page since it last loaded.
+    pub fn hides_values(&self, page: PageId) -> bool {
+        self.with_control(page, |control| control.hides_values())
+            .unwrap_or(false)
+    }
+
+    /// A command the person made on a page through its view. What they type, edit or navigate to keeps
+    /// the page from the agent until it navigates or the person shares it. While they record, what they
+    /// do is kept as a step, and a click is asked of the page what it landed on.
+    pub fn person_input(
+        self: &Arc<Self>,
+        page: PageId,
+        command: PageCommand,
+    ) -> Result<(), BrowserError> {
+        let step = step_of(&command);
+        // Keys, text and edits can change what a field holds; a click or a scroll cannot.
+        let changes_text = matches!(step, Some(Step::Typing | Step::Key(_) | Step::Edit(_)));
+        let kept = self
+            .with_control(page, |control| {
+                if changes_text {
+                    control.typed_by_person();
+                }
+                step.and_then(|step| control.record(step))
+            })
+            .flatten();
+        if let (Some(at), Some(point)) = (kept, press_point(&command)) {
+            self.resolve_target(page, at, point);
+        }
+        self.send(page, command)
+    }
+
+    /// Asks the page what the person's click landed on, on a thread of its own: their input arrives on
+    /// the thread that must not wait for the engine. The answer fills the step only of its own hold.
+    fn resolve_target(self: &Arc<Self>, page: PageId, at: (u64, usize), point: (i32, i32)) {
+        let service = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("browser-click-target".to_owned())
+            .spawn(move || {
+                let target = target_at(point, |method, params| {
+                    service.cdp(page, method, params, CLICK_TARGET_TIMEOUT)
+                });
+                if let Some(target) = target {
+                    service.with_control(page, |control| control.set_target(at, target));
+                }
+            });
+    }
+
+    /// The agent asks for a load of the page. While the guard lives, the load that begins is the
+    /// agent's own, and only it clears what the person typed.
+    pub fn agent_loading(&self, page: PageId) -> AgentLoading<'_> {
+        self.with_control(page, PageControl::expect_agent_load);
+        AgentLoading {
+            service: self,
+            page,
+        }
+    }
+
+    /// The person takes the agent's tab. From now on the agent is refused; the call waits for the
+    /// tool call the agent is in the middle of on the page, if any, so the two never act at once.
+    pub fn take_control(&self, page: PageId) -> Result<(), BrowserError> {
+        let (taken, turn, pointer) = {
+            let mut inner = self.lock();
+            let owner = inner
+                .pages
+                .get(&page)
+                .filter(|entry| entry.created)
+                .map(|entry| entry.owner.clone())
+                .ok_or(BrowserError::NotRunning)?;
+            if inner.agent_pages.get(&owner) != Some(&page) {
+                return Err(BrowserError::NotAgentTab);
+            }
+            let entry = inner.pages.get_mut(&page).ok_or(BrowserError::NotRunning)?;
+            let taken = entry.control.take();
+            (taken, Arc::clone(&entry.turn), Arc::clone(&entry.pointer))
+        };
+        if !taken {
+            return Ok(());
+        }
+        // The interface learns at once that the person holds the tab, before the wait below.
+        self.events.control_changed(page, Holder::Person);
+        // The agent's mark leaves at once, and the person sees the tab.
+        pointer.release();
+        self.clear_agent(page);
+        self.events.agent_released();
+        self.show_page(page)?;
+        drop(turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        Ok(())
+    }
+
+    /// The person gives the agent's tab back. The agent's next call starts by reading the page as
+    /// it is now.
+    pub fn hand_back(&self, page: PageId) -> Result<(), BrowserError> {
+        let given = self
+            .with_control(page, PageControl::give_back)
+            .ok_or(BrowserError::NotRunning)?;
+        if given {
+            // What the page said while the person held it is not shown to the agent.
+            self.log_of(page).clear();
+            self.events.control_changed(page, Holder::Agent);
+        }
+        Ok(())
+    }
+
+    /// Takes a page out of the registry as the engine does when it closes the tab, for the tests of its callers.
+    #[cfg(test)]
+    pub(crate) fn remove_test_page(&self, page: PageId) {
+        self.lock().pages.remove(&page);
+    }
+
+    /// Puts a page in the registry as the engine would have made it, for the tests of its callers.
+    #[cfg(test)]
+    pub(crate) fn put_test_page(&self, owner: PageOwner, url: &str) -> PageId {
+        let mut inner = self.lock();
+        let page = inner.next_page;
+        inner.next_page += 1;
+        let mut entry = Page::new(owner);
+        entry.created = true;
+        entry.content.url = url.to_owned();
+        inner.pages.insert(page, entry);
+        page
     }
 
     pub fn pointer_of(&self, page: PageId) -> Option<Arc<AgentPointer>> {
@@ -998,6 +1333,7 @@ impl BrowserService {
                 if let Some(entry) = inner.pages.get_mut(&page) {
                     if matches!(other, PageEvent::Loading { loading: true, .. }) {
                         entry.loads_started = entry.loads_started.wrapping_add(1);
+                        entry.control.loaded();
                     }
                     entry.content.apply(&other);
                 }
@@ -1224,6 +1560,8 @@ mod tests {
         states: Mutex<Vec<BrowserState>>,
         pages: Mutex<Vec<Vec<BrowserPageInfo>>>,
         thumbnails: Mutex<Vec<(PageId, String)>>,
+        controls: Mutex<Vec<(PageId, Holder)>>,
+        released: Mutex<usize>,
     }
 
     impl BrowserEvents for Recorder {
@@ -1237,6 +1575,14 @@ mod tests {
 
         fn thumbnail_changed(&self, page: PageId, png: &str) {
             self.thumbnails.lock().unwrap().push((page, png.to_owned()));
+        }
+
+        fn control_changed(&self, page: PageId, holder: Holder) {
+            self.controls.lock().unwrap().push((page, holder));
+        }
+
+        fn agent_released(&self) {
+            *self.released.lock().unwrap() += 1;
         }
     }
 
@@ -1264,14 +1610,7 @@ mod tests {
 
     /// Puts a page in the registry as if the engine had made it.
     fn made_page(service: &BrowserService, owner: PageOwner, url: &str) -> PageId {
-        let mut inner = service.lock();
-        let page = inner.next_page;
-        inner.next_page += 1;
-        let mut entry = Page::new(owner);
-        entry.created = true;
-        entry.content.url = url.to_owned();
-        inner.pages.insert(page, entry);
-        page
+        service.put_test_page(owner, url)
     }
 
     #[test]
@@ -1327,6 +1666,318 @@ mod tests {
         service.resize_page(1, 480, 320, 2.0);
         let view = service.lock().view.unwrap();
         assert_eq!((view.width, view.height, view.scale), (480, 320, 2.0));
+    }
+
+    #[test]
+    fn the_person_holds_the_agents_tab_until_they_give_it_back() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let owner = workspace("/work/a");
+        let page = made_page(&service, owner.clone(), "https://example.com/");
+        service.lock().agent_pages.insert(owner, page);
+        assert_eq!(service.holder_of(page), Holder::Agent);
+
+        service.take_control(page).unwrap();
+        assert_eq!(service.holder_of(page), Holder::Person);
+        assert!(service.is_shown(page), "the person sees the agent's tab");
+
+        service.hand_back(page).unwrap();
+        assert_eq!(service.holder_of(page), Holder::Agent);
+        assert!(service.take_returned(page));
+        assert!(
+            !service.take_returned(page),
+            "the agent reads the page once"
+        );
+    }
+
+    #[test]
+    fn only_the_tab_an_agent_uses_can_be_taken() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let owner = workspace("/work/a");
+        let agent = made_page(&service, owner.clone(), "https://example.com/");
+        let other = made_page(&service, owner.clone(), "https://example.org/");
+        service.lock().agent_pages.insert(owner, agent);
+        assert!(matches!(
+            service.take_control(other),
+            Err(BrowserError::NotAgentTab)
+        ));
+        assert_eq!(service.holder_of(other), Holder::Agent);
+    }
+
+    #[test]
+    fn taking_a_tab_refuses_the_agent_at_once_but_waits_for_its_call_in_progress() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let owner = workspace("/work/a");
+        let page = made_page(&service, owner.clone(), "https://example.com/");
+        service.lock().agent_pages.insert(owner, page);
+        let turn = service.turn_of(page).unwrap();
+        let call_in_progress = turn.lock().unwrap();
+        let taker = {
+            let service = Arc::clone(&service);
+            std::thread::spawn(move || service.take_control(page))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(service.holder_of(page), Holder::Person);
+        assert!(
+            !taker.is_finished(),
+            "the take waits for the call in progress"
+        );
+        drop(call_in_progress);
+        taker.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn what_the_person_types_hides_field_values_until_the_page_loads_again() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        assert!(!service.hides_values(page));
+        // No engine runs here, so the text is not sent; it is still noted as typed.
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "123456".to_owned(),
+            },
+        );
+        assert!(service.hides_values(page));
+        service.with_control(page, PageControl::loaded);
+        assert!(
+            service.hides_values(page),
+            "a load the person caused keeps it hidden"
+        );
+        let load = service.agent_loading(page);
+        service.with_control(page, PageControl::loaded);
+        drop(load);
+        assert!(
+            !service.hides_values(page),
+            "the agent's own load clears it"
+        );
+    }
+
+    /// The script of the last hold, as the text the person would edit.
+    fn script_of(service: &BrowserService, page: PageId) -> Option<String> {
+        service.draft_markdown(page)
+    }
+
+    #[test]
+    fn what_the_person_types_is_left_out_of_the_script_and_their_steps_are_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/login");
+        service.assign_agent_page(page).unwrap();
+        service.take_control(page).unwrap();
+        service.start_recording(page).unwrap();
+        let click = PageCommand::MouseClick {
+            x: 4,
+            y: 5,
+            button: lynx_browser_protocol::message::MouseButton::Left,
+            pressed: true,
+            clicks: 1,
+            modifiers: 0,
+        };
+        let _ = service.person_input(page, click);
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+        service.stop_recording(page).unwrap();
+        service.hand_back(page).unwrap();
+
+        let script = script_of(&service, page).expect("the stopped recording's draft");
+        assert!(script.contains("1. Open example.com\n"), "{script}");
+        assert!(script.contains("2. Click\n"), "{script}");
+        assert!(script.contains("3. Type (text not kept)\n"), "{script}");
+        assert!(!script.contains("hunter2"), "{script}");
+    }
+
+    #[test]
+    fn what_the_agent_holds_is_never_kept_as_a_script() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "typed while the agent holds".to_owned(),
+            },
+        );
+        service.hand_back(page).unwrap();
+        assert!(script_of(&service, page).is_none());
+    }
+
+    #[test]
+    fn the_persons_own_navigation_keeps_the_page_hidden_until_the_agent_loads_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.show_page(page).unwrap();
+        assert!(!service.hides_values(page));
+
+        // No engine runs here, so the address is not sent; it is still noted as the person's.
+        let _ = service.navigate("example.com/private?token=1");
+        assert!(service.hides_values(page));
+    }
+
+    #[test]
+    fn only_the_person_starts_a_recording_and_taking_the_tab_starts_none() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        assert!(matches!(
+            service.start_recording(page),
+            Err(BrowserError::NotHeldByPerson)
+        ));
+
+        service.take_control(page).unwrap();
+        assert!(
+            !service.is_recording(page),
+            "taking the tab records nothing by itself"
+        );
+        service.start_recording(page).unwrap();
+        assert!(service.is_recording(page));
+        service.discard_recording(page).unwrap();
+        assert!(!service.is_recording(page));
+        assert!(script_of(&service, page).is_none());
+    }
+
+    #[test]
+    fn sharing_the_tab_lets_the_agent_read_it_again() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.show_page(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "typed".to_owned(),
+            },
+        );
+        assert!(service.hides_values(page));
+        service.share_page(page).unwrap();
+        assert!(!service.hides_values(page));
+    }
+
+    #[test]
+    fn a_page_the_person_loads_while_holding_it_stays_private_until_the_agent_navigates() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        service.take_control(page).unwrap();
+        service.with_control(page, PageControl::loaded);
+        assert!(service.hides_values(page));
+        service.hand_back(page).unwrap();
+
+        let load = service.agent_loading(page);
+        service.with_control(page, PageControl::loaded);
+        drop(load);
+        assert!(!service.hides_values(page));
+    }
+
+    #[test]
+    fn a_closed_tab_keeps_no_script() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        service.take_control(page).unwrap();
+        service.start_recording(page).unwrap();
+        service.stop_recording(page).unwrap();
+        service.hand_back(page).unwrap();
+        assert!(script_of(&service, page).is_some());
+
+        service.lock().pages.remove(&page);
+        assert!(script_of(&service, page).is_none());
+    }
+
+    #[test]
+    fn what_the_page_said_during_the_hold_is_dropped_when_the_tab_comes_back() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        service.take_control(page).unwrap();
+        let said = serde_json::json!({ "entry": { "level": "error", "text": "echo-of-input" } });
+        service.log_of(page).apply_event("Log.entryAdded", &said);
+        let before = service
+            .log_of(page)
+            .console_text(super::super::page_log::Level::Debug, 50);
+        assert!(before.contains("echo-of-input"), "{before}");
+
+        service.hand_back(page).unwrap();
+        let after = service
+            .log_of(page)
+            .console_text(super::super::page_log::Level::Debug, 50);
+        assert!(!after.contains("echo-of-input"), "{after}");
+    }
+
+    #[test]
+    fn the_interface_hears_each_hand_over_and_the_agent_loses_its_mark() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, recorder) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+
+        service.take_control(page).unwrap();
+        service.take_control(page).unwrap();
+        assert_eq!(
+            service.lock().page_list()[0].holder,
+            Holder::Person,
+            "a reload of the list shows who holds the tab"
+        );
+        service.hand_back(page).unwrap();
+
+        assert_eq!(
+            *recorder.controls.lock().unwrap(),
+            vec![(page, Holder::Person), (page, Holder::Agent)],
+            "taking it twice tells the interface once"
+        );
+        assert_eq!(*recorder.released.lock().unwrap(), 1);
+        assert_eq!(service.lock().page_list()[0].holder, Holder::Agent);
+    }
+
+    #[test]
+    fn the_agent_tab_cannot_move_while_the_person_holds_it() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let owner = workspace("/work/a");
+        let agent = made_page(&service, owner.clone(), "https://example.com/");
+        let other = made_page(&service, owner, "https://example.org/");
+        service.assign_agent_page(agent).unwrap();
+        service.take_control(agent).unwrap();
+
+        assert!(matches!(
+            service.assign_agent_page(other),
+            Err(BrowserError::HeldByPerson)
+        ));
+        service.hand_back(agent).unwrap();
+        service.assign_agent_page(other).unwrap();
+        assert_eq!(service.holder_of(agent), Holder::Agent);
+    }
+
+    #[test]
+    fn a_closed_tab_cannot_be_taken_or_given_back() {
+        let home = tempfile::tempdir().unwrap();
+        let (service, _) = service(home.path());
+        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
+        service.assign_agent_page(page).unwrap();
+        // The engine closing the tab takes its page out of the registry.
+        service.lock().pages.remove(&page);
+
+        assert!(matches!(
+            service.take_control(page),
+            Err(BrowserError::NotRunning)
+        ));
+        assert!(matches!(
+            service.hand_back(page),
+            Err(BrowserError::NotRunning)
+        ));
     }
 
     #[test]

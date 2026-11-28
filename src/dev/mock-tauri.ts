@@ -30,8 +30,11 @@ import type {
   Repo,
   TaskState,
   TeamMember as TeamMemberRecord,
+  TeamNote,
+  TeamNoteLink,
   TeamSnapshot,
   TerminalInfo,
+  TurnRecord,
   UpdateStatus,
   WorktreeInfo,
 } from "@/bindings";
@@ -474,7 +477,7 @@ const DEFAULT_CONFIG: AppConfig = {
     commitMessageStyle: "conventional",
     commitMessageInstructions: null,
   },
-  orchestration: { enabled: false, releaseFinishedWorkers: true },
+  orchestration: { enabled: false, releaseFinishedWorkers: false },
 };
 
 /** The same rules as the Rust validation, close enough for the interface to react to them. */
@@ -568,6 +571,30 @@ export function installMockTauri(scenario: string): void {
   const mockInstructions = new Map<string, string>();
   // A conversation is kept by its thread's id.
   const mockConversations = new Map<string, ChatMessage[]>();
+  // Each thread's unfinished turns, as the backend keeps them, and the threads whose answer is being written.
+  const mockTurns = new Map<string, TurnRecord[]>();
+  const mockAnswering = new Set<string>();
+  const threadKeyOf = (args: Args) =>
+    `${String(args.id)}:${String(args.thread)}`;
+  // Announced after the current step, so a turn that starts is read once its question is in the conversation,
+  // as the backend announces it after saving the question.
+  const announceTurns = (args: Args) =>
+    setTimeout(() => {
+      void emit("bot-turns-changed", {
+        thread: `bot:${String(args.id)}:${String(args.thread)}`,
+      });
+    }, 0);
+  // Takes a turn out of its thread's list once its answer is in the conversation.
+  const finishTurn = (args: Args, turn: string) => {
+    const key = threadKeyOf(args);
+    mockTurns.set(
+      key,
+      (mockTurns.get(key) ?? []).filter(
+        (record) => record.question.id !== turn,
+      ),
+    );
+    announceTurns(args);
+  };
   const mockThreads = new Map<string, ThreadSummary[]>();
   // The bots writing a slow reply, and the ones the person asked to stop.
   const mockSlow = new Set<string>();
@@ -599,6 +626,24 @@ export function installMockTauri(scenario: string): void {
     string,
     { name: string; kind: "command" | "url"; target: string }[]
   >();
+  // The approval rule of each server, and the confidential grants, of each bot.
+  const mockMcpRules = new Map<
+    string,
+    Map<string, { mode: "none" | "all" | "tools"; tools: string[] }>
+  >();
+  const mockMcpGrants = new Map<
+    string,
+    { server: string; tools: string[]; fingerprint: string; current: boolean }[]
+  >();
+  const mcpRulesOf = (bot: string) =>
+    (mockMcp.get(bot) ?? []).map((server) => {
+      const rule = mockMcpRules.get(bot)?.get(server.name);
+      return {
+        server: server.name,
+        mode: rule?.mode ?? ("none" as const),
+        tools: [...(rule?.tools ?? [])],
+      };
+    });
   let chatGptStatus: ChatGptStatus = {
     phase: "signedOut",
     email: null,
@@ -808,6 +853,7 @@ export function installMockTauri(scenario: string): void {
           agent: null,
           detached: false,
           agentPage: false,
+          holder: "agent",
         },
         {
           id: 2,
@@ -818,6 +864,7 @@ export function installMockTauri(scenario: string): void {
           agent: null,
           detached: false,
           agentPage: false,
+          holder: "agent",
         },
         {
           id: 3,
@@ -828,10 +875,19 @@ export function installMockTauri(scenario: string): void {
           agent: "claude",
           detached: false,
           agentPage: true,
+          holder: "agent",
         },
       ]
     : [];
   const mockThumbnails = new Map<number, string>();
+  // A recording per tab: running, or stopped as a draft to review.
+  const mockRecordings = new Map<
+    number,
+    { status: "recording" | "draft"; markdown: string }
+  >();
+  // Tabs the agent may not read until it navigates or the person shares them. The real backend
+  // marks a tab when the person types, navigates or loads it; the mock marks it when they take it.
+  const mockTouched = new Set<number>();
   for (const page of mockPages) mockThumbnails.set(page.id, MOCK_PICTURE);
   let nextPageId = mockPages.length + 1;
   let shownPage: number | null = null;
@@ -1179,15 +1235,84 @@ export function installMockTauri(scenario: string): void {
     // The mock has no orchestration, so no member is a worker.
     workerState: null,
     // The mock's simulated activity stands in for messages, so no member has one here.
-    lastMessage: null,
+    lastMessage:
+      member.id === "reviewer"
+        ? {
+            id: DEMO_REPORT_ID,
+            kind: "done",
+            body: "Revisei o guia.",
+            createdAt: 1_700,
+          }
+        : null,
   });
+  // Sample data: the reviewer's last report has changes kept with it; the channel workers and the questions show each
+  // state the screens draw.
+  const DEMO_REPORT_ID = "demo-report";
+  const DEMO_PROGRESS = [
+    { memberId: "builder", role: "Builder", state: "running" },
+    { memberId: "researcher", role: "Researcher", state: "needsYou" },
+    { memberId: "tester", role: "Tester", state: "turnEnded" },
+    { memberId: "reviewer", role: "Reviewer", state: "done" },
+  ];
+  const DEMO_CHANGES = {
+    startedAt: 1_690,
+    endedAt: 1_700,
+    shared: false,
+    truncated: false,
+    files: [
+      { path: "src/login.ts", originalPath: null, kind: "modified" },
+      { path: "src/new-form.tsx", originalPath: null, kind: "added" },
+      { path: "docs/old.md", originalPath: null, kind: "deleted" },
+      { path: "src/done.ts", originalPath: null, kind: "committed" },
+    ],
+  };
+  const demoQuery = (
+    id: string,
+    asker: string,
+    target: string,
+    state: string,
+    answer: string | null,
+  ) => ({
+    id,
+    worktree: "/work/auth",
+    askerId: asker,
+    targetId: target,
+    state,
+    question: "Posso fechar?",
+    answer,
+    reportAsked: state === "endedWithoutAnswer",
+    createdAt: 1_690,
+    answeredAt: answer ? 1_695 : null,
+  });
+  const DEMO_QUERIES = [
+    {
+      query: demoQuery("q-1", "builder", "reviewer", "waiting", null),
+      display: "waiting",
+    },
+    {
+      query: demoQuery("q-2", "builder", "researcher", "waiting", null),
+      display: "needsYou",
+    },
+    {
+      query: demoQuery("q-3", "tester", "builder", "answered", "Pode fechar."),
+      display: "answered",
+    },
+    {
+      query: demoQuery("q-4", "reviewer", "tester", "endedWithoutAnswer", null),
+      display: "endedWithoutAnswer",
+    },
+  ];
+  // The notes and their links, kept as the backend keeps them: a link stays in its worktree and goes with its note.
+  let mockNotes: TeamNote[] = [];
+  let mockNoteLinks: TeamNoteLink[] = [];
   const teamSnapshot = (): TeamSnapshot => ({
     members: mockMembers.map(recordOf),
-    notes: [],
+    notes: mockNotes.map((note) => ({ ...note })),
     pairs: mockPairs.map(({ from, to }) => ({
       a: from < to ? from : to,
       b: from < to ? to : from,
     })),
+    noteLinks: mockNoteLinks.map((link) => ({ ...link })),
   });
   // Throws the refusal when `parentId` cannot orchestrate `child`, which must be in `members`.
   const checkParent = (
@@ -1265,11 +1390,42 @@ export function installMockTauri(scenario: string): void {
     return null;
   };
 
+  // Named, so a command can answer through another one (the queue's sends answer as bots_chat does).
   mockIPC(
-    async (command, payload) => {
+    async function mockCommand(
+      command: string,
+      payload?: unknown,
+    ): Promise<unknown> {
       const args = (payload ?? {}) as Args;
       const delay = (ms: number) =>
         new Promise((resolve) => setTimeout(resolve, ms));
+
+      // Answers a send's turn, then the queued turns of its thread in order, while the thread is answering.
+      // Each one answers as bots_chat does, and leaves the list once its answer is in the conversation.
+      const answerQueue = async (first: Args): Promise<unknown> => {
+        const key = threadKeyOf(first);
+        mockAnswering.add(key);
+        try {
+          const reply = await mockCommand("bots_chat", first);
+          finishTurn(first, String(first.turn));
+          for (;;) {
+            const next = (mockTurns.get(key) ?? []).find(
+              (record) => record.state === "queued",
+            );
+            if (!next) return reply;
+            next.state = "running";
+            announceTurns(first);
+            await mockCommand("bots_chat", {
+              ...first,
+              turn: next.question.id,
+              text: next.question.text,
+            });
+            finishTurn(first, next.question.id);
+          }
+        } finally {
+          mockAnswering.delete(key);
+        }
+      };
 
       switch (command) {
         case "list_directory": {
@@ -1867,6 +2023,7 @@ export function installMockTauri(scenario: string): void {
           mockPairs = mockPairs.filter(
             (pair) => pair.from !== id && pair.to !== id,
           );
+          mockNoteLinks = mockNoteLinks.filter((link) => link.memberId !== id);
           teamChanged();
           // The session the member ran in, so the screen can close it.
           return dismissed.kind === "agent" ? dismissed.sessionId : null;
@@ -1878,6 +2035,106 @@ export function installMockTauri(scenario: string): void {
           else mockExpanded.delete(id);
           return teamChanged();
         }
+        case "team_note_save": {
+          const worktree = String(args.worktree);
+          const name = String(args.name).trim();
+          const content = String(args.content);
+          const expected =
+            args.expected === null || args.expected === undefined
+              ? null
+              : String(args.expected);
+          if (name.length < 1 || name.length > 60 || content.length > 20000) {
+            throw teamError(
+              "teamInvalid",
+              "a note name needs 1 to 60 characters and its text up to 20000",
+            );
+          }
+          const current = mockNotes.find(
+            (note) => note.worktree === worktree && note.name === name,
+          );
+          // A new note needs no note there yet; an edit needs the text the screen had. Otherwise nothing is written.
+          if (
+            expected === null
+              ? current !== undefined
+              : current?.body !== expected
+          ) {
+            return false;
+          }
+          if (current) current.body = content;
+          else mockNotes = [...mockNotes, { worktree, name, body: content }];
+          teamChanged();
+          return true;
+        }
+        case "team_note_delete": {
+          const worktree = String(args.worktree);
+          const name = String(args.name).trim();
+          const sameNote = (note: {
+            worktree: string;
+            note?: string;
+            name?: string;
+          }) => note.worktree === worktree && (note.name ?? note.note) === name;
+          if (!mockNotes.some((note) => sameNote(note))) {
+            throw teamError(
+              "teamNotFound",
+              `no note named ${name} in this team`,
+            );
+          }
+          mockNotes = mockNotes.filter((note) => !sameNote(note));
+          mockNoteLinks = mockNoteLinks.filter((link) => !sameNote(link));
+          teamChanged();
+          return null;
+        }
+        case "team_note_link":
+        case "team_note_unlink": {
+          const worktree = String(args.worktree);
+          const name = String(args.name).trim();
+          const memberId = String(args.memberId);
+          const member = memberNamed(memberId);
+          if (member.worktree !== worktree) {
+            throw teamError(
+              "teamRefused",
+              "members of different worktrees cannot be linked or answer to each other",
+            );
+          }
+          if (
+            !mockNotes.some(
+              (note) => note.worktree === worktree && note.name === name,
+            )
+          ) {
+            throw teamError(
+              "teamNotFound",
+              `no note named ${name} in this team`,
+            );
+          }
+          const isLink = (link: TeamNoteLink) =>
+            link.worktree === worktree &&
+            link.note === name &&
+            link.memberId === memberId;
+          if (command === "team_note_link") {
+            if (!mockNoteLinks.some(isLink)) {
+              mockNoteLinks = [
+                ...mockNoteLinks,
+                { worktree, note: name, memberId },
+              ];
+            }
+          } else {
+            mockNoteLinks = mockNoteLinks.filter((link) => !isLink(link));
+          }
+          teamChanged();
+          return null;
+        }
+        // Sample answers for the screens: a channel's workers in each state, one kept change list, and one question per
+        // state. A thread's workers are none in the mock; its real progress comes from the team.
+        case "team_worker_progress":
+          return String(args.origin).includes(":ch-")
+            ? structuredClone(DEMO_PROGRESS)
+            : [];
+        case "team_turn_changes":
+          return String(args.messageId) === DEMO_REPORT_ID
+            ? structuredClone(DEMO_CHANGES)
+            : null;
+        case "team_queries":
+          return structuredClone(DEMO_QUERIES);
         case "team_set_linked": {
           const a = String(args.a);
           const b = String(args.b);
@@ -2145,6 +2402,72 @@ export function installMockTauri(scenario: string): void {
           mockSkills.set(id, kept);
           return structuredClone(kept);
         }
+        case "bots_mcp_rules":
+          return structuredClone(mcpRulesOf(String(args.bot)));
+        case "bots_mcp_set_rule": {
+          const bot = String(args.bot);
+          const server = String(args.server);
+          if (
+            !(mockMcp.get(bot) ?? []).some((known) => known.name === server)
+          ) {
+            throw {
+              kind: "unknownMcp",
+              message: "the bot has no MCP server with that name",
+            };
+          }
+          const rules = mockMcpRules.get(bot) ?? new Map();
+          rules.set(server, {
+            mode: args.mode as "none" | "all" | "tools",
+            tools: [...(args.tools as string[])],
+          });
+          mockMcpRules.set(bot, rules);
+          return structuredClone(mcpRulesOf(bot));
+        }
+        case "bots_mcp_grants":
+          return structuredClone(mockMcpGrants.get(String(args.bot)) ?? []);
+        case "bots_mcp_grant": {
+          const bot = String(args.bot);
+          const server = String(args.server);
+          const tools = [...(args.tools as string[])];
+          if (
+            !(mockMcp.get(bot) ?? []).some((known) => known.name === server)
+          ) {
+            throw {
+              kind: "unknownMcp",
+              message: "the bot has no MCP server with that name",
+            };
+          }
+          if (tools.length === 0) {
+            throw {
+              kind: "invalidBot",
+              message: "the approval rule is not valid: name at least one tool",
+            };
+          }
+          const kept = (mockMcpGrants.get(bot) ?? []).filter(
+            (grant) => grant.server !== server,
+          );
+          kept.push({
+            server,
+            tools,
+            fingerprint: "mock1234abcd",
+            current: true,
+          });
+          mockMcpGrants.set(bot, kept);
+          return structuredClone(kept);
+        }
+        case "bots_mcp_revoke_grant": {
+          const bot = String(args.bot);
+          const kept = (mockMcpGrants.get(bot) ?? []).filter(
+            (grant) => grant.server !== String(args.server),
+          );
+          mockMcpGrants.set(bot, kept);
+          return structuredClone(kept);
+        }
+        // The dev mock holds no request for a bot to wait on, so none is listed and no answer is needed.
+        case "bots_mcp_pending":
+          return [];
+        case "bots_mcp_answer":
+          return null;
         case "bots_mcp_servers":
           return structuredClone(mockMcp.get(String(args.id)) ?? []);
         case "bots_mcp_add": {
@@ -2351,12 +2674,65 @@ export function installMockTauri(scenario: string): void {
         }
         case "channels_stop":
           return false;
+        // Stopping a turn is stopping the bot's answer: the mock has one answer at a time.
+        case "bots_stop_turn":
         case "bots_stop": {
           const slow = `${String(args.id)}:${String(args.thread)}`;
           if (!mockSlow.has(slow)) return false;
           mockStopRequested.add(slow);
           return true;
         }
+        // A send while the bot answers waits in the thread's queue, as the backend keeps it; the queued turns answer
+        // in order, each one as bots_chat answers.
+        case "bots_turns":
+          return structuredClone(mockTurns.get(threadKeyOf(args)) ?? []);
+        case "bots_queue_send":
+        case "bots_stop_and_send": {
+          const key = threadKeyOf(args);
+          const turns = mockTurns.get(key) ?? [];
+          const question: ChatMessage = {
+            id: String(args.turn),
+            author: "user",
+            text: String(args.text).trim(),
+            at: Math.floor(Date.now() / 1000),
+          };
+          if (mockAnswering.has(key)) {
+            turns.push({ question, state: "queued" });
+            mockTurns.set(key, turns);
+            announceTurns(args);
+            return { status: "queued" };
+          }
+          turns.push({ question, state: "running" });
+          mockTurns.set(key, turns);
+          announceTurns(args);
+          const reply = await answerQueue(args);
+          return { status: "answered", reply };
+        }
+        case "bots_retry":
+          return {
+            status: "answered",
+            reply: { ok: true, text: "Resposta de teste." },
+          };
+        case "bots_queue_cancel": {
+          const key = threadKeyOf(args);
+          const turns = mockTurns.get(key) ?? [];
+          const at = turns.findIndex(
+            (record) =>
+              record.question.id === String(args.turn) &&
+              record.state === "queued",
+          );
+          if (at < 0) {
+            throw {
+              kind: "turnNotQueued",
+              message: "it already started, was answered, or was cancelled",
+            };
+          }
+          turns.splice(at, 1);
+          announceTurns(args);
+          return null;
+        }
+        case "bots_queue_run":
+          return null;
         case "bots_chat": {
           const id = String(args.id);
           const thread = String(args.thread);
@@ -2373,8 +2749,9 @@ export function installMockTauri(scenario: string): void {
           const titled = threadsOfMockBot(id).find((one) => one.id === thread);
           if (titled && log.length === 0 && !titled.title)
             titled.title = text.slice(0, 40);
+          // A queued send carries its turn, which is the message's id, as the backend keeps it.
           log.push({
-            id: crypto.randomUUID(),
+            id: typeof args.turn === "string" ? args.turn : crypto.randomUUID(),
             author: "user",
             text,
             at: Math.floor(Date.now() / 1000),
@@ -2540,8 +2917,9 @@ export function installMockTauri(scenario: string): void {
           }
           // The engine writes its reply in pieces, and so does the mock, with Markdown in it.
           const reply = `Oi! Sou ${bot.name}. Você disse: "${text}".\n\n**Hoje:**\n- Reunião às 10h\n- Revisar o PR\n\nVeja [a agenda](https://example.com/agenda).`;
-          for (const piece of reply.split(/(?<=\s)/)) {
-            await delay(60);
+          // The engine takes a moment before its first piece, so the reply row says it is working for that long.
+          for (const [index, piece] of reply.split(/(?<=\s)/).entries()) {
+            await delay(index === 0 ? 800 : 60);
             void emit("bot-reply-delta", {
               thread: `bot:${id}:${thread}`,
               author: id,
@@ -2908,6 +3286,7 @@ export function installMockTauri(scenario: string): void {
             agent: null,
             detached: false,
             agentPage: false,
+            holder: "agent",
           };
           mockPages.push(page);
           setShown(page.id);
@@ -2930,6 +3309,19 @@ export function installMockTauri(scenario: string): void {
           if (!page) {
             throw { kind: "browser", message: `page not found: ${id}` };
           }
+          // As in the backend: the agent's tab stays with the person until they give it back.
+          const current = mockPages.find(
+            (item) =>
+              item.agentPage &&
+              JSON.stringify(item.owner) === JSON.stringify(page.owner),
+          );
+          if (current?.holder === "person") {
+            throw {
+              kind: "browser",
+              message:
+                "the person is using the agent's tab; they must give it back first",
+            };
+          }
           // One agent tab per worktree: the owner's other tabs stay open as ordinary ones.
           for (const other of mockPages) {
             if (JSON.stringify(other.owner) === JSON.stringify(page.owner)) {
@@ -2937,6 +3329,111 @@ export function installMockTauri(scenario: string): void {
             }
           }
           pagesChanged();
+          return null;
+        }
+        case "browser_page_take_control": {
+          const id = Number(args.page);
+          const page = mockPages.find((item) => item.id === id);
+          if (!page) {
+            throw { kind: "browser", message: `page not found: ${id}` };
+          }
+          if (!page.agentPage) {
+            throw {
+              kind: "browser",
+              message: "only the tab an agent uses can be taken over",
+            };
+          }
+          // Taking a tab the person already holds changes nothing, as in the backend.
+          if (page.holder === "agent") {
+            page.holder = "person";
+            mockTouched.add(id);
+            setShown(id);
+            void emit("browser-control-changed", {
+              page: id,
+              holder: "person",
+            });
+            void emit("browser-agent-released", {});
+            pagesChanged();
+          }
+          return null;
+        }
+        case "browser_page_recording_state": {
+          const id = Number(args.page);
+          if (!mockPages.some((item) => item.id === id)) {
+            throw { kind: "browser", message: `page not found: ${id}` };
+          }
+          const recording = mockRecordings.get(id);
+          return {
+            status: recording?.status ?? "idle",
+            markdown: recording?.status === "draft" ? recording.markdown : null,
+            agentReadsPage: !mockTouched.has(id),
+            // The mock's tabs belong to a worktree, so the person picks the bot.
+            bot: null,
+          };
+        }
+        case "browser_page_recording_start": {
+          const id = Number(args.page);
+          const page = mockPages.find((item) => item.id === id);
+          if (!page) {
+            throw { kind: "browser", message: `page not found: ${id}` };
+          }
+          if (page.holder !== "person") {
+            throw {
+              kind: "browser",
+              message:
+                "the person must hold the tab to record what they do on it",
+            };
+          }
+          mockRecordings.set(id, { status: "recording", markdown: "" });
+          return null;
+        }
+        case "browser_page_recording_stop": {
+          const id = Number(args.page);
+          if (mockRecordings.get(id)?.status === "recording") {
+            mockRecordings.set(id, {
+              status: "draft",
+              markdown:
+                '# Browser steps\n\nTyped, pasted and shown text, and pictures, were not kept.\n\n1. Open localhost\n\n2. Click the link "Dashboard"\n',
+            });
+          }
+          return null;
+        }
+        case "browser_page_recording_discard": {
+          mockRecordings.delete(Number(args.page));
+          return null;
+        }
+        case "browser_page_share": {
+          mockTouched.delete(Number(args.page));
+          return null;
+        }
+        case "browser_page_recording_save_skill": {
+          const id = Number(args.page);
+          if (mockRecordings.get(id)?.status !== "draft") {
+            throw {
+              kind: "invalidBot",
+              message: "there is no stopped recording to save",
+            };
+          }
+          if (args.bot === null) {
+            throw {
+              kind: "invalidBot",
+              message: "choose the bot that keeps this skill",
+            };
+          }
+          return [
+            { name: String(args.name), description: String(args.description) },
+          ];
+        }
+        case "browser_page_hand_back": {
+          const id = Number(args.page);
+          const page = mockPages.find((item) => item.id === id);
+          if (!page) {
+            throw { kind: "browser", message: `page not found: ${id}` };
+          }
+          if (page.holder === "person") {
+            page.holder = "agent";
+            void emit("browser-control-changed", { page: id, holder: "agent" });
+          }
           return null;
         }
         case "browser_page_close": {

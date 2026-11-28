@@ -586,7 +586,7 @@ fn connect_input(area: &gtk::DrawingArea, service: &Arc<BrowserService>, label: 
         move |command: PageCommand| {
             let page = BINDINGS.with(|bindings| bindings.borrow().get(&label).map(|b| b.page));
             if let Some(page) = page {
-                let _ = service.send(page, command);
+                let _ = service.person_input(page, command);
             }
         }
     };

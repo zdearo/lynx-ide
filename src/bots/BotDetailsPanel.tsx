@@ -6,6 +6,7 @@ import { commands, type BotDetail, type Grant } from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotCommandsSection } from "@/bots/BotCommandsSection";
 import { BotMcpSection } from "@/bots/BotMcpSection";
+import { McpRulesSection } from "@/bots/mcp-approval/McpRulesSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
 import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
@@ -442,6 +443,8 @@ function BotDetails({
       <BotSkillsSection botId={detail.id} />
 
       <BotMcpSection botId={detail.id} />
+
+      <McpRulesSection botId={detail.id} />
 
       <div className="mt-auto grid gap-2 border-t border-border pt-4">
         {answering && (

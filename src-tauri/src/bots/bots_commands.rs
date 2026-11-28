@@ -14,7 +14,7 @@ use crate::team::team_events::TeamChanged;
 use crate::team::team_service::TeamService;
 
 use super::bot_access::{AccessState, Grant, RegisteredRepos, RequestKind};
-use super::bot_chat::{BotChat, BotReply};
+use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_conversation::{Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{self, BotDetail, BotError, BotSetup, BotSummary, BotsRoot, NewBot};
@@ -24,6 +24,7 @@ use super::bot_processes::{BotProcesses, RunningCommand};
 use super::bot_skills::{self, BotSkill};
 use super::bot_thread::{self, ThreadSummary};
 use super::bot_tools::Announce;
+use super::bot_turn::TurnRecord;
 use super::bots_events::{BotReplyDelta, ChannelStatus, ChatMessageAdded};
 use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::{ChannelChat, ChannelSink};
@@ -730,6 +731,156 @@ pub async fn channels_chat(
         Ok::<_, AppError>(chat.send_streaming(&id, &text, &mut events)?)
     })
     .await
+}
+
+/// The turns of a bot's thread that are not finished, oldest first: queued, running, or interrupted.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_turns(
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+) -> Result<Vec<TurnRecord>, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || Ok::<_, AppError>(chat.turns(&id, &thread)?)).await
+}
+
+/// Sends the person's message as turn `turn`. A free thread answers it now and streams the answer; a thread
+/// that is answering takes the message into its queue and returns at once as `queued`.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_queue_send(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    turn: String,
+    text: String,
+) -> Result<Submitted, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let mut on_text = stream_to(app, id.clone(), thread.clone());
+        let submitted = chat.queue_turn(&id, &thread, &turn, &text, &mut on_text)?;
+        after_answer(&chat, &submitted, &id, &thread);
+        Ok::<_, AppError>(submitted)
+    })
+    .await
+}
+
+/// Parar e enviar, as one command: stops `stop_turn` while it is still the turn answered, then queues `turn`
+/// behind what was queued before it, or answers it now when the thread is free.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_stop_and_send(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    stop_turn: Option<String>,
+    turn: String,
+    text: String,
+) -> Result<Submitted, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let mut on_text = stream_to(app, id.clone(), thread.clone());
+        let submitted = chat.stop_and_send(
+            &id,
+            &thread,
+            stop_turn.as_deref(),
+            &turn,
+            &text,
+            &mut on_text,
+        )?;
+        after_answer(&chat, &submitted, &id, &thread);
+        Ok::<_, AppError>(submitted)
+    })
+    .await
+}
+
+/// Stops the turn `turn`, only while it is the one being answered. Returns whether the stop was asked.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_stop_turn(
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    turn: String,
+) -> Result<bool, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || Ok::<_, AppError>(chat.stop_turn(&id, &thread, &turn))).await
+}
+
+/// Takes a queued message out of the queue, before its turn starts.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_queue_cancel(
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    turn: String,
+) -> Result<(), IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || Ok::<_, AppError>(chat.cancel(&id, &thread, &turn)?)).await
+}
+
+/// Asks again for an interrupted turn, on purpose. It streams its answer when the thread is free, and waits
+/// in the queue, in its place, when it is not.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_retry(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    turn: String,
+) -> Result<Submitted, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let mut on_text = stream_to(app, id.clone(), thread.clone());
+        let submitted = chat.retry(&id, &thread, &turn, &mut on_text)?;
+        after_answer(&chat, &submitted, &id, &thread);
+        Ok::<_, AppError>(submitted)
+    })
+    .await
+}
+
+/// Runs the queued messages of a thread that is free, as after the app was reopened, streaming each answer.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_queue_run(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+) -> Result<(), IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let mut on_text = stream_to(app, id.clone(), thread.clone());
+        Ok::<_, AppError>(chat.run_queue(&id, &thread, &mut on_text)?)
+    })
+    .await
+}
+
+/// The pieces of a bot's answer, sent to the screen under the thread's key as they are written.
+fn stream_to(app: AppHandle, id: String, thread: String) -> impl FnMut(&str) {
+    let key = bot_thread::key_of(&id, &thread);
+    move |piece: &str| {
+        let _ = BotReplyDelta {
+            thread: key.clone(),
+            author: id.clone(),
+            text: piece.to_owned(),
+        }
+        .emit(&app);
+    }
+}
+
+/// What a bot's answer leaves behind once it was written: the queue is read again and memory may be filed.
+/// A queued message only waits, so it leaves nothing: the answer that holds the thread does this for it.
+fn after_answer(chat: &Arc<BotChat>, submitted: &Submitted, id: &str, thread: &str) {
+    if matches!(submitted, Submitted::Answered { .. }) {
+        BotChat::kick(Arc::clone(chat), id.to_owned(), thread.to_owned());
+        BotChat::after_turn(Arc::clone(chat), id.to_owned(), thread.to_owned());
+    }
 }
 
 /// Turns what a channel's send reports into the events the screen listens to.

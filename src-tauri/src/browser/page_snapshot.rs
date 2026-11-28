@@ -32,6 +32,9 @@ const ACTIONABLE: &[&str] = &[
     "treeitem",
 ];
 
+/// Roles whose value is what the person types, which `hide_values` keeps out of a snapshot.
+const EDITABLE: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton"];
+
 /// Roles that only wrap other content: they are walked through, never printed.
 const TRANSPARENT: &[&str] = &[
     "RootWebArea",
@@ -90,10 +93,12 @@ struct Walk<'a> {
     refs: &'a mut RefTable,
     out: String,
     truncated: bool,
+    hide_values: bool,
 }
 
-/// The snapshot text for the tree CDP's `Accessibility.getFullAXTree` returned.
-pub fn render(tree: &Value, refs: &mut RefTable) -> String {
+/// The snapshot text for the tree CDP's `Accessibility.getFullAXTree` returned. With `hide_values`,
+/// the value of every editable field is left out: the person may have typed sensitive text in it.
+pub fn render(tree: &Value, refs: &mut RefTable, hide_values: bool) -> String {
     let Some(list) = tree.get("nodes").and_then(Value::as_array) else {
         return String::new();
     };
@@ -108,6 +113,7 @@ pub fn render(tree: &Value, refs: &mut RefTable) -> String {
         refs,
         out: String::new(),
         truncated: false,
+        hide_values,
     };
     if let Some(root) = root {
         walk.visit(root, 0, false);
@@ -182,7 +188,11 @@ impl Walk<'_> {
         if let Some(value) = node.get("value").map(|value| text_of(Some(value)))
             && !value.is_empty()
         {
-            let _ = write!(line, " value=\"{}\"", clip(&value, MAX_NAME_CHARS));
+            if self.hide_values && EDITABLE.contains(&role) {
+                line.push_str(" value=[hidden]");
+            } else {
+                let _ = write!(line, " value=\"{}\"", clip(&value, MAX_NAME_CHARS));
+            }
         }
         Some(line)
     }
@@ -283,7 +293,7 @@ mod tests {
     #[test]
     fn actionable_elements_get_refs_and_text_is_not_repeated() {
         let mut refs = RefTable::default();
-        let text = render(&sample(), &mut refs);
+        let text = render(&sample(), &mut refs, false);
 
         assert_eq!(
             text,
@@ -295,10 +305,25 @@ mod tests {
     }
 
     #[test]
+    fn hidden_values_leave_out_what_the_person_may_have_typed() {
+        let mut refs = RefTable::default();
+        let text = render(&sample(), &mut refs, true);
+        assert!(
+            text.contains("- textbox \"Email\" [ref=e1] value=[hidden]\n"),
+            "{text}"
+        );
+        assert!(!text.contains("ana@example.com"), "{text}");
+        assert!(
+            text.contains("- heading \"Sign in\" [level=1]\n"),
+            "headings keep their text"
+        );
+    }
+
+    #[test]
     fn refs_stay_the_same_between_snapshots_and_map_back_to_nodes() {
         let mut refs = RefTable::default();
-        render(&sample(), &mut refs);
-        let second = render(&sample(), &mut refs);
+        render(&sample(), &mut refs, false);
+        let second = render(&sample(), &mut refs, false);
 
         assert!(second.contains("[ref=e1]"));
         assert_eq!(refs.node_of("e1"), Some(40));
@@ -321,7 +346,7 @@ mod tests {
         nodes[0]["childIds"] = json!(ids);
         let mut refs = RefTable::default();
 
-        let text = render(&json!({ "nodes": nodes }), &mut refs);
+        let text = render(&json!({ "nodes": nodes }), &mut refs, false);
 
         assert!(text.len() < MAX_CHARS + 200);
         assert!(text.ends_with("scroll to see the rest)\n"));
@@ -330,6 +355,6 @@ mod tests {
     #[test]
     fn an_empty_answer_gives_an_empty_snapshot() {
         let mut refs = RefTable::default();
-        assert_eq!(render(&json!({}), &mut refs), "");
+        assert_eq!(render(&json!({}), &mut refs, false), "");
     }
 }

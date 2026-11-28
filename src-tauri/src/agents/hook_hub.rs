@@ -14,10 +14,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::agent_monitor::AgentInput;
-use super::harness::harness_named;
+use super::harness::{HarnessId, harness_named};
 
 pub const HOOK_PATH: &str = "/agent-hook";
 pub const TOOL_PATH: &str = "/agent-tool";
+/// Asks whether a tool call may run. Only the gate hook of a bot's turn posts here.
+pub const GATE_PATH: &str = "/agent-gate";
 pub const TOKEN_HEADER: &str = "X-Lynx-Token";
 pub const SESSION_ENV: &str = "LYNX_SESSION_ID";
 pub const PORT_ENV: &str = "LYNX_HOOK_PORT";
@@ -39,6 +41,35 @@ pub trait ToolHandler: Send + Sync + 'static {
     fn call(&self, session_id: &str, agent: &str, tool: &str, arguments: Value) -> Value;
 }
 
+/// The answer on a tool call before it runs. Only an explicit allow lets the call through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateVerdict {
+    pub allow: bool,
+    pub reason: String,
+}
+
+impl GateVerdict {
+    pub fn allow(reason: &str) -> Self {
+        Self {
+            allow: true,
+            reason: reason.to_owned(),
+        }
+    }
+
+    pub fn deny(reason: &str) -> Self {
+        Self {
+            allow: false,
+            reason: reason.to_owned(),
+        }
+    }
+}
+
+/// Decides whether a session's tool call may run. The hub has already checked the token and that the
+/// session is open; the handler checks the rest, and an error in it must come back as a deny.
+pub trait GateHandler: Send + Sync + 'static {
+    fn decide(&self, session_id: &str, payload: &Value) -> GateVerdict;
+}
+
 /// Clones share one listener, so every session in the app reports through the same port.
 #[derive(Clone)]
 pub struct HookHub {
@@ -50,6 +81,7 @@ struct Routes {
     token: String,
     sessions: Mutex<HashMap<String, Sender<AgentInput>>>,
     tools: Mutex<Option<Arc<dyn ToolHandler>>>,
+    gate: Mutex<Option<Arc<dyn GateHandler>>>,
     /// Browser tool calls running per session, so a session in the middle of one is not frozen.
     tools_running: Mutex<HashMap<String, u32>>,
     /// Set once the address is published, so sessions can be told where to read it.
@@ -95,6 +127,7 @@ impl HookHub {
             token: uuid::Uuid::new_v4().to_string(),
             sessions: Mutex::new(HashMap::new()),
             tools: Mutex::new(None),
+            gate: Mutex::new(None),
             tools_running: Mutex::new(HashMap::new()),
             address_file: Mutex::new(None),
         });
@@ -120,6 +153,7 @@ impl HookHub {
                 token: String::new(),
                 sessions: Mutex::new(HashMap::new()),
                 tools: Mutex::new(None),
+                gate: Mutex::new(None),
                 tools_running: Mutex::new(HashMap::new()),
                 address_file: Mutex::new(None),
             }),
@@ -145,15 +179,17 @@ impl HookHub {
             (PORT_ENV.to_owned(), port.to_string()),
             (TOKEN_ENV.to_owned(), self.routes.token.clone()),
         ];
-        if let Some(file) = self
+        // Always set, even empty: a hub file inherited from another app's session would otherwise be read
+        // first, and this session would talk to that hub instead of the one that registered it.
+        let file = self
             .routes
             .address_file
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-        {
-            env.push((FILE_ENV.to_owned(), file.to_string_lossy().into_owned()));
-        }
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        env.push((FILE_ENV.to_owned(), file));
         env
     }
 
@@ -184,6 +220,15 @@ impl HookHub {
         *self
             .routes
             .tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handler);
+    }
+
+    /// Sets who decides the gated tool calls. Until then every gate request is refused.
+    pub fn set_gate_handler(&self, handler: Arc<dyn GateHandler>) {
+        *self
+            .routes
+            .gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(handler);
     }
@@ -312,7 +357,8 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn route(request: &Request, routes: &Routes) -> Reply {
-    if request.method != "POST" || !(request.path == HOOK_PATH || request.path == TOOL_PATH) {
+    let known_path = [HOOK_PATH, TOOL_PATH, GATE_PATH].contains(&request.path.as_str());
+    if request.method != "POST" || !known_path {
         return Reply::status("404 Not Found");
     }
     if !token_matches(request.token.as_deref(), &routes.token) {
@@ -321,7 +367,44 @@ fn route(request: &Request, routes: &Routes) -> Reply {
     if request.path == TOOL_PATH {
         return route_tool(&request.body, routes);
     }
+    if request.path == GATE_PATH {
+        return route_gate(&request.body, routes);
+    }
     Reply::status(route_hook(&request.body, routes))
+}
+
+/// A gate request from a tool hook of a session. Only a Claude session that is open gets a verdict;
+/// anything else, or no handler, is refused, and the relay then denies the call.
+fn route_gate(body: &[u8], routes: &Routes) -> Reply {
+    let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
+        return Reply::status("400 Bad Request");
+    };
+    if harness_named(&envelope.harness) != Some(HarnessId::Claude) {
+        return Reply::status("400 Bad Request");
+    }
+    let known = routes
+        .sessions
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(&envelope.session_id);
+    if !known {
+        return Reply::status("404 Not Found");
+    }
+    let handler = routes
+        .gate
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(handler) = handler else {
+        return Reply::status("503 Service Unavailable");
+    };
+    let verdict = handler.decide(&envelope.session_id, &envelope.payload);
+    Reply {
+        status: "200 OK",
+        body: Some(
+            serde_json::json!({ "allow": verdict.allow, "reason": verdict.reason }).to_string(),
+        ),
+    }
 }
 
 /// Compares without stopping at the first differing byte, so timing does not leak the token.
@@ -553,11 +636,10 @@ mod tests {
     #[test]
     fn a_published_address_matches_the_hub_and_sessions_are_told_where_it_is() {
         let hub = HookHub::start();
-        assert!(
-            !hub.session_env("s1")
-                .iter()
-                .any(|(name, _)| name == FILE_ENV),
-            "nothing is published yet"
+        assert_eq!(
+            env_value(&hub.session_env("s1"), FILE_ENV),
+            "",
+            "nothing is published, and an empty file name stops an inherited one being read"
         );
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("hub.json");
@@ -661,6 +743,141 @@ mod tests {
         let (status, _) = post_tool(port, &token, r#"{"sessionId":"s1","tool":"t"}"#);
 
         assert_eq!(status, "HTTP/1.1 503 Service Unavailable");
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use std::sync::Mutex as StdMutex;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// Records each call it is asked about, and answers with the verdict it was given.
+    struct Recording {
+        seen: StdMutex<Vec<(String, String)>>,
+        verdict: GateVerdict,
+    }
+
+    impl GateHandler for Recording {
+        fn decide(&self, session_id: &str, payload: &Value) -> GateVerdict {
+            let tool = payload["tool_name"].as_str().unwrap_or_default().to_owned();
+            self.seen
+                .lock()
+                .expect("the record is not poisoned")
+                .push((session_id.to_owned(), tool));
+            self.verdict.clone()
+        }
+    }
+
+    fn recording(allow: bool) -> Arc<Recording> {
+        Arc::new(Recording {
+            seen: StdMutex::new(Vec::new()),
+            verdict: if allow {
+                GateVerdict::allow("read-only")
+            } else {
+                GateVerdict::deny("needs approval")
+            },
+        })
+    }
+
+    fn hub_with(handler: Option<Arc<dyn GateHandler>>) -> (HookHub, u16, String) {
+        let hub = HookHub::start();
+        let (input, _inbox) = mpsc::channel();
+        hub.register("bot:ada:t1", input);
+        if let Some(handler) = handler {
+            hub.set_gate_handler(handler);
+        }
+        let env = hub.session_env("bot:ada:t1");
+        let port = env
+            .iter()
+            .find(|(name, _)| name == PORT_ENV)
+            .and_then(|(_, value)| value.parse().ok())
+            .expect("the hub has a port");
+        let token = env
+            .iter()
+            .find(|(name, _)| name == TOKEN_ENV)
+            .map(|(_, value)| value.clone())
+            .expect("the hub has a token");
+        (hub, port, token)
+    }
+
+    /// Posts to the gate path and returns the status line and the body.
+    fn post_gate(port: u16, token: &str, body: &str) -> (String, String) {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        let request = format!(
+            "POST {GATE_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).expect("write");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("read");
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+        (
+            head.lines().next().unwrap_or_default().to_owned(),
+            body.to_owned(),
+        )
+    }
+
+    #[test]
+    fn a_gate_request_from_an_open_session_gets_the_handlers_verdict() {
+        let handler = recording(false);
+        let (_hub, port, token) = hub_with(Some(handler.clone()));
+
+        let (status, body) = post_gate(
+            port,
+            &token,
+            r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{"tool_name":"mcp__crm__send_email"}}"#,
+        );
+
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        let verdict: Value = serde_json::from_str(&body).expect("json body");
+        assert_eq!(verdict["allow"], false);
+        assert_eq!(verdict["reason"], "needs approval");
+        assert_eq!(
+            handler.seen.lock().expect("the record").as_slice(),
+            [("bot:ada:t1".to_owned(), "mcp__crm__send_email".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_gate_request_needs_the_token_and_a_session_that_is_open() {
+        let (_hub, port, token) = hub_with(Some(recording(true)));
+
+        let (wrong, _) = post_gate(
+            port,
+            "nope",
+            r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{}}"#,
+        );
+        let (stranger, _) = post_gate(
+            port,
+            &token,
+            r#"{"sessionId":"bot:ada:other","harness":"claude","payload":{}}"#,
+        );
+
+        assert_eq!(wrong, "HTTP/1.1 401 Unauthorized");
+        assert_eq!(stranger, "HTTP/1.1 404 Not Found");
+    }
+
+    #[test]
+    fn a_gate_request_without_a_handler_or_from_another_harness_is_refused() {
+        let (_unset, port, token) = hub_with(None);
+        let (unset, _) = post_gate(
+            port,
+            &token,
+            r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{}}"#,
+        );
+        let (_hub, port, token) = hub_with(Some(recording(true)));
+        let (codex, _) = post_gate(
+            port,
+            &token,
+            r#"{"sessionId":"bot:ada:t1","harness":"codex","payload":{}}"#,
+        );
+        let (malformed, _) = post_gate(port, &token, "not json");
+
+        assert_eq!(unset, "HTTP/1.1 503 Service Unavailable");
+        assert_eq!(codex, "HTTP/1.1 400 Bad Request");
+        assert_eq!(malformed, "HTTP/1.1 400 Bad Request");
     }
 }
 

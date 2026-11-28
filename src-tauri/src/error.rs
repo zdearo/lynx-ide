@@ -154,6 +154,14 @@ pub enum IpcErrorKind {
     Browser,
     Update,
     InvalidBot,
+    /// The bot is answering: the message is queued or the turn is refused until its answer is written.
+    BotBusy,
+    /// The answer to that message was interrupted; the person retries it on purpose.
+    TurnInterrupted,
+    /// The message is not interrupted, so there is nothing to retry.
+    TurnNotInterrupted,
+    /// The message is no longer queued: it started, was answered, or was cancelled.
+    TurnNotQueued,
     /// The team has no member with that id.
     TeamNotFound,
     /// A team value is malformed: a role, a text, a bot id, a worktree or a session id that is not valid.
@@ -239,7 +247,15 @@ impl From<AppError> for IpcError {
             }
             AppError::Browser(_) => IpcErrorKind::Browser,
             AppError::Update(_) => IpcErrorKind::Update,
-            AppError::Bot(_) => IpcErrorKind::InvalidBot,
+            AppError::Bot(error) => match error {
+                crate::bots::bot_folder::BotError::Busy => IpcErrorKind::BotBusy,
+                crate::bots::bot_folder::BotError::TurnInterrupted => IpcErrorKind::TurnInterrupted,
+                crate::bots::bot_folder::BotError::NotInterrupted => {
+                    IpcErrorKind::TurnNotInterrupted
+                }
+                crate::bots::bot_folder::BotError::NotQueued => IpcErrorKind::TurnNotQueued,
+                _ => IpcErrorKind::InvalidBot,
+            },
             AppError::Team(error) => match error {
                 TeamError::MemberNotFound(_) => IpcErrorKind::TeamNotFound,
                 TeamError::Database(_) => IpcErrorKind::Storage,

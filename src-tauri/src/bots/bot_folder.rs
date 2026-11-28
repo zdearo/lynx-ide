@@ -135,6 +135,12 @@ pub enum BotError {
     ChannelBusy,
     #[error("there is no access request waiting for an answer with that id")]
     UnknownRequest,
+    #[error("that message was not interrupted, so there is nothing to retry")]
+    NotInterrupted,
+    #[error("the answer to that message was interrupted: retry it on purpose")]
+    TurnInterrupted,
+    #[error("that message is not waiting in the queue: it started, was answered, or was cancelled")]
+    NotQueued,
     #[error("that project is no longer registered in Lynx")]
     UnknownRepo,
     #[error("the model name is longer than 80 characters")]
@@ -157,6 +163,12 @@ pub enum BotError {
     InvalidMcp(String),
     #[error("the bot has no MCP server with that name")]
     UnknownMcp,
+    #[error("there is no approval waiting with that id in this conversation")]
+    UnknownApproval,
+    #[error("the approval rule is not valid: {0}")]
+    InvalidApprovalRule(String),
+    #[error("the confidential source cannot be changed: {0}")]
+    ConfidentialSource(String),
     #[error("the key is empty, has spaces, or is longer than 512 characters")]
     InvalidKey,
     #[error("that command pattern is not allowed: {0}")]

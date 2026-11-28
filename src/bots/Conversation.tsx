@@ -6,10 +6,15 @@ import { CopyButton } from "@/bots/CopyButton";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotMarkdown } from "@/bots/BotMarkdown";
 import {
+  isWriting,
+  queuedOf,
   threadOf,
+  turnStateOf,
   useBotChatStore,
   type AnswerStatus,
 } from "@/bots/bot-chat-store";
+import { InterruptedNotice, QueuedTurns } from "@/bots/TurnNotices";
+import { turnErrorText } from "@/bots/turn-errors";
 import { ArrowUpIcon, StopIcon } from "@phosphor-icons/react";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
@@ -66,6 +71,10 @@ export function Conversation({
   const send = useBotChatStore((state) => state.send);
   const decideAccess = useBotChatStore((state) => state.decideAccess);
   const stop = useBotChatStore((state) => state.stop);
+  const stopAndSend = useBotChatStore((state) => state.stopAndSend);
+  const cancelQueued = useBotChatStore((state) => state.cancelQueued);
+  const retry = useBotChatStore((state) => state.retry);
+  const runQueue = useBotChatStore((state) => state.runQueue);
   const [draft, setDraft] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
   // Whether the view sits at the bottom. A reply follows only then, so older messages are not pulled away.
@@ -81,6 +90,10 @@ export function Conversation({
       status.phase === "answering" ||
       thread.streaming !== "");
   const statusLine = thread.thinking && status ? statusText(status, botOf) : "";
+  // A bot's chat queues what is sent while it answers; a channel answers one message at a time.
+  const isBot = key.startsWith("bot:");
+  const writing = isWriting(thread);
+  const queued = queuedOf(thread);
 
   useEffect(() => {
     load(key).catch((error: unknown) =>
@@ -95,7 +108,7 @@ export function Conversation({
 
   function submit() {
     const message = draft.trim();
-    if (!message || thread.thinking || blocked) return;
+    if (!message || blocked || (thread.thinking && !isBot)) return;
     // Sending shows the new message, even when the view had been scrolled up.
     followRef.current = true;
     setDraft("");
@@ -105,6 +118,37 @@ export function Conversation({
   function stopAnswer() {
     stop(key).catch((error: unknown) =>
       toast.error(text.stopFailed, { description: errorMessage(error) }),
+    );
+  }
+
+  /** Parar e enviar: the answer being written stops, and the draft is sent behind the queue, or now. */
+  function stopAndSendDraft() {
+    const message = draft.trim();
+    if (!message || blocked) return;
+    followRef.current = true;
+    setDraft("");
+    void stopAndSend(key, message);
+  }
+
+  function cancel(turn: string) {
+    cancelQueued(key, turn).catch((error: unknown) =>
+      toast.error(turnErrorText(error, text.cancelFailed), {
+        description: errorMessage(error),
+      }),
+    );
+  }
+
+  function retryTurn(turn: string) {
+    retry(key, turn).catch((error: unknown) =>
+      toast.error(turnErrorText(error, text.retryFailed), {
+        description: errorMessage(error),
+      }),
+    );
+  }
+
+  function sendQueued() {
+    runQueue(key).catch((error: unknown) =>
+      toast.error(text.sendQueuedFailed, { description: errorMessage(error) }),
     );
   }
 
@@ -159,11 +203,23 @@ export function Conversation({
                   onDecide={(messageId, approve) =>
                     decide(bot.id, messageId, approve)
                   }
+                  interrupted={
+                    turnStateOf(thread, message.id) === "interrupted"
+                  }
+                  onRetry={() => retryTurn(message.id)}
                 />
               );
             })}
             {replying && (
               <Reply bot={botOf(writer)} streaming={thread.streaming} />
+            )}
+            {isBot && queued.length > 0 && (
+              <QueuedTurns
+                turns={queued}
+                canSend={!writing}
+                onCancel={cancel}
+                onSend={sendQueued}
+              />
             )}
           </div>
         </div>
@@ -196,7 +252,7 @@ export function Conversation({
             onKeyDown={onKeyDown}
             className="max-h-40 min-h-8 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 shadow-none focus-visible:ring-0 dark:bg-transparent"
           />
-          {thread.thinking ? (
+          {writing && (
             <TooltipIconButton
               label={text.stop}
               variant="default"
@@ -206,18 +262,24 @@ export function Conversation({
             >
               <StopIcon weight="fill" />
             </TooltipIconButton>
-          ) : (
-            <TooltipIconButton
-              label={text.send}
-              variant="default"
-              size="icon-sm"
-              className="rounded-full"
-              disabled={!draft.trim() || blocked !== undefined}
-              onClick={submit}
-            >
-              <ArrowUpIcon />
-            </TooltipIconButton>
           )}
+          {writing && isBot && draft.trim() !== "" && (
+            <Button size="sm" variant="outline" onClick={stopAndSendDraft}>
+              {text.stopAndSend}
+            </Button>
+          )}
+          <TooltipIconButton
+            label={text.send}
+            variant="default"
+            size="icon-sm"
+            className="rounded-full"
+            disabled={
+              !draft.trim() || blocked !== undefined || (writing && !isBot)
+            }
+            onClick={submit}
+          >
+            <ArrowUpIcon />
+          </TooltipIconButton>
         </div>
       </form>
     </div>
@@ -243,10 +305,15 @@ function Message({
   message,
   bot,
   onDecide,
+  interrupted,
+  onRetry,
 }: {
   message: ChatMessage;
   bot: BotSummary;
   onDecide: (messageId: string, approve: boolean) => void;
+  /** The answer to this message was cut short: it says so, and offers to ask again. */
+  interrupted: boolean;
+  onRetry: () => void;
 }) {
   const text = copy.bots.chat;
   if (message.author === "error") {
@@ -298,14 +365,19 @@ function Message({
               reason={message.text}
               onDecide={(approve) => onDecide(message.id, approve)}
             />
+          ) : message.stopped && message.text === "" ? (
+            <p className="text-meta text-muted-foreground">
+              {text.stoppedBeforeAnswer}
+            </p>
           ) : (
             <BotMarkdown>{message.text}</BotMarkdown>
           )}
-          {message.stopped && (
+          {message.stopped && message.text !== "" && (
             <p className="mt-1 text-meta text-muted-foreground">
               {text.stopped}
             </p>
           )}
+          {interrupted && <InterruptedNotice onRetry={onRetry} />}
         </div>
       </div>
     </article>

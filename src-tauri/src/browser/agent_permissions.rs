@@ -30,6 +30,12 @@ pub enum Refusal {
     ReadOnly,
     #[error("{0} is not on the list of sites the user lets agents visit (Settings > Browser)")]
     SiteNotAllowed(String),
+    #[error("the person is using this tab now; you cannot act on it until they give it back")]
+    PersonInControl,
+    #[error(
+        "the person typed in this tab: until you load it yourself, you get its structure without what they typed, and no picture, console or network"
+    )]
+    TypedByPerson,
 }
 
 /// Whether an agent may visit `address` under the list of allowed sites. An empty list allows

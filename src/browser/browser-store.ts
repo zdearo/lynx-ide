@@ -6,6 +6,7 @@ import {
   type BrowserState,
   type EngineProgress,
   type EngineStatus,
+  type Holder,
   type IpcErrorKind,
 } from "@/bindings";
 import { errorMessage } from "@/lib/error-message";
@@ -74,6 +75,12 @@ interface BrowserStoreState {
   attachPage: (page: number) => Promise<void>;
   /** Makes a tab the one the agents of its worktree use. */
   assignAgentPage: (page: number) => Promise<void>;
+  /** Takes the agent's tab over: the agent is refused until the person gives it back. */
+  takeControl: (page: number) => Promise<void>;
+  /** Gives the agent's tab back to the agent. */
+  handBack: (page: number) => Promise<void>;
+  /** Who may act on a tab changed, as the backend says. */
+  applyControl: (page: number, holder: Holder) => void;
   apply: (state: BrowserState) => void;
   loadEngine: () => Promise<void>;
   /** Downloads the engine. With `force`, an engine of the same version is installed again. */
@@ -174,6 +181,31 @@ export const useBrowserStore = create<BrowserStoreState>((set, get) => ({
       set({ failure: failureOf(error) });
     }
   },
+
+  takeControl: async (page) => {
+    try {
+      await unwrap(commands.browserPageTakeControl(page));
+      set({ failure: null });
+    } catch (error) {
+      set({ failure: failureOf(error) });
+    }
+  },
+
+  handBack: async (page) => {
+    try {
+      await unwrap(commands.browserPageHandBack(page));
+      set({ failure: null });
+    } catch (error) {
+      set({ failure: failureOf(error) });
+    }
+  },
+
+  applyControl: (page, holder) =>
+    set((state) => ({
+      pages: state.pages.map((entry) =>
+        entry.id === page ? { ...entry, holder } : entry,
+      ),
+    })),
 
   apply: (state) => set({ state }),
 

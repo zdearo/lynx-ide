@@ -14,6 +14,8 @@ mod browser_service;
 mod browser_state;
 #[cfg(any(target_os = "linux", windows))]
 mod click_counter;
+mod demonstration;
+mod demonstration_skill;
 mod detached_window;
 pub mod engine_commands;
 mod engine_files;
@@ -26,6 +28,7 @@ mod key_codes;
 mod key_names;
 #[cfg(target_os = "linux")]
 mod native_view;
+pub mod recording_commands;
 #[cfg(windows)]
 mod windows_view;
 
@@ -36,6 +39,7 @@ use native_view as platform_view;
 use windows_view as platform_view;
 #[cfg(any(windows, test))]
 mod overlay_renderer;
+mod page_control;
 mod page_log;
 mod page_owner;
 mod page_snapshot;
@@ -45,15 +49,21 @@ mod web_address;
 use std::sync::Arc;
 
 use lynx_browser_protocol::message::PageId;
+pub use page_control::Holder;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
+pub use agent_browser::{AgentBrowser, Caller, ToolFailure, ToolOutput};
+#[cfg(test)]
+pub use agent_browser::{AgentBrowserActivity, AgentBrowserPolicy};
 pub use agent_browser_bridge::{AgentToolBridge, BrowserAgentActivity, BrowserAgentReleased};
 pub use agent_permissions::AgentBrowserAccess;
 pub use browser_error::BrowserError;
+#[cfg(test)]
+pub use browser_service::Frame;
 pub use browser_service::{BrowserEvents, BrowserService, FrameSink};
 pub use browser_state::{
-    BrowserPageInfo, BrowserPagesChanged, BrowserState, BrowserStateChanged,
+    BrowserControlChanged, BrowserPageInfo, BrowserPagesChanged, BrowserState, BrowserStateChanged,
     BrowserThumbnailChanged,
 };
 pub use engine_commands::BrowserEngineProgress;
@@ -125,6 +135,10 @@ impl BrowserEvents for TauriBrowserEvents {
 
     fn agent_released(&self) {
         let _ = BrowserAgentReleased {}.emit(&self.app);
+    }
+
+    fn control_changed(&self, page: PageId, holder: Holder) {
+        let _ = BrowserControlChanged { page, holder }.emit(&self.app);
     }
 }
 

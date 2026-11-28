@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use lynx_browser_protocol::message::{KeyKind, MouseButton, PageCommand, PageId, modifiers};
 use serde_json::{Value, json};
+use url::Url;
 
 use super::agent_permissions::{AgentBrowserAccess, Refusal, site_allowed};
 use super::agent_pointer::{Controller, CursorShape, Sweep};
@@ -16,6 +17,7 @@ use super::agent_tool_definitions::Tool;
 use super::browser_error::BrowserError;
 use super::browser_service::BrowserService;
 use super::key_names;
+use super::page_control::Holder;
 use super::page_log::Level;
 use super::page_owner::PageOwner;
 use super::page_snapshot::{RefTable, render};
@@ -136,17 +138,60 @@ impl AgentBrowser {
     ) -> Result<ToolOutput, ToolFailure> {
         let tool =
             Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
-        match self.policy.access() {
-            AgentBrowserAccess::Off => return Err(Refusal::Off.into()),
-            AgentBrowserAccess::ReadOnly if tool.interacts() => {
-                return Err(Refusal::ReadOnly.into());
-            }
-            _ => {}
-        }
+        self.check_access(tool)?;
         let page = self.service.page_for(owner)?;
+        self.run_under_turn(caller, page, tool, name, arguments, |_, _| Ok(()), |_| {})
+    }
+
+    /// Runs one tool on the page the caller names, under that page's turn lock. `before` runs under the same
+    /// lock first, and may refuse: then the tool does not run. `after` runs under the lock too, with the
+    /// outcome, so what a caller records about the call stays in step with the page.
+    pub fn call_on_page(
+        &self,
+        caller: &Caller,
+        page: PageId,
+        name: &str,
+        arguments: &Value,
+        before: impl FnOnce(&BrowserService, PageId) -> Result<(), ToolFailure>,
+        after: impl FnOnce(&Result<ToolOutput, ToolFailure>),
+    ) -> Result<ToolOutput, ToolFailure> {
+        let tool =
+            Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
+        self.check_access(tool)?;
+        self.run_under_turn(caller, page, tool, name, arguments, before, after)
+    }
+
+    /// The service the tools act through, for callers that resolve pages themselves.
+    pub fn service(&self) -> &Arc<BrowserService> {
+        &self.service
+    }
+
+    fn check_access(&self, tool: Tool) -> Result<(), ToolFailure> {
+        match self.policy.access() {
+            AgentBrowserAccess::Off => Err(Refusal::Off.into()),
+            AgentBrowserAccess::ReadOnly if tool.interacts() => Err(Refusal::ReadOnly.into()),
+            _ => Ok(()),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a tool call names its page, arguments and both checks"
+    )]
+    fn run_under_turn(
+        &self,
+        caller: &Caller,
+        page: PageId,
+        tool: Tool,
+        name: &str,
+        arguments: &Value,
+        before: impl FnOnce(&BrowserService, PageId) -> Result<(), ToolFailure>,
+        after: impl FnOnce(&Result<ToolOutput, ToolFailure>),
+    ) -> Result<ToolOutput, ToolFailure> {
         // One tool at a time on a page: two agents sharing it must not interleave their clicks.
         let turn = self.service.turn_of(page).ok_or(BrowserError::NotRunning)?;
         let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        before(&self.service, page)?;
         let call = PageCall {
             service: Arc::clone(&self.service),
             policy: Arc::clone(&self.policy),
@@ -154,7 +199,9 @@ impl AgentBrowser {
             page,
             refs: self.refs_of(page),
         };
-        call.serve(caller, tool, name, arguments)
+        let outcome = call.serve(caller, tool, name, arguments);
+        after(&outcome);
+        outcome
     }
 
     fn refs_of(&self, page: PageId) -> Arc<Mutex<RefTable>> {
@@ -183,6 +230,16 @@ impl PageCall {
         name: &str,
         arguments: &Value,
     ) -> Result<ToolOutput, ToolFailure> {
+        // Checked while the turn is held: a take that started meanwhile has set the holder before
+        // it waits, so the agent never acts on a tab the person is using.
+        if self.service.holder_of(self.page) == Holder::Person {
+            return Err(Refusal::PersonInControl.into());
+        }
+        // Once the person typed in, navigated or kept the page, the agent reads nothing from it. Only
+        // a navigation to a page of its own choosing gives it back.
+        if tool != Tool::Navigate && self.service.hides_values(self.page) {
+            return Err(Refusal::TypedByPerson.into());
+        }
         let label = self.describe(tool, arguments);
         self.service.set_page_working(self.page, true);
         self.service.agent_begins(
@@ -200,7 +257,18 @@ impl PageCall {
             self.activity.used(&caller.name, self.page, name, &label);
         }
 
+        let returned = self
+            .service
+            .take_returned(self.page)
+            .then(|| self.returned_notice());
         let mut output = self.run(tool, arguments);
+        if let Some(notice) = returned {
+            match &mut output {
+                Ok(output) => output.content.insert(0, Content::Text(notice)),
+                // A failed call still has to tell the agent why its refs are gone.
+                Err(failure) => *failure = ToolFailure::Failed(format!("{notice}\n\n{failure}")),
+            }
+        }
         // What the engine answered by itself (a dialog, a refused permission) while this ran.
         let notices = self.service.log_of(self.page).take_notices();
         if let (Ok(output), false) = (&mut output, notices.is_empty()) {
@@ -320,11 +388,44 @@ impl PageCall {
         Err(Refusal::SiteNotAllowed(host_of(&state.url)).into())
     }
 
+    /// What the agent learns when the person gives the tab back: the refs it had are gone, and the
+    /// page as it is now comes first, with the field values the person may have typed left out.
+    fn returned_notice(&self) -> String {
+        *self.refs() = RefTable::default();
+        // What the person typed or navigated to is not read back, nor is the page they kept.
+        if self.service.hides_values(self.page) {
+            return "The person used this tab and gave it back, so the element refs from before are gone. You cannot read it now: navigate to a page of your own choosing to read again.".to_owned();
+        }
+        // The person may have navigated the tab to a site the agent may not use: then nothing of it
+        // is read for the agent, the same as a snapshot would refuse.
+        if self.require_allowed_page().is_err() {
+            return "The person used this tab and gave it back, so the element refs from before are gone. The page is on a site you may not use, so it is not shown.".to_owned();
+        }
+        match self.snapshot() {
+            Ok(page) => format!(
+                "The person used this tab and gave it back, so the element refs from before are gone. The page now:\n\n{page}"
+            ),
+            Err(_) => "The person used this tab and gave it back, so the element refs from before are gone. Take a new snapshot before you act.".to_owned(),
+        }
+    }
+
     fn snapshot(&self) -> Result<String, ToolFailure> {
+        // Every read of the page comes through here, so a navigation that did not load a new page
+        // cannot read the one the person used.
+        if self.service.hides_values(self.page) {
+            return Err(Refusal::TypedByPerson.into());
+        }
         let tree = self.cdp("Accessibility.getFullAXTree", json!({}))?;
         let state = self.service.state_of(self.page);
-        let body = render(&tree, &mut self.refs());
-        let mut text = format!("Page: {}\nURL: {}\n", state.title, state.url);
+        let hide_values = self.service.hides_values(self.page);
+        let body = render(&tree, &mut self.refs(), hide_values);
+        // A form the person sent may have put what they typed in the address: it is left out.
+        let url = if hide_values {
+            address_without_query(&state.url)
+        } else {
+            state.url.clone()
+        };
+        let mut text = format!("Page: {}\nURL: {url}\n", state.title);
         if state.loading {
             text.push_str("(the page is still loading)\n");
         }
@@ -345,6 +446,8 @@ impl PageCall {
         if !site_allowed(&self.policy.allowed_sites(), &address) {
             return Err(Refusal::SiteNotAllowed(host_of(&address)).into());
         }
+        // The load this asks for is the agent's own: it is what clears what the person typed.
+        let _load = self.service.agent_loading(self.page);
         let loads = self.service.loads_started(self.page);
         self.service
             .send(self.page, PageCommand::Navigate { url: address })?;
@@ -612,6 +715,10 @@ impl PageCall {
 
     fn screenshot(&self) -> Result<ToolOutput, ToolFailure> {
         self.require_allowed_page()?;
+        // A picture shows what the person typed, which the snapshot leaves out: it waits for a load.
+        if self.service.hides_values(self.page) {
+            return Err(Refusal::TypedByPerson.into());
+        }
         let shot = self.cdp("Page.captureScreenshot", json!({ "format": "png" }))?;
         let base64 = shot["data"]
             .as_str()
@@ -631,6 +738,10 @@ impl PageCall {
 
     fn console(&self, arguments: &Value) -> Result<ToolOutput, ToolFailure> {
         self.require_allowed_page()?;
+        // The page may echo what the person typed into its log: no log until the agent loads it.
+        if self.service.hides_values(self.page) {
+            return Err(Refusal::TypedByPerson.into());
+        }
         let minimum = match arguments.get("level").and_then(Value::as_str) {
             Some("error") => Level::Error,
             Some("all") => Level::Debug,
@@ -648,6 +759,10 @@ impl PageCall {
 
     fn network(&self, arguments: &Value) -> Result<ToolOutput, ToolFailure> {
         self.require_allowed_page()?;
+        // A request may carry what the person typed in its address: no requests until a load.
+        if self.service.hides_values(self.page) {
+            return Err(Refusal::TypedByPerson.into());
+        }
         let all = arguments.get("all").and_then(Value::as_bool) == Some(true);
         Ok(ToolOutput::text(
             self.service.log_of(self.page).network_text(all, 100),
@@ -775,6 +890,19 @@ fn short_address(address: &str) -> String {
     bare.trim_end_matches('/').to_owned()
 }
 
+/// The address the agent may read after the person typed in the page: no query and no fragment,
+/// since a form they sent may have put what they typed there. Unreadable addresses show nothing.
+fn address_without_query(address: &str) -> String {
+    match Url::parse(address) {
+        Ok(mut url) => {
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }
+        Err(_) => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::browser_service::{BrowserEvents, Frame, FrameSink};
@@ -825,15 +953,18 @@ mod tests {
         }
     }
 
-    fn tools(access: AgentBrowserAccess) -> AgentBrowser {
-        // No engine lives here; these tests stop before one would start.
-        let service = Arc::new(BrowserService::new(
+    /// No engine lives here; these tests stop before one would start.
+    fn service_without_engine() -> Arc<BrowserService> {
+        Arc::new(BrowserService::new(
             std::env::temp_dir().join("lynx-no-engine"),
             Arc::new(Nowhere),
             Arc::new(Nowhere),
-        ));
+        ))
+    }
+
+    fn tools(access: AgentBrowserAccess) -> AgentBrowser {
         AgentBrowser::new(
-            service,
+            service_without_engine(),
             Arc::new(Policy(access, Vec::new())),
             Arc::new(Silent),
         )
@@ -1285,5 +1416,241 @@ mod tests {
         ));
 
         service.shutdown();
+    }
+
+    /// The agent's tab on `url`, as the engine would have made it, with no engine behind it.
+    fn agent_tab(service: &BrowserService, url: &str) -> PageId {
+        let page = service.put_test_page(owner(), url);
+        service.assign_agent_page(page).unwrap();
+        page
+    }
+
+    /// One call on `page` past the gate that `call` holds for it, with the sites the user allows.
+    fn call_on(service: &Arc<BrowserService>, page: PageId, sites: Vec<String>) -> PageCall {
+        PageCall {
+            service: Arc::clone(service),
+            policy: Arc::new(Policy(AgentBrowserAccess::Full, sites)),
+            activity: Arc::new(Silent),
+            page,
+            refs: Arc::new(Mutex::new(RefTable::default())),
+        }
+    }
+
+    const EVERY_TOOL: [&str; 12] = [
+        "browser_snapshot",
+        "browser_navigate",
+        "browser_history",
+        "browser_click",
+        "browser_type",
+        "browser_press_key",
+        "browser_scroll",
+        "browser_wait",
+        "browser_screenshot",
+        "browser_select_option",
+        "browser_console",
+        "browser_network",
+    ];
+
+    #[test]
+    fn while_the_person_holds_the_tab_every_tool_is_refused() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        let call = call_on(&service, page, Vec::new());
+
+        for name in EVERY_TOOL {
+            let tool = Tool::from_name(name).unwrap();
+            let error = call.serve(&caller(), tool, name, &json!({})).unwrap_err();
+            assert!(
+                matches!(error, ToolFailure::Refused(Refusal::PersonInControl)),
+                "{name} answered {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picture_waits_once_the_person_has_typed_in_the_tab() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        // No engine runs here, so the text is not sent; it is still noted as typed.
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+
+        let error = call_on(&service, page, Vec::new())
+            .serve(
+                &caller(),
+                Tool::Screenshot,
+                "browser_screenshot",
+                &json!({}),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, ToolFailure::Refused(Refusal::TypedByPerson)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_failed_call_after_the_tab_came_back_still_says_so() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        service.hand_back(page).unwrap();
+
+        let error = call_on(&service, page, Vec::new())
+            .serve(&caller(), Tool::Snapshot, "browser_snapshot", &json!({}))
+            .unwrap_err();
+        assert!(error.to_string().contains("gave it back"), "{error}");
+    }
+
+    #[test]
+    fn a_tab_the_person_left_on_a_site_the_agent_may_not_use_is_not_read_back() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://bank.example/account");
+        service.take_control(page).unwrap();
+        service.hand_back(page).unwrap();
+
+        let error = call_on(&service, page, vec!["example.com".to_owned()])
+            .serve(&caller(), Tool::Snapshot, "browser_snapshot", &json!({}))
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("may not use"), "{message}");
+        assert!(!message.contains("The page now"), "{message}");
+    }
+
+    #[test]
+    fn once_the_person_typed_no_picture_console_or_network_reaches_the_agent() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+        service.hand_back(page).unwrap();
+        // The notice of the return is the first thing read; this checks the refusals after it.
+        service.take_returned(page);
+
+        for (name, tool) in [
+            ("browser_screenshot", Tool::Screenshot),
+            ("browser_console", Tool::Console),
+            ("browser_network", Tool::Network),
+        ] {
+            let error = call_on(&service, page, Vec::new())
+                .serve(&caller(), tool, name, &json!({}))
+                .unwrap_err();
+            assert!(
+                matches!(error, ToolFailure::Refused(Refusal::TypedByPerson)),
+                "{name} answered {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_address_the_agent_reads_has_no_query_or_fragment() {
+        assert_eq!(
+            address_without_query("https://example.com/search?q=secret#top"),
+            "https://example.com/search"
+        );
+        assert_eq!(address_without_query("about:blank"), "about:blank");
+        assert_eq!(address_without_query("not an address"), "");
+    }
+
+    #[test]
+    fn once_the_person_used_the_page_the_agent_reads_and_acts_on_none_of_it() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+        service.hand_back(page).unwrap();
+        service.take_returned(page);
+
+        for (name, tool, arguments) in [
+            ("browser_snapshot", Tool::Snapshot, json!({})),
+            (
+                "browser_history",
+                Tool::History,
+                json!({ "direction": "back" }),
+            ),
+            ("browser_click", Tool::Click, json!({ "ref": "e1" })),
+            (
+                "browser_scroll",
+                Tool::Scroll,
+                json!({ "direction": "down" }),
+            ),
+        ] {
+            let error = call_on(&service, page, Vec::new())
+                .serve(&caller(), tool, name, &arguments)
+                .unwrap_err();
+            assert!(
+                matches!(error, ToolFailure::Refused(Refusal::TypedByPerson)),
+                "{name} answered {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn navigating_to_a_page_of_its_own_choosing_is_not_refused_so_the_agent_can_leave_it() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+        service.hand_back(page).unwrap();
+        service.take_returned(page);
+
+        let error = call_on(&service, page, Vec::new())
+            .serve(
+                &caller(),
+                Tool::Navigate,
+                "browser_navigate",
+                &json!({ "url": "https://example.org/" }),
+            )
+            .unwrap_err();
+        assert!(
+            !matches!(error, ToolFailure::Refused(Refusal::TypedByPerson)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_notice_of_a_return_does_not_read_a_page_the_person_used() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        let _ = service.person_input(
+            page,
+            PageCommand::Text {
+                text: "hunter2".to_owned(),
+            },
+        );
+        service.hand_back(page).unwrap();
+
+        let error = call_on(&service, page, Vec::new())
+            .serve(
+                &caller(),
+                Tool::Navigate,
+                "browser_navigate",
+                &json!({ "url": "https://example.org/" }),
+            )
+            .unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("cannot read it now"), "{message}");
+        assert!(!message.contains("The page now"), "{message}");
     }
 }

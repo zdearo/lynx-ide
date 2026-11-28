@@ -2,7 +2,7 @@
 //! the unmodified binary in the bot's folder, with the bot's instructions and no tools, and never
 //! reads its credentials.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use specta::Type;
 
+use crate::agents::hook_install::gate_command;
 use crate::agents::skill_file;
 use crate::agents::tool_catalog::list_for;
 use crate::orchestration::tools as orchestration_tools;
@@ -28,6 +29,10 @@ use super::bot_skills;
 use super::bot_tools;
 use super::bot_topics;
 use super::command_permissions;
+use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected, plan_turn};
+use super::mcp_gate::{GatedServer, connection_identity};
+use super::mcp_policy::{self, Policy, Protection};
+use super::mcp_policy_store::McpPolicyStore;
 use crate::private_file;
 use crate::process::app_image_environment::clean_command;
 use crate::process::bounded_command::{BoundedError, run_streaming};
@@ -83,14 +88,25 @@ pub struct ClaudeCli {
     bridge: OnceLock<BotBridge>,
     /// The turns being written, by session, each with the flag that stops it.
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// The approval rules, kept by Lynx. Set once at startup: without them every server is protected.
+    policies: OnceLock<Arc<McpPolicyStore>>,
+    /// The confidential grants, kept by Lynx. Until it is set, every bot runs in protected mode with no servers.
+    confidential: OnceLock<Arc<ConfidentialSources>>,
 }
 
 /// What a run may reach beyond its prompt: the MCP servers it starts, the folders it may read, and
 /// whether it loads the bot's skills.
 #[derive(Default)]
 struct Reach {
-    /// The bot's own servers, and Lynx's server when the hub has an address.
+    /// Set for a protected turn: no shell, no coordination tools, no skills, no built-in tools, and only the
+    /// granted servers.
+    protected: bool,
+    /// The servers the run starts: the trusted ones, and the gated ones where the gate answers for them.
     servers: Map<String, Value>,
+    /// The servers the run calls by name, with no gate in front of them, as before.
+    trusted: Vec<String>,
+    /// The gated servers, with what needs approval in each, as the gate is told about them for this turn.
+    gated: HashMap<String, GatedServer>,
     read_dirs: Vec<PathBuf>,
     skills: bool,
     /// The command patterns the bot may run.
@@ -101,6 +117,8 @@ struct Reach {
     label: String,
     /// The app's executable: the bot's shell runs it with `--cli` to reach Lynx's tools.
     cli: Option<PathBuf>,
+    /// The app's executable for the gate hook. Set whenever the bridge is, protected turns included.
+    relay: Option<PathBuf>,
     /// The environment that lets that CLI reach the app as this turn's session.
     env: Vec<(String, String)>,
 }
@@ -112,6 +130,8 @@ impl ClaudeCli {
             home,
             bridge: OnceLock::new(),
             running: Mutex::new(HashMap::new()),
+            policies: OnceLock::new(),
+            confidential: OnceLock::new(),
         }
     }
 
@@ -130,30 +150,111 @@ impl ClaudeCli {
         let _ = self.bridge.set(bridge);
     }
 
+    /// Connects the approval rules the app keeps. Until it is set, every MCP server of a bot is protected.
+    pub fn attach_policy(&self, store: Arc<McpPolicyStore>) {
+        let _ = self.policies.set(store);
+    }
+
+    /// Connects the confidential grants. Until it is set, a bot runs in protected mode with no servers, which
+    /// is the safe reading of a store that is not known.
+    pub fn attach_confidential(&self, sources: Arc<ConfidentialSources>) {
+        let _ = self.confidential.set(sources);
+    }
+
+    /// The plan a bot's next turn runs with, from its grants as they are now. A store that is not connected, or
+    /// cannot be read, plans the turn sealed: protected, with no server at all.
+    pub fn plan_of(&self, bot: &str) -> TurnPlan {
+        let Some(sources) = self.confidential.get() else {
+            return TurnPlan::sealed();
+        };
+        let Ok(grants) = sources.grants_of(bot) else {
+            return TurnPlan::sealed();
+        };
+        if grants.is_empty() {
+            return TurnPlan::open();
+        }
+        let Ok(folder) = BotFolder::open(&self.bots_dir, bot) else {
+            return TurnPlan::sealed();
+        };
+        match bot_mcp::servers(folder.dir()) {
+            Ok(servers) => plan_turn(&grants, &servers),
+            Err(_) => TurnPlan::sealed(),
+        }
+    }
+
     /// What a bot's run may reach: the servers and skills in its folder, and the folders of the
     /// repositories it was granted. Lynx's own server and those folders need the bridge.
     fn reach_of(
         &self,
         session: &str,
+        bot: &str,
         dir: &Path,
         grants: &[super::bot_access::Grant],
         commands: &[String],
+        turn: &TurnPlan,
     ) -> Result<Reach, ClaudeCliError> {
+        let servers = bot_mcp::servers(dir)?;
+        let policy = self
+            .policies
+            .get()
+            .map_or(Policy::Unreadable, |store| store.policy_of(bot));
         let mut reach = Reach {
-            servers: bot_mcp::servers(dir)?,
             skills: bot_skills::any(dir),
             commands: commands.to_vec(),
             ..Reach::default()
         };
         if let Some(bridge) = self.bridge.get() {
-            reach.read_dirs = grants
-                .iter()
-                .flat_map(|grant| bridge.repos().folders_of(&grant.id))
-                .collect();
-            reach.cli = Some(bridge.executable().to_path_buf());
+            reach.relay = Some(bridge.executable().to_path_buf());
             reach.env = bridge.session_env(session);
-            // The lynx skill is in the bot's folder, so the bot runs its skills.
-            reach.skills = true;
+        }
+        // A gated server starts only where the gate can answer for it: a bridge, and a hub with an address.
+        let mediated = reach.relay.is_some() && !reach.env.is_empty();
+        if !turn.confidential {
+            if let Some(bridge) = self.bridge.get() {
+                reach.read_dirs = grants
+                    .iter()
+                    .flat_map(|grant| bridge.repos().folders_of(&grant.id))
+                    .collect();
+                reach.cli = reach.relay.clone();
+                // The lynx skill is in the bot's folder, so the bot runs its skills.
+                reach.skills = true;
+            }
+            let plan = mcp_policy::plan(&servers, &policy, mediated);
+            for name in &plan.refused {
+                log::info!(
+                    "MCP server {name} stays off: its calls need the person's approval, and nothing can answer for them"
+                );
+            }
+            reach.gated = plan
+                .gated
+                .into_iter()
+                .filter_map(|(name, protection)| {
+                    let entry = servers.get(&name)?;
+                    let gated = gated_server(&name, entry, protection, None);
+                    Some((name, gated))
+                })
+                .collect();
+            reach.trusted = plan.trusted;
+            reach.servers = plan.start;
+        } else {
+            // Protected: no shell, no `--cli`, no skills, no folders, no command patterns, no built-in
+            // tools, and no server but the granted ones. Only what the plan grants can run.
+            reach.protected = true;
+            reach.commands.clear();
+            reach.skills = false;
+            let plan = plan_protected(turn, &servers, &policy, mediated);
+            for name in &plan.refused {
+                log::info!(
+                    "confidential MCP server {name} stays off: nothing can answer for its calls"
+                );
+            }
+            for (name, protection, granted) in plan.gated {
+                if let Some(entry) = servers.get(&name) {
+                    reach.servers.insert(name.clone(), entry.clone());
+                    let gated = gated_server(&name, entry, protection, Some(granted.tools));
+                    reach.gated.insert(name, gated);
+                }
+            }
         }
         Ok(reach)
     }
@@ -189,7 +290,21 @@ impl ClaudeCli {
         message: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        self.run(bot, label, message, on_text)
+        let plan = self.plan_of(bot);
+        self.ask_planned(bot, label, message, &plan, on_text)
+    }
+
+    /// Runs a turn under `plan`, the plan written down before the turn starts. The engine runs that plan and no
+    /// other: a grant that changed since then does not widen it.
+    pub fn ask_planned(
+        &self,
+        bot: &str,
+        label: &str,
+        message: &str,
+        plan: &TurnPlan,
+        on_text: &mut dyn FnMut(&str),
+    ) -> ClaudeAnswer {
+        self.run(bot, label, message, plan, on_text)
             .unwrap_or_else(|error| ClaudeAnswer {
                 ok: false,
                 text: error.to_string(),
@@ -202,6 +317,7 @@ impl ClaudeCli {
         bot: &str,
         label: &str,
         message: &str,
+        plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ClaudeAnswer, ClaudeCliError> {
         let folder = BotFolder::open(&self.bots_dir, bot)?;
@@ -235,8 +351,21 @@ impl ClaudeCli {
         let reach = Reach {
             cancel: Arc::clone(&cancel),
             label: label.to_owned(),
-            ..self.reach_of(&session, folder.dir(), &settings.repos, &settings.commands)?
+            ..self.reach_of(
+                &session,
+                bot,
+                folder.dir(),
+                &settings.repos,
+                &settings.commands,
+                plan,
+            )?
         };
+        // The gate answers for this turn's gated servers, and only while the turn runs.
+        let _turn = self
+            .bridge
+            .get()
+            .filter(|_| !reach.gated.is_empty() || reach.protected)
+            .map(|bridge| bridge.open_turn(&session, reach.gated.clone(), reach.protected));
         self.run_in(
             folder.dir(),
             &system_prompt_of(folder.dir(), &instructions),
@@ -263,8 +392,14 @@ impl ClaudeCli {
         let cli_settings = run_dir.join("claude-settings.json");
         let mcp = run_dir.join("mcp.json");
         let prompt_file = run_dir.join("system-prompt.txt");
+        let gate = reach
+            .relay
+            .as_deref()
+            .filter(|_| !reach.gated.is_empty())
+            .map(|cli| (cli, gate_matcher(&reach.gated)));
         let excludes = claude_md_excludes(dir, &self.home);
-        fs::write(&cli_settings, cli_settings_json(excludes).to_string())?;
+        let hook = gate.as_ref().map(|(cli, matcher)| (*cli, matcher.as_str()));
+        fs::write(&cli_settings, cli_settings_json(excludes, hook).to_string())?;
         // The MCP config holds the hub's token and the servers' secrets, so only its owner can read it.
         private_file::write(
             &mcp,
@@ -287,20 +422,15 @@ impl ClaudeCli {
             )?;
         }
 
-        // A server the bot has is callable by its name. Lynx's own tools come through its shell, not MCP.
-        let mcp_tools: Vec<String> = reach
-            .servers
-            .keys()
-            .map(|name| format!("mcp__{name}"))
-            .collect();
         let launch = Launch {
             settings: &cli_settings,
             mcp: &mcp,
             read_dirs: &reach.read_dirs,
-            mcp_tools: &mcp_tools,
+            trusted: &reach.trusted,
             skills: reach.skills,
             commands: &reach.commands,
             cli: reach.cli.as_deref(),
+            gate: gate.as_ref().map(|(cli, _)| *cli),
         };
         let mut command = Command::new("claude");
         command
@@ -397,18 +527,45 @@ fn system_prompt_of(bot_dir: &Path, instructions: &str) -> String {
     .fold(prompt, |prompt, section| format!("{prompt}\n\n{section}"))
 }
 
-/// The files one run is given: its settings, its MCP config, the folders it may read, the MCP tools
-/// it may call, and whether it loads the bot's skills.
+/// The gate's record of one server: its identity, where it goes, and what it needs and allows.
+fn gated_server(
+    name: &str,
+    entry: &Value,
+    protection: Protection,
+    authorized: Option<BTreeSet<String>>,
+) -> GatedServer {
+    GatedServer {
+        identity: connection_identity(name, entry),
+        target: bot_mcp::target_of(entry).unwrap_or_default(),
+        protection,
+        authorized,
+    }
+}
+
+/// The hook matcher for the gated servers: a regex over their MCP tool names. Names are plain (lowercase,
+/// digits, dashes), so nothing in them needs escaping.
+fn gate_matcher(gated: &HashMap<String, GatedServer>) -> String {
+    let mut names: Vec<&str> = gated.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    format!("mcp__({})__.*", names.join("|"))
+}
+
+/// The files one run is given: its settings, its MCP config, the folders it may read, the servers it may
+/// call by name, and whether it loads the bot's skills.
 pub struct Launch<'a> {
     pub settings: &'a Path,
     pub mcp: &'a Path,
     pub read_dirs: &'a [PathBuf],
-    pub mcp_tools: &'a [String],
+    /// The servers the run may call by name, as before. Gated servers are not in it.
+    pub trusted: &'a [String],
     pub skills: bool,
     /// The command patterns the run may execute.
     pub commands: &'a [String],
     /// The app's executable, which the run may call with `--cli` and nothing else from its shell.
     pub cli: Option<&'a Path>,
+    /// Set on a run with gated servers: their calls ask the gate hook of this executable, and nothing
+    /// that would prompt is answered yes.
+    pub gate: Option<&'a Path>,
 }
 
 /// The arguments that make the CLI a bot: its system prompt read from `system_prompt` in place of its
@@ -459,6 +616,10 @@ pub fn bot_arguments(
     if let Some(model) = model {
         arguments.extend(["--model".to_owned(), model.to_owned()]);
     }
+    // A gated run answers no to every prompt, so an MCP call runs only when its gate says allow.
+    if launch.gate.is_some() {
+        arguments.extend(["--permission-prompts".to_owned(), "none".to_owned()]);
+    }
     // The list flags take several values, so they come last, where no flag can follow them.
     if !launch.read_dirs.is_empty() {
         arguments.push("--disallowedTools".to_owned());
@@ -468,7 +629,8 @@ pub fn bot_arguments(
     if let Some(cli) = launch.cli {
         allowed.push(format!("Bash({} --cli *)", cli.display()));
     }
-    allowed.extend(launch.mcp_tools.to_vec());
+    // A server the bot has, and that has no approval policy, is callable by its name, as it always was.
+    allowed.extend(launch.trusted.iter().map(|name| format!("mcp__{name}")));
     allowed.extend(command_permissions::rules(launch.commands));
     allowed.extend(
         launch
@@ -489,13 +651,24 @@ pub fn bot_arguments(
 
 /// The settings a run is given: the memory files it must not read, and none of the CLI's bundled
 /// skills. A bot gets only the skills in its folder. `plugin-authoring` stays listed under
-/// `disableBundledSkills` on CLI 2.1.310, so it is also switched off by name.
-fn cli_settings_json(excludes: Vec<String>) -> Value {
-    json!({
+/// `disableBundledSkills` on CLI 2.1.310, so it is also switched off by name. With a gate, the gated
+/// servers' calls ask it first: the matcher names only those servers, and the timeout is longer than the
+/// relay's own waits, so a slow app is a deny from the relay, not a kill.
+fn cli_settings_json(excludes: Vec<String>, gate: Option<(&Path, &str)>) -> Value {
+    let mut settings = json!({
         "claudeMdExcludes": excludes,
         "disableBundledSkills": true,
         "skillOverrides": { "plugin-authoring": "off" },
-    })
+    });
+    if let Some((cli, matcher)) = gate {
+        settings["hooks"] = json!({
+            "PreToolUse": [{
+                "matcher": matcher,
+                "hooks": [{ "type": "command", "command": gate_command(cli, "claude"), "timeout": 20 }],
+            }],
+        });
+    }
+    settings
 }
 
 /// The CLI's memory files that would otherwise reach the bot: the user's, and the `CLAUDE.md` of the
@@ -578,32 +751,38 @@ mod tests {
             settings: Path::new("/w/s.json"),
             mcp: Path::new("/w/m.json"),
             read_dirs: &[],
-            mcp_tools: &[],
+            trusted: &[],
             skills: false,
             commands: &[],
             cli: None,
+            gate: None,
         }
     }
 
     #[test]
     fn a_bot_with_a_granted_folder_reads_it_and_nothing_else() {
         let read = [PathBuf::from("/repos/lynx")];
-        let tools = ["mcp__lynx-bot__bot_request_access".to_owned()];
         let launch = Launch {
             settings: Path::new("/w/s.json"),
             mcp: Path::new("/w/m.json"),
             read_dirs: &read,
-            mcp_tools: &tools,
+            trusted: &[],
             skills: false,
             commands: &[],
             cli: None,
+            gate: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
 
         assert_eq!(value_after(&arguments, "--tools"), Some("Read,Glob,Grep"));
         assert!(arguments.contains(&"Read(/repos/lynx/**)".to_owned()));
-        assert!(arguments.contains(&"mcp__lynx-bot__bot_request_access".to_owned()));
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument.starts_with("mcp__")),
+            "no MCP tool is allowed by name"
+        );
         assert!(
             arguments.contains(&"Read(**/.env)".to_owned()),
             "secrets are denied"
@@ -687,6 +866,7 @@ mod tests {
         let read = [PathBuf::from("/repos/lynx")];
         let launch = Launch {
             read_dirs: &read,
+            trusted: &[],
             skills: true,
             ..plain_launch()
         };
@@ -735,24 +915,135 @@ mod tests {
     }
 
     #[test]
-    fn a_server_the_bot_has_is_callable_by_its_name() {
-        let tools = ["mcp__github".to_owned()];
+    fn a_gated_run_answers_no_to_every_prompt_and_allows_no_server_by_name() {
+        let gated = Launch {
+            gate: Some(Path::new("/opt/lynx/lynx-ide")),
+            ..plain_launch()
+        };
+
+        let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &gated);
+
+        assert_eq!(
+            value_after(&arguments, "--permission-prompts"),
+            Some("none")
+        );
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument.starts_with("mcp__")),
+            "an MCP call runs only when the gate allows it"
+        );
+        let ungated = bot_arguments("oi", Path::new("/w/system.txt"), None, &plain_launch());
+        assert!(!ungated.contains(&"--permission-prompts".to_owned()));
+    }
+
+    #[test]
+    fn a_gated_run_asks_the_gate_before_the_calls_of_its_gated_servers_only() {
+        let settings = cli_settings_json(
+            Vec::new(),
+            Some((Path::new("/opt/it's/lynx-ide"), "mcp__(crm)__.*")),
+        );
+
+        let hook = &settings["hooks"]["PreToolUse"][0];
+        assert_eq!(hook["matcher"], "mcp__(crm)__.*");
+        assert_eq!(hook["hooks"][0]["type"], "command");
+        assert_eq!(hook["hooks"][0]["timeout"], 20);
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            "'/opt/it'\\''s/lynx-ide' --agent-gate claude"
+        );
+        assert_eq!(cli_settings_json(Vec::new(), None).get("hooks"), None);
+    }
+
+    #[test]
+    fn the_matcher_names_each_gated_server_and_only_those() {
+        let gated = |name: &str| {
+            (
+                name.to_owned(),
+                GatedServer {
+                    identity: String::new(),
+                    target: String::new(),
+                    protection: super::super::mcp_policy::Protection::All,
+                    authorized: None,
+                },
+            )
+        };
+        let servers: HashMap<String, GatedServer> =
+            [gated("mail"), gated("crm")].into_iter().collect();
+
+        assert_eq!(gate_matcher(&servers), "mcp__(crm|mail)__.*");
+    }
+
+    #[test]
+    fn a_trusted_server_is_allowed_by_name_and_a_gated_run_does_not_allow_its_gated_servers() {
+        let trusted = ["notes".to_owned()];
         let launch = Launch {
-            mcp_tools: &tools,
+            trusted: &trusted,
+            gate: Some(Path::new("/opt/lynx/lynx-ide")),
             ..plain_launch()
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
 
+        let allowed = arguments
+            .iter()
+            .position(|argument| argument == "--allowedTools")
+            .map(|index| &arguments[index + 1..])
+            .expect("an allow list");
+        assert!(allowed.contains(&"mcp__notes".to_owned()));
+        assert!(
+            !allowed.iter().any(|rule| rule.contains("crm")),
+            "a gated server is never allowed by name"
+        );
         assert_eq!(
-            value_after(&arguments, "--allowedTools"),
-            Some("mcp__github")
+            value_after(&arguments, "--permission-prompts"),
+            Some("none")
         );
     }
 
     #[test]
+    fn a_protected_turn_has_no_built_in_tools_no_shell_no_skills_and_no_allow_rule() {
+        let gate = Path::new("/opt/lynx/lynx-ide");
+        let protected = Launch {
+            gate: Some(gate),
+            ..plain_launch()
+        };
+
+        let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &protected);
+
+        assert_eq!(
+            value_after(&arguments, "--tools"),
+            Some(""),
+            "no built-in tool at all"
+        );
+        assert!(
+            !arguments.contains(&"--allowedTools".to_owned()),
+            "no allow rule: every call waits for the gate"
+        );
+        assert!(
+            !arguments
+                .iter()
+                .any(|argument| argument.starts_with("Bash")),
+            "no shell"
+        );
+        assert!(
+            !arguments.contains(&"--add-dir".to_owned()),
+            "no folder is granted"
+        );
+        assert!(
+            arguments.contains(&"--disable-slash-commands".to_owned()),
+            "no skill runs"
+        );
+        assert_eq!(
+            value_after(&arguments, "--permission-prompts"),
+            Some("none")
+        );
+        assert!(arguments.contains(&"--strict-mcp-config".to_owned()));
+    }
+
+    #[test]
     fn the_run_switches_off_the_cli_bundled_skills_but_keeps_the_memory_excludes() {
-        let settings = cli_settings_json(vec!["/home/u/.claude/CLAUDE.md".to_owned()]);
+        let settings = cli_settings_json(vec!["/home/u/.claude/CLAUDE.md".to_owned()], None);
 
         assert_eq!(settings["disableBundledSkills"], true);
         assert_eq!(settings["skillOverrides"]["plugin-authoring"], "off");
@@ -995,10 +1286,11 @@ mod cli_tests {
             settings: Path::new("/w/s.json"),
             mcp: Path::new("/w/m.json"),
             read_dirs: &[],
-            mcp_tools: &[],
+            trusted: &[],
             skills: true,
             commands: &[],
             cli: Some(Path::new("/opt/lynx/lynx-ide")),
+            gate: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
@@ -1021,10 +1313,11 @@ mod cli_tests {
             settings: Path::new("/w/s.json"),
             mcp: Path::new("/w/m.json"),
             read_dirs: &[],
-            mcp_tools: &[],
+            trusted: &[],
             skills: true,
             commands: &commands,
             cli: Some(Path::new("/opt/lynx/lynx-ide")),
+            gate: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);

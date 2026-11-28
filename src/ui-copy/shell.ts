@@ -9,7 +9,10 @@ export const shellCopy = {
   rightPanel: {
     label: "Side panel",
     tabs: "Side panel tabs",
-    toggle: "Toggle side panel",
+    toggle: "Toggle context panel",
+    close: "Close context panel",
+    back: "Back to context",
+    expand: (name: string) => `Open ${name} in workspace`,
   },
 
   shortcuts: {

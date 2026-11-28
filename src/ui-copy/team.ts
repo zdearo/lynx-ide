@@ -1,5 +1,7 @@
 export const teamCopy = {
   team: {
+    shell: "Shell",
+    newShell: "New shell",
     mapLabel: "Team map",
     mode: { terminal: "Terminal" },
     switchToTeam: "Switch to team",

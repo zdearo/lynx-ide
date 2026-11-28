@@ -529,7 +529,8 @@ function seedBenchmark(seeded: ReturnType<typeof seedRepos>): void {
 
 export function installMockTauri(scenario: string): void {
   // `restore` is the full mock plus a session that was open when the app quit.
-  const full = scenario === "full" || scenario === "restore";
+  const full =
+    scenario === "full" || scenario === "restore" || scenario === "linked";
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
@@ -764,6 +765,43 @@ export function installMockTauri(scenario: string): void {
     worktrees[repo.id] = [worktree(path, repo.name, "main", null, true)];
     return repo;
   };
+
+  // A linked folder as a scan of its directory finds it: a repo at the top and one inside a subfolder.
+  const linkMockFolder = (folder: Folder, sourcePath: string) => {
+    folder.sourcePath = sourcePath;
+    folder.linkedRootId = folder.id;
+    const clients: Folder = {
+      id: `f${++nextFolderId}`,
+      name: "clients",
+      parentId: folder.id,
+      collapsed: false,
+      sourcePath: `${sourcePath}/clients`,
+      linkedRootId: folder.id,
+      missing: false,
+    };
+    folders.push(clients);
+    const top = addMockRepo(`${sourcePath}/lynx`);
+    top.folderId = folder.id;
+    top.linkedRootId = folder.id;
+    const inner = addMockRepo(`${sourcePath}/clients/acme`);
+    inner.folderId = clients.id;
+    inner.linkedRootId = folder.id;
+  };
+
+  // `linked` is the full mock plus a folder linked to a directory on disk, as a scan made it: its repos are there at once.
+  if (scenario === "linked") {
+    const code: Folder = {
+      id: "f-code",
+      name: "Code",
+      parentId: null,
+      collapsed: false,
+      sourcePath: null,
+      linkedRootId: null,
+      missing: false,
+    };
+    folders.push(code);
+    linkMockFolder(code, "/home/dev/code");
+  }
 
   let nextSessionId = 0;
   // The login tests agent's session was open when the app quit, so it waits to be restored (`restore` only).
@@ -1689,6 +1727,14 @@ export function installMockTauri(scenario: string): void {
           }
           return null;
         }
+        case "get_pull_request_files":
+          return {
+            files: [
+              { filename: "src/session.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-return null\n+return session" },
+              { filename: "src/browser.png", status: "added", additions: 0, deletions: 0, patch: null },
+            ],
+            nextPage: null,
+          };
         case "get_pull_request_discussion":
           await delay(60);
           return structuredClone(mockDiscussion);
@@ -2976,27 +3022,7 @@ export function installMockTauri(scenario: string): void {
           };
           folders.push(folder);
           const sourcePath = (args.sourcePath as string | null) ?? null;
-          if (sourcePath) {
-            // What a scan of a code folder finds: a repo at the top and one inside a subfolder.
-            folder.sourcePath = sourcePath;
-            folder.linkedRootId = folder.id;
-            const clients: Folder = {
-              id: `f${++nextFolderId}`,
-              name: "clients",
-              parentId: folder.id,
-              collapsed: false,
-              sourcePath: `${sourcePath}/clients`,
-              linkedRootId: folder.id,
-              missing: false,
-            };
-            folders.push(clients);
-            const top = addMockRepo(`${sourcePath}/lynx`);
-            top.folderId = folder.id;
-            top.linkedRootId = folder.id;
-            const inner = addMockRepo(`${sourcePath}/clients/acme`);
-            inner.folderId = clients.id;
-            inner.linkedRootId = folder.id;
-          }
+          if (sourcePath) linkMockFolder(folder, sourcePath);
           return structuredClone(folder);
         }
         case "preview_linked_folder": {

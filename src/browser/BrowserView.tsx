@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from "react";
 
 import { commands } from "@/bindings";
 import {
+  ArrowLeftIcon,
   ArrowSquareOutIcon,
+  BrowsersIcon,
   ArrowsClockwiseIcon,
   CornersInIcon,
   SparkleIcon,
@@ -13,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { EngineProgressBar } from "@/browser/EngineProgressBar";
+import { BrowserTabPanel } from "@/browser/BrowserTabPanel";
 import { useBrowserStore } from "@/browser/browser-store";
 import { RecordingSection } from "@/browser/demonstration/RecordingSection";
 import { isBrowserWindow } from "@/browser/browser-window";
@@ -25,7 +28,8 @@ const OVERLAYS =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /** The browser: a toolbar, and the area the engine's page is shown in by a native view. */
-export function BrowserView() {
+export function BrowserView({ onReturn }: { onReturn?: () => void }) {
+  const [picker, setPicker] = useState(false);
   const state = useBrowserStore((s) => s.state);
   const starting = useBrowserStore((s) => s.starting);
   const failure = useBrowserStore((s) => s.failure);
@@ -55,18 +59,31 @@ export function BrowserView() {
     const tick = () => {
       const box = slot.current?.getBoundingClientRect();
       const covered = document.querySelector(OVERLAYS) !== null;
+      // The native page is above the web view. Keep it to the left of any floating pane.
+      const overlays = document.querySelectorAll(
+        '[data-browser-overlay="true"]',
+      );
+      const right =
+        box &&
+        Array.from(overlays).reduce(
+          (edge, overlay) =>
+            Math.min(edge, overlay.getBoundingClientRect().left),
+          box.right,
+        );
+      const width =
+        box && right !== undefined ? Math.max(0, right - box.left) : 0;
       const key =
-        box && !covered
-          ? `${box.left}|${box.top}|${box.width}|${box.height}`
+        box && !covered && width > 0
+          ? `${box.left}|${box.top}|${width}|${box.height}`
           : "hidden";
       if (key !== last) {
         last = key;
-        if (box && !covered) {
+        if (box && !covered && width > 0) {
           void commands.browserPlace(
             page,
             box.left,
             box.top,
-            box.width,
+            width,
             box.height,
           );
         } else {
@@ -84,7 +101,11 @@ export function BrowserView() {
 
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
-      <Toolbar />
+      <Toolbar
+        onReturn={onReturn}
+        picker={picker}
+        togglePicker={() => setPicker((open) => !open)}
+      />
       {showing && agentTab && page !== null && (
         <RecordingSection page={page} holding={holding} />
       )}
@@ -103,11 +124,39 @@ export function BrowserView() {
           </p>
         )}
       </div>
+      {onReturn && (
+        <div
+          id="browser-tab-picker"
+          data-browser-overlay={picker}
+          inert={!picker}
+          className={cn(
+            "absolute top-11 right-2 z-30 h-[min(37rem,calc(100%-3.25rem))] w-[min(17rem,calc(100%-1rem))] origin-top overflow-hidden rounded-lg border border-hairline bg-sidebar transition-[transform,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
+            picker
+              ? "visible translate-y-0 opacity-100"
+              : "invisible -translate-y-3 opacity-0",
+          )}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            setPicker(false);
+            document.getElementById("browser-tab-picker-toggle")?.focus();
+          }}
+        >
+          {picker && <BrowserTabPanel picker />}
+        </div>
+      )}
     </div>
   );
 }
 
-function Toolbar() {
+function Toolbar({
+  onReturn,
+  picker,
+  togglePicker,
+}: {
+  onReturn?: () => void;
+  picker: boolean;
+  togglePicker: () => void;
+}) {
   const state = useBrowserStore((s) => s.state);
   const navigate = useBrowserStore((s) => s.navigate);
   const running = state.status === "running";
@@ -140,6 +189,11 @@ function Toolbar() {
       aria-label={copy.browser.label}
       className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-1.5"
     >
+      {onReturn && (
+        <TooltipIconButton label={copy.team.switchToTeam} onClick={onReturn}>
+          <ArrowLeftIcon weight="regular" />
+        </TooltipIconButton>
+      )}
       <TooltipIconButton
         label={copy.browser.back}
         disabled={!hasPage || !state.canGoBack}
@@ -182,6 +236,20 @@ function Toolbar() {
           spellCheck={false}
         />
       </form>
+      {onReturn && (
+        <TooltipIconButton
+          id="browser-tab-picker-toggle"
+          label={copy.browser.panel.selectTab}
+          aria-controls="browser-tab-picker"
+          aria-expanded={picker}
+          onClick={togglePicker}
+          onKeyDown={(event) => {
+            if (picker && event.key === "Escape") togglePicker();
+          }}
+        >
+          <BrowsersIcon weight="regular" />
+        </TooltipIconButton>
+      )}
       <TooltipIconButton
         label={
           isAgentPage ? copy.browser.agentAssigned : copy.browser.assignAgent

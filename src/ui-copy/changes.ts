@@ -116,6 +116,14 @@ export const changesCopy = {
   },
 
   pullRequest: {
+    files: {
+      tab: "Files changed",
+      patch: "Pull request diff",
+      loading: "Loading changed files…",
+      empty: "No files changed.",
+      noPatch: "GitHub did not provide a patch for this file.",
+      more: "Load more files",
+    },
     tab: "Pull request",
     title: "Pull request",
     noWorktree: "Select a worktree to see its pull request.",

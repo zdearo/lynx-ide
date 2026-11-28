@@ -3,7 +3,6 @@ import { MinusIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { ChangeMark } from "@/changes/ChangeMark";
 import type { ChangeEntry } from "@/changes/change-sections";
-import { FileTypeIcon } from "@/files/FileTypeIcon";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
@@ -29,7 +28,7 @@ interface ChangeRowProps {
   onPin: () => void;
 }
 
-/** One changed file: icon, name with its folder, then on the right the actions, the lines added and removed, and the status letter. */
+/** One changed file: status letter, path, actions and lines added or removed. */
 export function ChangeRow({
   entry,
   open,
@@ -87,12 +86,7 @@ export function ChangeRow({
           : "text-sidebar-foreground hover:bg-sidebar-accent/50",
       )}
     >
-      <FileTypeIcon
-        name={name}
-        isDirectory={false}
-        open={false}
-        className="text-muted-foreground"
-      />
+      <ChangeMark kind={kind} />
       <span
         className={cn(
           "min-w-0 truncate",
@@ -154,7 +148,6 @@ export function ChangeRow({
             )}
           </span>
         )}
-        <ChangeMark kind={kind} />
       </div>
     </div>
   );

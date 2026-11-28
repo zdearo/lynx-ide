@@ -16,11 +16,14 @@ import type { IconComponent } from "@/components/icons/icon-component";
 
 import { FilesPanel } from "@/files/FilesPanel";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
-import type { RightPanelTabId } from "@/right-panel/right-panel-store";
+import type {
+  RightPanelTabId,
+  WorkspaceSection,
+} from "@/right-panel/right-panel-store";
 import { copy } from "@/ui-copy";
 
-export interface RightPanelTab {
-  id: RightPanelTabId;
+export interface RightPanelTab<T extends RightPanelTabId = RightPanelTabId> {
+  id: T;
   label: string;
   icon: IconComponent;
   panel: ComponentType;
@@ -29,7 +32,7 @@ export interface RightPanelTab {
 }
 
 /** Add a tab here and it appears in the side panel's tab bar. */
-export const RIGHT_PANEL_TABS: readonly RightPanelTab[] = [
+export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
   {
     id: "files",
     label: copy.files.title,

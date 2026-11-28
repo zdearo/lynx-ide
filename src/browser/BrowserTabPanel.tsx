@@ -8,7 +8,7 @@ import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 
 /** The browser tabs of the selected worktree, each with a picture of its page. */
-export function BrowserTabPanel() {
+export function BrowserTabPanel({ picker = false }: { picker?: boolean }) {
   const worktreePath = useSelectedWorktree()?.worktree.path ?? null;
   const pages = useBrowserStore((state) => state.pages);
   const thumbnails = useBrowserStore((state) => state.thumbnails);
@@ -22,26 +22,28 @@ export function BrowserTabPanel() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex shrink-0 items-center gap-2 py-1.5 pr-2 pl-3">
-        <h2 className="text-ui font-semibold">{copy.browser.panel.title}</h2>
-        {tabs.length > 0 && (
-          <span className="text-meta text-muted-foreground tabular-nums">
-            {copy.browser.panel.count(tabs.length)}
-          </span>
-        )}
-        {worktreePath && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="ml-auto h-[26px] gap-1.5 px-2 text-nested text-muted-foreground hover:text-foreground"
-            onClick={createTab}
-          >
-            <PlusIcon className="size-3.5" />
-            {copy.browser.panel.newTab}
-          </Button>
-        )}
-      </div>
+      {!picker && (
+        <div className="flex shrink-0 items-center gap-2 py-1.5 pr-2 pl-3">
+          <h2 className="text-ui font-semibold">{copy.browser.panel.title}</h2>
+          {tabs.length > 0 && (
+            <span className="text-meta text-muted-foreground tabular-nums">
+              {copy.browser.panel.count(tabs.length)}
+            </span>
+          )}
+          {worktreePath && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="ml-auto h-[26px] gap-1.5 px-2 text-nested text-muted-foreground hover:text-foreground"
+              onClick={createTab}
+            >
+              <PlusIcon className="size-3.5" />
+              {copy.browser.panel.newTab}
+            </Button>
+          )}
+        </div>
+      )}
 
       {tabs.length > 0 ? (
         <ScrollArea className="min-h-0 flex-1">

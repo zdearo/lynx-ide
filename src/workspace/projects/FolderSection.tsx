@@ -1,10 +1,5 @@
 import type { ReactNode } from "react";
-import {
-  FolderIcon,
-  FolderOpenIcon,
-  FolderPlusIcon,
-  LinkIcon,
-} from "@phosphor-icons/react";
+import { FolderIcon, FolderOpenIcon, LinkIcon } from "@phosphor-icons/react";
 import { CaretRightIcon, DotsThreeIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
@@ -145,15 +140,6 @@ export function FolderSection({
         </button>
 
         <div className="pointer-events-none absolute top-0.5 right-1 flex items-center gap-0.5 rounded-md bg-sidebar opacity-0 transition-opacity group-has-[:focus-visible]/folder:opacity-100 group-hover/folder:opacity-100">
-          <TooltipIconButton
-            className="pointer-events-auto"
-            label={copy.folders.newFolder}
-            onClick={() =>
-              askFolderDialog({ mode: "create", parentId: folder.id })
-            }
-          >
-            <FolderPlusIcon />
-          </TooltipIconButton>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <TooltipIconButton

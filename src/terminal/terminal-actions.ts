@@ -7,6 +7,9 @@ import { useDialogStore } from "@/dialog-store";
 import { copy } from "@/ui-copy";
 import { errorMessage } from "@/lib/error-message";
 import { TERMINAL_PRESETS, type TerminalPreset } from "@/agents/agent-presets";
+import { useBrowserStore } from "@/browser/browser-store";
+import { useEditorStore } from "@/editor/editor-store";
+import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTeamStore } from "@/team/team-store";
 import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -40,12 +43,14 @@ export async function startTerminal(
   command: string | null,
 ): Promise<boolean> {
   try {
-    await useTerminalStore.getState().create(worktreePath, command);
-    // Only the person starts a terminal here, so only this brings it in front of the team. A session the backend or
-    // the team starts never comes through this function.
-    useTeamStore.getState().setMode(worktreePath, "terminal");
-    // Starting something in a worktree means looking at it.
+    const session = await useTerminalStore
+      .getState()
+      .create(worktreePath, command);
     useWorkspaceStore.getState().selectWorktree(worktreePath);
+    useBrowserStore.getState().setOpen(false);
+    useEditorStore.getState().show(worktreePath, null);
+    useRightPanelStore.getState().expandSection(null);
+    useTeamStore.getState().showSession(session.id);
     return true;
   } catch (error) {
     toast.error(copy.terminal.createFailed, {

@@ -18,6 +18,7 @@ use super::pull_request_discussion::{
     Discussion, add_comment, read as read_discussion, reply_to_thread, set_thread_resolved,
 };
 use super::pull_request_draft::{DraftedPullRequest, draft};
+use super::pull_request_files::{PullRequestFilePage, read as read_files};
 use super::pull_request_logs::{CheckLog, read as read_check_log};
 use super::pull_request_lookup::{PullRequest, PullRequestState, lookup};
 
@@ -165,6 +166,24 @@ pub async fn run_pull_request_action(
     run_blocking(move || {
         let root = workspace.resolve_worktree(&worktree_path)?;
         run_action(&root, number, &action).map_err(AppError::from)
+    })
+    .await
+}
+
+/// A page of GitHub's changed files for the PR of this worktree.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_pull_request_files(
+    workspace: State<'_, WorkspaceService>,
+    worktree_path: String,
+    number: u32,
+    head: String,
+    page: u32,
+) -> Result<PullRequestFilePage, IpcError> {
+    let workspace = workspace.inner().clone();
+    run_blocking(move || {
+        let root = workspace.resolve_worktree(&worktree_path)?;
+        read_files(&root, number, &head, page)
     })
     .await
 }

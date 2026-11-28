@@ -1,18 +1,14 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
-import {
-  FolderPlusIcon,
-  FolderSimpleIcon,
-  MagnifyingGlassIcon,
-} from "@phosphor-icons/react";
+import { FolderSimpleIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 
-import {
-  SegmentedControl,
-  type SegmentOption,
-} from "@/components/SegmentedControl";
+import { FilterStrip, type SegmentOption } from "@/components/SegmentedControl";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
+import { useBrowserStore } from "@/browser/browser-store";
+import { useEditorStore } from "@/editor/editor-store";
+import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { agentsByWorktree } from "@/workspace/projects/collapsed-summary";
@@ -54,7 +50,6 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const collapsedRepoIds = useWorkspaceStore((state) => state.collapsedRepoIds);
   const selectedPath = useWorkspaceStore((state) => state.selectedWorktreePath);
   const selectWorktree = useWorkspaceStore((state) => state.selectWorktree);
-  const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
   const askAddProject = useDialogStore((state) => state.askAddProject);
   const sessions = useTerminalStore((state) => state.sessions);
   const agents = useMemo(() => agentsByWorktree(sessions), [sessions]);
@@ -75,33 +70,24 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="flex h-9 shrink-0 items-center justify-between pr-2 pl-3">
-        <h2 className="text-xs font-medium text-muted-foreground">
-          {copy.sidebar.title}
-        </h2>
-        <div className="flex items-center">
-          <TooltipIconButton
-            label={copy.folders.newFolder}
-            onClick={() => askFolderDialog({ mode: "create", parentId: null })}
-          >
-            <FolderPlusIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.sidebar.addProject}
-            onClick={() => askAddProject(true)}
-          >
-            <FolderSimpleIcon />
-          </TooltipIconButton>
-        </div>
+      <div className="mx-2 mb-2.5 flex h-11 shrink-0 items-center justify-between border-b border-hairline pr-1 pl-1.5">
+        <h2 className="text-ui font-semibold">{copy.sidebar.title}</h2>
+        <TooltipIconButton
+          label={copy.sidebar.addProject}
+          onClick={() => askAddProject(true)}
+        >
+          <FolderSimpleIcon weight="regular" />
+        </TooltipIconButton>
       </div>
       {!empty && (
-        <div className="flex flex-col items-start gap-2 px-2 pb-2">
+        <div className="flex flex-col items-start gap-1 px-2 pb-2">
           <div className="relative w-full">
             <MagnifyingGlassIcon
               aria-hidden
               className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
             />
             <Input
+              data-project-search
               type="search"
               value={query}
               aria-label={copy.sidebar.search}
@@ -110,10 +96,10 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
               onKeyDown={(event) => {
                 if (event.key === "Escape") setQuery("");
               }}
-              className="h-7 border-transparent bg-muted/40 pl-7 text-nested shadow-none focus-visible:bg-muted/60"
+              className="h-8 border-hairline bg-muted/35 pl-7 text-nested shadow-none focus-visible:bg-muted/60"
             />
           </div>
-          <SegmentedControl
+          <FilterStrip
             label={copy.sidebar.filterLabel}
             options={FILTER_OPTIONS}
             value={filter}
@@ -151,6 +137,9 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
                 agents,
                 selectedPath,
                 onSelectWorktree: (path) => {
+                  useBrowserStore.getState().setOpen(false);
+                  useRightPanelStore.getState().expandSection(null);
+                  useEditorStore.getState().show(path, null);
                   selectWorktree(path);
                   onNavigate?.();
                 },

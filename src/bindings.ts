@@ -383,6 +383,8 @@ export const commands = {
 	cleanUpMergedWorktree: (repoId: string, worktreePath: string) => typedError<RemoveWorktreeResult, IpcError>(__TAURI_INVOKE("clean_up_merged_worktree", { repoId, worktreePath })),
 	/**  The log of the GitHub Actions job a check points at. Only its end is returned. */
 	getCheckLog: (worktreePath: string, detailsUrl: string, failedOnly: boolean) => typedError<CheckLog, IpcError>(__TAURI_INVOKE("get_check_log", { worktreePath, detailsUrl, failedOnly })),
+	/**  A page of GitHub's changed files for the PR of this worktree. */
+	getPullRequestFiles: (worktreePath: string, number: number, head: string, page: number) => typedError<PullRequestFilePage, IpcError>(__TAURI_INVOKE("get_pull_request_files", { worktreePath, number, head, page })),
 	/**  The conversation, reviews and inline threads of a pull request. */
 	getPullRequestDiscussion: (worktreePath: string, number: number) => typedError<Discussion, IpcError>(__TAURI_INVOKE("get_pull_request_discussion", { worktreePath, number })),
 	/**  A new comment on the conversation of a pull request. */
@@ -1433,6 +1435,19 @@ export type PullRequestCheck = {
 	state: CheckState,
 	/**  The page of the check on GitHub: a job of GitHub Actions, or a commit status's own link. */
 	detailsUrl: string | null,
+};
+
+export type PullRequestFile = {
+	filename: string,
+	status: string,
+	additions: number,
+	deletions: number,
+	patch: string | null,
+};
+
+export type PullRequestFilePage = {
+	files: PullRequestFile[],
+	nextPage: number | null,
 };
 
 /**  What the form starts from: where the branch can go, and what to call it. */

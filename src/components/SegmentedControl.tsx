@@ -48,3 +48,36 @@ export function SegmentedControl<T extends string>({
     </div>
   );
 }
+
+/** View filters with an underline aligned to the list divider. */
+export function FilterStrip<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: readonly SegmentOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className="flex w-full shrink-0 gap-3 border-b border-hairline px-2"
+    >
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={value === option.value}
+          onClick={() => onChange(option.value)}
+          className="relative -mb-px min-h-8 border-b-2 border-transparent px-1 text-nested font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-agent aria-pressed:text-foreground"
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}

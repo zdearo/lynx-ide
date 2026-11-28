@@ -10,10 +10,23 @@ export type RightPanelTabId =
   | "bot-agents"
   | "bot-browser";
 
+export type WorkspaceSection = Extract<
+  RightPanelTabId,
+  "files" | "changes" | "pull-request" | "browser"
+>;
+export type ExpandedSection = Extract<
+  WorkspaceSection,
+  "changes" | "pull-request"
+>;
+
 const DOCKED_OPEN_KEY = "lynx-ide.rightPanelOpen";
 
 interface RightPanelState {
   activeTab: RightPanelTabId;
+  workspaceSection: WorkspaceSection | null;
+  expandedSection: ExpandedSection | null;
+  selectSection: (section: WorkspaceSection | null) => void;
+  expandSection: (section: ExpandedSection | null) => void;
   /** Wide window: the panel sits beside the terminal. Remembered between sessions. */
   dockedOpen: boolean;
   /** Narrower window: the panel slides over the terminal. Always starts closed. */
@@ -28,6 +41,10 @@ interface RightPanelState {
 
 export const useRightPanelStore = create<RightPanelState>((set, get) => ({
   activeTab: "files",
+  workspaceSection: null,
+  expandedSection: null,
+  selectSection: (workspaceSection) => set({ workspaceSection }),
+  expandSection: (expandedSection) => set({ expandedSection }),
   dockedOpen: readOpen(),
   drawerOpen: false,
 
@@ -44,7 +61,11 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
 
   show(tab, canDock) {
     if (canDock) {
-      set({ activeTab: tab, dockedOpen: true });
+      set({
+        activeTab: tab,
+        dockedOpen: true,
+        workspaceSection: workspaceSectionOf(tab),
+      });
       remember(true);
     } else {
       set({ activeTab: tab, drawerOpen: true });
@@ -69,4 +90,13 @@ function remember(open: boolean) {
   } catch {
     // Not remembering is fine.
   }
+}
+
+function workspaceSectionOf(tab: RightPanelTabId): WorkspaceSection | null {
+  return tab === "files" ||
+    tab === "changes" ||
+    tab === "pull-request" ||
+    tab === "browser"
+    ? tab
+    : null;
 }

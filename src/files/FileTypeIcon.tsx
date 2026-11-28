@@ -72,5 +72,12 @@ export function FileTypeIcon({
   className?: string;
 }) {
   const Icon = ICONS[fileIconKind(name, isDirectory, open)];
-  return <Icon aria-hidden className={cn("size-3.5 shrink-0", className)} />;
+  // Pinned: the app-wide icon weight must not restyle file-type icons.
+  return (
+    <Icon
+      aria-hidden
+      weight="fill"
+      className={cn("size-3.5 shrink-0", className)}
+    />
+  );
 }

@@ -10,6 +10,7 @@ import {
 import {
   TEAM_CARD_HEIGHT,
   TEAM_CARD_WIDTH,
+  TEAM_ROW_GAP,
   TEAM_TREE_GAP,
   TOP_LEVEL,
   extraRowsAt,
@@ -19,7 +20,7 @@ import {
 } from "@/team/team-layout";
 
 const NO_EXTRA_ROWS: Record<string, number> = {};
-const ROW = TEAM_CARD_HEIGHT + 64;
+const ROW = TEAM_CARD_HEIGHT + TEAM_ROW_GAP;
 
 const centre = (position: TeamPosition) => position.x + TEAM_CARD_WIDTH / 2;
 
@@ -77,7 +78,7 @@ describe("teamLayout", () => {
   });
 
   it("hides a collapsed member's own members, and centres a deeper level too", () => {
-    // A member with no orchestrator is a root too, so it stays on the top row whatever is collapsed.
+    // A member with no link stands apart in its own row, whatever is collapsed.
     expect([...teamLayout(TEAM_MEMBERS, [], NO_EXTRA_ROWS).keys()]).toEqual([
       TEAM_ROOT_ID,
       "reviewer",
@@ -136,7 +137,7 @@ describe("teamLayout", () => {
     const row = childrenOf(TEAM_ROOT_ID).filter((id) => id !== "researcher");
     const stayed = row.map((id) => at(moved, id)).sort((a, b) => a.x - b.x);
     for (const [i, card] of stayed.slice(1).entries()) {
-      expect(card.x - stayed[i].x).toBe(TEAM_CARD_WIDTH + 32);
+      expect(card.x - stayed[i].x).toBe(TEAM_CARD_WIDTH + 34);
     }
     const xs = stayed.map(centre);
     expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(
@@ -206,19 +207,19 @@ describe("teamLayout", () => {
       Object.fromEntries([...positions].map(([id, { x, y }]) => [id, [x, y]]));
 
     expect(asPairs(teamLayout(TREE, expanded, NO_EXTRA_ROWS))).toEqual({
-      lead: [-132, 0],
-      builder: [-428, 188],
-      researcher: [-132, 188],
-      tester: [164, 188],
-      "login-tests": [-428, 376],
+      lead: [-111, 0],
+      builder: [-367, 177],
+      researcher: [-111, 177],
+      tester: [145, 177],
+      "login-tests": [-367, 354],
     });
     expect(
       asPairs(teamLayout(TREE, [TEAM_ROOT_ID], { researcher: 1 })),
     ).toEqual({
-      lead: [-132, 0],
-      builder: [-280, 188],
-      tester: [16, 188],
-      researcher: [-132, 376],
+      lead: [-111, 0],
+      builder: [-239, 177],
+      tester: [17, 177],
+      researcher: [-111, 354],
     });
     expect(
       asPairs(
@@ -232,21 +233,21 @@ describe("teamLayout", () => {
         ),
       ),
     ).toEqual({
-      lead: [-132, 0],
-      tester: [-428, 188],
-      builder: [-132, 188],
-      researcher: [164, 188],
+      lead: [-111, 0],
+      tester: [-367, 177],
+      builder: [-111, 177],
+      researcher: [145, 177],
     });
     // The Reviewer is paired with Builder, so it joins the tree and sits beside it.
     expect(
       asPairs(teamLayout(TEAM_MEMBERS, expanded, NO_EXTRA_ROWS, {}, pairs)),
     ).toEqual({
-      lead: [-132, 0],
-      builder: [-650, 188],
-      reviewer: [-354, 188],
-      researcher: [-58, 188],
-      tester: [238, 188],
-      "login-tests": [-650, 376],
+      lead: [-111, 0],
+      builder: [-559, 177],
+      reviewer: [-303, 177],
+      researcher: [-47, 177],
+      tester: [209, 177],
+      "login-tests": [-559, 354],
     });
   });
 
@@ -297,12 +298,13 @@ describe("teamLayout", () => {
     expect(lead.left - docs.right).toBeGreaterThanOrEqual(TEAM_TREE_GAP);
   });
 
-  it("puts a member with no orchestrator and no partner in a last block, one row below the top", () => {
+  it("puts a member with no link in a separate row under the trees", () => {
     const positions = teamLayout(TEAM_MEMBERS, [TEAM_ROOT_ID], NO_EXTRA_ROWS);
     const lead = edgesOf(positions, TREE_IDS);
     const reviewer = at(positions, "reviewer");
-    expect(reviewer.y).toBe(ROW);
-    expect(reviewer.x - lead.right).toBeGreaterThanOrEqual(TEAM_TREE_GAP);
+    // Without its pairs it has no link: it sits one row under the deepest row of the trees, centred under them.
+    expect(reviewer.y).toBe(2 * ROW);
+    expect(centre(reviewer)).toBeCloseTo((lead.left + lead.right) / 2);
   });
 
   it("puts a loose member that is paired with a member of another tree inside that tree's block", () => {
@@ -387,13 +389,13 @@ describe("members that answer to no one", () => {
   };
   const pairs = [{ from: "loose", to: "tester" }];
 
-  it("sit one row below the top when nothing is paired with them", () => {
+  it("sit in a separate row under the trees when nothing is paired with them", () => {
     const positions = teamLayout(
       [...TEAM_MEMBERS, loose],
       [TEAM_ROOT_ID],
       NO_EXTRA_ROWS,
     );
-    expect(at(positions, "loose").y).toBe(ROW);
+    expect(at(positions, "loose").y).toBe(2 * ROW);
   });
 
   it("sit on their partner's row, side by side with it", () => {
@@ -445,6 +447,21 @@ describe("members that answer to no one", () => {
     expect(
       siblingOrderAt(members, positions, "loose", partner.x + 10, {}, pairs),
     ).toEqual({});
+  });
+
+  it("take their place among the others with no link, when dropped past one", () => {
+    const second: TeamMember = { ...loose, id: "second" };
+    const members = [...TEAM_MEMBERS, loose, second];
+    const positions = teamLayout(members, [TEAM_ROOT_ID], NO_EXTRA_ROWS);
+    const next = siblingOrderAt(
+      members,
+      positions,
+      "loose",
+      at(positions, "second").x + 10,
+      {},
+    );
+    const top = next[TOP_LEVEL] ?? [];
+    expect(top.indexOf("second")).toBeLessThan(top.indexOf("loose"));
   });
 });
 

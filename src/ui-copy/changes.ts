@@ -39,6 +39,8 @@ export const changesCopy = {
     commitFailed: "Could not commit",
     nothingStaged: "Stage a file to commit.",
     views: { label: "Show", changes: "Changes", commits: "Commits" },
+    summary: (count: number, added: number, removed: number) =>
+      `${count === 1 ? "1 file" : `${count} files`} · +${added} −${removed}`,
     lines: (added: number, removed: number) =>
       `${added} lines added, ${removed} lines removed`,
     discard: {
@@ -100,6 +102,7 @@ export const changesCopy = {
     list: "Commits on this branch",
     loading: "Reading commits…",
     empty: "No commits on this branch yet.",
+    pushed: "Pushed",
     notPushed: "Not pushed",
     files: {
       loading: "Reading the files…",
@@ -118,7 +121,9 @@ export const changesCopy = {
   pullRequest: {
     files: {
       tab: "Files changed",
+      heading: "Files",
       patch: "Pull request diff",
+      open: (name: string) => `Open ${name} in the editor`,
       loading: "Loading changed files…",
       empty: "No files changed.",
       noPatch: "GitHub did not provide a patch for this file.",
@@ -130,7 +135,6 @@ export const changesCopy = {
     loading: "Looking for the pull request…",
     refresh: "Refresh",
     retry: "Retry",
-    branch: (name: string) => `Branch ${name}`,
     openOnGitHub: "Open on GitHub",
     openFailed: "Could not open the link",
     badge: {
@@ -140,6 +144,7 @@ export const changesCopy = {
       closed: "Closed",
     },
     review: {
+      title: "Review",
       none: "No review yet",
       approved: "Approved",
       changesRequested: "Changes requested",
@@ -148,6 +153,7 @@ export const changesCopy = {
     checks: {
       title: "Checks",
       none: "No checks on this pull request.",
+      short: "None",
       summary: (passed: number, failed: number, pending: number) =>
         `${passed} passed · ${failed} failed · ${pending} pending`,
       passed: "Passed",

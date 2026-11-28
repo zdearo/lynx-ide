@@ -33,7 +33,6 @@ function TeamNodeCardBase({
   expanded,
   open,
   selected,
-  dimmed,
   canOpen,
   onScreen,
   resizeLive,
@@ -45,7 +44,6 @@ function TeamNodeCardBase({
   /** Whether its terminal is open in the card. */
   open: boolean;
   selected: boolean;
-  dimmed: boolean;
   /** Whether the card offers its terminal: a card whose terminal is not open on the map. */
   canOpen: boolean;
   /** Whether the open card's terminal is on the screen; off it, the terminal is not mounted. */
@@ -114,14 +112,13 @@ function TeamNodeCardBase({
           size="xs"
         />
       ) : !member.harness && member.sessionId ? (
-        <TerminalWindowIcon aria-hidden className="size-3.5 shrink-0" />
+        <TerminalWindowIcon aria-hidden className="size-4 shrink-0" />
       ) : (
-        <AgentBrandIcon
-          harness={member.harness}
-          className="size-3.5 shrink-0"
-        />
+        <AgentBrandIcon harness={member.harness} className="size-4 shrink-0" />
       )}
-      <span className="min-w-0 flex-1 truncate font-medium">{member.role}</span>
+      <span className="min-w-0 flex-1 truncate font-semibold">
+        {member.role}
+      </span>
       {/* Capped at 60% of the row: a long model name is cut, and the role keeps the rest. */}
       <span className="min-w-0 max-w-[60%] truncate text-meta text-muted-foreground">
         {engineOf(member, bots)}
@@ -139,7 +136,15 @@ function TeamNodeCardBase({
           data-team-id={member.id}
           data-selected={selected ? "true" : undefined}
           tabIndex={0}
-          onClick={() => useTeamStore.getState().select(member.id)}
+          onClick={(event) => {
+            // Working in the terminal makes it active without replacing the tools in the side panel.
+            const inTerminal =
+              event.target instanceof Element &&
+              event.target.closest("[data-terminal-font-family]") !== null;
+            useTeamStore
+              .getState()
+              .select(member.id, { revealContext: !inTerminal });
+          }}
           // An open node's body is the terminal: a double click there selects a word, and does nothing to the node.
           onDoubleClick={open ? undefined : onOpen}
           onKeyDownCapture={(event) => {
@@ -200,9 +205,10 @@ function TeamNodeCardBase({
             }
           }}
           className={cn(
-            "group size-full flex flex-col gap-2.5 overflow-hidden rounded-lg border bg-sidebar p-3 text-ui text-card-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-            selected ? "border-ring" : "border-border",
-            dimmed && "opacity-80",
+            "group flex size-full flex-col gap-2 overflow-hidden rounded-lg border bg-card p-2.5 text-ui text-card-foreground shadow-[0_3px_9px_rgb(0_0_0/0.2)] outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            selected
+              ? "border-agent/60 bg-agent/[0.07] ring-1 ring-agent/15"
+              : "border-border hover:border-muted-foreground/50",
             open && "gap-0 p-0",
           )}
         >

@@ -231,14 +231,15 @@ const closeClaudeTerminal = async (p) => {
 };
 // A section of the side panel, opened from its list. The panel opens first, and a section already shown is left.
 const openSidePanelSection = async (p, name) => {
-  // The browser replaces the team and its side panel: its "Switch to team" is the way back to the panel.
+  // The branch in the top bar returns from the browser or an expanded review to the Team.
   const toggle = p.getByRole("button", {
     name: "Toggle context panel",
     exact: true,
   });
   if ((await toggle.count()) === 0)
     await p
-      .getByRole("button", { name: "Switch to team", exact: true })
+      .getByRole("button", { name: /^Switch to team(?:$| for )/ })
+      .first()
       .click();
   const panel = p.getByRole("complementary", { name: "Side panel" });
   if (await panel.evaluate((el) => el.inert))
@@ -725,21 +726,21 @@ await session("?mock=full", 1200, 900, async (p) => {
 
   await p.keyboard.press("Escape");
   await settle(p, 300);
-  // The team bar's New shell button starts a shell node: its terminal opens on the card, at the app's text size.
+  // New terminal starts a shell node with the app's terminal text size.
   // The settings dialog can still be open after the agent check: the team bar is behind it until it closes.
   if ((await p.getByRole("button", { name: "Close settings" }).count()) === 1)
     await p.getByRole("button", { name: "Close settings" }).click();
   await settle(p, 300);
-  await p.getByRole("button", { name: "New shell", exact: true }).click();
+  await p.getByRole("button", { name: "New terminal", exact: true }).click();
   await settle(p, 600);
-  // The node New shell made is the one with its terminal open: an older shell node may be closed beside it.
+  // The new shell node is the one with its terminal open. Older shell nodes may still be closed.
   const shellCard = p
     .locator("[data-team-id]")
     .filter({ hasText: /^\s*Shell/ })
     .filter({ has: p.locator(".xterm") })
     .first();
   check(
-    "New shell opens a shell node with its terminal on the card",
+    "New terminal opens a shell node with its terminal on the card",
     (await shellCard.locator(".xterm").count()) === 1,
   );
   const shellFontSize = await shellCard
@@ -1251,8 +1252,6 @@ await session(
   async (p) => {
     await p.getByRole("button", { name: /^feat\/auth/ }).click();
     await settle(p, 500);
-    // Keys sent for the worktree go to its selected terminal: open and pick the Claude node's, as the person would.
-    await openClaudeTerminal(p);
     const panel = p.getByRole("complementary", { name: "Side panel" });
     const tree = p.getByRole("tree", {
       name: "Files in the selected worktree",
@@ -1263,6 +1262,8 @@ await session(
       "the side panel starts closed",
       await panel.evaluate((el) => el.inert),
     );
+    // The terminal opens its own details. The Files shortcut still selects Files from that state.
+    await openClaudeTerminal(p);
     await p.keyboard.press("Control+Shift+E");
     await settle(p, 500);
     check(
@@ -1393,7 +1394,13 @@ await session(
       typed.includes("README.md"),
       typed.slice(-120),
     );
+    check(
+      "using the terminal keeps the Files panel open",
+      await tree.isVisible(),
+    );
 
+    await item(/^README\.md(,|$)/).focus();
+    await p.keyboard.press("End");
     await item(/^a file with spaces\.md$/).click({ button: "right" });
     await p.getByRole("menuitem", { name: "Send path to terminal" }).click();
     await settle(p, 400);
@@ -1404,6 +1411,8 @@ await session(
       typedWithSpaces.slice(-160),
     );
 
+    await item(/^a file with spaces\.md$/).focus();
+    await p.keyboard.press("Home");
     await item(/^docs(,|$)/).click({ button: "right" });
     await p.getByRole("menuitem", { name: "Copy relative path" }).click();
     await settle(p, 300);
@@ -1639,12 +1648,13 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.locator(".cm-content").click();
   await p.keyboard.type("y");
   await fileTabs.getByRole("tab", { name: /App\.tsx/ }).press("Delete");
-  await settle(p, 300);
+  const discard = p.getByRole("button", { name: "Close without saving" });
+  await discard.waitFor();
   check(
     "closing a file with unsaved changes asks first",
-    (await p.getByRole("alertdialog").count()) === 1,
+    await discard.isVisible(),
   );
-  await p.getByRole("button", { name: "Close without saving" }).click();
+  await discard.click();
   await settle(p, 300);
   check(
     "confirming closes the file",
@@ -1670,7 +1680,7 @@ await session("?mock=full", 1400, 800, async (p) => {
     "the Changes tab lists the sections in Git's order",
     (await list.locator("h3").allInnerTexts())
       .map((t) => t.replace(/\s+/g, " ").trim())
-      .join("|") === "STAGED CHANGES 3|CHANGES 3|UNTRACKED FILES 1",
+      .join("|") === "Staged changes 3|Changes 3|Untracked files 1",
     (await list.locator("h3").allInnerTexts()).join("|"),
   );
   check(
@@ -1829,6 +1839,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 });
 
 await session("?mock=full", 1000, 700, async (p) => {
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await p.keyboard.press("Control+Shift+E");
   await settle(p, 500);
@@ -1939,7 +1950,7 @@ await session("?mock=full", 1400, 860, async (p) => {
     fillsBox(await shownGaps(p)),
     JSON.stringify(await shownGaps(p)),
   );
-  await p.getByRole("button", { name: "New shell", exact: true }).click();
+  await p.getByRole("button", { name: "New terminal", exact: true }).click();
   await settle(p, 1500);
   check(
     "a new tab's screen fills its box",
@@ -2597,15 +2608,23 @@ await session("?mock=empty", 1000, 700, async (p) => {
   );
 
   await chooser.getByRole("button", { name: /Browse project/ }).click();
-  await settle(p, 500);
-  check(
-    "browsing closes the dialog and adds the chosen repository",
-    (await p.getByRole("dialog").count()) === 0 &&
-      (await p.getByText("web-app").count()) >= 1,
-  );
+  await chooser.waitFor({ state: "hidden" });
+  const launcher = p.getByText("No agents in this worktree yet", {
+    exact: true,
+  });
+  await launcher.waitFor();
   check(
     "its main worktree is selected and offers the launcher",
-    (await p.getByText("No agents in this worktree yet").count()) === 1,
+    await launcher.isVisible(),
+  );
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  check(
+    "browsing closes the chooser and adds the repository to the project tree",
+    (await chooser.count()) === 0 &&
+      (await p
+        .getByRole("complementary", { name: "Projects" })
+        .getByText("web-app", { exact: true })
+        .count()) >= 1,
   );
 });
 
@@ -2656,12 +2675,19 @@ await session("?mock=empty", 1000, 700, async (p) => {
 
   await p.getByLabel("Project name").fill("notes");
   await create.click();
-  await settle(p, 600);
+  const launcher = p.getByText("No agents in this worktree yet", {
+    exact: true,
+  });
+  await launcher.waitFor();
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
   check(
     "a valid name creates the project and adds it to the sidebar",
-    (await p.getByRole("dialog").count()) === 0 &&
-      (await p.getByText("notes", { exact: true }).count()) >= 1 &&
-      (await p.getByText("No agents in this worktree yet").count()) === 1,
+    (await p.getByRole("dialog", { name: "Create new project" }).count()) ===
+      0 &&
+      (await p
+        .getByRole("complementary", { name: "Projects" })
+        .getByText("notes", { exact: true })
+        .count()) >= 1,
   );
 });
 
@@ -3415,7 +3441,8 @@ await session("?mock=full", 1400, 800, async (p) => {
 
   check(
     "the tab shows the pull request of the branch, with its number and title",
-    (await p.getByRole("heading", { name: /^#42 fix\(auth\)/ }).count()) === 1,
+    (await p.getByRole("heading", { name: /^fix\(auth\).*#42$/ }).count()) ===
+      1,
   );
   check(
     "the checks are counted by state",
@@ -3700,8 +3727,8 @@ await session("?mock=full", 1400, 800, async (p) => {
   await settle(p, 800);
   check(
     "creating replaces the form with the new pull request, marked as a draft",
-    (await p.getByRole("heading", { name: /^#77 refactor\(db\)/ }).count()) ===
-      1 &&
+    (await p.getByRole("heading", { name: /^refactor\(db\)/ }).count()) === 1 &&
+      (await p.getByText("#77", { exact: true }).count()) === 1 &&
       (await p.getByText("Draft", { exact: true }).count()) >= 1 &&
       (await p
         .getByRole("heading", { name: "Open a pull request" })
@@ -5767,7 +5794,7 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the header has open all and close all beside fit to screen",
+    "the map has open all and close all and its own fit control",
     (await p
       .getByRole("button", { name: "Open all terminals", exact: true })
       .count()) === 1 &&
@@ -5775,17 +5802,32 @@ await session("?mock=full", 1400, 860, async (p) => {
         .getByRole("button", { name: "Close all terminals", exact: true })
         .count()) === 1 &&
       (await p
+        .getByRole("button", { name: "Fit to screen", exact: true })
+        .count()) === 1 &&
+      (await p
         .getByRole("combobox", { name: "Map mode", exact: true })
         .count()) === 0,
   );
-  // A click picks a member: its card is selected, and no panel opens over the map.
-  await p.locator('[data-team-id="researcher"]').click();
+  // Selecting a member opens its details over the map without moving the camera.
+  const researcher = p.locator('[data-team-id="researcher"]');
+  const beforePick = await researcher.boundingBox();
+  await researcher.click();
   await settle(p, 300);
+  const memberContext = p.getByRole("complementary", { name: "Side panel" });
   check(
-    "a click picks the member: its card is selected, and no panel opens",
+    "a click picks the member and opens its details without a modal",
     (await p
       .locator('[data-team-id="researcher"][data-selected="true"]')
-      .count()) === 1 && (await p.getByRole("dialog").count()) === 0,
+      .count()) === 1 &&
+      (await memberContext
+        .getByRole("heading", { name: "Researcher" })
+        .count()) === 1 &&
+      (await p.getByRole("dialog").count()) === 0,
+  );
+  check(
+    "opening the context keeps the camera in place",
+    JSON.stringify(beforePick) ===
+      JSON.stringify(await researcher.boundingBox()),
   );
   await p.keyboard.press("Escape");
   await settle(p, 200);
@@ -5830,17 +5872,20 @@ await session("?mock=full", 1400, 860, async (p) => {
     "the open card says the output is simulated",
     (await builder.getByText(/^Simulated output:/).count()) === 1,
   );
-  // The terminal is drawn at its own size, and the camera centres it on the map, under the card's 36 px title bar.
+  // Centre the opened terminal in the part of the map left clear by the floating context panel.
   const placed = await p.evaluate(() => {
     const map = document
       .querySelector('[aria-label="Team map"]')
       .getBoundingClientRect();
     const root = document.querySelector('[data-team-id="builder"]');
     const box = root.getBoundingClientRect();
+    const inspector = document
+      .querySelector("#workspace-context")
+      .getBoundingClientRect();
     return {
       width: root.parentElement.style.width,
       height: root.parentElement.style.height,
-      centreX: box.left + box.width / 2 - (map.left + map.width / 2),
+      centreX: box.left + box.width / 2 - (map.left + inspector.left) / 2,
       centreY: box.top + box.height / 2 - (map.top + map.height / 2),
       header: root.firstElementChild.getBoundingClientRect().height,
     };
@@ -5986,16 +6031,16 @@ await session("?mock=full", 1400, 860, async (p) => {
   await p.mouse.move(cx, cy);
   await p.mouse.down();
   await p.mouse.move(cx + 10, cy + 40 * zoom, { steps: 4 });
-  await p.mouse.move(cx, cy + 188 * zoom, { steps: 10 });
+  await p.mouse.move(cx, cy + step * zoom, { steps: 10 });
   await p.mouse.up();
   await untilStill(p);
   const reviewerAfter = await cardAt(p, "researcher");
   check(
     "dragging a card down snaps it one row lower",
-    Math.abs(reviewerAfter.y - reviewerBefore.y - 188) < 2,
+    Math.abs(reviewerAfter.y - reviewerBefore.y - step) < 2,
     JSON.stringify({ reviewerBefore, reviewerAfter, zoom }),
   );
-  // The cards it left on the row sit side by side again: 264 px wide and 32 apart, no gap where it was.
+  // The cards it left on the row sit side by side again: 222 px wide and 34 apart.
   const stayed = [];
   for (const id of ["builder", "reviewer", "tester"]) {
     stayed.push(await cardAt(p, id));
@@ -6004,7 +6049,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   check(
     "the cards it left behind close up around the gap",
     stayed.every(
-      (card, i) => i === 0 || Math.abs(card.x - stayed[i - 1].x - 296) < 2,
+      (card, i) => i === 0 || Math.abs(card.x - stayed[i - 1].x - 256) < 2,
     ),
     JSON.stringify(stayed),
   );
@@ -6484,6 +6529,7 @@ await session("?mock=full&perf=team5", 1400, 860, async (p) => {
   await card("builder")
     .getByRole("button", { name: "Close terminal", exact: true })
     .click();
+  await card("builder").locator(".xterm").waitFor({ state: "detached" });
   await settle(p, 400);
   const beforeReopen = await p.evaluate(() => window.__lynxMock.resizes());
   await card("builder").evaluate((el) =>
@@ -6495,11 +6541,14 @@ await session("?mock=full&perf=team5", 1400, 860, async (p) => {
       }),
     ),
   );
+  await card("builder").locator(".xterm").waitFor();
   await settle(p, 800);
+  const afterReopen = await p.evaluate(() => window.__lynxMock.resizes());
+  const instances = await card("builder").locator(".xterm").count();
   check(
     "a terminal opened again, with its size unchanged, sends the process no size",
-    (await p.evaluate(() => window.__lynxMock.resizes())) === beforeReopen &&
-      (await card("builder").locator(".xterm").count()) === 1,
+    afterReopen === beforeReopen && instances === 1,
+    JSON.stringify({ beforeReopen, afterReopen, instances }),
   );
 });
 
@@ -6715,8 +6764,12 @@ await session("?mock=full", 1400, 860, async (p) => {
 
 // A narrow window keeps the map: the picked member's panel still opens over it.
 await session("?mock=full", 1000, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
+  const projects = p.getByRole("complementary", { name: "Projects" });
+  check(
+    "the project tree starts closed on a compact workspace",
+    (await projects.count()) === 0,
+  );
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
   await worktreeRow(p, /^feat\/auth/).click();
   await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
   await settle(p, 400);

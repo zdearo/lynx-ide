@@ -4,7 +4,6 @@ import { ArrowUUpLeftIcon, ArrowsClockwiseIcon } from "@phosphor-icons/react";
 import { CaretRightIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   changeSections,
   type ChangeEntry,
@@ -44,7 +43,13 @@ const rowKey = (entry: ChangeEntry, section: string) =>
   `${section}:${entry.file.path}`;
 
 /** The files that changed in the selected worktree, grouped as Git groups them. */
-export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
+export function ChangesPanel({
+  embedded = false,
+  compact = false,
+}: {
+  embedded?: boolean;
+  compact?: boolean;
+}) {
   const selected = useSelectedWorktree();
   const worktreePath = selected?.worktree.path ?? null;
   const changes = useChangesStore((state) =>
@@ -72,6 +77,16 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
   const path = worktreePath;
   const sections = changeSections(changes?.files ?? []);
   const count = changes?.files.length ?? 0;
+  // The totals add what each row shows, so the summary and the rows agree.
+  const totals = sections
+    .flatMap((section) => section.entries)
+    .reduce(
+      (sum, entry) => ({
+        added: sum.added + (entry.lines?.added ?? 0),
+        removed: sum.removed + (entry.lines?.removed ?? 0),
+      }),
+      { added: 0, removed: 0 },
+    );
 
   function show(entry: ChangeEntry, preview: boolean) {
     void useEditorStore.getState().open(path, entry.file.path, {
@@ -130,7 +145,7 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
   }
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-h-0 flex-col">
       {!embedded && (
         <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
           <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
@@ -159,7 +174,12 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
         onChange={setView}
       />
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className={cn("flex min-h-0 flex-col", !compact && "flex-1")}>
+        {compact && view === "changes" && sections.length > 0 && (
+          <p className="px-3 pt-1.5 text-meta text-muted-foreground tabular-nums">
+            {copy.changes.summary(count, totals.added, totals.removed)}
+          </p>
+        )}
         {view === "commits" ? (
           <CommitList worktreePath={path} />
         ) : changes?.status === "error" && !count ? (
@@ -191,7 +211,10 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
             {copy.changes.clean}
           </p>
         ) : (
-          <ScrollArea className="min-h-0 flex-1">
+          <div
+            data-change-scroll
+            className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
+          >
             <div
               role="group"
               aria-label={copy.changes.list}
@@ -213,12 +236,14 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
                 return (
                   <div
                     key={section.id}
-                    className={cn(sectionIndex > 0 && "mt-2")}
+                    className={cn(
+                      sectionIndex > 0 && "mt-2 border-t border-hairline pt-2",
+                    )}
                   >
                     <div className="flex h-6 items-center">
                       <h3
                         id={`changes-${section.id}`}
-                        className="flex h-6 min-w-0 flex-1 items-center text-meta font-medium tracking-wide text-muted-foreground uppercase"
+                        className="flex h-6 min-w-0 flex-1 items-center text-meta font-semibold text-foreground"
                       >
                         {foldable ? (
                           <button
@@ -226,7 +251,7 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
                             aria-expanded={open}
                             aria-controls={open ? listId : undefined}
                             onClick={() => toggleSection(section.id)}
-                            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1.5 text-left uppercase outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+                            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-1.5 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
                           >
                             <CaretRightIcon
                               aria-hidden
@@ -312,7 +337,7 @@ export function ChangesPanel({ embedded = false }: { embedded?: boolean }) {
                 );
               })}
             </div>
-          </ScrollArea>
+          </div>
         )}
       </div>
       <CommitArea worktreePath={path} stagedCount={stagedCount} />

@@ -55,6 +55,24 @@ export function changeSections(files: readonly ChangedFile[]): ChangeSection[] {
   );
 }
 
+/** The changed file one step from `path` in list order, or null at either end. */
+export function adjacentChange(
+  files: readonly ChangedFile[],
+  path: string,
+  step: 1 | -1,
+): ChangedFile | null {
+  // A file in both sections is listed twice; it counts once, where it first shows.
+  const seen = new Map<string, ChangedFile>();
+  for (const section of changeSections(files)) {
+    for (const { file } of section.entries) {
+      if (!seen.has(file.path)) seen.set(file.path, file);
+    }
+  }
+  const ordered = [...seen.values()];
+  const index = ordered.findIndex((file) => file.path === path);
+  return index < 0 ? null : (ordered[index + step] ?? null);
+}
+
 /** The one-letter mark of a change, as in `git status --short`. */
 export function changeLetter(kind: ChangeKind): string {
   switch (kind) {

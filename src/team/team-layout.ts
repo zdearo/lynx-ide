@@ -2,10 +2,10 @@ import type { TeamMember } from "@/team/team-fixtures";
 import { partnersOf, type TeamPair } from "@/team/team-pairs";
 
 /** Card size in flow pixels. The cards are drawn at this size, so the layout places them without measuring. */
-export const TEAM_CARD_WIDTH = 264;
-export const TEAM_CARD_HEIGHT = 124;
-const GAP_X = 32;
-const GAP_Y = 64;
+export const TEAM_CARD_WIDTH = 222;
+export const TEAM_CARD_HEIGHT = 118;
+const GAP_X = 34;
+const GAP_Y = 59;
 /** The gap between two rows of cards: the lines between rows run in it. */
 export const TEAM_ROW_GAP = GAP_Y;
 /** From one row to the next: a card and the gap under it. */
@@ -65,9 +65,9 @@ function packRow(wanted: readonly number[]): number[] {
   return packed;
 }
 
-/** One tree of the team: a root orchestrator with the members under it, or the members that answer to no one and have no partner in a tree. */
+/** One tree of the team: a root orchestrator with the members under it, or the members that answer to no one, as one row. */
 interface Block {
-  /** The root's id. Null for the last block, which has no root. */
+  /** The root's id. Null for the members that answer to no one, which have no root. */
   root: string | null;
   /** The members by row, the root's row being 0. */
   rows: Map<number, TeamMember[]>;
@@ -140,12 +140,12 @@ function packBlock(
 /**
  * Where each member on screen goes in the org chart. The team is laid out tree by tree: a root orchestrator with
  * the members under it is one block, its root centred on x = 0 in the block. A member sits one row under its parent,
- * plus its extra rows (never fewer than zero), so moving a member down moves its whole branch. A member with no
- * orchestrator joins the block of its first partner, on that partner's row; one with no partner forms the last
- * block, one row below the top. The blocks go left to right in the order of `order` (the top level), then by
- * reading order, with `TEAM_TREE_GAP` between two blocks, so no two trees overlap. The first block stays where its
- * own layout puts it: the first tree's root is on x = 0, so the map is not shifted. A collapsed member's own
- * members are left out, and so is a member whose parent is not in the team.
+ * plus its extra rows (never fewer than zero), so moving a member down moves its whole branch. The members that
+ * answer to no one stand apart: they share one row under the deepest row of the trees, centred under them, in the
+ * order of `order` (the top level). The trees go left to right in that order, then by reading order, with
+ * `TEAM_TREE_GAP` between two blocks, so no two trees overlap. The first block stays where its own layout puts it:
+ * the first tree's root is on x = 0, so the map is not shifted. A collapsed member's own members are left out, and so
+ * is a member whose parent is not in the team.
  */
 export function teamLayout(
   members: readonly TeamMember[],
@@ -196,39 +196,65 @@ export function teamLayout(
     trees.push(block);
     visit(block, root, 0);
   }
-  const alone: Block = { root: null, rows: new Map() };
-  for (const loose of roots.filter((member) => !member.orchestrator)) {
-    const home = partnersOf(pairs, loose.id).flatMap((id) => {
+  // A member with no orchestrator joins the block of its first partner, on that partner's row. One with no partner in
+  // a tree has no link: it stands apart in a row under the deepest row of the trees, in its saved order.
+  const deepest = Math.max(-1, ...rowOf.values());
+  const apart: Block = { root: null, rows: new Map() };
+  for (const member of inSavedOrder(
+    roots.filter((member) => !member.orchestrator),
+    order[TOP_LEVEL],
+  )) {
+    const home = partnersOf(pairs, member.id).flatMap((id) => {
       const block = blockOf.get(id);
       const row = rowOf.get(id);
       return block && row !== undefined ? [{ block, row }] : [];
     })[0];
-    if (home) place(home.block, loose, home.row);
-    else place(alone, loose, 1);
+    if (home) place(home.block, member, home.row);
+    else place(apart, member, deepest + 1);
   }
 
-  const blocks = [...trees, alone].filter((block) => block.rows.size > 0);
+  // A block's cards by id, at their left edges; whole pixels, so the gap between two blocks is exact.
+  const lefts = (block: Block) =>
+    new Map(
+      [...packBlock(block, order, pairs, readingOrder, openWidths)].map(
+        ([id, centre]): [string, number] => [
+          id,
+          Math.round(centre - TEAM_CARD_WIDTH / 2),
+        ],
+      ),
+    );
+  // The middle of a row of cards, from the left edges of its cards.
+  const middle = (edges: number[]) =>
+    (Math.min(...edges) + Math.max(...edges) + TEAM_CARD_WIDTH) / 2;
   const positions = new Map<string, TeamPosition>();
   let rightEdge = 0;
-  blocks.forEach((block, index) => {
-    const centres = packBlock(block, order, pairs, readingOrder, openWidths);
-    // Whole pixels, so the gap between two blocks is exact and not rounded away.
-    const lefts = new Map<string, { x: number; y: number }>();
-    for (const [id, centre] of centres) {
-      const row = rowOf.get(id) ?? 0;
-      lefts.set(id, {
-        x: Math.round(centre - TEAM_CARD_WIDTH / 2),
-        y: row * ROW_HEIGHT,
+  trees.forEach((block, index) => {
+    const spots = lefts(block);
+    const xs = [...spots.values()];
+    const offset =
+      index === 0 ? 0 : rightEdge + TEAM_TREE_GAP - Math.min(...xs);
+    for (const [id, x] of spots) {
+      positions.set(id, {
+        x: x + offset,
+        y: (rowOf.get(id) ?? 0) * ROW_HEIGHT,
       });
-    }
-    const xs = [...lefts.values()].map((spot) => spot.x);
-    const left = Math.min(...xs);
-    const offset = index === 0 ? 0 : rightEdge + TEAM_TREE_GAP - left;
-    for (const [id, spot] of lefts) {
-      positions.set(id, { x: spot.x + offset, y: spot.y });
     }
     rightEdge = offset + Math.max(...xs) + TEAM_CARD_WIDTH;
   });
+  if (apart.rows.size > 0) {
+    const spots = lefts(apart);
+    const xs = [...spots.values()];
+    // Centred under the trees. With no tree it stays centred on 0, where the first block is.
+    const under = [...positions.values()].map((spot) => spot.x);
+    const offset =
+      under.length === 0 ? 0 : Math.round(middle(under) - middle(xs));
+    for (const [id, x] of spots) {
+      positions.set(id, {
+        x: x + offset,
+        y: (rowOf.get(id) ?? 0) * ROW_HEIGHT,
+      });
+    }
+  }
   return positions;
 }
 
@@ -271,15 +297,17 @@ export function siblingOrderAt(
     const partner = partnersOf(pairs, id).find(
       (other) => positions.get(other)?.y === row,
     );
-    if (partner === undefined) return order;
-    const first = x < (positions.get(partner)?.x ?? 0);
-    const rest = (order[key] ?? []).filter(
-      (other) => other !== id && other !== partner,
-    );
-    const next = first ? [id, partner, ...rest] : [partner, id, ...rest];
-    // Nothing saved means its default side, the right.
-    const same = order[key] ? order[key].join() === next.join() : !first;
-    return same ? order : { ...order, [key]: next };
+    if (partner !== undefined) {
+      const first = x < (positions.get(partner)?.x ?? 0);
+      const rest = (order[key] ?? []).filter(
+        (other) => other !== id && other !== partner,
+      );
+      const next = first ? [id, partner, ...rest] : [partner, id, ...rest];
+      // Nothing saved means its default side, the right.
+      const same = order[key] ? order[key].join() === next.join() : !first;
+      return same ? order : { ...order, [key]: next };
+    }
+    // With no partner beside it, it takes its place among the members with no link in its row, as the others do.
   }
   const siblings = inSavedOrder(
     members.filter((member) => member.parentId === self.parentId),

@@ -80,6 +80,10 @@ export const filesCopy = {
     modeGroup: "Diff layout",
     unified: "Unified",
     split: "Split",
+    previous: "Previous changed file",
+    next: "Next changed file",
+    stage: "Stage file",
+    unstage: "Unstage file",
     // CodeMirror puts the number of hidden lines where the $ is.
     unchanged: "$ unchanged lines",
   },

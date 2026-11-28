@@ -1,16 +1,26 @@
 import type { KeyboardEvent } from "react";
+import { FileCodeIcon } from "@phosphor-icons/react";
 
 import { XIcon } from "@/components/icons/line-icons";
-import { FileTypeIcon } from "@/files/FileTypeIcon";
 import { requestCloseFile } from "@/editor/editor-actions";
 import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
 /** The shared workspace tab strip: the files open in this worktree. */
-export function FileTabs({ worktreePath }: { worktreePath: string }) {
+export function FileTabs({
+  worktreePath,
+  onSelectFile,
+  editorActive,
+}: {
+  worktreePath: string;
+  onSelectFile: () => void;
+  editorActive: boolean;
+}) {
   const files = useEditorStore((state) => state.files[worktreePath]);
-  const activePath = useEditorStore((state) => state.active[worktreePath]);
+  const activePath = useEditorStore((state) =>
+    editorActive ? state.active[worktreePath] : null,
+  );
   if (!files?.length) return null;
 
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
@@ -22,6 +32,7 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
     if (!next) return;
     event.preventDefault();
     useEditorStore.getState().show(worktreePath, next.path);
+    onSelectFile();
     document.getElementById(`file-tab-${next.path}`)?.focus();
   }
 
@@ -30,7 +41,7 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
       role="tablist"
       aria-label={copy.editor.tabs}
       onKeyDown={moveTab}
-      className="flex h-full min-w-0 items-stretch overflow-x-auto border-l border-hairline bg-sidebar"
+      className="flex h-full min-w-0 items-stretch overflow-x-auto border-l border-hairline bg-sidebar [scrollbar-width:none]"
     >
       {files.map((file) => {
         const active = file.path === activePath;
@@ -55,6 +66,7 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
                 requestCloseFile(worktreePath, file.path);
               } else {
                 useEditorStore.getState().show(worktreePath, file.path);
+                onSelectFile();
               }
             }}
             onKeyDown={(event) => {
@@ -64,13 +76,13 @@ export function FileTabs({ worktreePath }: { worktreePath: string }) {
               }
             }}
             className={cn(
-              "group/tab flex h-full max-w-48 shrink-0 items-center gap-1.5 border-r border-border pr-1 pl-3 text-ui [&_svg]:size-3.5",
+              "group/tab flex h-full max-w-56 shrink-0 items-center gap-1.5 border-r border-hairline px-2 text-ui [&_svg]:size-3.5",
               active
-                ? "bg-background text-foreground"
+                ? "bg-sidebar-accent text-foreground shadow-[inset_0_-1px_var(--ring)]"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <FileTypeIcon name={file.name} isDirectory={false} open={false} />
+            <FileCodeIcon aria-hidden weight="regular" className="shrink-0" />
             <span className={cn("truncate", file.preview && "italic")}>
               {file.name}
             </span>

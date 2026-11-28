@@ -47,12 +47,12 @@ export function BrowserPageTile({
           )}
         </span>
         <span className="grid min-w-0 gap-0.5 px-0.5">
-          <span className="block truncate text-ui font-medium">{title}</span>
+          <span className="block truncate text-ui font-semibold">{title}</span>
           <span className="block truncate font-mono text-meta text-muted-foreground">
             {page.url}
           </span>
           {page.agent !== null ? (
-            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-full bg-agent/15 px-2 py-0.5 text-meta whitespace-nowrap text-foreground">
+            <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-sm bg-agent/15 px-1.5 py-px text-meta whitespace-nowrap text-foreground">
               {isHarnessId(page.agent) && (
                 <AgentBrandIcon
                   harness={page.agent}

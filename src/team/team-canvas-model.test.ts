@@ -96,6 +96,10 @@ describe("a card's size", () => {
     });
   });
 
+  it("keeps the default size of a new card, so a card is never held above it", () => {
+    expect(clampSize(CARD_DEFAULT_SIZE)).toEqual(CARD_DEFAULT_SIZE);
+  });
+
   it("is the default for a member the user has not resized", () => {
     expect(sizeOf({}, "builder")).toEqual(CARD_DEFAULT_SIZE);
     expect(sizeOf({ builder: { width: 300, height: 200 } }, "builder")).toEqual(
@@ -127,7 +131,7 @@ describe("open card view", () => {
     const view = fitView(
       [boxOf({ x: 50, y: 50 }, { width: 100, height: 100 })],
       area,
-      0,
+      { x: 0, y: 0 },
       {
         min: 0.2,
         max: 1.5,
@@ -139,7 +143,12 @@ describe("open card view", () => {
 
   it("fits a wide box inside the padding", () => {
     const wide = boxOf({ x: 1000, y: 50 }, { width: 2000, height: 100 });
-    const view = fitView([wide], area, 40, { min: 0.2, max: 1.5 });
+    const view = fitView(
+      [wide],
+      area,
+      { x: 40, y: 40 },
+      { min: 0.2, max: 1.5 },
+    );
     expect(view.zoom).toBeCloseTo(0.46);
     expect(wide.x1 * view.zoom + view.pan.x).toBeCloseTo(40);
     expect(wide.x2 * view.zoom + view.pan.x).toBeCloseTo(960);

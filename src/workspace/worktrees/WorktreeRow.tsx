@@ -85,7 +85,6 @@ export function WorktreeRow({
         </span>
         {worktree.isMain && (
           <StarIcon
-            weight="fill"
             className="size-3 shrink-0 text-muted-foreground"
             aria-label={copy.worktree.primary}
           />

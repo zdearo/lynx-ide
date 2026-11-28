@@ -16,16 +16,16 @@ export function TeamQueryList({
   return (
     <section
       aria-label={copy.team.queries.title}
-      className="max-h-40 shrink-0 overflow-y-auto border-t px-3 py-2"
+      className="border-t border-hairline px-2.5 py-2.5"
     >
-      <h2 className="text-meta font-medium text-muted-foreground">
+      <h3 className="px-1.5 text-nested font-semibold">
         {copy.team.queries.title}
-      </h2>
-      <ul className="mt-1.5 grid grid-cols-1 gap-1">
+      </h3>
+      <ul className="mt-1 grid grid-cols-1 gap-1">
         {views.map(({ query, display }) => (
           <li
             key={query.id}
-            className="flex min-w-0 items-center gap-2 text-nested"
+            className="flex min-w-0 items-center gap-2 px-1.5 text-nested"
           >
             <span className="min-w-0 flex-1 truncate">
               {copy.team.queries.from(
@@ -33,7 +33,7 @@ export function TeamQueryList({
                 roleOf(query.targetId),
               )}
             </span>
-            <span className="text-meta shrink-0 text-muted-foreground">
+            <span className="shrink-0 text-meta text-muted-foreground">
               {copy.team.queries.display[display]}
             </span>
           </li>

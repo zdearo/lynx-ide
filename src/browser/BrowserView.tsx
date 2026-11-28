@@ -123,27 +123,29 @@ export function BrowserView({ onReturn }: { onReturn?: () => void }) {
             {failure.message}
           </p>
         )}
+        {onReturn && (
+          <div className="pointer-events-none absolute inset-y-0 right-3 z-30 w-[min(17.5rem,calc(100%-1.5rem))] overflow-hidden pb-3">
+            <div
+              id="browser-tab-picker"
+              data-browser-overlay={picker}
+              inert={!picker}
+              className={cn(
+                "mt-2.5 flex max-h-[calc(100%-0.625rem)] flex-col overflow-hidden rounded-lg border border-hairline bg-card transition-[transform,visibility] duration-[225ms] ease-out motion-reduce:transition-none",
+                picker
+                  ? "pointer-events-auto visible translate-y-0"
+                  : "invisible -translate-y-[calc(100%+0.625rem)]",
+              )}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                setPicker(false);
+                document.getElementById("browser-tab-picker-toggle")?.focus();
+              }}
+            >
+              <BrowserTabPanel picker />
+            </div>
+          </div>
+        )}
       </div>
-      {onReturn && (
-        <div
-          id="browser-tab-picker"
-          data-browser-overlay={picker}
-          inert={!picker}
-          className={cn(
-            "absolute top-11 right-2 z-30 h-[min(37rem,calc(100%-3.25rem))] w-[min(17rem,calc(100%-1rem))] origin-top overflow-hidden rounded-lg border border-hairline bg-sidebar transition-[transform,opacity,visibility] duration-200 ease-out motion-reduce:transition-none",
-            picker
-              ? "visible translate-y-0 opacity-100"
-              : "invisible -translate-y-3 opacity-0",
-          )}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape") return;
-            setPicker(false);
-            document.getElementById("browser-tab-picker-toggle")?.focus();
-          }}
-        >
-          {picker && <BrowserTabPanel picker />}
-        </div>
-      )}
     </div>
   );
 }
@@ -187,7 +189,10 @@ function Toolbar({
     <div
       role="toolbar"
       aria-label={copy.browser.label}
-      className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-1.5"
+      className={cn(
+        "flex shrink-0 items-center gap-1 border-b border-hairline bg-sidebar",
+        onReturn ? "h-[45px] px-3 max-[580px]:px-1.5" : "h-9 px-1.5",
+      )}
     >
       {onReturn && (
         <TooltipIconButton label={copy.team.switchToTeam} onClick={onReturn}>
@@ -201,20 +206,6 @@ function Toolbar({
       >
         <CaretRightIcon className="rotate-180" />
       </TooltipIconButton>
-      <TooltipIconButton
-        label={copy.browser.forward}
-        disabled={!hasPage || !state.canGoForward}
-        onClick={() => void commands.browserForward()}
-      >
-        <CaretRightIcon />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={state.loading ? copy.browser.stop : copy.browser.reload}
-        disabled={!hasPage}
-        onClick={state.loading ? stop : reload}
-      >
-        {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}
-      </TooltipIconButton>
       <form
         className="min-w-0 flex-1"
         onSubmit={(event) => {
@@ -227,7 +218,7 @@ function Toolbar({
           aria-label={copy.browser.address}
           placeholder={copy.browser.addressPlaceholder}
           disabled={!hasPage}
-          className="h-7 text-ui"
+          className="h-[30px] rounded-md border-hairline bg-background font-mono text-nested shadow-none"
           // What was typed wins while the field is being edited; otherwise it follows the page.
           value={typed ?? state.url}
           onChange={(event) => setTyped(event.target.value)}
@@ -242,6 +233,10 @@ function Toolbar({
           label={copy.browser.panel.selectTab}
           aria-controls="browser-tab-picker"
           aria-expanded={picker}
+          className={cn(
+            "h-[30px] w-8 shrink-0 border border-hairline bg-card",
+            picker && "border-border bg-sidebar-accent text-foreground",
+          )}
           onClick={togglePicker}
           onKeyDown={(event) => {
             if (picker && event.key === "Escape") togglePicker();
@@ -250,6 +245,21 @@ function Toolbar({
           <BrowsersIcon weight="regular" />
         </TooltipIconButton>
       )}
+      {/* Forward and reload come after the tab selector: the address keeps its neighbours. */}
+      <TooltipIconButton
+        label={copy.browser.forward}
+        disabled={!hasPage || !state.canGoForward}
+        onClick={() => void commands.browserForward()}
+      >
+        <CaretRightIcon />
+      </TooltipIconButton>
+      <TooltipIconButton
+        label={state.loading ? copy.browser.stop : copy.browser.reload}
+        disabled={!hasPage}
+        onClick={state.loading ? stop : reload}
+      >
+        {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}
+      </TooltipIconButton>
       <TooltipIconButton
         label={
           isAgentPage ? copy.browser.agentAssigned : copy.browser.assignAgent

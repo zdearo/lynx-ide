@@ -1,0 +1,42 @@
+/* A narrow editor gives the panel a row beneath the file, so neither blocks the other. */
+@media (max-width: 700px) {
+  [data-workspace-view="editor"] {
+    display: flex;
+    flex-direction: column;
+  }
+
+  [data-workspace-view="editor"] > [data-workspace-file-editor] {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    min-height: 0;
+  }
+
+  [data-workspace-view="editor"] > [data-context-panel] {
+    position: relative;
+    inset: auto;
+    display: flex;
+    flex: none;
+    width: auto;
+    min-height: 30px;
+    max-height: 38%;
+    margin: 7px var(--workspace-context-edge) 7px 52px;
+    translate: none;
+  }
+
+  [data-workspace-view="editor"] > [data-context-panel] > button {
+    top: 0;
+  }
+
+  [data-workspace-view="editor"] > [data-context-panel] > aside {
+    position: relative;
+    inset: auto;
+    flex: 1;
+    width: 100%;
+    max-height: none;
+  }
+
+  [data-workspace-view="editor"] > [data-context-panel] > aside[inert] {
+    display: none;
+  }
+}

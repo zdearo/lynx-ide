@@ -34,3 +34,12 @@ describe("show", () => {
     expect(useRightPanelStore.getState().activeTab).toBe("files");
   });
 });
+
+describe("openDocked", () => {
+  it("opens the docked panel and keeps the tab it was on", () => {
+    useRightPanelStore.setState({ dockedOpen: false, activeTab: "changes" });
+    useRightPanelStore.getState().openDocked();
+    expect(useRightPanelStore.getState().dockedOpen).toBe(true);
+    expect(useRightPanelStore.getState().activeTab).toBe("changes");
+  });
+});

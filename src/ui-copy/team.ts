@@ -1,10 +1,11 @@
 export const teamCopy = {
   team: {
     shell: "Shell",
-    newShell: "New shell",
+    newTerminal: "New terminal",
     mapLabel: "Team map",
     mode: { terminal: "Terminal" },
     switchToTeam: "Switch to team",
+    switchToTeamFor: (branch: string) => `Switch to team for ${branch}`,
     switchToTerminals: "Switch to terminals",
     summary: {
       working: (count: number) => `${count} working`,
@@ -52,6 +53,10 @@ export const teamCopy = {
     },
     botsLoadFailed: "Could not load the bots",
     fit: "Fit to screen",
+    zoomIn: "Zoom in",
+    zoomOut: "Zoom out",
+    zoomLabel: "Canvas zoom",
+    mapActionsLabel: "Team actions",
     openTerminal: "Open terminal",
     openAll: "Open all terminals",
     closeAll: "Close all terminals",
@@ -67,6 +72,8 @@ export const teamCopy = {
       model ? `${provider} · ${model}` : provider,
     task: "Task",
     noTask: "No task",
+    latestReport: "Latest report",
+    noReport: "No report yet.",
     acceptance: "Done when",
     queries: {
       title: "Questions",
@@ -80,6 +87,7 @@ export const teamCopy = {
     },
     turnChanges: {
       title: "Changed in this turn",
+      fromTurn: "Files from this turn",
       none: "No files changed during this turn.",
       shared:
         "This worktree is shared. These are changes seen during the turn, not necessarily made by this worker.",
@@ -121,6 +129,7 @@ export const teamCopy = {
       showMore: "Show more",
       showLess: "Show less",
       edit: "Edit note",
+      details: "Show note details",
       remove: "Remove note",
       confirmRemove: "Confirm removal",
       save: "Save",
@@ -134,6 +143,7 @@ export const teamCopy = {
       created: (name: string) => `Note ${name} created`,
       removed: (name: string) => `Note ${name} removed`,
       linked: "Linked members",
+      noLinks: "No member is linked to this note.",
       link: "Link note to a member",
       unlink: (role: string) => `Unlink ${role}`,
     },

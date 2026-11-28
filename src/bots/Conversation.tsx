@@ -260,7 +260,7 @@ export function Conversation({
               className="rounded-full"
               onClick={stopAnswer}
             >
-              <StopIcon weight="fill" />
+              <StopIcon />
             </TooltipIconButton>
           )}
           {writing && isBot && draft.trim() !== "" && (

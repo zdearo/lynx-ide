@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { ArrowsClockwiseIcon, ArrowsInSimpleIcon } from "@phosphor-icons/react";
 
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -35,6 +41,31 @@ function focusRow(container: HTMLElement | null, path: string) {
   });
 }
 
+/**
+ * The box the tree scrolls in. Embedded in the side panel it is a plain box, so the panel's flex layout sizes it and the
+ * rows keep their window; elsewhere it is the overlay ScrollArea, as before.
+ */
+function TreeScroller({
+  embedded,
+  scrollerRef,
+  children,
+}: {
+  embedded: boolean;
+  scrollerRef: (element: HTMLDivElement | null) => void;
+  children: ReactNode;
+}) {
+  return embedded ? (
+    <div
+      ref={scrollerRef}
+      className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
+    >
+      {children}
+    </div>
+  ) : (
+    <ScrollArea className="min-h-0 flex-1">{children}</ScrollArea>
+  );
+}
+
 /** The files of the selected worktree, as a tree that loads folders when they are opened. */
 export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
   const selectedWorktree = useSelectedWorktree();
@@ -48,10 +79,13 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
   const marks = useMemo(() => changeMarks(changedFiles ?? []), [changedFiles]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [treeElement, setTreeElement] = useState<HTMLDivElement | null>(null);
-  // The scroll box is the ScrollArea's viewport, which wraps the tree.
-  const viewport =
-    treeElement?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]') ??
-    null;
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+  // The scroll box is the list's own box when embedded, else the ScrollArea's viewport around the tree.
+  const viewport = embedded
+    ? scroller
+    : (treeElement?.closest<HTMLElement>(
+        '[data-slot="scroll-area-viewport"]',
+      ) ?? null);
   const scrollWindow = useScrollWindow(viewport);
 
   useEffect(() => {
@@ -163,7 +197,9 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
     !root || (root.status === "loading" && root.entries.length === 0);
 
   return (
-    <div className="flex h-full flex-col">
+    <div
+      className={cn("flex flex-col", embedded ? "min-h-0 flex-1" : "h-full")}
+    >
       <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
         {!embedded && (
           <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
@@ -212,7 +248,7 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
           {copy.files.loading}
         </p>
       ) : (
-        <ScrollArea className="min-h-0 flex-1">
+        <TreeScroller embedded={embedded} scrollerRef={setScroller}>
           <div
             ref={setTreeElement}
             role="tree"
@@ -273,7 +309,7 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
               })}
             </div>
           </div>
-        </ScrollArea>
+        </TreeScroller>
       )}
     </div>
   );

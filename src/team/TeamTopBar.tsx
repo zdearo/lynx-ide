@@ -1,105 +1,68 @@
 import { memo, type ReactNode } from "react";
-import {
-  ArrowsInIcon,
-  ArrowsOutIcon,
-  SidebarSimpleIcon,
-  MagnifyingGlassIcon,
-} from "@phosphor-icons/react";
-import {
-  PencilSimpleIcon,
-  PlusIcon,
-  TerminalWindowIcon,
-} from "@/components/icons/line-icons";
+import { GitBranchIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+
+import type { WorktreeInfo } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { shortcutLabel } from "@/platform-shortcuts";
-import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
-import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
-import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
-import { useNavigationStore } from "@/navigation/navigation-store";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-/** The bar above the team, in place of the terminal tabs: the worktree, its summary and the team's actions. */
+/** The bar above the team, in place of the terminal tabs: the worktree's branch, then the open files. */
 export const TeamTopBar = memo(TeamTopBarBase);
 
 function TeamTopBarBase({
   path,
   onToggleSidebar,
-  showTeamActions,
+  onReturn,
+  current,
   children,
 }: {
   path: string | null;
   onToggleSidebar: () => void;
-  showTeamActions: boolean;
+  onReturn: () => void;
+  current: boolean;
   children: ReactNode;
 }) {
+  const branch = useWorkspaceStore((state) => branchOf(state.worktrees, path));
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-hairline bg-sidebar px-1.5">
+    <header className="flex h-[45px] shrink-0 items-center gap-3 border-b border-hairline bg-sidebar px-3 max-[1120px]:gap-1.5 max-[580px]:px-1.5">
       <TooltipIconButton
         label={copy.sidebar.toggle}
         shortcut={shortcutLabel("toggleSidebar")}
+        className="min-[581px]:hidden"
         onClick={onToggleSidebar}
       >
         <SidebarSimpleIcon />
       </TooltipIconButton>
-      <TooltipIconButton
-        label={copy.sidebar.search}
-        onClick={() => {
-          useNavigationStore
-            .getState()
-            .showProjects(window.matchMedia(WIDE_LAYOUT_QUERY).matches);
-          requestAnimationFrame(() =>
-            document
-              .querySelector<HTMLInputElement>("[data-project-search]")
-              ?.focus(),
-          );
-        }}
-      >
-        <MagnifyingGlassIcon />
-      </TooltipIconButton>
-      {children}
-      {showTeamActions && path && (
-        <div className="ml-auto flex items-center gap-0.5">
-          <TooltipIconButton
-            label={copy.team.newShell}
-            onClick={() => void startShellInSelectedWorktree()}
-          >
-            <TerminalWindowIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.note.create}
-            onClick={() => useTeamStore.getState().startNote()}
-          >
-            <PencilSimpleIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.recruit}
-            disabled={!path}
-            onClick={() => useTeamStore.getState().setAddOpen(true)}
-          >
-            <PlusIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.openAll}
-            disabled={!path}
-            onClick={() => useTeamStore.getState().openAll()}
-          >
-            <TerminalWindowIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.closeAll}
-            disabled={!path}
-            onClick={() => useTeamStore.getState().closeAll()}
-          >
-            <ArrowsInIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.fit}
-            onClick={() => useTeamStore.getState().fitMap?.()}
-          >
-            <ArrowsOutIcon />
-          </TooltipIconButton>
-        </div>
+      {branch && (
+        <button
+          type="button"
+          className="flex h-8 min-w-0 max-w-[min(42%,14rem)] shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-semibold hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+          title={copy.team.switchToTeam}
+          aria-label={copy.team.switchToTeamFor(branch)}
+          aria-current={current ? "page" : undefined}
+          onClick={onReturn}
+        >
+          <GitBranchIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span className="truncate">{branch}</span>
+        </button>
       )}
-    </div>
+      {children}
+    </header>
   );
+}
+
+/** The branch of the worktree at `path`; its folder name when HEAD is detached. */
+function branchOf(
+  worktrees: Record<string, WorktreeInfo[]>,
+  path: string | null,
+): string | null {
+  if (!path) return null;
+  const worktree = Object.values(worktrees)
+    .flat()
+    .find((item) => item.path === path);
+  return worktree ? (worktree.branch ?? worktree.name) : null;
 }

@@ -1,4 +1,12 @@
 import cytoscape from "cytoscape";
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import type { TeamNote } from "@/bindings";
 import {
   useCallback,
   useEffect,
@@ -39,6 +47,21 @@ import { pushApart, type PushItem } from "@/team/team-push";
 import { canOrchestrate, linkOf } from "@/team/team-hierarchy";
 import { cn } from "@/lib/utils";
 import { TeamNodeCard } from "@/team/TeamNodeCard";
+import { TeamNoteNode } from "@/team/TeamNoteNode";
+import {
+  NOTE_WIDTH,
+  noteEdgesOf,
+  noteNameOf,
+  noteNodeId,
+  placeNotes,
+} from "@/team/team-note-placement";
+import {
+  linkCandidates,
+  linkedMemberIds,
+  type NoteLink,
+} from "@/team/team-note-links";
+import { stepStateOf, taskStatesOf } from "@/team/team-steps";
+import { waitEdgesOf } from "@/team/team-waits";
 import { useTeamStore } from "@/team/team-store";
 import { useGlidedPositions } from "@/team/use-glided-positions";
 import { copy } from "@/ui-copy";
@@ -133,6 +156,28 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
         "line-dash-pattern": [1, 6],
       },
     },
+    // A note's link is a thin dotted line: it gives the member context, and it is not an orchestration line.
+    {
+      selector: "edge[kind = 'note']",
+      style: {
+        width: 1,
+        "curve-style": "straight",
+        "line-style": "dashed",
+        "line-dash-pattern": [2, 3],
+      },
+    },
+    // A wait is a straight line with an arrow head: the hierarchy has none, and a note link is dashed and thin.
+    {
+      selector: "edge[kind = 'wait']",
+      style: {
+        width: 1.25,
+        "curve-style": "straight",
+        "line-color": ink,
+        "target-arrow-shape": "triangle",
+        "target-arrow-color": ink,
+        "arrow-scale": 0.9,
+      },
+    },
     { selector: "edge.focus", style: { "line-color": ink } },
     { selector: "edge.dim", style: { opacity: 0.25 } },
   ];
@@ -186,6 +231,9 @@ const HANDLE_PLACE: Record<HandleName, string> = {
   right: "top-1/2 right-0 translate-x-1/2 -translate-y-1/2",
 };
 
+const HANDLE_STYLE =
+  "pointer-events-auto absolute size-2 cursor-crosshair rounded-full border border-ring bg-background opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100";
+
 /** A card's handle: it shows with the mouse over the card or focus inside it, and a press on it starts a line. */
 function HandleDot({
   handle,
@@ -199,10 +247,7 @@ function HandleDot({
       aria-hidden
       data-handle={handle}
       onPointerDown={onStart}
-      className={cn(
-        "pointer-events-auto absolute size-2 cursor-crosshair rounded-full border border-ring bg-background opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
-        HANDLE_PLACE[handle],
-      )}
+      className={cn(HANDLE_STYLE, HANDLE_PLACE[handle])}
     />
   );
 }
@@ -244,6 +289,9 @@ export function TeamCanvas({
   siblingOrder,
   pairs,
   selected,
+  worktree,
+  notes,
+  noteLinks,
 }: {
   members: readonly TeamMember[];
   expanded: readonly string[];
@@ -253,6 +301,10 @@ export function TeamCanvas({
   pairs: readonly TeamPair[];
   /** Whether this team is the one on the screen. A team kept hidden keeps its camera and does not fit or take keys. */
   selected: boolean;
+  worktree: string;
+  /** The team's notes, each drawn as a card on the map. They are apart from the members: they move no card. */
+  notes: readonly TeamNote[];
+  noteLinks: readonly NoteLink[];
 }) {
   const surface = useRef<HTMLDivElement>(null);
   const cards = useRef(new Map<string, HTMLDivElement>());
@@ -393,6 +445,73 @@ export function TeamCanvas({
     () => focusOf(members, pairs, selectedId),
     [members, pairs, selectedId],
   );
+
+  const noteConflicts = useTeamStore((state) => state.noteConflicts);
+  const [mapSizes, setMapSizes] = useState<{
+    noteHeights: Record<string, number>;
+    memberWidths: Record<string, number>;
+  }>({ noteHeights: {}, memberWidths: {} });
+
+  // Measure in canvas units, independent of zoom. Member widths can be between sizes during a CSS transition.
+  const noteIds = JSON.stringify(notes.map((note) => noteNodeId(note.name)));
+  const memberIds = JSON.stringify(
+    members.filter((member) => base.has(member.id)).map((member) => member.id),
+  );
+  useEffect(() => {
+    if (noteIds === "[]") return;
+    const elements = [...cards.current].flatMap(([id, card]) => {
+      const note = noteNameOf(id) !== null;
+      const element = note ? card.firstElementChild : card;
+      return element instanceof HTMLElement ? [{ id, note, element }] : [];
+    });
+    const measure = () => {
+      const noteHeights: Record<string, number> = {};
+      const memberWidths: Record<string, number> = {};
+      for (const { id, note, element } of elements) {
+        const size = note ? element.offsetHeight : element.offsetWidth;
+        if (size > 0) (note ? noteHeights : memberWidths)[id] = size;
+      }
+      setMapSizes((previous) => {
+        const same = (
+          before: Record<string, number>,
+          after: Record<string, number>,
+        ) =>
+          Object.keys(before).length === Object.keys(after).length &&
+          Object.keys(after).every((id) => after[id] === before[id]);
+        return same(previous.noteHeights, noteHeights) &&
+          same(previous.memberWidths, memberWidths)
+          ? previous
+          : { noteHeights, memberWidths };
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    for (const { element } of elements)
+      observer.observe(element, { box: "border-box" });
+    measure();
+    return () => observer.disconnect();
+  }, [memberIds, noteIds]);
+
+  const notePlaces = useMemo(
+    () =>
+      placeNotes(
+        [...shown, ...placed].map(([id, corner]) => {
+          const size = sizeNowOf(id);
+          return {
+            corner,
+            size: {
+              ...size,
+              width: Math.max(size.width, mapSizes.memberWidths[id] ?? 0),
+            },
+          };
+        }),
+        notes.map(({ name }) => {
+          const id = noteNodeId(name);
+          return { id, height: mapSizes.noteHeights[id] ?? 96 };
+        }),
+      ),
+    [shown, placed, sizeNowOf, notes, mapSizes],
+  );
+  const taskStates = useMemo(() => taskStatesOf(members), [members]);
 
   // Read by a pointer release, the camera and the sync, which outlive the render they started in.
   const latest = useRef({
@@ -702,13 +821,44 @@ export function TeamCanvas({
         }
       }
       cy.nodes().forEach((node) => {
-        if (drawnAt.has(node.id())) return;
+        // The note cards are nodes of their own, kept by their own sync.
+        if (drawnAt.has(node.id()) || noteNameOf(node.id()) !== null) return;
         sizesDrawn.current.delete(node.id());
         node.remove();
       });
     });
     cy.emit("render");
   }, [members, shown, placed, base, sizeNowOf]);
+
+  useEffect(() => {
+    const cy = canvas.current;
+    if (!cy) return;
+    cy.batch(() => {
+      for (const [id, corner] of notePlaces) {
+        const size = {
+          width: NOTE_WIDTH,
+          height: mapSizes.noteHeights[id] ?? 96,
+        };
+        const centre = centreOf(corner, size);
+        const node = cy.getElementById(id);
+        if (node.empty()) {
+          cy.add({
+            group: "nodes",
+            data: { id, w: size.width, h: size.height },
+            position: centre,
+          });
+        } else {
+          node.data({ w: size.width, h: size.height });
+          node.position(centre);
+        }
+      }
+      cy.nodes().forEach((node) => {
+        if (noteNameOf(node.id()) !== null && !notePlaces.has(node.id()))
+          node.remove();
+      });
+    });
+    cy.emit("render");
+  }, [notePlaces, mapSizes.noteHeights]);
 
   // The lines between the cards. They change with the team's lines, not with a glide: a line is drawn again only then.
   useEffect(() => {
@@ -717,10 +867,36 @@ export function TeamCanvas({
     cy.batch(() => {
       cy.edges().remove();
       cy.add(linesOf(members, base, pairs));
+      // The notes' links are drawn after the team's own lines; they are not counted as them.
+      cy.add(
+        noteEdgesOf(noteLinks, worktree, (id) =>
+          cy.getElementById(id).nonempty(),
+        ).map((edge) => ({
+          group: "edges" as const,
+          data: { ...edge, kind: "note" },
+        })),
+      );
+      // A step's wait is an arrow from the task it waits for; the hierarchy and the pairs are not changed by it.
+      cy.add(
+        waitEdgesOf(members, (id) => cy.getElementById(id).nonempty()).map(
+          (edge) => ({
+            group: "edges" as const,
+            data: {
+              id: edge.id,
+              source: edge.from,
+              target: edge.to,
+              kind: "wait",
+            },
+          }),
+        ),
+      );
     });
     // The lines the canvas draws, for the tests: the canvas draws them itself, so they are not in the DOM.
-    cy.container()?.setAttribute("data-team-lines", String(cy.edges().length));
-  }, [members, base, pairs]);
+    cy.container()?.setAttribute(
+      "data-team-lines",
+      String(cy.edges("[kind != 'note'][kind != 'wait']").length),
+    );
+  }, [members, base, pairs, noteLinks, notes, worktree]);
 
   // The lines of the selected member's line of work stay solid; the rest fade.
   useEffect(() => {
@@ -738,16 +914,12 @@ export function TeamCanvas({
 
   // A card added or removed can land outside the view, so the map fits again. The wait lets the canvas place the
   // new cards first; shortcut: a fixed 50 ms, upgrade to an event if a slow machine misses it.
-  const cardIds = members
-    .filter((member) => base.has(member.id))
-    .map((member) => member.id)
-    .join("|");
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (latest.current.selected) useTeamStore.getState().fitMap?.();
     }, 50);
     return () => window.clearTimeout(timer);
-  }, [cardIds]);
+  }, [memberIds, noteIds]);
 
   // The pointer's place in canvas units: the screen point, minus the canvas's pan, divided by its zoom.
   const onCanvas = (clientX: number, clientY: number): TeamPosition => {
@@ -872,6 +1044,24 @@ export function TeamCanvas({
     targetHandle: string;
   }) => {
     const { members: now, pairs: linked } = latest.current;
+    const store = useTeamStore.getState();
+    const note = noteNameOf(connection.source);
+    if (note !== null || noteNameOf(connection.target) !== null) {
+      if (
+        note !== null &&
+        store.notes.some(
+          (item) => item.worktree === worktree && item.name === note,
+        ) &&
+        linkCandidates(
+          now,
+          worktree,
+          linkedMemberIds(store.noteLinks, worktree, note),
+        ).some((member) => member.id === connection.target)
+      ) {
+        void store.linkNote(worktree, note, connection.target);
+      }
+      return;
+    }
     const link = linkOf(connection);
     if (!link) return;
     const allowed =
@@ -883,7 +1073,6 @@ export function TeamCanvas({
             linked,
           );
     if (!allowed) return;
-    const store = useTeamStore.getState();
     if (link.kind === "orchestrates") store.setParent(link.child, link.parent);
     else store.setLinked(link.from, link.to, true);
   };
@@ -892,7 +1081,7 @@ export function TeamCanvas({
   const startLink = (
     from: string,
     handle: HandleName,
-    event: PointerEvent<HTMLDivElement>,
+    event: PointerEvent<HTMLElement>,
   ) => {
     // The press is for the handle, not the card: no drag starts.
     event.stopPropagation();
@@ -951,12 +1140,16 @@ export function TeamCanvas({
         return;
       }
       const cy = canvas.current;
-      const picked = cy?.edges(":selected");
+      const picked = cy?.edges(":selected[kind != 'wait']");
       if (!cy || !picked || picked.empty()) return;
       const store = useTeamStore.getState();
       picked.forEach((edge) => {
         if (edge.data("kind") === "tree") {
           store.setParent(edge.target().id(), null);
+        } else if (edge.data("kind") === "note") {
+          const name = noteNameOf(edge.source().id());
+          if (name !== null)
+            void store.unlinkNote(worktree, name, edge.target().id());
         } else {
           store.setLinked(edge.source().id(), edge.target().id(), false);
         }
@@ -965,7 +1158,7 @@ export function TeamCanvas({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [worktree]);
 
   // Where the held card would land: its place once the others have made room. The ghost is placed by the canvas's
   // own render, so it follows the zoom and the pan without a new render.
@@ -1089,6 +1282,87 @@ export function TeamCanvas({
               />
             </div>,
           ];
+        })}
+        {notes.map((note) => {
+          const id = noteNodeId(note.name);
+          const linked = linkedMemberIds(noteLinks, worktree, note.name);
+          const candidates = linkCandidates(members, worktree, linked);
+          return (
+            <div
+              key={id}
+              data-owner={id}
+              ref={(element) => {
+                if (element) cards.current.set(id, element);
+                else cards.current.delete(id);
+              }}
+              style={{ width: NOTE_WIDTH }}
+              className="group pointer-events-auto absolute top-0 left-0 origin-top-left"
+            >
+              <TeamNoteNode
+                name={note.name}
+                body={note.body}
+                linked={members
+                  .filter((member) => linked.includes(member.id))
+                  .map((member) => ({
+                    id: member.id,
+                    role: member.role,
+                    state: stepStateOf(member, taskStates),
+                  }))}
+                conflict={noteConflicts.includes(id)}
+                onSave={(expected, body) =>
+                  useTeamStore
+                    .getState()
+                    .saveNote(worktree, note.name, expected, body)
+                }
+                onRemove={() =>
+                  void useTeamStore.getState().removeNote(worktree, note.name)
+                }
+                onUnlink={(memberId) =>
+                  void useTeamStore
+                    .getState()
+                    .unlinkNote(worktree, note.name, memberId)
+                }
+                onCancel={() =>
+                  useTeamStore.setState((state) => ({
+                    noteConflicts: state.noteConflicts.filter(
+                      (conflict) => conflict !== id,
+                    ),
+                  }))
+                }
+              />
+              {candidates.length > 0 && (
+                <DropdownMenu modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={copy.team.note.link}
+                      data-handle="left"
+                      className={cn(HANDLE_STYLE, HANDLE_PLACE.left)}
+                      onPointerDown={(event) => {
+                        event.preventDefault();
+                        event.currentTarget.focus();
+                        startLink(id, "left", event);
+                      }}
+                    />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent side="left">
+                    {candidates.map((member) => (
+                      <DropdownMenuItem
+                        key={member.id}
+                        onSelect={() =>
+                          void useTeamStore
+                            .getState()
+                            .linkNote(worktree, note.name, member.id)
+                        }
+                      >
+                        {member.role}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
+            </div>
+          );
         })}
       </div>
     </div>

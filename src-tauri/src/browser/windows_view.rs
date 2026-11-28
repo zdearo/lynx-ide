@@ -522,7 +522,7 @@ fn handle_message(
         // Input goes to the page this window shows. The engine may not be running (or not yet);
         // input then goes nowhere, which is right.
         if let Some(page) = bound_page(&data.label) {
-            let _ = data.service.send(page, command);
+            let _ = data.service.person_input(page, command);
         }
     };
     match message {

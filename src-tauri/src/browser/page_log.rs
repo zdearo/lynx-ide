@@ -88,6 +88,14 @@ impl PageLog {
         }
     }
 
+    /// Drops what the page said and requested so far. Notices stay: they were not the page's.
+    pub fn clear(&self) {
+        let mut state = self.lock();
+        state.console.clear();
+        state.requests.clear();
+        state.order.clear();
+    }
+
     /// The engine answered something by itself. The person sees it in the console too, and the
     /// agent is told once, with its next result.
     pub fn add_notice(&self, text: &str) {

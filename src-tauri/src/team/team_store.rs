@@ -10,8 +10,8 @@ use crate::agents::harness::{harness_name, harness_named};
 use crate::persistence::{AppDatabase, DatabaseError};
 
 use super::team_model::{
-    DispatchState, MessageKind, TaskState, TeamExchange, TeamLastMessage, TeamMember,
-    TeamMemberKind, TeamMessage, TeamPair,
+    DispatchState, MessageKind, QueryState, TaskState, TeamExchange, TeamLastMessage, TeamMember,
+    TeamMemberKind, TeamMessage, TeamPair, TeamQuery,
 };
 
 const MEMBER_COLUMNS: &str = "id, worktree, kind, role, harness, bot_id, parent_id, orchestrator, task, acceptance, session_id, expanded, task_state, dispatch_state, execution_worktree, start_when_released";
@@ -148,8 +148,8 @@ impl AppDatabase {
     pub fn last_messages(&self) -> Result<HashMap<String, TeamLastMessage>, DatabaseError> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT member_id, kind, body, created_at FROM (
-                 SELECT member_id, kind, body, created_at,
+            "SELECT member_id, id, kind, body, created_at FROM (
+                 SELECT member_id, id, kind, body, created_at,
                         ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY created_at DESC, rowid DESC) AS newest
                  FROM team_messages
              ) WHERE newest = 1",
@@ -158,9 +158,10 @@ impl AppDatabase {
             Ok((
                 row.get::<_, String>(0)?,
                 TeamLastMessage {
-                    kind: row.get(1)?,
-                    body: row.get(2)?,
-                    created_at: row.get(3)?,
+                    id: row.get(1)?,
+                    kind: row.get(2)?,
+                    body: row.get(3)?,
+                    created_at: row.get(4)?,
                 },
             ))
         })?;
@@ -454,6 +455,55 @@ pub(super) fn take_unread_reports(
     Ok(messages)
 }
 
+/// The workers that the session `notify_session` started, each with the newest report it sent (done, failed, no
+/// report, needs you). Only read: nothing is marked read, so the coordinator still gets every report.
+pub(super) fn reports_started_by(
+    connection: &Connection,
+    notify_session: &str,
+) -> Result<Vec<(String, Option<MessageKind>)>, DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT t.id,
+                (SELECT m.kind FROM team_messages m
+                 WHERE m.member_id = t.id AND m.kind IN ('done', 'failed', 'noReport', 'needsYou')
+                 ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1)
+         FROM team_members t
+         WHERE t.notify_session = ?1
+         ORDER BY t.rowid",
+    )?;
+    let rows = statement.query_map([notify_session], |row| {
+        let kind: Option<String> = row.get(1)?;
+        let kind = kind.and_then(|text| MessageKind::parse(&text));
+        Ok((row.get::<_, String>(0)?, kind))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Keeps what the turn that ended with `message_id` changed. Replaces an earlier row for the same message.
+pub(super) fn insert_turn_changes(
+    connection: &Connection,
+    message_id: &str,
+    changes: &str,
+) -> Result<(), DatabaseError> {
+    connection.execute(
+        "INSERT OR REPLACE INTO team_turn_changes (message_id, changes) VALUES (?1, ?2)",
+        params![message_id, changes],
+    )?;
+    Ok(())
+}
+
+pub(super) fn turn_changes_text(
+    connection: &Connection,
+    message_id: &str,
+) -> Result<Option<String>, DatabaseError> {
+    let mut statement =
+        connection.prepare("SELECT changes FROM team_turn_changes WHERE message_id = ?1")?;
+    let mut rows = statement.query([message_id])?;
+    Ok(match rows.next()? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    })
+}
+
 /// Puts messages back among the unread ones, when handing them over did not go through.
 pub(super) fn mark_unread(
     connection: &Connection,
@@ -498,6 +548,116 @@ pub(super) fn remove_pair(connection: &Connection, pair: &TeamPair) -> Result<()
     connection.execute(
         "DELETE FROM team_pairs WHERE a = ?1 AND b = ?2",
         params![pair.a, pair.b],
+    )?;
+    Ok(())
+}
+
+const QUERY_COLUMNS: &str = "id, worktree, asker_id, target_id, state, question, answer, report_asked, created_at, answered_at";
+
+fn query_from(row: &Row<'_>) -> rusqlite::Result<TeamQuery> {
+    let state: String = row.get(4)?;
+    Ok(TeamQuery {
+        id: row.get(0)?,
+        worktree: row.get(1)?,
+        asker_id: row.get(2)?,
+        target_id: row.get(3)?,
+        state: QueryState::parse(&state).ok_or_else(|| unreadable(4))?,
+        question: row.get(5)?,
+        answer: row.get(6)?,
+        report_asked: row.get::<_, i64>(7)? == 1,
+        created_at: row.get(8)?,
+        answered_at: row.get(9)?,
+    })
+}
+
+pub(super) fn insert_query(
+    connection: &Connection,
+    query: &TeamQuery,
+) -> Result<(), DatabaseError> {
+    connection.execute(
+        "INSERT INTO team_queries (id, worktree, asker_id, target_id, state, question, answer, report_asked, created_at, answered_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            query.id,
+            query.worktree,
+            query.asker_id,
+            query.target_id,
+            query.state.as_str(),
+            query.question,
+            query.answer,
+            i64::from(query.report_asked),
+            query.created_at,
+            query.answered_at
+        ],
+    )?;
+    Ok(())
+}
+
+pub(super) fn query_row(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<TeamQuery>, DatabaseError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {QUERY_COLUMNS} FROM team_queries WHERE id = ?1"
+    ))?;
+    let mut rows = statement.query_map([id], query_from)?;
+    Ok(rows.next().transpose()?)
+}
+
+/// The questions to `target_id` that still wait for an answer, oldest first.
+pub(super) fn waiting_queries_of(
+    connection: &Connection,
+    target_id: &str,
+) -> Result<Vec<TeamQuery>, DatabaseError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {QUERY_COLUMNS} FROM team_queries
+         WHERE target_id = ?1 AND state = 'waiting' ORDER BY created_at, rowid"
+    ))?;
+    let rows = statement.query_map([target_id], query_from)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Every question of a worktree's team, oldest first.
+pub(super) fn queries_of_worktree(
+    connection: &Connection,
+    worktree: &str,
+) -> Result<Vec<TeamQuery>, DatabaseError> {
+    let mut statement = connection.prepare(&format!(
+        "SELECT {QUERY_COLUMNS} FROM team_queries WHERE worktree = ?1 ORDER BY created_at, rowid"
+    ))?;
+    let rows = statement.query_map([worktree], query_from)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Answers a question that still waits. Returns false, and writes nothing, when it was already answered or ended.
+pub(super) fn answer_query_row(
+    connection: &Connection,
+    id: &str,
+    answer: &str,
+    at: i64,
+) -> Result<bool, DatabaseError> {
+    Ok(connection.execute(
+        "UPDATE team_queries SET state = 'answered', answer = ?2, answered_at = ?3
+         WHERE id = ?1 AND state = 'waiting'",
+        params![id, answer, at],
+    )? > 0)
+}
+
+/// Ends a question that still waits without an answer. Returns false when it was not waiting.
+pub(super) fn end_query_row(connection: &Connection, id: &str) -> Result<bool, DatabaseError> {
+    Ok(connection.execute(
+        "UPDATE team_queries SET state = 'endedWithoutAnswer' WHERE id = ?1 AND state = 'waiting'",
+        [id],
+    )? > 0)
+}
+
+pub(super) fn mark_report_asked_row(
+    connection: &Connection,
+    id: &str,
+) -> Result<(), DatabaseError> {
+    connection.execute(
+        "UPDATE team_queries SET report_asked = 1 WHERE id = ?1",
+        [id],
     )?;
     Ok(())
 }

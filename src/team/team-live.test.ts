@@ -154,12 +154,19 @@ describe("actionKindOf", () => {
 describe("activityOf", () => {
   it("is the newest message as the member's activity, with its kind", () => {
     expect(
-      activityOf({ kind: "needsYou", body: "pick a branch", createdAt: 1_700 }),
+      activityOf({
+        id: "m1",
+        kind: "needsYou",
+        body: "pick a branch",
+        createdAt: 1_700,
+      }),
     ).toEqual({ text: "pick a branch", at: 1_700, kind: "needsYou" });
   });
 
   it("is other for a message kind the screen does not know", () => {
-    expect(activityOf({ kind: "escalated", body: "x", createdAt: 3 })).toEqual({
+    expect(
+      activityOf({ id: "m2", kind: "escalated", body: "x", createdAt: 3 }),
+    ).toEqual({
       text: "x",
       at: 3,
       kind: "other",

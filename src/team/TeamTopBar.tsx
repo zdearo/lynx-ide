@@ -5,7 +5,11 @@ import {
   SidebarSimpleIcon,
   TerminalIcon,
 } from "@phosphor-icons/react";
-import { PlusIcon, TerminalWindowIcon } from "@/components/icons/line-icons";
+import {
+  PencilSimpleIcon,
+  PlusIcon,
+  TerminalWindowIcon,
+} from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { TeamSummary } from "@/team/TeamStatus";
@@ -65,6 +69,12 @@ function TeamTopBarBase({
       </div>
 
       <div className="ml-auto flex items-center gap-0.5">
+        <TooltipIconButton
+          label={copy.team.note.create}
+          onClick={() => useTeamStore.getState().startNote()}
+        >
+          <PencilSimpleIcon />
+        </TooltipIconButton>
         <TooltipIconButton
           label={copy.team.recruit}
           disabled={!path}

@@ -193,6 +193,10 @@ pub fn run() {
                 bots_dir.clone(),
                 Arc::clone(&claude_cli),
             ));
+            // Turns the app stopped writing are marked interrupted here, before any message can be sent.
+            bot_chat.recover();
+            // The screen hears a bot's turn changes and the pieces of its wake replies from here on.
+            bots::bot_turn_ipc::connect(app.handle(), &bot_chat);
             // Read per turn, so the switch in the settings applies without a restart.
             let capture_config = Arc::clone(&config);
             bot_chat.attach_capture(Arc::new(move || {
@@ -254,6 +258,25 @@ pub fn run() {
                 workspace::registered_repos::RegisteredWorkspaces(app.handle().clone()),
             );
             app.manage(Arc::clone(&registered));
+            // Decides a bot's calls to its protected MCP servers. The hub answers it and the bridge registers each turn.
+            let mcp_gate = Arc::new(bots::mcp_gate::McpGate::default());
+            // The approval rules and the confidential grants sit beside the bots folder, where no bot's tool
+            // reaches them. The CLI decides each turn from them, and the screens change them through the state.
+            let approval_rules = Arc::new(bots::mcp_policy_store::McpPolicyStore::new(
+                lynx_home(app.path().home_dir()?).join(bots::mcp_policy_store::FILE_NAME),
+            ));
+            let grants = Arc::new(bots::mcp_confidential::ConfidentialSources::new(
+                lynx_home(app.path().home_dir()?).join(bots::mcp_confidential::FILE_NAME),
+            ));
+            app.state::<Arc<bots::claude_cli::ClaudeCli>>()
+                .attach_policy(Arc::clone(&approval_rules));
+            app.state::<Arc<bots::claude_cli::ClaudeCli>>()
+                .attach_confidential(Arc::clone(&grants));
+            app.manage(approval_rules);
+            app.manage(grants);
+            // The screens that answer a held call reach the gate through the app's state.
+            app.manage(Arc::clone(&mcp_gate));
+            bots::mcp_commands::connect(app.handle(), &mcp_gate);
             if let Some(executable) =
                 app_image_environment::launch_executable(std::env::current_exe().ok())
             {
@@ -262,6 +285,7 @@ pub fn run() {
                         hook_hub.clone(),
                         executable,
                         Arc::clone(&registered),
+                        Arc::clone(&mcp_gate),
                     ),
                 );
             }
@@ -342,6 +366,8 @@ pub fn run() {
                 )
                 .with_bots(bot_tools),
             ));
+            // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
+            hook_hub.set_gate_handler(mcp_gate.clone());
 
             let output_channels = Arc::new(terminal::output_channels::OutputChannels::default());
             app.manage(Arc::clone(&output_channels));

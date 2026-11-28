@@ -99,21 +99,29 @@ pub fn parse_status(output: &str) -> Vec<ChangedFile> {
     files
 }
 
+/// The status output: `--no-optional-locks`, so a refresh does not fight an agent running git in the same worktree.
+fn status_output(root: &Path) -> Result<String, GitError> {
+    git(root)
+        .args([
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ])
+        .run()
+}
+
+/// The changed paths alone, with no line counts: what a turn's summary needs, and far cheaper than `list_changes`.
+pub fn status_entries(root: &Path) -> Result<Vec<ChangedFile>, GitError> {
+    Ok(parse_status(&status_output(root)?))
+}
+
 pub fn list_changes(root: &Path) -> Result<Vec<ChangedFile>, GitError> {
     // The counts need no list of files, so they are read while `status` runs.
     let (output, counts) = thread::scope(|scope| {
         let counts = scope.spawn(|| read_tracked(root));
-        // `--no-optional-locks`: a refresh must not fight an agent that is running git in the same worktree.
-        let output = git(root)
-            .args([
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-            ])
-            .run();
-        (output, counts.join().unwrap_or_default())
+        (status_output(root), counts.join().unwrap_or_default())
     });
     let mut files = parse_status(&output?);
     attach_line_counts(root, &mut files, &counts);

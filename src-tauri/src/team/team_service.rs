@@ -5,12 +5,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::agents::harness::{HarnessId, harness_name};
+use crate::changes::turn_changes::TurnChanges;
 use crate::persistence::AppDatabase;
 
 use super::team_error::TeamError;
+use super::team_model::TeamQuery;
 use super::team_model::{
-    DispatchState, NewTeamMember, TaskState, TeamExchange, TeamMember, TeamMemberKind, TeamMessage,
-    TeamPair, TeamSnapshot,
+    DispatchState, MessageKind, NewTeamMember, TaskState, TeamExchange, TeamMember, TeamMemberKind,
+    TeamMessage, TeamPair, TeamSnapshot,
 };
 use super::team_rules::{
     check_agent_only, check_bot_id, check_bot_join, check_dependencies, check_exchange,
@@ -19,10 +21,12 @@ use super::team_rules::{
     clean_worktree, member_of, orchestrators_above,
 };
 use super::team_store::{
-    clear_tasks_of, insert_exchange, insert_member, insert_message, insert_pair, mark_message_read,
-    mark_unread, remove_member, remove_pair, replace_dependencies, set_dispatch_state_row,
-    set_task_state_row, start_worker_row, take_unread_messages, take_unread_reports,
-    update_expanded, update_member, update_session,
+    answer_query_row, clear_tasks_of, end_query_row, insert_exchange, insert_member,
+    insert_message, insert_pair, insert_query, insert_turn_changes, mark_message_read,
+    mark_report_asked_row, mark_unread, queries_of_worktree, query_row, remove_member, remove_pair,
+    replace_dependencies, reports_started_by, set_dispatch_state_row, set_task_state_row,
+    start_worker_row, take_unread_messages, take_unread_reports, turn_changes_text,
+    update_expanded, update_member, update_session, waiting_queries_of,
 };
 
 /// A member of a batch as it is planned: the member, what it waits for by key or id, and its key.
@@ -93,6 +97,7 @@ impl TeamService {
             members,
             pairs: self.database.team_pairs()?,
             notes: self.database.team_notes()?,
+            note_links: self.database.team_note_links()?,
         })
     }
 
@@ -452,8 +457,28 @@ impl TeamService {
 
     /// Creates a note, or replaces its text.
     pub fn write_note(&self, worktree: &str, name: &str, content: &str) -> Result<(), TeamError> {
+        let _turn = self.turn();
         let name = clean_note(name, content)?;
         Ok(self.database.save_team_note(worktree, &name, content)?)
+    }
+
+    /// Creates a note, or replaces its text when the note still reads `expected`: a new note needs `None`, and
+    /// an existing one must read exactly what the screen had. Returns false and writes nothing when it moved on,
+    /// so an edit made meanwhile is never overwritten.
+    pub fn save_note_if(
+        &self,
+        worktree: &str,
+        name: &str,
+        expected: Option<&str>,
+        content: &str,
+    ) -> Result<bool, TeamError> {
+        let _turn = self.turn();
+        let name = clean_note(name, content)?;
+        if self.database.team_note(worktree, &name)?.as_deref() != expected {
+            return Ok(false);
+        }
+        self.database.save_team_note(worktree, &name, content)?;
+        Ok(true)
     }
 
     /// Replaces `old` by `new` in a note, when `old` appears exactly once.
@@ -475,11 +500,48 @@ impl TeamService {
     }
 
     pub fn delete_note(&self, worktree: &str, name: &str) -> Result<(), TeamError> {
+        let _turn = self.turn();
         if self.database.delete_team_note(worktree, name)? {
             Ok(())
         } else {
             Err(TeamError::NoNote(name.to_owned()))
         }
+    }
+
+    /// Links a note of the worktree's team to one of its members, which gets the note as context. A link changes
+    /// no task and starts nothing. A member of another worktree is refused.
+    pub fn link_note(&self, worktree: &str, name: &str, member_id: &str) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        let members = self.database.team_members()?;
+        if member_of(&members, member_id)?.worktree != worktree {
+            return Err(TeamError::OtherWorktree);
+        }
+        if self.database.team_note(worktree, name)?.is_none() {
+            return Err(TeamError::NoNote(name.to_owned()));
+        }
+        Ok(self.database.link_team_note(worktree, name, member_id)?)
+    }
+
+    /// Takes the link between a note and a member away. Removing a link that is not there changes nothing.
+    pub fn unlink_note(
+        &self,
+        worktree: &str,
+        name: &str,
+        member_id: &str,
+    ) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        self.database.unlink_team_note(worktree, name, member_id)?;
+        Ok(())
+    }
+
+    /// The ids of the members a note is linked to.
+    pub fn linked_members(&self, worktree: &str, name: &str) -> Result<Vec<String>, TeamError> {
+        Ok(self.database.team_note_member_ids(worktree, name)?)
+    }
+
+    /// The names of the notes linked to a member.
+    pub fn linked_notes(&self, member_id: &str) -> Result<Vec<String>, TeamError> {
+        Ok(self.database.member_note_names(member_id)?)
     }
 
     /// Attaches a terminal session to an agent, or detaches it with None. The worktree stays, so a session
@@ -588,6 +650,101 @@ impl TeamService {
         Ok(self
             .database
             .team_transaction(|connection| take_unread_reports(connection, notify_session))?)
+    }
+
+    /// The members whose worker `notify_session` started, each with its newest report kind, read under the turn.
+    /// Nothing is marked read: this is only what the thread shows.
+    pub fn started_by(
+        &self,
+        notify_session: &str,
+    ) -> Result<Vec<(TeamMember, Option<MessageKind>)>, TeamError> {
+        let _turn = self.turn();
+        let rows = self
+            .database
+            .team_transaction(|connection| reports_started_by(connection, notify_session))?;
+        let members = self.database.team_members()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, kind)| {
+                members
+                    .iter()
+                    .find(|member| member.id == id)
+                    .map(|member| (member.clone(), kind))
+            })
+            .collect())
+    }
+
+    /// Records a question as waiting for its answer, before it is typed into its target.
+    pub fn open_query(&self, query: &TeamQuery) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        self.database
+            .team_transaction(|connection| insert_query(connection, query))?;
+        Ok(())
+    }
+
+    /// Answers a question that waits. False, and nothing written, when it was already answered or ended: an answer
+    /// never replaces an earlier one.
+    pub fn answer_query(&self, id: &str, answer: &str, at: i64) -> Result<bool, TeamError> {
+        let _turn = self.turn();
+        Ok(self
+            .database
+            .team_transaction(|connection| answer_query_row(connection, id, answer, at))?)
+    }
+
+    /// Ends a question that waits without an answer. False when it was not waiting.
+    pub fn end_query(&self, id: &str) -> Result<bool, TeamError> {
+        let _turn = self.turn();
+        Ok(self
+            .database
+            .team_transaction(|connection| end_query_row(connection, id))?)
+    }
+
+    pub fn mark_report_asked(&self, id: &str) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        self.database
+            .team_transaction(|connection| mark_report_asked_row(connection, id))?;
+        Ok(())
+    }
+
+    pub fn query(&self, id: &str) -> Result<Option<TeamQuery>, TeamError> {
+        Ok(self
+            .database
+            .team_transaction(|connection| query_row(connection, id))?)
+    }
+
+    /// The questions to a member that still wait for an answer, oldest first.
+    pub fn waiting_queries_of(&self, target_id: &str) -> Result<Vec<TeamQuery>, TeamError> {
+        Ok(self
+            .database
+            .team_transaction(|connection| waiting_queries_of(connection, target_id))?)
+    }
+
+    /// Every question of a worktree's team, with its state.
+    pub fn queries_of_worktree(&self, worktree: &str) -> Result<Vec<TeamQuery>, TeamError> {
+        Ok(self
+            .database
+            .team_transaction(|connection| queries_of_worktree(connection, worktree))?)
+    }
+
+    /// Keeps the changes of the turn that ended with a message. A row that cannot be written is an error the caller
+    /// may ignore: the message stands either way.
+    pub fn record_turn_changes(
+        &self,
+        message_id: &str,
+        changes: &TurnChanges,
+    ) -> Result<(), TeamError> {
+        let text = serde_json::to_string(changes).unwrap_or_default();
+        self.database
+            .team_transaction(|connection| insert_turn_changes(connection, message_id, &text))?;
+        Ok(())
+    }
+
+    /// The changes of the turn that ended with a message, when one was kept.
+    pub fn turn_changes_of(&self, message_id: &str) -> Result<Option<TurnChanges>, TeamError> {
+        let text = self
+            .database
+            .team_transaction(|connection| turn_changes_text(connection, message_id))?;
+        Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
     }
 
     /// Marks messages unread again, for a hand-over that did not go through.

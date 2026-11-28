@@ -2900,13 +2900,13 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 300);
 
   check(
-    "the Orchestration tab starts off, and finished workers close by default",
+    "the Orchestration tab starts off, and finished workers stay open by default",
     (await p
       .getByRole("switch", { name: "Coordinate agents" })
       .getAttribute("aria-checked")) === "false" &&
       (await p
         .getByRole("switch", { name: "Close finished workers" })
-        .getAttribute("aria-checked")) === "true",
+        .getAttribute("aria-checked")) === "false",
   );
   await settle(p, 300);
   await p.evaluate(axeSource);
@@ -3149,6 +3149,64 @@ await session("?mock=full", 1400, 760, async (p) => {
     (await p
       .getByText("Close that window and the tab comes back here.")
       .count()) === 1,
+  );
+});
+
+// The person takes the agent's tab over to sign in and gives it back. The agent's tab cannot move
+// to another tab while the person holds it.
+await session("?mock=full", 1400, 760, async (p) => {
+  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  // The engine runs, as it does once an agent has used the browser; the controls need it.
+  await p.evaluate(() =>
+    window.__lynxMock.agentUsesBrowser("Reading the page"),
+  );
+  await p.keyboard.press("Control+Shift+E");
+  await p.getByRole("tab", { name: "Browser", exact: true }).click();
+  await p.getByRole("button", { name: /^API tokens · Docs/ }).click();
+  const toolbar = p.getByRole("toolbar", { name: "Browser" });
+  const take = toolbar.getByRole("button", { name: "Take over this tab" });
+  await take.waitFor();
+  check(
+    "the agent's tab offers to be taken over, and nothing says the person holds it yet",
+    (await p.getByText("You are using this tab", { exact: true }).count()) ===
+      0,
+  );
+
+  await take.click();
+  const giveBack = toolbar.getByRole("button", {
+    name: "Give back to the agent",
+  });
+  await giveBack.waitFor();
+  check(
+    "taking it over says so in the toolbar and in the list of tabs",
+    (await toolbar
+      .getByText(
+        "You are using this tab. The agent waits until you give it back.",
+      )
+      .count()) === 1 &&
+      (await p.getByText("You are using this tab", { exact: true }).count()) ===
+        1,
+  );
+
+  await p.getByRole("button", { name: /^Dashboard · Vite/ }).click();
+  await toolbar
+    .getByRole("button", { name: "Let the agent use this tab" })
+    .click();
+  await p.getByRole("alert").waitFor();
+  check(
+    "another tab cannot become the agent's while the person holds this one",
+    ((await p.getByRole("alert").textContent()) ?? "").includes(
+      "they must give it back first",
+    ),
+  );
+
+  await p.getByRole("button", { name: /^API tokens · Docs/ }).click();
+  await giveBack.click();
+  await take.waitFor();
+  check(
+    "giving it back returns the tab to the agent",
+    (await p.getByText("You are using this tab", { exact: true }).count()) ===
+      0,
   );
 });
 

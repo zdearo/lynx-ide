@@ -31,6 +31,12 @@ export function DetachedBrowserApp() {
     const unlistenPages = events.browserPagesChanged.listen(({ payload }) => {
       useBrowserStore.getState().applyPages(payload.pages);
     });
+    // Whoever holds this tab is shown here too, so the toolbar offers the right action.
+    const unlistenControl = events.browserControlChanged.listen(
+      ({ payload }) => {
+        useBrowserStore.getState().applyControl(payload.page, payload.holder);
+      },
+    );
     void useBrowserStore.getState().loadPages();
     // The state may have changed before this window was listening.
     void commands.browserPageState(page).then((result) => {
@@ -41,6 +47,7 @@ export function DetachedBrowserApp() {
       void unlistenAgent.then((stop) => stop());
       void unlistenReleased.then((stop) => stop());
       void unlistenPages.then((stop) => stop());
+      void unlistenControl.then((stop) => stop());
     };
   }, [page]);
 

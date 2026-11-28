@@ -283,6 +283,39 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE terminal_sessions ADD COLUMN open_at_quit INTEGER NOT NULL DEFAULT 0
          CHECK (open_at_quit IN (0, 1));
      ALTER TABLE terminal_sessions ADD COLUMN agent_title TEXT;",
+    // A note linked to members of its worktree's team: context for them, and nothing they start. The composite keys
+    // keep a link inside one team, and a link goes with its note or with its member.
+    "CREATE UNIQUE INDEX team_members_in_worktree ON team_members (worktree, id);
+     CREATE TABLE team_note_members (
+         worktree  TEXT NOT NULL,
+         note      TEXT NOT NULL COLLATE NOCASE,
+         member_id TEXT NOT NULL,
+         PRIMARY KEY (worktree, note, member_id),
+         FOREIGN KEY (worktree, note) REFERENCES team_notes (worktree, name) ON DELETE CASCADE,
+         FOREIGN KEY (worktree, member_id) REFERENCES team_members (worktree, id) ON DELETE CASCADE
+     );
+     CREATE INDEX team_note_members_member ON team_note_members (member_id);",
+    // What the turn that ended with a message changed, as JSON. One row per message, gone with it.
+    "CREATE TABLE team_turn_changes (
+         message_id TEXT PRIMARY KEY REFERENCES team_messages (id) ON DELETE CASCADE,
+         changes    TEXT NOT NULL CHECK (changes <> '')
+     );",
+    // The questions between members, each with its state. Only what the app can verify is a state; the rest of the
+    // history stays in `team_messages`, where the questions kept before this table are.
+    "CREATE TABLE team_queries (
+         id            TEXT PRIMARY KEY,
+         worktree      TEXT NOT NULL,
+         asker_id      TEXT NOT NULL REFERENCES team_members (id) ON DELETE CASCADE,
+         target_id     TEXT NOT NULL REFERENCES team_members (id) ON DELETE CASCADE,
+         state         TEXT NOT NULL CHECK (state IN ('waiting', 'answered', 'endedWithoutAnswer')),
+         question      TEXT NOT NULL,
+         answer        TEXT,
+         report_asked  INTEGER NOT NULL DEFAULT 0 CHECK (report_asked IN (0, 1)),
+         created_at    INTEGER NOT NULL,
+         answered_at   INTEGER,
+         CHECK (state <> 'answered' OR answer IS NOT NULL)
+     );
+     CREATE INDEX team_queries_target ON team_queries (target_id, state);",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -393,6 +426,56 @@ mod tests {
 
         assert!(result.is_err());
         assert_eq!(version(&connection), before);
+    }
+
+    #[test]
+    fn the_notes_a_team_keeps_survive_the_links_and_a_link_stays_in_its_worktree() {
+        // Before the links table, the notes are the ones the earlier migrations left.
+        let links = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE team_note_members"))
+            .expect("a migration adds the note links");
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(links) {
+            apply(&mut connection, index as u32 + 1, sql).expect("apply");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO team_members (id, worktree, kind, role, harness, orchestrator)
+                 VALUES ('writer', '/repo', 'agent', 'Writer', 'codex', 0);
+                 INSERT INTO team_notes (worktree, name, content)
+                 VALUES ('/repo', 'plano', 'Use o guia'), ('/outro', 'plano', 'Outro guia');",
+            )
+            .expect("the team and its notes before the links");
+
+        migrate(&mut connection).expect("migrate");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("foreign keys");
+
+        let content: String = connection
+            .query_row(
+                "SELECT content FROM team_notes WHERE name = 'plano'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the note is kept");
+        assert_eq!(content, "Use o guia");
+        connection
+            .execute(
+                "INSERT INTO team_note_members (worktree, note, member_id) VALUES ('/repo', 'plano', 'writer')",
+                [],
+            )
+            .expect("a member of the note's worktree can be linked");
+        assert!(
+            connection
+                .execute(
+                    "INSERT INTO team_note_members (worktree, note, member_id) VALUES ('/outro', 'plano', 'writer')",
+                    [],
+                )
+                .is_err(),
+            "a member of another worktree cannot be linked to the note"
+        );
     }
 
     #[test]

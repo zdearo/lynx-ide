@@ -6,6 +6,7 @@ import {
   CaretUpIcon as CaretUpFill,
   DotsThreeIcon as DotsThreeFill,
   MinusIcon as MinusFill,
+  PencilSimpleIcon as PencilSimpleFill,
   PlusIcon as PlusFill,
   TerminalWindowIcon as TerminalWindowFill,
   XIcon as XFill,
@@ -26,6 +27,7 @@ export const CaretRightIcon = line(CaretRightFill, "CaretRightIcon");
 export const CaretUpIcon = line(CaretUpFill, "CaretUpIcon");
 export const DotsThreeIcon = line(DotsThreeFill, "DotsThreeIcon");
 export const MinusIcon = line(MinusFill, "MinusIcon");
+export const PencilSimpleIcon = line(PencilSimpleFill, "PencilSimpleIcon");
 export const PlusIcon = line(PlusFill, "PlusIcon");
 export const TerminalWindowIcon = line(
   TerminalWindowFill,

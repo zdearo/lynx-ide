@@ -52,8 +52,13 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn new(author: Author, text: &str) -> Self {
+        Self::with_id(&Uuid::new_v4().to_string(), author, text)
+    }
+
+    /// A message under an id that is already known, such as a turn's, so writing it again keeps one.
+    pub fn with_id(id: &str, author: Author, text: &str) -> Self {
         Self {
-            id: Uuid::new_v4().to_string(),
+            id: id.to_owned(),
             author,
             text: text.to_owned(),
             at: now_seconds(),
@@ -97,10 +102,15 @@ pub fn read(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
     }
 }
 
-/// Adds messages to the end. A file that does not parse is an error, and is left as it is.
+/// Adds messages to the end. A message whose id is already there is not kept twice, so a turn written
+/// again after a crash leaves one copy. A file that does not parse is an error, and is left as it is.
 pub fn append(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
     let mut all = read(dir)?;
-    all.extend_from_slice(messages);
+    for message in messages {
+        if !all.iter().any(|kept| kept.id == message.id) {
+            all.push(message.clone());
+        }
+    }
     write(dir, &all)
 }
 
@@ -113,8 +123,12 @@ pub fn write(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
 
 /// Adds a message right after the one with id `after`, so a reply sits under the message it answers
 /// even when the bot saved other messages while it wrote it. At the end when `after` is not there.
+/// A message already there, by id, is not added again.
 pub fn insert_after(dir: &Path, after: &str, message: &ChatMessage) -> Result<(), BotError> {
     let mut all = read(dir)?;
+    if all.iter().any(|turn| turn.id == message.id) {
+        return Ok(());
+    }
     let at = all
         .iter()
         .position(|turn| turn.id == after)
@@ -251,5 +265,23 @@ mod tests {
             texts,
             ["oi", "Pronto, pedi acesso.", "Preciso ler o projeto."]
         );
+    }
+
+    #[test]
+    fn a_message_written_twice_under_the_same_id_is_kept_once() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let question = ChatMessage::with_id("turno-1", Author::User, "oi");
+        append(dir.path(), std::slice::from_ref(&question)).expect("saved");
+        append(dir.path(), std::slice::from_ref(&question)).expect("saved again");
+        let reply = ChatMessage::with_id("turno-1-reply", Author::Bot, "olá");
+        insert_after(dir.path(), "turno-1", &reply).expect("inserted");
+        insert_after(dir.path(), "turno-1", &reply).expect("inserted again");
+
+        let texts: Vec<String> = read(dir.path())
+            .expect("read")
+            .into_iter()
+            .map(|turn| turn.text)
+            .collect();
+        assert_eq!(texts, ["oi", "olá"]);
     }
 }

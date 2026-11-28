@@ -30,6 +30,8 @@ import type { SiblingOrder } from "@/team/team-layout";
 import type { CardSize } from "@/team/team-canvas-model";
 import { activityOf } from "@/team/team-live";
 import type { TeamPair } from "@/team/team-pairs";
+import { noteNodeId } from "@/team/team-note-placement";
+import type { NoteLink } from "@/team/team-note-links";
 import { agentLine, requestCloseTerminal } from "@/terminal/terminal-actions";
 import { isClosedByBackend, useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -104,6 +106,12 @@ interface TeamState {
   pairs: TeamPair[];
   /** Every worktree's notes, as the backend keeps them. The screen shows the ones in the worktree selected on the sidebar. */
   notes: TeamNote[];
+  /** The links between notes and members, in every worktree. A link changes no task, dependency or orchestrator. */
+  noteLinks: NoteLink[];
+  /** Whether the new note dialog is open. */
+  creatingNote: boolean;
+  /** The node ids of the notes whose text moved on while they were being edited. */
+  noteConflicts: string[];
   /** The members whose own members are listed under them: each member's flag from the backend's snapshot. */
   expanded: string[];
   selectedId: string | null;
@@ -144,6 +152,25 @@ interface TeamState {
   /** The changes below change the backend and show nothing until its event brings the team again. A refused one changes nothing. */
   dismiss: (id: string) => Promise<void>;
   setLinked: (from: string, to: string, linked: boolean) => Promise<void>;
+  startNote: () => void;
+  stopNote: () => void;
+  /**
+   * Saves a note's text: a new note when `expected` is null, otherwise only if it still reads `expected`. False when
+   * it moved on or the backend refused it; the text the person typed is kept by the screen either way.
+   */
+  saveNote: (
+    worktree: string,
+    name: string,
+    expected: string | null,
+    content: string,
+  ) => Promise<boolean>;
+  removeNote: (worktree: string, name: string) => Promise<void>;
+  linkNote: (worktree: string, name: string, memberId: string) => Promise<void>;
+  unlinkNote: (
+    worktree: string,
+    name: string,
+    memberId: string,
+  ) => Promise<void>;
   setOrchestrator: (id: string, on: boolean) => Promise<void>;
   /** Puts a member under an orchestrator, or under no one (null). */
   setParent: (id: string, parentId: string | null) => Promise<void>;
@@ -174,6 +201,7 @@ function memberOf(record: TeamMemberRecord): TeamMember {
     taskState: record.taskState,
     dependsOn: record.dependsOn,
     executionWorktree: record.executionWorktree,
+    lastMessage: record.lastMessage,
     workerState: workerStateOf(record.workerState),
     ...live,
     // The newest message is what the member last did. The mock's simulated activity stays for a member with none.
@@ -550,6 +578,7 @@ function teamOf(
     ),
     pairs: snapshot.pairs.map(({ a, b }) => ({ from: a, to: b })),
     notes: snapshot.notes,
+    noteLinks: snapshot.noteLinks,
     // A picked member that the team no longer has is not picked.
     selectedId: snapshot.members.some((member) => member.id === selectedId)
       ? selectedId
@@ -624,6 +653,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   openingPending: 0,
   terminalSizes: {},
   movingIds: [],
+  noteLinks: [],
+  creatingNote: false,
+  noteConflicts: [],
   addOpen: false,
   addingSession: false,
 
@@ -757,6 +789,47 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   setCardSize: (id, size) =>
     set((state) => ({ cardSizes: { ...state.cardSizes, [id]: size } })),
   setSiblingOrder: (siblingOrder) => set({ siblingOrder }),
+  startNote: () => set({ creatingNote: true }),
+  stopNote: () => set({ creatingNote: false }),
+  saveNote: async (worktree, name, expected, content) => {
+    const id = noteNodeId(name);
+    const result = await change(() =>
+      teamBackend.saveNote(worktree, name, expected, content),
+    );
+    if (result === null) return false;
+    if (!result.value) {
+      // The text on the screen is kept; the current one comes with the reload below.
+      if (expected !== null) {
+        set((state) => ({ noteConflicts: [...state.noteConflicts, id] }));
+      }
+      toast.warning(
+        expected === null ? copy.team.note.exists : copy.team.note.moved,
+      );
+      await get().load();
+      return false;
+    }
+    set((state) => ({
+      noteConflicts: state.noteConflicts.filter((conflict) => conflict !== id),
+      creatingNote: expected === null ? false : state.creatingNote,
+    }));
+    if (expected === null) toast.success(copy.team.note.created(name));
+    await get().load();
+    return true;
+  },
+  removeNote: async (worktree, name) => {
+    const done = await change(() => teamBackend.deleteNote(worktree, name));
+    if (done === null) return;
+    toast.success(copy.team.note.removed(name));
+    await get().load();
+  },
+  linkNote: async (worktree, name, memberId) => {
+    await change(() => teamBackend.linkNote(worktree, name, memberId));
+    await get().load();
+  },
+  unlinkNote: async (worktree, name, memberId) => {
+    await change(() => teamBackend.unlinkNote(worktree, name, memberId));
+    await get().load();
+  },
   setAddOpen: (addOpen) => set({ addOpen }),
   addMember: async (draft) => {
     const worktree = useWorkspaceStore.getState().selectedWorktreePath;

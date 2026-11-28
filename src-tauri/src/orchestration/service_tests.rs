@@ -6,9 +6,14 @@ use std::time::{Duration, Instant};
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::HarnessId;
+use crate::changes::turn_changes::{
+    TurnChangeKind, TurnChanges, TurnFile, TurnSnapshot, TurnWindow,
+};
 use crate::config::app_config::{AgentEffort, OrchestrationConfig};
+use crate::orchestration::member_queries::QueryDisplay;
 use crate::persistence::AppDatabase;
 use crate::team::team_error::TeamError;
+use crate::team::team_model::QueryState;
 use crate::team::team_model::{
     DispatchState, MessageKind, NewTeamMember, Outcome, TaskState, TeamMember, TeamMemberKind,
 };
@@ -40,6 +45,14 @@ pub struct FakeHost {
     prompts: Mutex<Vec<String>>,
     landed: Mutex<Vec<(String, String)>>,
     efforts: Mutex<Vec<Option<AgentEffort>>>,
+    /// The worktrees whose turns began, one entry per turn.
+    turn_begins: Mutex<Vec<String>>,
+    /// What the next turn's end reads, when a test says so; an empty change list otherwise.
+    turn_end: Mutex<Option<Result<TurnChanges, String>>>,
+    /// Whether reading a worktree when a turn starts fails.
+    capture_fails: bool,
+    /// Whether typing text into a terminal fails.
+    pastes_fail: bool,
 }
 
 impl FakeHost {
@@ -155,7 +168,71 @@ impl FakeHost {
     }
 }
 
+impl FakeHost {
+    pub fn failing_captures() -> Self {
+        Self {
+            capture_fails: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn failing_pastes() -> Self {
+        Self {
+            pastes_fail: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn set_turn_end(&self, result: Result<TurnChanges, String>) {
+        *self
+            .turn_end
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(result);
+    }
+
+    pub fn turns_begun(&self) -> usize {
+        self.turn_begins
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+}
+
 impl WorkerHost for FakeHost {
+    fn begin_turn(&self, worktree: &str) -> Result<TurnSnapshot, String> {
+        self.turn_begins
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(worktree.to_owned());
+        if self.capture_fails {
+            Err("the worktree cannot be read".to_owned())
+        } else {
+            Ok(TurnSnapshot::default())
+        }
+    }
+
+    fn end_turn(
+        &self,
+        _worktree: &str,
+        _begin: &TurnSnapshot,
+        window: TurnWindow,
+    ) -> Result<TurnChanges, String> {
+        let scripted = self
+            .turn_end
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        scripted.unwrap_or_else(|| {
+            Ok(TurnChanges {
+                started_at: window.started_at,
+                ended_at: window.ended_at,
+                shared: window.shared,
+                truncated: false,
+                files: Vec::new(),
+            })
+        })
+    }
+
     fn settings(&self) -> OrchestrationConfig {
         OrchestrationConfig {
             enabled: !self.off,
@@ -264,6 +341,9 @@ impl WorkerHost for FakeHost {
     }
 
     fn send_pasted(&self, session: &str, text: &str) -> Result<(), String> {
+        if self.pastes_fail {
+            return Err("the terminal refused the text".to_owned());
+        }
         self.pasted
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1046,6 +1126,15 @@ fn a_finished_worker_takes_its_next_task_in_the_same_session() {
     let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
     let session = finished_worker(&fixture, &writer);
     fixture.host.set_status(&session, AgentStatus::Done);
+    let reports = fixture
+        .orchestration
+        .take(LEAD_SESSION)
+        .expect("the report arrived");
+    fixture.orchestration.sent(&reports);
+    assert!(
+        fixture.host.running(&session),
+        "reading the report keeps the terminal"
+    );
 
     let given = fixture
         .orchestration
@@ -1065,6 +1154,15 @@ fn a_finished_worker_takes_its_next_task_in_the_same_session() {
     assert_eq!(writer.task, "Revise o guia");
     assert_eq!(writer.task_state, Some(TaskState::Running));
     assert_eq!(writer.session_id.as_deref(), Some(session.as_str()));
+    let team = fixture
+        .orchestration
+        .team_view(LEAD_SESSION)
+        .expect("team view");
+    let card = team
+        .iter()
+        .find(|member| member.id == writer.id)
+        .expect("writer card");
+    assert_eq!(card.worker_state.as_deref(), Some("running"));
 }
 
 #[test]
@@ -1330,6 +1428,859 @@ fn the_team_shares_notes_that_a_worker_writes_but_only_the_orchestrator_removes(
         .expect("the orchestrator removes it");
     assert!(orchestration.read_note(&tree, "plano").is_err());
     assert!(orchestration.notes_worktree("stranger", None).is_err());
+}
+
+#[test]
+fn a_worker_starts_with_the_notes_linked_to_its_task_and_only_those() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let orchestration = &fixture.orchestration;
+    orchestration
+        .write_note(WORKTREE, "plano", "Use o guia de estilo")
+        .expect("the note is saved");
+    orchestration
+        .write_note(WORKTREE, "outra", "Isto e para o revisor")
+        .expect("the other note is saved");
+    orchestration
+        .link_note(LEAD_SESSION, WORKTREE, "plano", &writer.id)
+        .expect("the orchestrator links the note");
+
+    orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the worker starts");
+
+    let prompt = fixture.host.prompts().remove(0);
+    assert!(prompt.contains("Escreva o guia"), "{prompt}");
+    assert!(
+        prompt.contains("Note \"plano\".\nUse o guia de estilo"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("Isto e para o revisor"), "{prompt}");
+}
+
+#[test]
+fn a_task_given_again_to_a_running_worker_carries_the_notes_linked_to_it() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let orchestration = &fixture.orchestration;
+    orchestration
+        .write_note(WORKTREE, "plano", "Objetivo: guia curto")
+        .expect("the note is saved");
+    orchestration
+        .link_note(LEAD_SESSION, WORKTREE, "plano", &writer.id)
+        .expect("the orchestrator links the note");
+    let session = finished_worker(&fixture, &writer);
+    fixture.host.set_status(&session, AgentStatus::Done);
+
+    orchestration
+        .assign(LEAD_SESSION, "writer", "Revise o guia", "sem erros")
+        .expect("the task is given");
+
+    let pasted = &fixture.host.pasted()[0].1;
+    assert!(pasted.contains("Revise o guia"), "{pasted}");
+    assert!(
+        pasted.contains("Note \"plano\".\nObjetivo: guia curto"),
+        "{pasted}"
+    );
+}
+
+#[test]
+fn a_note_link_is_made_and_taken_away_only_by_an_orchestrator_of_its_members() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let orchestration = &fixture.orchestration;
+    orchestration
+        .write_note(WORKTREE, "plano", "Objetivo: guia curto")
+        .expect("the note is saved");
+    let session = finished_worker(&fixture, &writer);
+
+    assert_eq!(
+        orchestration.link_note(&session, WORKTREE, "plano", &writer.id),
+        Err(OrchestrationError::WorkerCannotCoordinate)
+    );
+    assert!(matches!(
+        orchestration.link_note(LEAD_SESSION, WORKTREE, "plano", "sem-membro"),
+        Err(OrchestrationError::UnknownMember(_))
+    ));
+    assert!(
+        orchestration
+            .link_note(LEAD_SESSION, WORKTREE, "fora", &writer.id)
+            .is_err(),
+        "a note that does not exist cannot be linked"
+    );
+
+    orchestration
+        .link_note(LEAD_SESSION, WORKTREE, "plano", "writer")
+        .expect("a member is named by its role");
+    orchestration
+        .unlink_note(LEAD_SESSION, WORKTREE, "plano", &writer.id)
+        .expect("the link is taken away");
+    fixture.host.set_status(&session, AgentStatus::Done);
+    orchestration
+        .assign(LEAD_SESSION, "writer", "Revise o guia", "sem erros")
+        .expect("the task is given");
+    assert!(
+        !fixture.host.pasted()[0].1.contains("Objetivo: guia curto"),
+        "a note without a link is not given"
+    );
+}
+
+/// The mark a question was typed with, read from the text its target received.
+fn mark_typed(text: &str) -> String {
+    let start = text.find("[q-").expect("the question carries its mark");
+    let end = text[start..].find(']').map(|index| start + index + 1);
+    text[start..end.expect("the mark closes")].to_owned()
+}
+
+/// Adds a member of the bot's session and starts its worker, which reports to that session.
+fn bot_worker(fixture: &Fixture, session: &str, role: &str) -> (TeamMember, String) {
+    let member = fixture
+        .orchestration
+        .add_member(session, None, role, "Faça a parte", "", Vec::new())
+        .expect("the bot adds a member");
+    let started = fixture
+        .orchestration
+        .start_worker(
+            session,
+            &member.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the bot starts a worker");
+    (member, started.session_id)
+}
+
+#[test]
+fn a_thread_sees_the_progress_of_its_own_workers_and_no_other_thread_s() {
+    use crate::orchestration::worker_progress::{ProgressState, WorkerProgress};
+
+    let fixture = fixture();
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".to_owned(),
+            role: "Docs".to_owned(),
+            worktree: WORKTREE.to_owned(),
+        })
+        .expect("the bot joins");
+    let first = "bot:docs:thread-1";
+    let second = "bot:docs:thread-2";
+    let channel = "bot:docs:ch-dev";
+    let (writer, writer_session) = bot_worker(&fixture, first, "Writer");
+    let (reviewer, reviewer_session) = bot_worker(&fixture, second, "Reviewer");
+    let (editor, _) = bot_worker(&fixture, channel, "Editor");
+
+    // The writer's turn ends without a report, and the reviewer finishes its task.
+    fixture.host.set_status(&writer_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .check(first, Duration::ZERO)
+        .expect("the bot checks its workers");
+    fixture
+        .orchestration
+        .report(&reviewer_session, Outcome::Done, "Revisado")
+        .expect("the reviewer reports");
+
+    let progress = |origin: &str| {
+        fixture
+            .orchestration
+            .worker_progress(origin)
+            .expect("the progress of a thread")
+    };
+    assert_eq!(
+        progress(first),
+        vec![WorkerProgress {
+            member_id: writer.id.clone(),
+            role: "Writer".to_owned(),
+            state: ProgressState::TurnEnded,
+        }],
+        "the turn ended, so the task is not done"
+    );
+    assert_eq!(
+        progress(second),
+        vec![WorkerProgress {
+            member_id: reviewer.id.clone(),
+            role: "Reviewer".to_owned(),
+            state: ProgressState::Done,
+        }]
+    );
+    assert_eq!(
+        progress(channel),
+        vec![WorkerProgress {
+            member_id: editor.id.clone(),
+            role: "Editor".to_owned(),
+            state: ProgressState::Running,
+        }],
+        "a channel's workers show in the channel, not in a thread of the bot"
+    );
+    assert!(progress("bot:docs:thread-3").is_empty());
+
+    // Reading the progress marks nothing read: the reviewer's report still reaches the thread that started it.
+    let delivered = fixture
+        .orchestration
+        .check(second, Duration::ZERO)
+        .expect("the bot checks its workers")
+        .messages;
+    assert!(
+        delivered
+            .iter()
+            .any(|message| message.kind == MessageKind::Done),
+        "the report is delivered after the progress was read"
+    );
+    assert!(
+        fixture.orchestration.worker_progress("ada").is_err(),
+        "only a bot's thread has workers to show"
+    );
+}
+
+/// The changes of one modified file, as a turn that ended with the given window would keep them.
+fn one_change(path: &str) -> TurnChanges {
+    TurnChanges {
+        started_at: 1,
+        ended_at: 2,
+        shared: false,
+        truncated: false,
+        files: vec![TurnFile {
+            path: path.to_owned(),
+            original_path: None,
+            kind: TurnChangeKind::Modified,
+        }],
+    }
+}
+
+#[test]
+fn a_report_keeps_the_files_its_turn_changed() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let started = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the worker starts");
+    fixture.host.set_turn_end(Ok(one_change("guia.md")));
+
+    fixture
+        .orchestration
+        .report(&started.session_id, Outcome::Done, "Pronto")
+        .expect("the worker reports");
+
+    let report = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .find(|message| message.kind == MessageKind::Done)
+        .expect("the report is there");
+    assert_eq!(
+        fixture.team.turn_changes_of(&report.id).expect("read"),
+        Some(one_change("guia.md")),
+        "the summary is kept with the report that ended its turn"
+    );
+}
+
+#[test]
+fn a_failed_capture_leaves_the_report_without_changes_and_nothing_stops() {
+    let fixture = fixture_with(FakeHost::failing_captures());
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let started = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the worker starts even though its worktree cannot be read");
+
+    fixture
+        .orchestration
+        .report(&started.session_id, Outcome::Done, "Pronto")
+        .expect("the report is still taken");
+
+    assert_eq!(fixture.member(&writer.id).task_state, Some(TaskState::Done));
+    let report = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .find(|message| message.kind == MessageKind::Done)
+        .expect("the report is there");
+    assert_eq!(
+        fixture.team.turn_changes_of(&report.id).expect("read"),
+        None
+    );
+}
+
+#[test]
+fn a_task_that_goes_on_after_a_turn_without_report_has_its_own_turn() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let started = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the worker starts");
+    fixture
+        .host
+        .set_status(&started.session_id, AgentStatus::Done);
+    fixture.host.set_turn_end(Ok(one_change("primeiro.md")));
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+
+    assert_eq!(
+        fixture.host.turns_begun(),
+        2,
+        "the next turn starts when this one ends, so what changes before its first Working is its own"
+    );
+    fixture
+        .host
+        .set_status(&started.session_id, AgentStatus::Working);
+    fixture.host.set_turn_end(Ok(one_change("segundo.md")));
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks again");
+    assert_eq!(
+        fixture.host.turns_begun(),
+        2,
+        "the resumed turn starts its own"
+    );
+
+    fixture
+        .orchestration
+        .report(&started.session_id, Outcome::Done, "Pronto")
+        .expect("the worker reports");
+    let report = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .find(|message| message.kind == MessageKind::Done)
+        .expect("the report is there");
+    assert_eq!(
+        fixture.team.turn_changes_of(&report.id).expect("read"),
+        Some(one_change("segundo.md")),
+        "the report summarizes its own turn, not the one before"
+    );
+}
+
+#[test]
+fn a_reassigned_worker_turns_again_and_its_next_report_summarizes_only_that_turn() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
+    let session = finished_worker(&fixture, &writer);
+    fixture.host.set_status(&session, AgentStatus::Done);
+    assert_eq!(fixture.host.turns_begun(), 1);
+
+    fixture.host.set_turn_end(Ok(one_change("primeira.md")));
+    fixture
+        .orchestration
+        .assign(LEAD_SESSION, "writer", "Revise o guia", "sem erros")
+        .expect("the task is given");
+    assert_eq!(fixture.host.turns_begun(), 2, "the new task starts a turn");
+
+    fixture.host.set_turn_end(Ok(one_change("segunda.md")));
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, "Revisado")
+        .expect("the worker reports");
+    let report = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .rfind(|message| message.kind == MessageKind::Done)
+        .expect("the report is there");
+    assert_eq!(
+        fixture.team.turn_changes_of(&report.id).expect("read"),
+        Some(one_change("segunda.md"))
+    );
+}
+
+#[test]
+fn a_worker_in_the_teams_own_worktree_is_shared_and_one_in_its_own_is_not() {
+    let fixture = fixture();
+    let shared = fixture.add("Shared", "Mexa aqui", Vec::new());
+    let own = fixture.add("Own", "Mexa la", Vec::new());
+    let shared_session = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &shared.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the shared worker starts")
+        .session_id;
+    let own_session = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &own.id,
+            HarnessId::Claude,
+            WorkerWorktree::New,
+            LaunchSetup::default(),
+        )
+        .expect("the isolated worker starts")
+        .session_id;
+
+    fixture
+        .orchestration
+        .report(&shared_session, Outcome::Done, "Pronto")
+        .expect("reports");
+    fixture
+        .orchestration
+        .report(&own_session, Outcome::Done, "Pronto")
+        .expect("reports");
+
+    let summary = |member: &str| {
+        let report = fixture
+            .team
+            .messages_of(member)
+            .expect("messages")
+            .into_iter()
+            .find(|message| message.kind == MessageKind::Done)
+            .expect("the report is there");
+        fixture
+            .team
+            .turn_changes_of(&report.id)
+            .expect("read")
+            .expect("the summary is kept")
+    };
+    assert!(summary(&shared.id).shared, "the team's worktree is shared");
+    assert!(!summary(&own.id).shared, "a worktree of its own is not");
+}
+
+#[test]
+fn two_questions_open_to_one_member_are_each_answered_by_their_own_mark() {
+    let fixture = fixture();
+    let (writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    for text in ["Pergunta um?", "Pergunta dois?"] {
+        fixture
+            .orchestration
+            .member_ask(&writer_session, "reviewer", text, Duration::ZERO)
+            .expect("the question is typed");
+    }
+    let sent = fixture.host.sent();
+    let mark_second = mark_typed(&sent[1].1);
+    assert_ne!(mark_typed(&sent[0].1), mark_second);
+
+    // The second question is answered first, by its own mark: the first one still waits.
+    fixture
+        .orchestration
+        .report(
+            &reviewer_session,
+            Outcome::Done,
+            &format!("{mark_second} Dois."),
+        )
+        .expect("the answer is taken");
+
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    let view = |question: &str| {
+        views
+            .iter()
+            .find(|view| view.query.question == question)
+            .expect("the question is listed")
+    };
+    assert_eq!(view("Pergunta dois?").query.state, QueryState::Answered);
+    assert_eq!(
+        view("Pergunta dois?").query.answer.as_deref(),
+        Some("Dois.")
+    );
+    assert_eq!(view("Pergunta um?").query.state, QueryState::Waiting);
+    assert_eq!(view("Pergunta um?").display, QueryDisplay::Waiting);
+    assert_eq!(
+        fixture.member(&reviewer.id).task_state,
+        Some(TaskState::Running),
+        "an answer is not the worker's report: its task goes on"
+    );
+    let heard = fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks")
+        .messages;
+    assert!(
+        heard
+            .iter()
+            .any(|message| message.kind == MessageKind::Answer && message.body == "Dois."),
+        "the asker's orchestrator hears the answer at its next check"
+    );
+    assert_eq!(writer.role, "Writer");
+}
+
+#[test]
+fn a_report_with_no_mark_answers_no_question() {
+    let fixture = fixture();
+    let (_writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Posso fechar?", Duration::ZERO)
+        .expect("the question is typed");
+
+    fixture
+        .orchestration
+        .report(&reviewer_session, Outcome::Done, "Terminei a revisão.")
+        .expect("the report is taken as the worker's report");
+
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(views[0].query.state, QueryState::Waiting);
+}
+
+#[test]
+fn a_question_to_a_worker_that_ends_is_ended_and_its_asker_is_told() {
+    let fixture = fixture();
+    let (writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Posso fechar?", Duration::ZERO)
+        .expect("the question is typed");
+
+    fixture
+        .orchestration
+        .stop_worker(LEAD_SESSION, &reviewer.id)
+        .expect("the worker is stopped");
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(views[0].query.state, QueryState::EndedWithoutAnswer);
+    assert_eq!(views[0].display, QueryDisplay::EndedWithoutAnswer);
+    let told = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .filter(|message| message.body.contains("got no answer"))
+        .count();
+    assert_eq!(told, 1, "the asker is told once");
+}
+
+#[test]
+fn a_turn_without_a_report_asks_for_the_answer_once_and_only_when_the_worker_is_free() {
+    let fixture = fixture();
+    let (_writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Posso fechar?", Duration::ZERO)
+        .expect("the question is typed");
+    let asked_before = fixture.host.pasted().len();
+
+    // The person is typing in the worker: nothing is typed over the draft, and it is asked later.
+    fixture.host.set_draft(&reviewer_session, true);
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Working);
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+    assert_eq!(
+        fixture.host.pasted().len(),
+        asked_before,
+        "the draft holds the request"
+    );
+
+    fixture.host.set_draft(&reviewer_session, false);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks again");
+    let requests = fixture
+        .host
+        .pasted()
+        .into_iter()
+        .skip(asked_before)
+        .filter(|(_, text)| text.contains("lynx_report"))
+        .count();
+    assert_eq!(requests, 1, "the report is asked for once");
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(
+        views[0].query.state,
+        QueryState::Waiting,
+        "a request is not an answer"
+    );
+}
+
+#[test]
+fn a_worker_whose_turn_ends_twice_without_an_answer_ends_the_question() {
+    let fixture = fixture();
+    let (writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Posso fechar?", Duration::ZERO)
+        .expect("the question is typed");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Working);
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+    // The request is picked up, the turn ends again without an answer.
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Working);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("checks");
+
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(views[0].query.state, QueryState::EndedWithoutAnswer);
+    let told = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .filter(|message| message.body.contains("ended again without an answer"))
+        .count();
+    assert_eq!(told, 1, "the asker is told once");
+}
+
+#[test]
+fn a_question_that_cannot_be_typed_ends_at_once_and_its_error_is_said() {
+    let fixture = fixture_with(FakeHost::failing_pastes());
+    let (_writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+
+    let refused = fixture.orchestration.member_ask(
+        &writer_session,
+        "reviewer",
+        "Posso fechar?",
+        Duration::ZERO,
+    );
+
+    assert!(refused.is_err(), "the refusal reaches the asker");
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(views[0].query.state, QueryState::EndedWithoutAnswer);
+}
+
+/// How many reminders were typed into a worker: the ones that name the questions as waiting.
+fn reminders_typed(fixture: &Fixture) -> usize {
+    fixture
+        .host
+        .pasted()
+        .iter()
+        .filter(|(_, text)| text.contains("waiting for an answer to"))
+        .count()
+}
+
+/// A worker whose turn ends: it works, then it is done, and the orchestrator notices.
+fn end_turn(fixture: &Fixture, session: &str) {
+    fixture.host.set_status(session, AgentStatus::Working);
+    fixture.host.set_status(session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+}
+
+#[test]
+fn a_task_is_reminded_once_even_with_two_questions_open() {
+    let fixture = fixture();
+    let (writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    for text in ["Primeira?", "Segunda?"] {
+        fixture
+            .orchestration
+            .member_ask(&writer_session, "reviewer", text, Duration::ZERO)
+            .expect("the question is typed");
+    }
+
+    end_turn(&fixture, &reviewer_session);
+    assert_eq!(
+        reminders_typed(&fixture),
+        1,
+        "one reminder names both questions"
+    );
+    let reminder = fixture
+        .host
+        .pasted()
+        .into_iter()
+        .find(|(_, text)| text.contains("waiting for an answer to"))
+        .expect("the reminder is typed")
+        .1;
+    assert_eq!(reminder.matches("[q-").count(), 2, "{reminder}");
+
+    // The worker picks the reminder up and ends its turn without an answer: both questions end, nothing more is typed.
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Working);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+    end_turn(&fixture, &reviewer_session);
+    end_turn(&fixture, &reviewer_session);
+
+    assert_eq!(reminders_typed(&fixture), 1, "the task is reminded once");
+    let views = fixture.orchestration.queries_of(WORKTREE).expect("queries");
+    assert_eq!(views.len(), 2);
+    assert!(
+        views
+            .iter()
+            .all(|view| view.query.state == QueryState::EndedWithoutAnswer)
+    );
+    let told = fixture
+        .team
+        .messages_of(&writer.id)
+        .expect("messages")
+        .into_iter()
+        .filter(|message| message.body.contains("got no answer"))
+        .count();
+    assert_eq!(told, 2, "the asker hears each question once");
+}
+
+#[test]
+fn a_question_asked_after_the_reminder_in_the_same_task_gets_no_second_reminder() {
+    let fixture = fixture();
+    let (_writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (_reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Primeira?", Duration::ZERO)
+        .expect("the question is typed");
+    end_turn(&fixture, &reviewer_session);
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Working);
+    fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Terceira?", Duration::ZERO)
+        .expect("a later question is typed");
+    end_turn(&fixture, &reviewer_session);
+
+    assert_eq!(
+        reminders_typed(&fixture),
+        1,
+        "the task's one reminder is spent"
+    );
+    let third = fixture
+        .orchestration
+        .queries_of(WORKTREE)
+        .expect("queries")
+        .into_iter()
+        .find(|view| view.query.question == "Terceira?")
+        .expect("the question is listed");
+    assert_eq!(third.query.state, QueryState::EndedWithoutAnswer);
+}
+
+#[test]
+fn a_new_task_may_be_reminded_once_more() {
+    let fixture = fixture();
+    let (_writer, writer_session) = started_worker(&fixture, "Writer", "Escreva o guia");
+    let (reviewer, reviewer_session) = started_worker(&fixture, "Reviewer", "Revise o guia");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Idle);
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Primeira?", Duration::ZERO)
+        .expect("the question is typed");
+    end_turn(&fixture, &reviewer_session);
+    assert_eq!(reminders_typed(&fixture), 1);
+
+    // The worker reports its task, and is given a new one: its next turn without an answer is reminded again.
+    fixture
+        .orchestration
+        .report(&reviewer_session, Outcome::Done, "Revisado")
+        .expect("the worker reports");
+    fixture
+        .host
+        .set_status(&reviewer_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .assign(LEAD_SESSION, &reviewer.id, "Revise de novo", "sem erros")
+        .expect("the new task is given");
+    fixture
+        .orchestration
+        .member_ask(&writer_session, "reviewer", "Segunda?", Duration::ZERO)
+        .expect("a question is typed in the new task");
+    end_turn(&fixture, &reviewer_session);
+
+    assert_eq!(
+        reminders_typed(&fixture),
+        2,
+        "a new task starts its own reminder"
+    );
 }
 
 #[test]
@@ -1626,9 +2577,14 @@ fn a_member_asks_a_teammate_by_role_and_the_exchange_stays_for_the_orchestrator(
             )
         });
         wait_for(|| !fixture.host.sent().is_empty());
+        let mark = mark_typed(&fixture.host.sent()[0].1);
         fixture
             .orchestration
-            .report(&reviewer_session, Outcome::Done, "Pode fechar.")
+            .report(
+                &reviewer_session,
+                Outcome::Done,
+                &format!("{mark} Pode fechar."),
+            )
             .expect("the reviewer reports");
         let answer = asking
             .join()
@@ -1636,10 +2592,10 @@ fn a_member_asks_a_teammate_by_role_and_the_exchange_stays_for_the_orchestrator(
             .expect("the reviewer answers");
         assert_eq!(answer.report.as_deref(), Some("Pode fechar."));
     });
-    assert_eq!(
-        fixture.host.sent(),
-        vec![(reviewer_session.clone(), "Posso fechar?".to_owned())]
-    );
+    let sent = fixture.host.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, reviewer_session);
+    assert!(sent[0].1.starts_with("Posso fechar?"), "{}", sent[0].1);
 
     let exchanges = fixture
         .team
@@ -2163,10 +3119,9 @@ fn a_question_without_a_wait_is_typed_at_once_and_waits_for_the_orchestrators_ch
         .expect("the question is typed");
 
     assert_eq!(answer.report, None, "nothing is waited for");
-    assert_eq!(
-        fixture.host.pasted(),
-        vec![(reviewer_session, "Posso fechar?".to_owned())]
-    );
+    let pasted = fixture.host.pasted();
+    assert_eq!(pasted.len(), 1);
+    assert!(pasted[0].1.starts_with("Posso fechar?"), "{}", pasted[0].1);
     assert!(
         fixture.orchestration.take(LEAD_SESSION).is_none(),
         "a question is not a report to hand over"
@@ -2472,4 +3427,270 @@ fn a_turn_that_looks_finished_and_works_again_before_it_settles_is_not_reported(
         fixture.orchestration.take(LEAD_SESSION).is_none(),
         "the title showed rest for a moment: the turn is still going"
     );
+}
+
+/// Two members of a batch: the researcher starts now, and the tester starts once the researcher reports done.
+fn researcher_and_tester(fixture: &Fixture) -> (TeamMember, TeamMember, String) {
+    let added = fixture
+        .orchestration
+        .add_members(
+            LEAD_SESSION,
+            None,
+            vec![
+                batch_member("research", "Researcher", &[], true),
+                batch_member("tester", "Tester", &["research"], true),
+            ],
+        )
+        .expect("the batch is added");
+    let research = fixture.member(&added[0].member.id);
+    let tester = fixture.member(&added[1].member.id);
+    let session = research
+        .session_id
+        .clone()
+        .expect("the researcher has a session");
+    (research, tester, session)
+}
+
+#[test]
+fn a_worker_starts_with_the_report_of_the_task_it_waits_for_and_the_lead_still_gets_it() {
+    let fixture = fixture();
+    let (research, _tester, session) = researcher_and_tester(&fixture);
+
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, "Use a API v2.")
+        .expect("the researcher reports");
+
+    let prompts = fixture.host.prompts();
+    assert_eq!(
+        prompts.len(),
+        2,
+        "the tester starts once the researcher reports"
+    );
+    assert!(
+        prompts[1].contains(&format!(
+            "Result of Researcher (member {}, finished).\nUse a API v2.",
+            research.id
+        )),
+        "{}",
+        prompts[1]
+    );
+
+    let reports = fixture
+        .orchestration
+        .take(LEAD_SESSION)
+        .expect("the lead still gets the report");
+    assert_eq!(reports.messages.len(), 1);
+    assert!(reports.text.ends_with("Use a API v2."), "{}", reports.text);
+}
+
+#[test]
+fn a_result_too_long_for_the_next_worker_is_cut_and_the_lead_keeps_it_whole() {
+    let fixture = fixture();
+    let (_research, _tester, session) = researcher_and_tester(&fixture);
+    let report = format!("{}FIM-DO-RELATORIO", "a".repeat(3_000));
+
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, &report)
+        .expect("the researcher reports");
+
+    let tester_prompt = &fixture.host.prompts()[1];
+    assert!(tester_prompt.contains("[cut:"), "{tester_prompt}");
+    assert!(
+        !tester_prompt.contains("FIM-DO-RELATORIO"),
+        "{tester_prompt}"
+    );
+
+    let reports = fixture
+        .orchestration
+        .take(LEAD_SESSION)
+        .expect("the lead gets the report");
+    assert!(reports.text.ends_with("FIM-DO-RELATORIO"));
+}
+
+#[test]
+fn a_failed_task_says_which_task_it_holds_back_and_that_task_can_be_reassigned() {
+    let fixture = fixture();
+    let (research, tester, session) = researcher_and_tester(&fixture);
+
+    fixture
+        .orchestration
+        .report(&session, Outcome::Failed, "Não achei a API.")
+        .expect("the researcher reports the failure");
+
+    assert_eq!(
+        fixture.host.started().len(),
+        1,
+        "the tester does not start on a failed task"
+    );
+    let reports = fixture
+        .orchestration
+        .take(LEAD_SESSION)
+        .expect("the failure reaches the lead");
+    assert!(
+        reports.text.contains("Não achei a API."),
+        "{}",
+        reports.text
+    );
+    assert!(
+        reports
+            .text
+            .contains(&format!("The task of Tester ({}) cannot start", tester.id)),
+        "{}",
+        reports.text
+    );
+    assert!(reports.text.contains("lynx_assign"), "{}", reports.text);
+
+    fixture.host.set_status(&session, AgentStatus::Done);
+    let assignment = fixture
+        .orchestration
+        .assign(LEAD_SESSION, &research.id, "Procure a API de novo.", "")
+        .expect("the failed task is given again");
+    assert!(matches!(assignment, Assignment::Sent));
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, "Achei a API.")
+        .expect("the reassigned task is done");
+
+    let prompts = fixture.host.prompts();
+    assert_eq!(
+        fixture.host.started().len(),
+        2,
+        "the tester starts once the reassigned task is done"
+    );
+    assert!(prompts[1].contains("Achei a API."), "{}", prompts[1]);
+}
+
+#[test]
+fn a_task_whose_worker_ends_without_a_report_says_which_task_it_holds_back() {
+    let fixture = fixture();
+    let (_research, tester, session) = researcher_and_tester(&fixture);
+    fixture.host.end(&session);
+
+    let check = fixture
+        .orchestration
+        .check(LEAD_SESSION, Duration::ZERO)
+        .expect("the lead checks");
+
+    let no_report = check
+        .messages
+        .iter()
+        .find(|message| message.kind == MessageKind::NoReport)
+        .expect("the lead hears that the worker ended");
+    assert!(
+        no_report
+            .body
+            .contains(&format!("The task of Tester ({}) cannot start", tester.id)),
+        "{}",
+        no_report.body
+    );
+}
+
+#[test]
+fn a_reused_worker_gets_only_the_bounded_results_its_new_task_waits_for_and_the_lead_keeps_them() {
+    let fixture = fixture();
+    let (research, tester, research_session) = researcher_and_tester(&fixture);
+    let research_report = format!("{}FIM-DO-RELATORIO", "a".repeat(3_000));
+    fixture
+        .orchestration
+        .report(&research_session, Outcome::Done, &research_report)
+        .expect("the researcher reports");
+    let tester_session = fixture
+        .member(&tester.id)
+        .session_id
+        .expect("the tester started once the researcher reported");
+    fixture
+        .orchestration
+        .report(&tester_session, Outcome::Done, "Testes ok.")
+        .expect("the tester reports");
+    let (_designer, designer_session) = started_worker(&fixture, "Designer", "Desenhe");
+    fixture
+        .orchestration
+        .report(&designer_session, Outcome::Done, "Relatório alheio.")
+        .expect("the designer reports");
+    fixture.host.set_status(&tester_session, AgentStatus::Done);
+
+    let given = fixture
+        .orchestration
+        .assign(LEAD_SESSION, &tester.id, "Revise os testes", "")
+        .expect("the tester takes its next task in its own session");
+
+    assert_eq!(given, Assignment::Sent);
+    let pasted = fixture.host.pasted();
+    let (session, text) = pasted.last().expect("the task is pasted");
+    assert_eq!(session, &tester_session);
+    assert!(text.contains("Revise os testes"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "Result of Researcher (member {}, finished).",
+            research.id
+        )),
+        "{text}"
+    );
+    assert!(text.contains("[cut:"), "{text}");
+    assert!(!text.contains("FIM-DO-RELATORIO"), "{text}");
+    assert!(
+        !text.contains("Relatório alheio."),
+        "a result the task does not wait for stays out: {text}"
+    );
+    assert!(
+        !text.contains("Testes ok."),
+        "the worker's own earlier report is already in its session: {text}"
+    );
+
+    let reports = fixture
+        .orchestration
+        .take(LEAD_SESSION)
+        .expect("the lead still gets the reports");
+    assert!(
+        reports.text.contains("FIM-DO-RELATORIO"),
+        "{}",
+        reports.text
+    );
+    assert!(reports.text.contains("Testes ok."), "{}", reports.text);
+}
+
+#[test]
+fn a_reused_worker_does_not_take_a_task_whose_wait_is_not_done() {
+    let fixture = fixture();
+    let (research, tester, research_session) = researcher_and_tester(&fixture);
+    fixture
+        .orchestration
+        .report(&research_session, Outcome::Done, "Use a API v2.")
+        .expect("the researcher reports");
+    let tester_session = fixture
+        .member(&tester.id)
+        .session_id
+        .expect("the tester started once the researcher reported");
+    fixture
+        .orchestration
+        .report(&tester_session, Outcome::Done, "Testes ok.")
+        .expect("the tester reports");
+    fixture.host.set_status(&tester_session, AgentStatus::Done);
+    fixture
+        .host
+        .set_status(&research_session, AgentStatus::Done);
+    fixture
+        .orchestration
+        .assign(LEAD_SESSION, &research.id, "Pesquise de novo", "")
+        .expect("the researcher is given a new task");
+
+    assert_eq!(
+        fixture
+            .orchestration
+            .assign(LEAD_SESSION, &tester.id, "Teste de novo", ""),
+        Err(OrchestrationError::WaitingFor("Researcher".to_owned()))
+    );
+    assert!(
+        fixture
+            .host
+            .pasted()
+            .iter()
+            .all(|(session, _)| session != &tester_session),
+        "nothing is pasted into the tester while its wait runs"
+    );
+    let tester = fixture.member(&tester.id);
+    assert_eq!(tester.task, "Faça Tester");
+    assert_eq!(tester.task_state, Some(TaskState::Done));
 }

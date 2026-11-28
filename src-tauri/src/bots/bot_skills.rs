@@ -169,7 +169,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), BotError> {
 }
 
 /// Lowercase letters, digits and dashes: the names a skill folder can have.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_NAME
         && name

@@ -143,6 +143,7 @@ const snapshot = (overrides: Partial<TeamSnapshot> = {}): TeamSnapshot => ({
   ],
   pairs: [{ a: "builder", b: "reviewer" }],
   notes: [],
+  noteLinks: [],
   ...overrides,
 });
 
@@ -264,6 +265,7 @@ describe("team load", () => {
     team.members[0] = {
       ...team.members[0],
       lastMessage: {
+        id: "message-1",
         kind: "needsYou",
         body: "pick a branch",
         createdAt: 1_700,

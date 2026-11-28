@@ -11,6 +11,7 @@ pub mod commit_message_draft;
 pub mod commit_message_prompt;
 pub mod file_diff;
 pub mod line_counts;
+pub mod turn_changes;
 
 #[cfg(test)]
 mod changes_perf_tests;

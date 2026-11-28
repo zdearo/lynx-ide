@@ -68,5 +68,65 @@ export const browserCopy = {
     assignAgent: "Let the agent use this tab",
     agentAssigned: "The agent uses this tab",
     inControl: (agent: string) => `${agent} is in control`,
+    control: {
+      takeOver: "Take over this tab",
+      giveBack: "Give back to the agent",
+      inHand: "You are using this tab. The agent waits until you give it back.",
+      inHandShort: "You are using this tab",
+    },
+    botPause: {
+      title: "Paused on the browser",
+      paused:
+        "The bot waits while you use its tab. It continues only when you resume it.",
+      returned:
+        "You gave the tab back. The bot reads the page again before it goes on.",
+      readFirst: "The bot is reading the page again. Resume when it has.",
+      resume: "Resume the bot",
+      newTab: "The tab is gone. Open a new tab to resume the bot there.",
+      linkTab: "Link a new tab",
+      tabClosed: "The tab was closed.",
+      restarted: "Lynx started again, so the tab is gone.",
+      controlLost:
+        "The tab is no longer the bot's. Make it the bot's tab to resume.",
+      resumed: "The bot resumed.",
+      discarded:
+        "The pause was discarded. The bot does not continue this work.",
+      hostLine: (host: string) => `Started on ${host}`,
+      maybeDone:
+        "The bot sent actions before the pause. They are not sent again: the bot checks their state first.",
+      discard: "Discard the pause",
+    },
+    recording: {
+      title: "Record what you do",
+      start: "Start recording",
+      stop: "Stop recording",
+      discard: "Discard",
+      idle: "Record the steps you take on this tab, to keep them as a skill.",
+      running:
+        "Recording. Only the kind of each action is kept, never what you type, nor pictures.",
+      reviewTitle: "Review the steps",
+      reviewBody:
+        "Edit them before you keep them. Nothing is saved until you save it.",
+      stepsLabel: "Steps",
+      nameLabel: "Skill name",
+      nameHelp: "Lowercase letters, digits and hyphens.",
+      descriptionLabel: "What the skill is for",
+      save: "Save as skill",
+      share: "Share this page with the agent",
+      limits:
+        "Only the kind of each action is kept. A click keeps the role and name the page gives its element, when that is safe. Typed text, addresses, pictures and anything else on the page are never kept.",
+      reads: "The agent can read this page.",
+      waits:
+        "The agent reads nothing from this page until you share it or it opens a page of its own.",
+      botLabel: "Bot that keeps the skill",
+      botChoose: "Choose a bot",
+      noBots: "No bots yet. Create one to keep this skill.",
+      saved: (name: string) => `Saved as the skill ${name}.`,
+      problem: {
+        name: "Use lowercase letters, digits and hyphens for the name.",
+        description: "Describe the skill in 1 to 1024 characters.",
+        body: "The steps are empty or longer than 64 KB.",
+      },
+    },
   },
 } as const;

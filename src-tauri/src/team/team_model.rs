@@ -189,6 +189,8 @@ pub struct TeamExchange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamLastMessage {
+    /// The message's id. A turn's summary is kept by it, so the screen can ask for the changes of the turn behind a report.
+    pub id: String,
     pub kind: String,
     pub body: String,
     /// When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers.
@@ -263,6 +265,55 @@ impl TeamPair {
     }
 }
 
+/// Where a question between two members stands. A question is answered by a report of its target that carries the
+/// question's mark; one that ends without an answer is kept with that state, never removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum QueryState {
+    Waiting,
+    Answered,
+    EndedWithoutAnswer,
+}
+
+impl QueryState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Answered => "answered",
+            Self::EndedWithoutAnswer => "endedWithoutAnswer",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "waiting" => Some(Self::Waiting),
+            "answered" => Some(Self::Answered),
+            "endedWithoutAnswer" => Some(Self::EndedWithoutAnswer),
+            _ => None,
+        }
+    }
+}
+
+/// A question one member asks another, with its state and, once it is answered, the answer's text. Questions kept
+/// before this record existed stay in the exchanges, with no query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamQuery {
+    pub id: String,
+    pub worktree: String,
+    pub asker_id: String,
+    pub target_id: String,
+    pub state: QueryState,
+    pub question: String,
+    pub answer: Option<String>,
+    /// Whether the target was asked, once, for its report after its turn ended without one.
+    pub report_asked: bool,
+    #[specta(type = f64)]
+    pub created_at: i64,
+    #[specta(type = Option<f64>)]
+    pub answered_at: Option<i64>,
+}
+
 /// A note a team shares, as `team_notes` keeps it: its worktree, its name and its text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -273,6 +324,15 @@ pub struct TeamNote {
     pub body: String,
 }
 
+/// A note linked to a member of its worktree's team: the member gets the note as context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamNoteLink {
+    pub worktree: String,
+    pub note: String,
+    pub member_id: String,
+}
+
 /// Every worktree's members, lines and notes, in the order they were made. The screen filters by worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -280,6 +340,8 @@ pub struct TeamSnapshot {
     pub members: Vec<TeamMember>,
     pub pairs: Vec<TeamPair>,
     pub notes: Vec<TeamNote>,
+    /// The links between notes and members, in every worktree.
+    pub note_links: Vec<TeamNoteLink>,
 }
 
 /// A member to add, in the worktree it joins. An agent may start under an orchestrator of that worktree;
@@ -322,18 +384,18 @@ pub enum NewTeamMember {
     },
 }
 
-/// The state a team card shows for a worker: its last report decides once it sent one, since an agent whose
-/// turn ended can still have a process running. Without a report it runs only while its dispatch and process do.
+/// The card shows the current task's outcome, or whether its worker is running.
 pub fn worker_card_state(
-    report: Option<Outcome>,
+    task: Option<TaskState>,
     dispatch: DispatchState,
     process_running: bool,
 ) -> &'static str {
-    match report {
-        Some(Outcome::Done) => "done",
-        Some(Outcome::Failed) => "failed",
-        None if dispatch == DispatchState::Running && process_running => "running",
-        None => "stopped",
+    match task {
+        Some(TaskState::Done) => "done",
+        Some(TaskState::Failed) => "failed",
+        Some(TaskState::Cancelled) => "stopped",
+        _ if dispatch == DispatchState::Running && process_running => "running",
+        _ => "stopped",
     }
 }
 
@@ -364,13 +426,13 @@ mod tests {
     }
 
     #[test]
-    fn a_report_decides_the_card_even_while_the_process_runs() {
+    fn the_current_task_decides_the_card_even_while_the_process_runs() {
         assert_eq!(
-            worker_card_state(Some(Outcome::Done), DispatchState::Running, true),
+            worker_card_state(Some(TaskState::Done), DispatchState::Running, true),
             "done"
         );
         assert_eq!(
-            worker_card_state(None, DispatchState::Running, true),
+            worker_card_state(Some(TaskState::Running), DispatchState::Running, true),
             "running"
         );
         assert_eq!(

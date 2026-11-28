@@ -161,6 +161,11 @@ function App() {
     const unlistenAgentReleased = events.browserAgentReleased.listen(() => {
       useBrowserStore.getState().releaseAgent();
     });
+    const unlistenControl = events.browserControlChanged.listen(
+      ({ payload }) => {
+        useBrowserStore.getState().applyControl(payload.page, payload.holder);
+      },
+    );
 
     const unlistenEngine = events.browserEngineProgress.listen(
       ({ payload }) => {
@@ -191,6 +196,18 @@ function App() {
       useBotChatStore
         .getState()
         .delta(payload.thread, payload.author, payload.text);
+    });
+
+    // A bot's turns changed: the queue, the interrupted answers, and the conversation are read again.
+    const unlistenBotTurns = events.botTurnsChanged.listen(({ payload }) => {
+      useBotChatStore
+        .getState()
+        .turnsChanged(payload.thread)
+        .catch((error: unknown) =>
+          toast.error(copy.bots.chat.loadFailed, {
+            description: errorMessage(error),
+          }),
+        );
     });
 
     const unlistenConfig = events.configChanged.listen(({ payload }) => {
@@ -226,6 +243,7 @@ function App() {
       void unlistenWorktreeCreated.then((unlisten) => unlisten());
       void unlistenChatGpt.then((unlisten) => unlisten());
       void unlistenBotReply.then((unlisten) => unlisten());
+      void unlistenBotTurns.then((unlisten) => unlisten());
       void unlistenChannelStatus.then((unlisten) => unlisten());
       void unlistenMessageAdded.then((unlisten) => unlisten());
       void unlistenConfig.then((unlisten) => unlisten());
@@ -235,6 +253,7 @@ function App() {
       void unlistenPages.then((unlisten) => unlisten());
       void unlistenThumbnails.then((unlisten) => unlisten());
       void unlistenAgentReleased.then((unlisten) => unlisten());
+      void unlistenControl.then((unlisten) => unlisten());
       void unlistenEngine.then((unlisten) => unlisten());
     };
   }, []);

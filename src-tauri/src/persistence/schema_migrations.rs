@@ -316,6 +316,23 @@ const MIGRATIONS: &[&str] = &[
          CHECK (state <> 'answered' OR answer IS NOT NULL)
      );
      CREATE INDEX team_queries_target ON team_queries (target_id, state);",
+    // A terminal session belongs to one member at most. A duplicate left by the old screen's adoption keeps the
+    // member running a worker on it, else the oldest; the others lose the session and their worker, and a task
+    // still running with no worker becomes cancelled. Then the index refuses a second owner.
+    "WITH ranked AS (
+         SELECT rowid AS member_row, ROW_NUMBER() OVER (
+             PARTITION BY session_id
+             ORDER BY (dispatch_state = 'running') DESC, rowid
+         ) AS place
+         FROM team_members
+         WHERE session_id IS NOT NULL
+     )
+     UPDATE team_members
+     SET session_id = NULL,
+         dispatch_state = NULL,
+         task_state = CASE WHEN task_state = 'running' THEN 'cancelled' ELSE task_state END
+     WHERE rowid IN (SELECT member_row FROM ranked WHERE place > 1);
+     CREATE UNIQUE INDEX team_members_one_session ON team_members (session_id) WHERE session_id IS NOT NULL;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -729,5 +746,51 @@ mod tests {
             refused("UPDATE team_members SET start_when_released = 2 WHERE id = 'lead'"),
             "the flag is 0 or 1"
         );
+    }
+
+    #[test]
+    fn a_session_held_twice_keeps_one_owner_and_the_index_refuses_a_second() {
+        // A database from before the index, with two members on one session and a third on it too.
+        let mut connection = Connection::open_in_memory().expect("open");
+        let last = MIGRATIONS.len();
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(last - 1) {
+            apply(&mut connection, index as u32 + 1, sql).expect("apply");
+        }
+        let rows = [
+            ("adopted", "done", None::<&str>),
+            ("worker", "running", Some("running")),
+            ("loose", "running", None),
+        ];
+        for (id, task_state, dispatch) in rows {
+            connection
+                .execute(
+                    "INSERT INTO team_members (id, worktree, kind, role, session_id, task_state, dispatch_state)
+                     VALUES (?1, '/repo', 'agent', 'Role', 's1', ?2, ?3)",
+                    rusqlite::params![id, task_state, dispatch],
+                )
+                .expect("insert the duplicate");
+        }
+
+        apply(&mut connection, last as u32, MIGRATIONS[last - 1]).expect("the index migration");
+
+        let owner = |id: &str| -> (Option<String>, Option<String>, String) {
+            connection
+                .query_row(
+                    "SELECT session_id, dispatch_state, task_state FROM team_members WHERE id = ?1",
+                    [id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .expect("read")
+        };
+        // The member running a worker keeps the session; the others let it go.
+        assert_eq!(owner("worker").0.as_deref(), Some("s1"));
+        assert_eq!(owner("adopted"), (None, None, "done".to_owned()));
+        // A task still running with no worker left is cancelled, not left running.
+        assert_eq!(owner("loose"), (None, None, "cancelled".to_owned()));
+        let second = connection.execute(
+            "UPDATE team_members SET session_id = 's1' WHERE id = 'adopted'",
+            [],
+        );
+        assert!(second.is_err(), "the index refuses a second owner");
     }
 }

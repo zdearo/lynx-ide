@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::agents::harness::{HarnessId, harness_name};
+use crate::agents::harness::{HarnessId, harness_label, harness_name};
 use crate::changes::turn_changes::TurnChanges;
 use crate::persistence::AppDatabase;
 
@@ -114,11 +114,56 @@ impl TeamService {
         Ok(added.remove(0))
     }
 
+    /// The member a terminal session of `worktree` belongs to: the member that holds the session already, or a new
+    /// one for it. The team takes a session nobody gave a member to, such as one a restart brought back.
+    pub fn adopt_session(
+        &self,
+        session_id: &str,
+        worktree: &str,
+        harness: Option<HarnessId>,
+    ) -> Result<TeamMember, TeamError> {
+        let _turn = self.turn();
+        let worktree = clean_worktree(worktree)?;
+        let held = self
+            .database
+            .team_members()?
+            .into_iter()
+            .find(|member| member.session_id.as_deref() == Some(session_id));
+        if let Some(held) = held {
+            return if held.worktree == worktree {
+                Ok(held)
+            } else {
+                Err(TeamError::SessionTaken)
+            };
+        }
+        // A shell's member is named "Shell"; an agent's takes the name the screen shows for the agent.
+        let role = harness.map_or("Shell", harness_label).to_owned();
+        let mut added = self.add_members_locked(vec![NewTeamMember::Agent {
+            role,
+            harness,
+            parent_id: None,
+            orchestrator: false,
+            task: String::new(),
+            acceptance: String::new(),
+            depends_on: Vec::new(),
+            worktree,
+            session_id: Some(session_id.to_owned()),
+            key: None,
+            start_when_released: false,
+        }])?;
+        Ok(added.remove(0))
+    }
+
     /// Adds members to one worktree's team, or to several, as one change. The whole batch is checked first: a member
     /// may wait for a member of the batch by its key, and a bad key, a cycle or a bad member writes nothing.
     /// Returns the members in the order they were given.
     pub fn add_members(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
         let _turn = self.turn();
+        self.add_members_locked(inputs)
+    }
+
+    /// `add_members` for a caller that already holds the turn.
+    fn add_members_locked(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
         let existing = self.database.team_members()?;
         // The team as it stands, with the batch members built so far, so each check sees the ones before it.
         let mut members = existing.clone();
@@ -236,7 +281,7 @@ impl TeamService {
                         clean_role(&role)?,
                     )
                 };
-                // The screen adopts a terminal agent as it appears, which can race a worker a bot attached to it.
+                // A session belongs to one member at most, so a session another member holds is refused.
                 if let Some(session_id) = &member.session_id {
                     check_session_free(members, session_id, None)?;
                 }
@@ -778,6 +823,23 @@ impl TeamService {
             remove_member(connection, member_id)
         })?;
         Ok(session_id)
+    }
+
+    /// Dismisses the member that holds a terminal session, if one does. Returns whether one did.
+    pub fn dismiss_holder(&self, session_id: &str) -> Result<bool, TeamError> {
+        let holder = self
+            .members()?
+            .into_iter()
+            .find(|member| member.session_id.as_deref() == Some(session_id));
+        let Some(holder) = holder else {
+            return Ok(false);
+        };
+        match self.dismiss_member(&holder.id) {
+            Ok(_) => Ok(true),
+            // Dismissed by another change since it was read: nothing left to do.
+            Err(TeamError::MemberNotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The members `remove_bot` would take, without taking them: the bot's and every member under them.

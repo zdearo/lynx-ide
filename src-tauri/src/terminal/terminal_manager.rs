@@ -22,6 +22,7 @@ use crate::config::app_config::LaunchMode;
 use crate::persistence::{AppDatabase, TerminalSessionRecord};
 
 use super::daemon_host::{DaemonHost, DaemonState, DaemonStatus};
+use super::session_members::{Owner, SessionMembers};
 use super::session_records::SessionRecordSink;
 use super::shell_resolution::Shell;
 use super::terminal_error::TerminalError;
@@ -46,6 +47,8 @@ struct Inner {
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
     codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
+    /// The team, which holds each session's member. Set once the app builds the team.
+    members: Arc<OnceLock<Arc<dyn SessionMembers>>>,
     owners: SessionOwners,
     /// Runs sessions in the PTY daemon when it is on; sessions run in the app otherwise.
     daemon: Option<DaemonHost>,
@@ -81,6 +84,7 @@ impl TerminalManager {
                 sink,
                 hooks,
                 codex_runtime,
+                members: Arc::new(OnceLock::new()),
                 owners,
                 daemon,
                 database,
@@ -95,21 +99,85 @@ impl TerminalManager {
         let _ = self.inner.codex_runtime.set(runtime);
     }
 
+    /// Lets the team hold the sessions. Set once, before the sessions are restored.
+    pub fn set_session_members(&self, members: Arc<dyn SessionMembers>) {
+        let _ = self.inner.members.set(members);
+    }
+
     pub fn create(
         &self,
         worktree_path: &str,
         command: Option<&str>,
         cols: u16,
         rows: u16,
+        owner: Owner,
     ) -> Result<TerminalInfo, TerminalError> {
         let shell = (self.inner.shell)();
         let command = command.map(str::trim).filter(|command| !command.is_empty());
         let id = uuid::Uuid::new_v4().to_string();
         let harness = command.and_then(harness_for_command);
-        // Recorded before the process starts, so an agent that names its conversation at once finds it.
-        self.record_new(&id, worktree_path, harness, command, &shell.program);
+        // A bot's command is kept in the bot's own registry, which the app forgets at quit, so it is not recorded.
+        if owner != Owner::None {
+            // Recorded before the process starts, so an agent that names its conversation at once finds it.
+            self.record_new(&id, worktree_path, harness, command, &shell.program);
+        }
+        if let Err(error) = self.claim(&id, worktree_path, harness, &owner) {
+            self.record_ended(&id);
+            return Err(error);
+        }
         self.launch(&id, worktree_path, command, &shell, (cols, rows), None)
-            .inspect_err(|_| self.record_ended(&id))
+            .inspect_err(|_| {
+                // A member made for this session has nothing to show without it.
+                if owner == Owner::Loose {
+                    self.dismiss_holder(&id);
+                }
+                self.record_ended(&id);
+            })
+    }
+
+    /// Gives the session to its member before its process starts, so a refused member starts nothing.
+    fn claim(
+        &self,
+        id: &str,
+        worktree_path: &str,
+        harness: Option<HarnessId>,
+        owner: &Owner,
+    ) -> Result<(), TerminalError> {
+        let members = || {
+            self.inner
+                .members
+                .get()
+                .ok_or_else(|| TerminalError::Refused("the team is not ready".to_owned()))
+        };
+        match owner {
+            Owner::None => Ok(()),
+            Owner::Member(member) => members()?
+                .attach(member, id)
+                .map_err(TerminalError::Refused),
+            Owner::Loose => members()?
+                .adopt(id, worktree_path, harness)
+                .map_err(TerminalError::Refused),
+        }
+    }
+
+    /// Dismisses the member a session belongs to. The session is already gone, so a failure is only logged.
+    fn dismiss_holder(&self, id: &str) {
+        if let Some(members) = self.inner.members.get()
+            && let Err(error) = members.dismiss_holder(id)
+        {
+            log::error!("could not dismiss the member of session {id}: {error}");
+        }
+    }
+
+    /// Gives a session that the app shows or can restore a member, when no member holds it yet.
+    fn ensure_member(&self, id: &str, worktree_path: &str, harness: Option<&str>) {
+        let Some(members) = self.inner.members.get() else {
+            return;
+        };
+        let harness = harness.and_then(harness_named);
+        if let Err(error) = members.adopt(id, worktree_path, harness) {
+            log::error!("could not give session {id} a member: {error}");
+        }
     }
 
     /// Starts the monitor and the process of a session under `id`. The caller keeps the record:
@@ -244,6 +312,15 @@ impl TerminalManager {
             daemon.end_sessions(&unknown);
         }
         let waiting = database.restorable_terminal_sessions().unwrap_or_default();
+        // Sessions still open after the steps above, and the ones that wait to be restored, each keep a member.
+        for record in database
+            .open_terminal_sessions()
+            .unwrap_or_default()
+            .iter()
+            .chain(&waiting)
+        {
+            self.ensure_member(&record.id, &record.worktree_path, record.harness.as_deref());
+        }
         self.restorable().extend(
             waiting
                 .into_iter()
@@ -394,6 +471,7 @@ impl TerminalManager {
             let _ = database.reopen_terminal_session(id);
         }
         self.restorable().remove(id);
+        self.ensure_member(id, &record.worktree_path, record.harness.as_deref());
         Ok(info)
     }
 
@@ -589,9 +667,16 @@ impl TerminalManager {
         self.session(id)?.resize(cols, rows)
     }
 
-    /// Stops the process if it is still running and forgets the session. A session that waits to be
-    /// restored has no process: closing it forgets its record.
+    /// Closes a session the person closed: its process stops, and the member it belonged to is dismissed with it.
     pub fn close(&self, id: &str) -> Result<(), TerminalError> {
+        self.end(id)?;
+        self.dismiss_holder(id);
+        Ok(())
+    }
+
+    /// Stops the process if it is still running and forgets the session. A session that waits to be
+    /// restored has no process: closing it forgets its record. The member is left as it is.
+    fn end(&self, id: &str) -> Result<(), TerminalError> {
         let session = self.sessions().remove(id);
         let Some(session) = session else {
             return self.close_restorable(id);
@@ -617,9 +702,9 @@ impl TerminalManager {
     }
 
     /// Closes a session the backend ends for its own reasons, such as a worker a coordinator released, and
-    /// tells the screen it is gone so its tab goes too. A person's close stays `close`.
+    /// tells the screen it is gone so its tab goes too. The member stays: its owner decides what becomes of it.
     pub fn close_and_announce(&self, id: &str) -> Result<(), TerminalError> {
-        self.close(id)?;
+        self.end(id)?;
         self.inner.sink.closed(id);
         Ok(())
     }

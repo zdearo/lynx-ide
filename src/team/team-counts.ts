@@ -1,6 +1,6 @@
 import type { TerminalInfo } from "@/bindings";
 import type { TeamMember } from "@/team/team-fixtures";
-import { liveSessionOf } from "@/team/team-sessions";
+import { liveSessionOf } from "@/team/member-session";
 
 /**
  * How many members are working, how many wait for the user, and how many are running and neither: a live agent that

@@ -407,6 +407,19 @@ pub fn run() {
                     }
                 }
             }
+            // The team holds the sessions' members, and tells the screen when it changes them.
+            {
+                use tauri_specta::Event;
+                let screen = app.handle().clone();
+                terminals.set_session_members(Arc::new(
+                    team::team_session_members::TeamSessionMembers::new(
+                        Arc::clone(&team),
+                        Box::new(move || {
+                            let _ = team::team_events::TeamChanged {}.emit(&screen);
+                        }),
+                    ),
+                ));
+            }
             app.manage(terminals.clone());
             app.manage(Arc::new(orchestration::agent_wake::AgentWakes::new(
                 terminals.clone(),

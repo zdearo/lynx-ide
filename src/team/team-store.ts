@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -21,10 +22,10 @@ import {
   TEAM_NEEDS_YOU_ID,
   type TeamMember,
   type TeamMemberBase,
-  type TeamStatus,
   type WorkerState,
 } from "@/team/team-fixtures";
 import { teamBackend, onTeamChanged } from "@/team/team-backend";
+import { membersNow } from "@/team/member-session";
 import { isDrawn } from "@/team/team-hierarchy";
 import type { SiblingOrder } from "@/team/team-layout";
 import type { CardSize } from "@/team/team-canvas-model";
@@ -32,7 +33,7 @@ import { activityOf } from "@/team/team-live";
 import type { TeamPair } from "@/team/team-pairs";
 import type { NoteLink } from "@/team/team-note-links";
 import { agentLine, requestCloseTerminal } from "@/terminal/terminal-actions";
-import { isClosedByBackend, useTerminalStore } from "@/terminal/terminal-store";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { copy } from "@/ui-copy";
 
@@ -133,8 +134,6 @@ interface TeamState {
   movingIds: string[];
   /** Whether the add-member dialog is open. */
   addOpen: boolean;
-  /** True while the add flow starts an agent's terminal. The team stays on screen then. */
-  addingSession: boolean;
 
   /** Reads the team from the backend. A read that a newer one overtakes is dropped. */
   load: () => Promise<void>;
@@ -221,12 +220,6 @@ function memberOf(record: TeamMemberRecord): TeamMember {
   throw new Error(`team member ${record.id} is missing its bot`);
 }
 
-/** The status an agent's card shows, from its session: what the agent reports while it runs, "closed" once the session is gone or its program ended. */
-export function statusOfSession(session: TerminalInfo | undefined): TeamStatus {
-  if (!session?.running) return "closed";
-  return session.agentStatus ?? "idle";
-}
-
 /** The worker state the backend sent, or null for a member that is no worker or a state Lynx does not know. */
 function workerStateOf(value: string | null): WorkerState | null {
   return value === "running" ||
@@ -235,47 +228,6 @@ function workerStateOf(value: string | null): WorkerState | null {
     value === "stopped"
     ? value
     : null;
-}
-
-/** The status a worker's card shows: its worker state, where a stopped worker reads as closed. */
-export function statusOfWorker(workerState: WorkerState): TeamStatus {
-  switch (workerState) {
-    case "running":
-      return "working";
-    case "done":
-      return "done";
-    case "failed":
-      return "failed";
-    case "stopped":
-      return "closed";
-  }
-}
-
-/** A member's card status from its worker state or its session, or null when it keeps the status it has (a bot, or an agent with no session). */
-function statusOfMember(
-  member: TeamMember,
-  sessions: readonly TerminalInfo[],
-): TeamStatus | null {
-  if (member.workerState !== null) return statusOfWorker(member.workerState);
-  if (member.kind !== "agent" || member.sessionId === null) return null;
-  return statusOfSession(
-    sessions.find((session) => session.id === member.sessionId),
-  );
-}
-
-/** The members with each card's status taken from its worker or session. Returns the same array when nothing changed, so the screen does not redraw. */
-function withSessionStatus(
-  members: TeamMember[],
-  sessions: readonly TerminalInfo[],
-): TeamMember[] {
-  let changed = false;
-  const next = members.map((member) => {
-    const status = statusOfMember(member, sessions);
-    if (status === null || status === member.status) return member;
-    changed = true;
-    return { ...member, status };
-  });
-  return changed ? next : members;
 }
 
 /** Each member's object from the last read when its content is the same, and the last list itself when nothing changed. */
@@ -310,9 +262,6 @@ async function openBranch(id: string): Promise<boolean> {
   return (await change(() => teamBackend.setExpanded(id, true))) !== null;
 }
 
-/** Members the user dismissed. Their sessions go by the user's close choice, so a team read that drops them closes nothing. */
-const dismissedMemberIds = new Set<string>();
-
 /** The mock's seeded members. They have no session and show the simulated output their fixtures carry. */
 const SEEDED_IDS: ReadonlySet<string> = new Set(
   [...TEAM_MEMBERS, ...TEAM_DOCS_MEMBERS].map((member) => member.id),
@@ -330,119 +279,19 @@ export function isSeededMember(id: string): boolean {
 async function startAgentSession(
   worktree: string,
   harness: HarnessId,
+  memberId: string,
 ): Promise<TerminalInfo | null> {
   try {
     const command = await agentLine(harness);
     if (command === null) throw new Error(`no terminal preset for ${harness}`);
-    return await useTerminalStore.getState().create(worktree, command);
+    return await useTerminalStore
+      .getState()
+      .create(worktree, command, memberId);
   } catch (error) {
     toast.error(copy.terminal.createFailed, {
       description: errorMessage(error),
     });
     return null;
-  }
-}
-
-/**
- * Starts a session the team is about to give a member. Nothing is adopted while it starts. The session is taken in the
- * same step the flag clears, so no terminal change can adopt it before its member is saved.
- */
-async function startMemberSession(
-  worktree: string,
-  harness: HarnessId,
-): Promise<TerminalInfo | null> {
-  useTeamStore.setState({ addingSession: true });
-  try {
-    const session = await startAgentSession(worktree, harness);
-    if (session) takenSessionIds.add(session.id);
-    return session;
-  } finally {
-    useTeamStore.setState({ addingSession: false });
-  }
-}
-
-/** Closes a session without asking. A failure is ignored: the screen has already decided what to show. */
-async function closeSessionQuietly(id: string): Promise<void> {
-  try {
-    await useTerminalStore.getState().close(id);
-  } catch {
-    // The backend refused to close it; there is nothing more the screen can do.
-  }
-}
-
-/** Closes the sessions of agents that left the team, whatever took them out of it. */
-function closeVanishedSessions(
-  before: readonly TeamMember[],
-  after: readonly TeamMember[],
-): void {
-  const stillInTeam = new Set(after.map((member) => member.id));
-  for (const member of before) {
-    if (stillInTeam.has(member.id)) continue;
-    // Gone now: a dismissed id is forgotten, so a new member that takes the same id is watched again.
-    const dismissed = dismissedMemberIds.delete(member.id);
-    if (member.kind !== "agent" || !member.sessionId || dismissed) continue;
-    void closeSessionQuietly(member.sessionId);
-  }
-}
-
-/**
- * Sessions the team has taken: its own adds and the adoptions it started. Kept for the app run, so a session is taken
- * once even before a team read brings its member back, and a member dismissed while its terminal stays open is not
- * taken again.
- */
-const takenSessionIds = new Set<string>();
-let sessionToShow: string | null = null;
-
-/**
- * Adds each PTY that no member has as a loose member of its own worktree's team, as "No one" does. A
- * session the team's own add is starting is left to that add. Nothing is added before the team has been read once,
- * since a member the team already has would be taken twice; the next read or terminal change tries again.
- */
-function adoptLooseSessions(sessions: readonly TerminalInfo[]): void {
-  const { loaded, members, addingSession } = useTeamStore.getState();
-  for (const session of sessions) {
-    if (takenSessionIds.has(session.id)) continue;
-    if (
-      members.some(
-        (member) => member.kind === "agent" && member.sessionId === session.id,
-      )
-    ) {
-      takenSessionIds.add(session.id);
-      continue;
-    }
-    if (!loaded || addingSession) continue;
-    takenSessionIds.add(session.id);
-    void adoptSession(session);
-  }
-}
-
-/** Give an existing PTY a canvas node in its own worktree. */
-async function adoptSession(session: TerminalInfo): Promise<void> {
-  try {
-    const member = await teamBackend.addMember({
-      kind: "agent",
-      role: session.harness ? agentNameOf(session.harness) : copy.team.shell,
-      harness: session.harness,
-      parentId: null,
-      orchestrator: false,
-      dependsOn: [],
-      task: "",
-      acceptance: "",
-      worktree: session.worktreePath,
-      sessionId: session.id,
-    });
-    // It closed while the team added it, so its close was not seen and its card would stay: it goes now.
-    if (
-      !useTerminalStore.getState().sessions.some((s) => s.id === session.id)
-    ) {
-      void dismissClosedAgent(member.id);
-      return;
-    }
-    if (sessionToShow === session.id)
-      useTeamStore.getState().showSession(session.id);
-  } catch (error) {
-    takenSessionIds.delete(session.id);
-    toast.error(copy.team.loadFailed, { description: errorMessage(error) });
   }
 }
 
@@ -516,9 +365,11 @@ export function membersOfWorktree(
 
 /** The members of one worktree's team. The same array while that team does not change, so its canvas keeps its layout. */
 export function useTeamMembersOf(worktree: string | null): TeamMember[] {
-  return useTeamStore(
+  const members = useTeamStore(
     useShallow((state) => membersOfWorktree(state.members, worktree)),
   );
+  const sessions = useTerminalStore((state) => state.sessions);
+  return useMemo(() => membersNow(members, sessions), [members, sessions]);
 }
 
 /** The team on screen: the members of the worktree selected on the sidebar. */
@@ -557,13 +408,7 @@ function teamOf(
       .filter((member) => member.expanded)
       .map((member) => member.id),
     loaded: true,
-    members: keepUnchanged(
-      withSessionStatus(
-        snapshot.members.map(memberOf),
-        useTerminalStore.getState().sessions,
-      ),
-      previous,
-    ),
+    members: keepUnchanged(snapshot.members.map(memberOf), previous),
     pairs: snapshot.pairs.map(({ a, b }) => ({ from: a, to: b })),
     notes: snapshot.notes,
     noteLinks: snapshot.noteLinks,
@@ -623,6 +468,9 @@ export function restoreOpenTerminals() {
   openingFrame = requestAnimationFrame(openNextBatch);
 }
 
+/** The session a reveal waits for: its member is not in the team yet, so the next team read shows it. */
+let sessionToShow: string | null = null;
+
 /** The team on screen. Its members and lines come from the backend; the rest is the screen's own state. */
 export const useTeamStore = create<TeamState>((set, get) => ({
   loaded: false,
@@ -645,14 +493,12 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   noteLinks: [],
   creatingNote: false,
   addOpen: false,
-  addingSession: false,
 
   load: async () => {
     const sequence = ++latestLoad;
     try {
       const snapshot = await teamBackend.snapshot();
       if (sequence !== latestLoad) return;
-      const { loaded, members: before } = get();
       set((state) => teamOf(snapshot, state.selectedId, state.members));
       // A terminal open on a member who left the team has nothing to show.
       const { openIds, members } = get();
@@ -660,8 +506,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         members.some((member) => member.id === id),
       );
       if (kept.length !== openIds.length) set({ openIds: kept });
-      // The first read has no earlier team, so no member can have left it.
-      if (loaded) closeVanishedSessions(before, get().members);
       if (
         sessionToShow &&
         members.some(
@@ -671,8 +515,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       ) {
         get().showSession(sessionToShow);
       }
-      // A read makes the team ready for the sessions that waited for it.
-      adoptLooseSessions(useTerminalStore.getState().sessions);
     } catch (error) {
       toast.error(copy.team.loadFailed, { description: errorMessage(error) });
     }
@@ -785,18 +627,22 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (parentId) await openBranch(parentId);
   },
   dismiss: async (id) => {
-    // Marked before the call, so a team read that the backend sends at once cannot close the session first.
-    dismissedMemberIds.add(id);
-    const done = await change(() => teamBackend.dismissMember(id));
-    if (!done) {
-      dismissedMemberIds.delete(id);
+    // A running session asks first, and closing it dismisses its member, as the person's close does.
+    const member = get().members.find((candidate) => candidate.id === id);
+    const sessionId = member?.kind === "agent" ? member.sessionId : null;
+    if (
+      sessionId &&
+      useTerminalStore.getState().sessions.some((s) => s.id === sessionId)
+    ) {
+      requestCloseTerminal(sessionId);
       return;
     }
+    // The backend closes the member's session with it.
+    const done = await change(() => teamBackend.dismissMember(id));
+    if (!done) return;
     set((state) => ({
       selectedId: state.selectedId === id ? null : state.selectedId,
     }));
-    // An agent's terminal follows the close policy: a running session asks first. A bot has none.
-    if (done.value) requestCloseTerminal(done.value);
   },
   setLinked: async (from, to, linked) => {
     await change(() => teamBackend.setLinked(from, to, linked));
@@ -869,12 +715,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       return done ? showAdded(done.value, null) : false;
     }
 
-    // The agent starts right away in this worktree, and the member keeps that session.
+    // The member comes first; its agent then starts in this worktree as the member's session.
     const harness = draft.harness;
     if (!harness) return false;
-    const session = await startMemberSession(worktree, harness);
-    if (!session) return false;
-
     const done = await change(() =>
       teamBackend.addMember({
         ...draft,
@@ -883,12 +726,14 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         task: "",
         acceptance: "",
         worktree,
-        sessionId: session.id,
+        sessionId: null,
       }),
     );
-    if (!done) {
-      // The team refused the member, so the session started for it is closed again.
-      await closeSessionQuietly(session.id);
+    if (!done) return false;
+    const session = await startAgentSession(worktree, harness, done.value.id);
+    if (!session) {
+      // The agent did not start, so its member leaves the team again.
+      await change(() => teamBackend.dismissMember(done.value.id));
       return false;
     }
     return showAdded(done.value, draft.parentId);
@@ -898,7 +743,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (member?.kind !== "agent" || !member.harness || revivingIds.has(id)) {
       return false;
     }
-    if (revivingIds.has(id)) return false;
     // A session still open is not started again: the member would have two terminals.
     if (
       useTerminalStore
@@ -910,15 +754,13 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     // Set before the first await, so a second click while this one runs starts nothing.
     revivingIds.add(id);
     try {
-      const session = await startMemberSession(member.worktree, member.harness);
+      // The session starts as the member's, which replaces the old one.
+      const session = await startAgentSession(
+        member.worktree,
+        member.harness,
+        id,
+      );
       if (!session) return false;
-
-      const tied = await change(() => teamBackend.setSession(id, session.id));
-      if (!tied) {
-        // The member keeps its old session, so the one just started belongs to no one: it closes.
-        await closeSessionQuietly(session.id);
-        return false;
-      }
       await get().load();
       return true;
     } finally {
@@ -940,32 +782,9 @@ export function watchTeam(): () => void {
   return onTeamChanged(() => void useTeamStore.getState().load());
 }
 
-/**
- * Dismisses an agent whose terminal was closed, from the terminal tabs or from the team: the terminal is the
- * agent's life here, so its card goes with it. Silent when the team no longer has it (it was dismissed first).
- */
-async function dismissClosedAgent(id: string): Promise<void> {
-  try {
-    await teamBackend.dismissMember(id);
-  } catch {
-    // Already gone from the team; nothing more to do.
-  }
-}
-
-/** Takes each agent's status from its session, after the terminal store changed. */
-function syncSessionStatus(sessions: readonly TerminalInfo[]): void {
-  const { members } = useTeamStore.getState();
-  const next = withSessionStatus(members, sessions);
-  if (next !== members) useTeamStore.setState({ members: next });
-}
-
-// A terminal change can start, end or close an agent: its card follows, a new agent joins its worktree's team, and a
-// session the store drops is closed with its agent, which leaves the team.
+// A worker's card keeps the state the backend gave it: when a worker's process starts or ends, read the team again.
 useTerminalStore.subscribe((state, previous) => {
   if (state.sessions === previous.sessions) return;
-  syncSessionStatus(state.sessions);
-  adoptLooseSessions(state.sessions);
-  // A worker's card keeps the state the backend gave it, so when a worker's process starts or ends, read the team again.
   const running = (sessions: readonly TerminalInfo[], id: string) =>
     sessions.find((session) => session.id === id)?.running ?? false;
   const workerChanged = useTeamStore
@@ -979,23 +798,6 @@ useTerminalStore.subscribe((state, previous) => {
           running(previous.sessions, member.sessionId),
     );
   if (workerChanged) void useTeamStore.getState().load();
-  const kept = new Set(state.sessions.map((session) => session.id));
-  const closed = new Set(
-    previous.sessions
-      .filter((session) => !kept.has(session.id))
-      .map((session) => session.id),
-  );
-  if (closed.size === 0) return;
-  for (const member of useTeamStore.getState().members) {
-    if (member.kind !== "agent" || !member.sessionId) continue;
-    if (!closed.has(member.sessionId) || dismissedMemberIds.has(member.id)) {
-      continue;
-    }
-    // A worker the backend closed keeps its card, which shows how it ended.
-    if (isClosedByBackend(member.sessionId)) continue;
-    dismissedMemberIds.add(member.id);
-    void dismissClosedAgent(member.id);
-  }
 });
 
 // The open terminals are kept as they change, so a reload brings them back.

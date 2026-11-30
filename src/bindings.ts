@@ -244,7 +244,8 @@ export const commands = {
 	deleteFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("delete_folder", { folderId })),
 	setFolderCollapsed: (folderId: string, collapsed: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("set_folder_collapsed", { folderId, collapsed })),
 	moveRepo: (repoId: string, folderId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_repo", { repoId, folderId })),
-	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows })),
+	/**  Starts a terminal. With `member_id` the session is that member's; without it the team gets a member for it. */
+	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number, memberId: string | null) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows, memberId })),
 	listTerminals: () => typedError<TerminalInfo[], IpcError>(__TAURI_INVOKE("list_terminals")),
 	ptyDaemonStatus: () => typedError<DaemonStatus, IpcError>(__TAURI_INVOKE("pty_daemon_status")),
 	/**  The memory the daemon's sessions hold, in MiB; None when the daemon is off or does not answer. */
@@ -441,8 +442,6 @@ export const commands = {
 	teamSetTask: (memberId: string, task: string, acceptance: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_task", { memberId, task, acceptance })),
 	/**  Removes a member. Returns the terminal session it ran in, if any, so the screen can close that terminal. */
 	teamDismissMember: (memberId: string) => typedError<string | null, IpcError>(__TAURI_INVOKE("team_dismiss_member", { memberId })),
-	/**  Attaches the terminal session to an agent, or detaches it when `session_id` is None. */
-	teamSetSession: (memberId: string, sessionId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_session", { memberId, sessionId })),
 	teamSetLinked: (a: string, b: string, linked: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_linked", { a, b, linked })),
 	/**  Sets what a member waits for. Only a member whose task has not started may change it. */
 	teamSetDependencies: (memberId: string, dependsOn: string[]) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_dependencies", { memberId, dependsOn })),

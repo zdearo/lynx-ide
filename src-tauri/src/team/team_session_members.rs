@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::agents::harness::{HarnessId, harness_name};
+use crate::agents::harness::{HarnessId, harness_label};
 use crate::terminal::session_members::SessionMembers;
 
 use super::team_model::NewTeamMember;
@@ -42,8 +42,8 @@ impl SessionMembers for TeamSessionMembers {
         worktree: &str,
         harness: Option<HarnessId>,
     ) -> Result<(), String> {
-        // A shell's member is named "Shell"; an agent's takes the agent's name.
-        let role = harness.map_or("Shell", harness_name).to_owned();
+        // A shell's member is named "Shell"; an agent's takes the name the screen shows for the agent.
+        let role = harness.map_or("Shell", harness_label).to_owned();
         self.service
             .add_member(NewTeamMember::Agent {
                 role,

@@ -84,6 +84,8 @@ strip = false
 [dev-dependencies]
 # The runtime without a window, to run real commands in tests.
 tauri = { version = "2", features = ["test"] }
+# Spike C2: headless screen for the replay fidelity tests (terminal/screen_emulator.rs).
+vt100 = "0.18.1"
 
 [target."cfg(unix)".dependencies]
 nix = { version = "0.31.3", features = ["signal"] }

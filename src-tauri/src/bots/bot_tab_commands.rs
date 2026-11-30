@@ -2,6 +2,11 @@
 //! person's own choices on it. The panel names the bot and the thread; the origin is checked the way the
 //! bots' folders check their ids. Every choice is checked by the route under the tab's lock, as a call is.
 
+#![expect(
+    dead_code,
+    reason = "the bot tab panel commands are not registered with IPC yet"
+)]
+
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 

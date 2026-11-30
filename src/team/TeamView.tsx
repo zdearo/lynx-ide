@@ -3,11 +3,11 @@ import { memo, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import { useBotsStore } from "@/bots/bots-store";
-import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
 import { TeamNoteDialog } from "@/team/TeamNoteDialog";
 import { TeamCanvas } from "@/team/TeamCanvas";
+import { TeamMapActions } from "@/team/TeamMapControls";
 import {
   restoreOpenTerminals,
   useTeamMembersOf,
@@ -90,7 +90,7 @@ function TeamViewBase({
               noteLinks={noteLinks}
             />
           ) : (
-            <TeamEmpty hasWorktree />
+            <TeamEmpty />
           ))}
       </div>
       {selected && <TeamAddDialog />}
@@ -101,28 +101,16 @@ function TeamViewBase({
   );
 }
 
-/** The team with no member to show: a worktree to pick, or a worktree with no agent yet and the action that adds one. */
-function TeamEmpty({ hasWorktree }: { hasWorktree: boolean }) {
+function TeamEmpty() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      {hasWorktree ? (
-        <>
-          <div className="grid max-w-sm gap-1">
-            <h2 className="text-ui font-medium">{copy.team.empty.noMembers}</h2>
-            <p className="text-nested text-muted-foreground">
-              {copy.team.empty.noMembersDescription}
-            </p>
-          </div>
-          <Button
-            size="sm"
-            onClick={() => useTeamStore.getState().setAddOpen(true)}
-          >
-            {copy.team.recruit}
-          </Button>
-        </>
-      ) : (
-        <h2 className="text-ui font-medium">{copy.team.empty.noWorktree}</h2>
-      )}
+      <TeamMapActions />
+      <div className="grid max-w-sm gap-1">
+        <h2 className="text-ui font-medium">{copy.team.empty.noMembers}</h2>
+        <p className="text-nested text-muted-foreground">
+          {copy.team.empty.noMembersDescription}
+        </p>
+      </div>
     </div>
   );
 }

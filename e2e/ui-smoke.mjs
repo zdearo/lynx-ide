@@ -1280,6 +1280,30 @@ await session(
         .getAttribute("aria-expanded")) === "true",
     );
     await item(/^README\.md(,|$)/).waitFor();
+    const header = panel.locator("header");
+    const refresh = header.getByRole("button", {
+      name: "Refresh",
+      exact: true,
+    });
+    const collapseAll = header.getByRole("button", { name: "Collapse all" });
+    const close = header.getByRole("button", { name: "Close context panel" });
+    const [refreshBox, collapseBox, closeBox] = await Promise.all([
+      refresh.boundingBox(),
+      collapseAll.boundingBox(),
+      close.boundingBox(),
+    ]);
+    check(
+      "Files keeps Refresh and Collapse all next to Close in its header",
+      refreshBox &&
+        collapseBox &&
+        closeBox &&
+        refreshBox.x < collapseBox.x &&
+        collapseBox.x < closeBox.x &&
+        Math.abs(refreshBox.y - closeBox.y) < 1 &&
+        Math.abs(collapseBox.y - closeBox.y) < 1,
+    );
+    await refresh.click();
+    await settle(p, 300);
     check(
       "the tree lists the worktree's files",
       (await tree.count()) === 1 &&
@@ -1303,6 +1327,23 @@ await session(
         (await item(/^App\.tsx(,|$)/).count()) === 1 &&
         (await item(/^App\.tsx(,|$)/).getAttribute("aria-level")) === "2",
     );
+    const rootLabel = await item(/^README\.md(,|$)/)
+      .getByText("README.md", { exact: true })
+      .boundingBox();
+    const childLabel = await item(/^App\.tsx(,|$)/)
+      .getByText("App.tsx", { exact: true })
+      .boundingBox();
+    const folderLabel = await item(/^src(,|$)/)
+      .getByText("src", { exact: true })
+      .boundingBox();
+    check(
+      "the root file starts before the folder label, with the child still indented",
+      rootLabel &&
+        folderLabel &&
+        childLabel &&
+        rootLabel.x < folderLabel.x &&
+        folderLabel.x < childLabel.x,
+    );
     check(
       "a changed file shows its status letter and says the change in its name",
       (await item(/^App\.tsx, modified$/).count()) === 1 &&
@@ -1311,10 +1352,10 @@ await session(
           .last()
           .innerText()) === "M",
     );
-    await item(/^src(,|$)/).click();
+    await collapseAll.click();
     await settle(p, 200);
     check(
-      "clicking it again closes it",
+      "Collapse all in the header closes the folder",
       (await item(/^App\.tsx(,|$)/).count()) === 0,
     );
 
@@ -1972,8 +2013,10 @@ await session("?mock=full&perf=team5", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
   await settle(p, 800);
+  await openClaudeTerminal(p);
   await p
-    .getByRole("button", { name: "Open all terminals", exact: true })
+    .locator('[data-team-id="builder"]')
+    .getByRole("button", { name: "Open terminal", exact: true })
     .click();
   await settle(p, 4000);
   await p.evaluate(() => {
@@ -5794,13 +5837,14 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the map has open all and close all and its own fit control",
+    "the centered tool box offers the three creation actions and the map has its own fit control",
     (await p
-      .getByRole("button", { name: "Open all terminals", exact: true })
-      .count()) === 1 &&
+      .getByRole("group", { name: "Team actions" })
+      .getByRole("button")
+      .count()) === 3 &&
       (await p
-        .getByRole("button", { name: "Close all terminals", exact: true })
-        .count()) === 1 &&
+        .getByRole("button", { name: /^(Open|Close) all terminals$/ })
+        .count()) === 0 &&
       (await p
         .getByRole("button", { name: "Fit to screen", exact: true })
         .count()) === 1 &&
@@ -6260,6 +6304,24 @@ await session("?mock=full", 1400, 860, async (p) => {
     "Escape inside the terminal leaves the team's pick alone",
     (await card(member).getAttribute("data-selected")) === "true",
   );
+  // Full-screen CLIs keep this buffer until another key or a real resize makes them repaint.
+  await p.evaluate(async (id) => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const { members } = await invoke("team_snapshot");
+    const sessionId = members.find((member) => member.id === id).sessionId;
+    const rows = document.querySelectorAll(
+      `[data-team-id="${id}"] .xterm-rows > div`,
+    ).length;
+    await invoke("write_terminal", {
+      id: sessionId,
+      data: `\x1b[?1049h\x1b[1;1HAgent screen header\x1b[${rows};1HAgent screen prompt`,
+    });
+  }, member);
+  const terminalScreen = card(member).locator(".xterm-rows");
+  await terminalScreen
+    .getByText("Agent screen header", { exact: true })
+    .waitFor();
+
   await p.keyboard.press("Shift+Escape");
   await settle(p, 300);
   check(
@@ -6324,6 +6386,12 @@ await session("?mock=full", 1400, 860, async (p) => {
   check(
     "reopened, the terminal shows its screen and sits on the card",
     (await card(member).locator(".xterm").count()) === 1,
+  );
+  check(
+    "reopening preserves the whole alternate screen without a repaint from the agent",
+    (await terminalScreen.textContent()).includes("Agent screen header") &&
+      (await terminalScreen.textContent()).includes("Agent screen prompt"),
+    (await terminalScreen.textContent()).trim(),
   );
   const geometry = await p.evaluate((id) => {
     const root = document.querySelector(`[data-team-id="${id}"]`);
@@ -6453,6 +6521,274 @@ await session("?mock=full", 1400, 860, async (p) => {
     sessionless !== null &&
       (await card(sessionless).locator(".xterm").count()) === 0,
   );
+});
+
+// Notes can be picked and moved, and their links start at the visible handle.
+await session("?mock=full", 1600, 900, async (p) => {
+  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await p
+    .getByRole("group", { name: "Team map" })
+    .getByRole("button", { name: "New note", exact: true })
+    .click();
+  await p.getByLabel("Note name").fill("Review notes");
+  await p
+    .getByLabel("Note text")
+    .fill(
+      Array.from(
+        { length: 12 },
+        (_, index) => `Check loading state ${index + 1}.`,
+      ).join("\n"),
+    );
+  await p.getByRole("button", { name: "Create note", exact: true }).click();
+  const card = p.locator('[data-owner="note:Review notes"]');
+  const title = card.getByRole("heading", {
+    name: "Review notes",
+    exact: true,
+  });
+  await title.waitFor();
+  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
+  await settle(p, 300);
+
+  const more = card.getByRole("button", { name: "Show more" });
+  const less = card.getByRole("button", { name: "Show less" });
+  const cardBox = await card.boundingBox();
+  const moreBox = await more.boundingBox();
+  const arrow = await more.locator("svg").boundingBox();
+  check(
+    "the expand button spans the note with a centered arrow",
+    Math.abs(cardBox.width - moreBox.width) < 3 &&
+      Math.abs(arrow.x + arrow.width / 2 - (moreBox.x + moreBox.width / 2)) < 1,
+  );
+  const lead = p.locator('[data-owner="lead"]');
+  const builder = p.locator('[data-owner="builder"]');
+  const leadBox = await lead.boundingBox();
+  check(
+    "the note starts on the orchestrator row",
+    Math.abs(cardBox.y - leadBox.y) < 2,
+  );
+  const initialRow = (await builder.boundingBox()).y;
+  await more.click();
+  const expanded = await less.getAttribute("aria-expanded");
+  await settle(p, 500);
+  const loweredRow = (await builder.boundingBox()).y;
+  await less.click();
+  await settle(p, 500);
+  check(
+    "the note can expand and collapse from its footer",
+    expanded === "true" &&
+      (await more.getAttribute("aria-expanded")) === "false",
+  );
+  check(
+    "expanding the note moves the row below, and collapsing restores it",
+    loweredRow > initialRow + 2 &&
+      Math.abs((await builder.boundingBox()).y - initialRow) < 2,
+  );
+
+  const dragNoteBy = async (x, y) => {
+    const titleBox = await title.boundingBox();
+    const startX = titleBox.x + titleBox.width / 2;
+    const startY = titleBox.y + titleBox.height / 2;
+    await p.mouse.move(startX, startY);
+    await p.mouse.down();
+    await p.mouse.move(startX + x, startY + y, { steps: 8 });
+    const preview = await p
+      .getByRole("group", { name: "Team map" })
+      .locator("div.border-dashed")
+      .boundingBox();
+    await p.mouse.up();
+    await settle(p, 350);
+    return preview;
+  };
+  const preview = await dragNoteBy(
+    leadBox.x - cardBox.width - 30 - cardBox.x,
+    65,
+  );
+  const left = await card.boundingBox();
+  check(
+    "dragging a note previews its snapped position at the size of the note",
+    preview &&
+      Math.abs(preview.x - left.x) < 2 &&
+      Math.abs(preview.y - left.y) < 2 &&
+      Math.abs(preview.width - left.width) < 2 &&
+      Math.abs(preview.height - left.height) < 2,
+    JSON.stringify({ preview, left }),
+  );
+  const leadAfterLeft = await lead.boundingBox();
+  await dragNoteBy(cardBox.x - left.x, 65);
+  const right = await card.boundingBox();
+  const leadAfterRight = await lead.boundingBox();
+  check(
+    "dragging moves the note to either side of the orchestrator without leaving its row",
+    left.x + left.width < leadAfterLeft.x &&
+      right.x > leadAfterRight.x + leadAfterRight.width &&
+      Math.abs(left.y - leadAfterLeft.y) < 2 &&
+      Math.abs(right.y - leadAfterRight.y) < 2,
+    JSON.stringify({ left, leadAfterLeft, right, leadAfterRight }),
+  );
+  check(
+    "releasing a dragged note does not pick it",
+    !(await p
+      .getByRole("heading", { name: "Note Review notes", exact: true })
+      .isVisible()),
+  );
+
+  await title.click();
+  const details = p.getByRole("heading", {
+    name: "Note Review notes",
+    exact: true,
+  });
+  await details.waitFor();
+  check("clicking the note opens its details", await details.isVisible());
+  await details
+    .locator("..")
+    .getByRole("button", { name: "Close context panel", exact: true })
+    .click();
+
+  const handle = card.getByRole("button", { name: "Link note to a member" });
+  await handle.dragTo(lead);
+  await p.waitForFunction(() => {
+    const surface = document.querySelector("[data-team-lines]");
+    const edge = surface?._cyreg?.cy.getElementById("note:Review notes->lead");
+    return edge?.nonempty();
+  });
+  check(
+    "the note link starts at the centre of its handle",
+    await handle.evaluate((element) => {
+      const surface = document.querySelector("[data-team-lines]");
+      const cy = surface._cyreg.cy;
+      const start = cy
+        .getElementById("note:Review notes->lead")
+        .renderedSourceEndpoint();
+      const dot = element.getBoundingClientRect();
+      const origin = surface.getBoundingClientRect();
+      return (
+        Math.abs(start.x + origin.left - (dot.left + dot.width / 2)) < 2 &&
+        Math.abs(start.y + origin.top - (dot.top + dot.height / 2)) < 2
+      );
+    }),
+  );
+
+  await lead
+    .getByRole("button", { name: "Open terminal", exact: true })
+    .click();
+  await settle(p, 500);
+  await p.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const { notes } = await invoke("team_snapshot");
+    const note = notes.find(({ name }) => name === "Review notes");
+    await invoke("team_note_link", {
+      worktree: note.worktree,
+      name: note.name,
+      memberId: "reviewer",
+    });
+  });
+  await p.waitForFunction(() => {
+    const surface = document.querySelector("[data-team-lines]");
+    return surface?._cyreg?.cy
+      .getElementById("note:Review notes->reviewer")
+      .nonempty();
+  });
+  await settle(p, 300);
+  const detour = await p.evaluate(() => {
+    const surface = document.querySelector("[data-team-lines]");
+    const cy = surface._cyreg.cy;
+    const edge = cy.getElementById("note:Review notes->reviewer");
+    const terminal = cy.getElementById("lead").boundingBox({
+      includeLabels: false,
+      includeOverlays: false,
+    });
+    const bends = edge.segmentPoints() ?? [];
+    const path = [edge.sourceEndpoint(), ...bends, edge.targetEndpoint()];
+    const clear = path.slice(1).every((point, index) => {
+      const prev = path[index];
+      return (
+        Math.max(prev.x, point.x) <= terminal.x1 ||
+        Math.min(prev.x, point.x) >= terminal.x2 ||
+        Math.max(prev.y, point.y) <= terminal.y1 ||
+        Math.min(prev.y, point.y) >= terminal.y2
+      );
+    });
+    return { bends: bends.length, clear, path, terminal };
+  });
+  check(
+    "the note link bends around the open terminal between it and another member",
+    detour.bends >= 2 && detour.clear,
+    JSON.stringify(detour),
+  );
+  await lead
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .click();
+  await settle(p, 500);
+  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
+  await settle(p, 300);
+
+  // Moved to the left of the orchestrator, the same line leaves the note's right side and reaches the orchestrator's left.
+  const nowNote = await card.boundingBox();
+  const nowLead = await lead.boundingBox();
+  await dragNoteBy(nowLead.x - nowNote.width - 30 - nowNote.x, 0);
+  const movedNote = await card.boundingBox();
+  const movedLead = await lead.boundingBox();
+  const ends = await p.evaluate(() => {
+    const surface = document.querySelector("[data-team-lines]");
+    const origin = surface.getBoundingClientRect();
+    const edge = surface._cyreg.cy.getElementById("note:Review notes->lead");
+    const start = edge.renderedSourceEndpoint();
+    const end = edge.renderedTargetEndpoint();
+    return {
+      start: { x: start.x + origin.left, y: start.y + origin.top },
+      end: { x: end.x + origin.left, y: end.y + origin.top },
+    };
+  });
+  check(
+    "a link leaves the note on the side that faces its member, and reaches the member on that side",
+    movedNote.x + movedNote.width < movedLead.x &&
+      Math.abs(ends.start.x - (movedNote.x + movedNote.width)) < 2 &&
+      Math.abs(ends.end.x - movedLead.x) < 2,
+    JSON.stringify({ movedNote, movedLead, ends }),
+  );
+
+  await title.click();
+  const sidebar = p.getByRole("complementary", { name: "Side panel" });
+  await sidebar.getByRole("button", { name: "Edit note" }).click();
+  await sidebar
+    .getByRole("textbox", { name: "Note Review notes" })
+    .fill("Review the empty state too.");
+  await sidebar.getByRole("button", { name: "Save", exact: true }).click();
+  const updated = "Review the empty state too.";
+  await card.getByText(updated, { exact: true }).waitFor();
+  check(
+    "the note sidebar edits the card text and omits linked members",
+    (await sidebar.getByText(updated, { exact: true }).isVisible()) &&
+      (await sidebar.getByText("Linked members", { exact: true }).count()) ===
+        0,
+  );
+
+  await sidebar.getByRole("button", { name: "Edit note" }).click();
+  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
+  await draft.fill("Keep my draft.");
+  await p.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const { notes } = await invoke("team_snapshot");
+    const note = notes.find(({ name }) => name === "Review notes");
+    await invoke("team_note_save", {
+      worktree: note.worktree,
+      name: note.name,
+      expected: note.body,
+      content: "Changed by someone else.",
+    });
+  });
+  await sidebar.getByRole("button", { name: "Save", exact: true }).click();
+  const overwrite = sidebar.getByRole("button", { name: "Save anyway" });
+  await overwrite.waitFor();
+  check(
+    "a conflicting sidebar edit keeps the draft and shows the current note",
+    (await draft.inputValue()) === "Keep my draft." &&
+      (await sidebar.getByRole("alert").textContent()).includes(
+        "Changed by someone else.",
+      ),
+  );
+  await overwrite.click();
+  await card.getByText("Keep my draft.", { exact: true }).waitFor();
 });
 
 // A double click on an open node's header focuses its terminal, and neither opens nor closes the node. Its body is the
@@ -6589,53 +6925,23 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
-// Open all and close all act on the worktree on the screen: every node opens its own terminal, the nodes do not overlap,
-// and closing them all brings the cards back to their places.
+// Node search can find members inside collapsed branches.
 await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  const closed = await cardRects(p);
+  await p.getByRole("button", { name: "Find a node", exact: true }).click();
+  const dialog = p.getByRole("dialog", { name: "Find a node" });
+  const search = dialog.getByRole("textbox", { name: "Search team nodes" });
+  await search.fill("no matching node fixture");
+  await dialog.getByText("No matching nodes.").waitFor();
+  await search.fill("login tests");
+  await search.press("Enter");
   await p
-    .getByRole("button", { name: "Open all terminals", exact: true })
-    .click();
-  await settle(p, 900);
-  await untilStill(p);
-  const opened = await cardRects(p);
+    .locator('[data-team-id="login-tests"][data-selected="true"]')
+    .waitFor();
+  await dialog.waitFor({ state: "hidden" });
   check(
-    "open all opens every card's terminal, and no two cards overlap",
-    (await p
-      .getByRole("button", { name: "Open terminal", exact: true })
-      .count()) === 0 &&
-      Object.keys(opened).length === (await teamNodes(p)) &&
-      !anyOverlap(opened),
-    JSON.stringify(opened),
-  );
-  const mounted = await p.locator(".xterm").count();
-  check(
-    "every open terminal stays mounted, one per card",
-    mounted > 0 && mounted <= (await teamNodes(p)),
-    String(mounted),
-  );
-  await p
-    .getByRole("button", { name: "Close all terminals", exact: true })
-    .click();
-  await settle(p, 900);
-  await untilStill(p);
-  const back = await cardRects(p);
-  check(
-    "close all closes every terminal, and each card is back at its place",
-    (await p
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .count()) === 0 &&
-      Object.keys(closed).every(
-        (id) =>
-          Math.abs(closed[id].x - back[id].x) <= 3 &&
-          Math.abs(closed[id].y - back[id].y) <= 3,
-      ),
-    JSON.stringify(back),
+    "node search reveals and picks a collapsed member",
+    !(await dialog.isVisible()),
   );
 });
 

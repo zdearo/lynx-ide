@@ -42,6 +42,7 @@ const BASE_PADDING_PX = 6;
 
 interface FileRowProps {
   row: EntryRow;
+  embedded: boolean;
   worktreePath: string;
   selected: boolean;
   /** How this file changed against HEAD, when it did. */
@@ -59,6 +60,7 @@ interface FileRowProps {
 
 export function FileRow({
   row,
+  embedded,
   worktreePath,
   selected,
   change,
@@ -110,9 +112,9 @@ export function FileRow({
             )}
           />
         )
-      ) : (
+      ) : !embedded || row.depth > 0 ? (
         <span aria-hidden className="size-3.5 shrink-0" />
-      )}
+      ) : null}
       <FileTypeIcon
         name={row.name}
         isDirectory={row.isDirectory}

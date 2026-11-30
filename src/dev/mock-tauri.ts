@@ -1730,8 +1730,20 @@ export function installMockTauri(scenario: string): void {
         case "get_pull_request_files":
           return {
             files: [
-              { filename: "src/session.ts", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-return null\n+return session" },
-              { filename: "src/browser.png", status: "added", additions: 0, deletions: 0, patch: null },
+              {
+                filename: "src/session.ts",
+                status: "modified",
+                additions: 1,
+                deletions: 1,
+                patch: "@@ -1 +1 @@\n-return null\n+return session",
+              },
+              {
+                filename: "src/browser.png",
+                status: "added",
+                additions: 0,
+                deletions: 0,
+                patch: null,
+              },
             ],
             nextPage: null,
           };

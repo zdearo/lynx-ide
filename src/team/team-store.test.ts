@@ -12,7 +12,6 @@ import {
   statusOfWorker,
   useTeamStore,
   watchTeam,
-  OPEN_PER_FRAME,
 } from "@/team/team-store";
 import { agentLine, requestCloseTerminal } from "@/terminal/terminal-actions";
 import { useTerminalStore } from "@/terminal/terminal-store";
@@ -198,34 +197,6 @@ beforeEach(() => {
   useTeamStore.setState(initialState, true);
   useWorkspaceStore.setState({ selectedWorktreePath: null });
 });
-
-// Frames the store asks for are kept here until the test runs them: `step` runs the pending ones, `runAll` until none is left.
-function stubFrames() {
-  const callbacks = new Map<number, FrameRequestCallback>();
-  let nextId = 1;
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-    const id = nextId++;
-    callbacks.set(id, callback);
-    return id;
-  });
-  vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-    callbacks.delete(id);
-  });
-  const step = () => {
-    const pending = [...callbacks.values()];
-    callbacks.clear();
-    pending.forEach((callback) => callback(0));
-    return pending.length;
-  };
-  return {
-    step,
-    runAll: () => {
-      while (step() > 0) {
-        // keep running the frames the batches ask for
-      }
-    },
-  };
-}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -1308,64 +1279,6 @@ describe("team open terminals", () => {
 
     closeTerminal("reviewer");
     expect(useTeamStore.getState().openIds).toEqual(["builder"]);
-  });
-
-  it("opens and closes every terminal of the worktree on the screen, and leaves the other worktrees' as they are", async () => {
-    await loadTeam();
-    useWorkspaceStore.setState({ selectedWorktreePath: AUTH });
-    useTeamStore.setState({ openIds: ["docs-lead"] });
-    const shown = membersOfWorktree(store().members, AUTH).map(
-      (member) => member.id,
-    );
-
-    const frames = stubFrames();
-    store().openAll();
-    frames.runAll();
-    expect(store().openIds).toEqual(
-      expect.arrayContaining(["docs-lead", ...shown]),
-    );
-    expect(store().openIds).toHaveLength(shown.length + 1);
-
-    store().closeAll();
-    expect(store().openIds).toEqual(["docs-lead"]);
-  });
-
-  it("counts the terminals still to open while a batch runs", async () => {
-    await loadTeam();
-    useWorkspaceStore.setState({ selectedWorktreePath: AUTH });
-    useTeamStore.setState({ openIds: [] });
-    const shown = membersOfWorktree(store().members, AUTH).map(
-      (member) => member.id,
-    );
-    const frames = stubFrames();
-
-    store().openAll();
-    expect(store().openingPending).toBe(shown.length);
-    frames.runAll();
-    expect(store().openingPending).toBe(0);
-  });
-
-  it("opens the terminals one batch per frame, and closing one before its turn keeps it closed", async () => {
-    await loadTeam();
-    useWorkspaceStore.setState({ selectedWorktreePath: AUTH });
-    useTeamStore.setState({ openIds: [] });
-    const shown = membersOfWorktree(store().members, AUTH).map(
-      (member) => member.id,
-    );
-    const frames = stubFrames();
-
-    store().openAll();
-    expect(store().openIds).toHaveLength(0);
-    frames.step();
-    expect(store().openIds).toHaveLength(
-      Math.min(OPEN_PER_FRAME, shown.length),
-    );
-
-    const last = shown[shown.length - 1];
-    store().closeTerminal(last);
-    frames.runAll();
-    expect(store().openIds).not.toContain(last);
-    expect(store().openIds).toHaveLength(shown.length - 1);
   });
 });
 

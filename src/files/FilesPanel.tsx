@@ -66,6 +66,32 @@ function TreeScroller({
   );
 }
 
+/** Shared by the standalone explorer and the floating Files header. */
+export function FilesPanelActions() {
+  const path = useSelectedWorktree()?.worktree.path;
+  const loading = useExplorerStore((state) =>
+    path ? state.trees[path]?.directories[""]?.status === "loading" : false,
+  );
+  if (!path) return null;
+
+  return (
+    <>
+      <TooltipIconButton
+        label={copy.files.refresh}
+        onClick={() => void useExplorerStore.getState().refresh(path)}
+      >
+        <ArrowsClockwiseIcon className={cn(loading && "animate-spin")} />
+      </TooltipIconButton>
+      <TooltipIconButton
+        label={copy.files.collapseAll}
+        onClick={() => useExplorerStore.getState().collapseAll(path)}
+      >
+        <ArrowsInSimpleIcon />
+      </TooltipIconButton>
+    </>
+  );
+}
+
 /** The files of the selected worktree, as a tree that loads folders when they are opened. */
 export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
   const selectedWorktree = useSelectedWorktree();
@@ -200,8 +226,8 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
     <div
       className={cn("flex flex-col", embedded ? "min-h-0 flex-1" : "h-full")}
     >
-      <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
-        {!embedded && (
+      {!embedded && (
+        <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
           <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
             {copy.files.title}
             <span className="font-normal">
@@ -209,24 +235,11 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
               · {worktreeLabel(selectedWorktree.worktree).text}
             </span>
           </h2>
-        )}
-        <div className="ml-auto flex items-center">
-          <TooltipIconButton
-            label={copy.files.refresh}
-            onClick={() => void store.refresh(path)}
-          >
-            <ArrowsClockwiseIcon
-              className={cn(root?.status === "loading" && "animate-spin")}
-            />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.files.collapseAll}
-            onClick={() => store.collapseAll(path)}
-          >
-            <ArrowsInSimpleIcon />
-          </TooltipIconButton>
+          <div className="ml-auto flex items-center">
+            <FilesPanelActions />
+          </div>
         </div>
-      </div>
+      )}
 
       {root?.status === "error" && root.entries.length === 0 ? (
         <div className="px-3 pt-1" role="alert">
@@ -276,6 +289,7 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
                     {row.type === "entry" ? (
                       <FileRow
                         row={row}
+                        embedded={embedded}
                         worktreePath={path}
                         selected={row.path === selectedPath}
                         change={marks.files.get(row.path)}

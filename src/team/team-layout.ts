@@ -5,6 +5,8 @@ import { partnersOf, type TeamPair } from "@/team/team-pairs";
 export const TEAM_CARD_WIDTH = 222;
 export const TEAM_CARD_HEIGHT = 118;
 const GAP_X = 34;
+/** The gap between two cards side by side: the grid the notes take their places on in the top row. */
+export const TEAM_CARD_GAP = GAP_X;
 const GAP_Y = 59;
 /** The gap between two rows of cards: the lines between rows run in it. */
 export const TEAM_ROW_GAP = GAP_Y;

@@ -28,7 +28,6 @@ import {
   queriesOfMember,
 } from "@/right-panel/workspace-overview";
 import type { TeamActionKind, TeamStatus } from "@/team/team-fixtures";
-import { linkedMemberIds } from "@/team/team-note-links";
 import { TeamMemberPanel } from "@/team/TeamMemberPanel";
 import { TeamNotePanel } from "@/team/TeamNotePanel";
 import { TeamQueryList } from "@/team/TeamQueryList";
@@ -54,7 +53,6 @@ export function WorkspaceOverview() {
   const selectedId = useTeamStore((state) => state.selectedId);
   const selectedNote = useTeamStore((state) => state.selectedNote);
   const notes = useTeamStore((state) => state.notes);
-  const noteLinks = useTeamStore((state) => state.noteLinks);
   const queries = useTeamQueries(path);
   const files = useChangesStore((state) =>
     path ? state.byWorktree[path]?.files : undefined,
@@ -73,7 +71,6 @@ export function WorkspaceOverview() {
   const roleOf = (memberId: string) =>
     members.find((member) => member.id === memberId)?.role ?? memberId;
 
-  // A picked note is its own context: no tabs and no browser, only its text and the members it is linked to.
   const note =
     selectedNote && selectedNote.worktree === path
       ? notes.find(
@@ -82,12 +79,10 @@ export function WorkspaceOverview() {
         )
       : undefined;
   if (note) {
-    const linked = linkedMemberIds(noteLinks, note.worktree, note.name);
     return (
       <TeamNotePanel
-        name={note.name}
-        body={note.body}
-        linked={members.filter((member) => linked.includes(member.id))}
+        key={JSON.stringify([note.worktree, note.name])}
+        note={note}
       />
     );
   }

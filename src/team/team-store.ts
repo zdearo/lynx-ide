@@ -30,7 +30,6 @@ import type { SiblingOrder } from "@/team/team-layout";
 import type { CardSize } from "@/team/team-canvas-model";
 import { activityOf } from "@/team/team-live";
 import type { TeamPair } from "@/team/team-pairs";
-import { noteNodeId } from "@/team/team-note-placement";
 import type { NoteLink } from "@/team/team-note-links";
 import { agentLine, requestCloseTerminal } from "@/terminal/terminal-actions";
 import { isClosedByBackend, useTerminalStore } from "@/terminal/terminal-store";
@@ -109,8 +108,6 @@ interface TeamState {
   noteLinks: NoteLink[];
   /** Whether the new note dialog is open. */
   creatingNote: boolean;
-  /** The node ids of the notes whose text moved on while they were being edited. */
-  noteConflicts: string[];
   /** The members whose own members are listed under them: each member's flag from the backend's snapshot. */
   expanded: string[];
   selectedId: string | null;
@@ -144,11 +141,10 @@ interface TeamState {
   showSession: (sessionId: string) => void;
   openTerminal: (id: string) => void;
   closeTerminal: (id: string) => void;
-  openAll: () => void;
-  closeAll: () => void;
   setTerminalSize: (id: string, size: CardSize) => void;
   setMoving: (id: string, moving: boolean) => void;
   select: (id: string | null, options?: { revealContext?: boolean }) => void;
+  revealMember: (id: string) => Promise<boolean>;
   /** Picks a note on the map. It replaces a member's pick, and a member's pick replaces it. */
   selectNote: (note: { worktree: string; name: string } | null) => void;
   /** Opens or closes a member's branch in the backend. Shows nothing until the team is read again. */
@@ -159,15 +155,14 @@ interface TeamState {
   startNote: () => void;
   stopNote: () => void;
   /**
-   * Saves a note's text: a new note when `expected` is null, otherwise only if it still reads `expected`. False when
-   * it moved on or the backend refused it; the text the person typed is kept by the screen either way.
+   * Creates the note when `expected` is null. An edit only saves if the note still reads `expected`.
    */
   saveNote: (
     worktree: string,
     name: string,
     expected: string | null,
     content: string,
-  ) => Promise<boolean>;
+  ) => Promise<"saved" | "conflict" | "failed">;
   removeNote: (worktree: string, name: string) => Promise<void>;
   linkNote: (worktree: string, name: string, memberId: string) => Promise<void>;
   unlinkNote: (
@@ -310,9 +305,9 @@ async function change<T>(run: () => Promise<T>): Promise<{ value: T } | null> {
 }
 
 /** Opens a member's branch in the backend when it is shut, so the members under it show. */
-async function openBranch(id: string): Promise<void> {
-  if (useTeamStore.getState().expanded.includes(id)) return;
-  await change(() => teamBackend.setExpanded(id, true));
+async function openBranch(id: string): Promise<boolean> {
+  if (useTeamStore.getState().expanded.includes(id)) return true;
+  return (await change(() => teamBackend.setExpanded(id, true))) !== null;
 }
 
 /** Members the user dismissed. Their sessions go by the user's close choice, so a team read that drops them closes nothing. */
@@ -585,10 +580,10 @@ let latestLoad = 0;
 /** Members whose agent is being started again. A second request for one of them does nothing. */
 const revivingIds = new Set<string>();
 
-/** How many terminals open per frame when they are opened all at once: each one mounts a terminal, and a frame holds one. */
-export const OPEN_PER_FRAME = 1;
+/** How many terminals open per frame while restoring the last session: each one mounts a terminal, and a frame holds one. */
+const OPEN_PER_FRAME = 1;
 
-// The terminals still to open by "open all", and the frame that opens the next batch.
+// The terminals still to restore, and the frame that opens the next batch.
 let opening: string[] = [];
 let openingFrame: number | null = null;
 // The terminals open when the app last closed: they reopen a few per frame once the team is on screen.
@@ -649,7 +644,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   movingIds: [],
   noteLinks: [],
   creatingNote: false,
-  noteConflicts: [],
   addOpen: false,
   addingSession: false,
 
@@ -704,30 +698,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       openIds: state.openIds.filter((open) => open !== id),
     }));
   },
-  // Every terminal of the worktree on the screen, and none of it: the others keep their own state.
-  // A few terminals open per frame: opening them all in one frame would mount them all in one frame.
-  openAll: () => {
-    cancelOpening();
-    opening = membersOfWorktree(
-      get().members,
-      useWorkspaceStore.getState().selectedWorktreePath,
-    ).map((member) => member.id);
-    set({ openingPending: opening.length });
-    // The first batch waits for the next frame: opened inside the click, it would share the click's frame.
-    openingFrame = requestAnimationFrame(openNextBatch);
-  },
-  closeAll: () => {
-    cancelOpening();
-    set((state) => {
-      const shown = new Set(
-        membersOfWorktree(
-          state.members,
-          useWorkspaceStore.getState().selectedWorktreePath,
-        ).map((member) => member.id),
-      );
-      return { openIds: state.openIds.filter((id) => !shown.has(id)) };
-    });
-  },
   setTerminalSize: (id, size) =>
     set((state) => ({
       terminalSizes: { ...state.terminalSizes, [id]: size },
@@ -759,6 +729,26 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       pickSerial:
         selectedNote === null ? state.pickSerial : state.pickSerial + 1,
     })),
+  revealMember: async (id) => {
+    const { members, expanded } = get();
+    const byId = new Map(members.map((member) => [member.id, member]));
+    const member = byId.get(id);
+    if (!member) return false;
+    const closed = [];
+    const seen = new Set([id]);
+    for (let parent = member.parentId; parent !== null;) {
+      const ancestor = byId.get(parent);
+      if (!ancestor || seen.has(parent)) return false;
+      seen.add(parent);
+      if (!expanded.includes(parent)) closed.push(parent);
+      parent = ancestor.parentId;
+    }
+    for (const parent of closed.reverse()) {
+      if (!(await openBranch(parent))) return false;
+    }
+    if (closed.length) await get().load();
+    return isDrawn(get().members, get().expanded, id);
+  },
   toggle: async (id) => {
     const open = get().expanded.includes(id);
     const done = await change(() => teamBackend.setExpanded(id, !open));
@@ -821,29 +811,24 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   startNote: () => set({ creatingNote: true }),
   stopNote: () => set({ creatingNote: false }),
   saveNote: async (worktree, name, expected, content) => {
-    const id = noteNodeId(name);
     const result = await change(() =>
       teamBackend.saveNote(worktree, name, expected, content),
     );
-    if (result === null) return false;
+    if (result === null) return "failed";
     if (!result.value) {
       // The text on the screen is kept; the current one comes with the reload below.
-      if (expected !== null) {
-        set((state) => ({ noteConflicts: [...state.noteConflicts, id] }));
-      }
       toast.warning(
         expected === null ? copy.team.note.exists : copy.team.note.moved,
       );
       await get().load();
-      return false;
+      return "conflict";
     }
-    set((state) => ({
-      noteConflicts: state.noteConflicts.filter((conflict) => conflict !== id),
-      creatingNote: expected === null ? false : state.creatingNote,
-    }));
-    if (expected === null) toast.success(copy.team.note.created(name));
+    if (expected === null) {
+      set({ creatingNote: false });
+      toast.success(copy.team.note.created(name));
+    }
     await get().load();
-    return true;
+    return "saved";
   },
   removeNote: async (worktree, name) => {
     const done = await change(() => teamBackend.deleteNote(worktree, name));

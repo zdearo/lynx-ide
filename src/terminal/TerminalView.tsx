@@ -123,13 +123,8 @@ function mountTerminal(
     if (!disposed && shown) fitIfVisible();
   });
 
-  // A hidden container measures 0x0 and would collapse the terminal.
-  // The size is always sent: the screen's own resize event only fires when its size changes, and a
-  // process that kept an older size (a session that outlived the window) would stay at it.
-  // The process holds its size while a node is held (dragged, or moved to its size): the screen still follows.
+  // The process holds its size while the map marks the card as moving.
   let holding = false;
-  // A card's size transition runs in the DOM: the screen follows it, and the process gets its size once it has landed.
-  let landing = false;
   const cardMoving = () =>
     (container.closest("[data-owner]")?.getAnimations() ?? []).some(
       (animation) =>
@@ -137,17 +132,12 @@ function mountTerminal(
         (animation.transitionProperty === "width" ||
           animation.transitionProperty === "height"),
     );
-  const syncHold = () => sendSize.hold(holding || landing);
   // Nothing is fitted or sent before the session's snapshot is applied: mounting sends no size.
   let sized = false;
-  // The snapshot's own size is applied without telling the process: it already has that size.
-  let applying = false;
   // While a node is dragged the process gets the size at most every LIVE_RESIZE_MS, and the last one when the drag ends.
   let live = false;
   let liveTimer: ReturnType<typeof setTimeout> | null = null;
   const sendScreenSize = () => {
-    if (cardMoving()) landing = true;
-    syncHold();
     if (!live) {
       sendSize({ cols: terminal.cols, rows: terminal.rows });
       return;
@@ -162,6 +152,8 @@ function mountTerminal(
   const fitIfVisible = (attaching = false) => {
     if (!sized) return;
     if (container.clientWidth > 0 && container.clientHeight > 0) {
+      // Even a local shrink can discard rows from the alternate screen. Wait for the card to land.
+      if (!live && cardMoving()) return;
       if (attaching && !sentToProcess) sendSize.forget();
       fit.fit();
       sendScreenSize();
@@ -206,9 +198,7 @@ function mountTerminal(
       if (disposed) return;
       // The output was drawn at the session's size: the screen takes that size before replaying it, or the
       // lines wrap at the wrong column, even while the container is hidden.
-      applying = true;
       terminal.resize(snapshot.cols, snapshot.rows);
-      applying = false;
       // The screen's own size may differ from the session's; the session takes the screen's size once the replay is parsed.
       gate.attach(snapshot, () => {
         // The last piece of a replay can finish after the terminal was closed: a closed terminal sends no size.
@@ -229,9 +219,6 @@ function mountTerminal(
     // A dead session rejects input; there is nothing useful to do about it.
     void commands.writeTerminal(terminalId, data);
     useTerminalStore.getState().woken(terminalId);
-  });
-  const resize = terminal.onResize(() => {
-    if (!applying) sendScreenSize();
   });
   const observer = new ResizeObserver(() => {
     if (shown) fitIfVisible();
@@ -267,14 +254,10 @@ function mountTerminal(
       // Only a change of the hold matters: a view placed with no hold on it does not refit here.
       if (next === holding) return;
       holding = next;
-      syncHold();
+      sendSize.hold(next);
       if (!next) fitIfVisible();
     },
-    landed: () => {
-      landing = false;
-      syncHold();
-      fitIfVisible();
-    },
+    landed: fitIfVisible,
     setLiveResize: (next) => {
       if (next === live) return;
       live = next;
@@ -295,7 +278,6 @@ function mountTerminal(
       if (liveTimer !== null) clearTimeout(liveTimer);
       observer.disconnect();
       input.dispose();
-      resize.dispose();
       bell.dispose();
       container.removeEventListener("animationend", endFlash);
       container.removeEventListener("mouseup", copyOnRelease);

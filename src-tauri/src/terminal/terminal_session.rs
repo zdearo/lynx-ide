@@ -37,8 +37,10 @@ const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(1);
 pub struct SpawnRequest<'a> {
     pub cwd: &'a Path,
     pub shell: &'a Shell,
-    /// Typed into the shell once it starts, so the tab stays a shell after the program exits.
+    /// The requested command, kept as session metadata.
     pub command: Option<&'a str>,
+    /// Typed into a new shell once it starts. An attached shell gets no input.
+    pub initial_input: Option<&'a str>,
     pub cols: u16,
     pub rows: u16,
     /// Extra variables for the shell, such as the hook port of an agent session.
@@ -200,7 +202,7 @@ impl TerminalSession {
             shell_pid,
             daemon_owned,
         } = process;
-        if let Some(command) = request.command {
+        if let Some(command) = request.initial_input {
             // `\r` is what Enter sends, and works for line editors in raw mode too.
             writer.write_all(format!("{command}\r").as_bytes())?;
             writer.flush()?;

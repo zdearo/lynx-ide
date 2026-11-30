@@ -2,9 +2,10 @@
 //! event on to the sink the screen reads from.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::agents::activity::AgentStatus;
+use crate::agents::codex_app_server;
 use crate::agents::harness::HarnessId;
 use crate::agents::session_title::{self, TitleWatch};
 use crate::persistence::AppDatabase;
@@ -15,15 +16,21 @@ use super::terminal_session::TerminalInfo;
 pub struct SessionRecordSink {
     inner: Arc<dyn TerminalEventSink>,
     database: Arc<AppDatabase>,
+    codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
     /// The name watch of each session that runs an agent. Dropping one stops it.
     titles: Mutex<HashMap<String, TitleWatch>>,
 }
 
 impl SessionRecordSink {
-    pub fn new(inner: Arc<dyn TerminalEventSink>, database: Arc<AppDatabase>) -> Self {
+    pub fn new(
+        inner: Arc<dyn TerminalEventSink>,
+        database: Arc<AppDatabase>,
+        codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
+    ) -> Self {
         Self {
             inner,
             database,
+            codex_runtime,
             titles: Mutex::new(HashMap::new()),
         }
     }
@@ -31,12 +38,22 @@ impl SessionRecordSink {
     /// Follows the name the agent keeps for this conversation. A new conversation in the same session
     /// replaces the old watch.
     fn follow_title(&self, id: &str, harness: HarnessId, resume_id: &str) {
+        self.forget_title(id);
         let database = Arc::clone(&self.database);
         let inner = Arc::clone(&self.inner);
         let session = id.to_owned();
-        let watch = session_title::watch_title(harness, resume_id, move |title| {
-            let _ = database.set_terminal_agent_title(&session, &title);
-            inner.title_changed(&session, &title);
+        let thread = resume_id.to_owned();
+        let endpoint = self
+            .codex_runtime
+            .get()
+            .and_then(|runtime| runtime.endpoint_file(id));
+        let watch = session_title::watch_title(harness, resume_id, endpoint, move |title| {
+            if database
+                .set_title_for_conversation(&session, &thread, &title)
+                .unwrap_or(false)
+            {
+                inner.title_changed(&session, &title);
+            }
         });
         let watch = watch.unwrap_or_else(|error| {
             log::error!("could not follow the agent title of {id}: {error}");

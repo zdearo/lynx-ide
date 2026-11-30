@@ -1,5 +1,5 @@
 //! The name an agent keeps for its conversation, so a terminal can show it. Claude's transcript is
-//! watched for changes, and Codex's database is read periodically while its session is watched.
+//! watched for changes, and a managed Codex session streams titles over its App Server connection.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -12,6 +12,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
+use super::codex_app_server;
 use super::harness::HarnessId;
 
 /// Keeps a title watch alive; dropping it stops the watch.
@@ -21,7 +22,7 @@ pub struct TitleWatch {
 
 enum WatchHandle {
     Transcript { _watcher: RecommendedWatcher },
-    Database { _stop: mpsc::Sender<()> },
+    Reader { _stop: mpsc::Sender<()> },
 }
 
 /// Calls `on_title` with the name the agent gives the conversation now, and again each time it changes.
@@ -29,6 +30,7 @@ enum WatchHandle {
 pub fn watch_title(
     harness: HarnessId,
     resume_id: &str,
+    codex_endpoint: Option<PathBuf>,
     on_title: impl FnMut(String) + Send + 'static,
 ) -> notify::Result<Option<TitleWatch>> {
     if !is_plain(resume_id) {
@@ -36,7 +38,13 @@ pub fn watch_title(
     }
     match harness {
         HarnessId::Claude => watch_claude(resume_id, on_title),
-        HarnessId::Codex => watch_codex(resume_id, on_title),
+        HarnessId::Codex => watch_codex(
+            home_of("CODEX_HOME", ".codex").as_deref(),
+            resume_id.to_owned(),
+            codex_endpoint,
+            on_title,
+        )
+        .map(Some),
         HarnessId::Opencode | HarnessId::Omp => Ok(None),
     }
 }
@@ -65,43 +73,53 @@ fn watch_claude(
 /// Codex keeps each thread's name in the `threads` table of its state database. The file name carries
 /// the schema version (5 in Codex 0.172): a Codex that moves the table to a new file stops the titles here.
 fn watch_codex(
-    resume_id: &str,
-    on_title: impl FnMut(String) + Send + 'static,
-) -> notify::Result<Option<TitleWatch>> {
-    let Some(home) = home_of("CODEX_HOME", ".codex") else {
-        return Ok(None);
-    };
-    watch_codex_database(&home, resume_id.to_owned(), on_title).map(Some)
-}
-
-fn watch_codex_database(
-    home: &Path,
+    home: Option<&Path>,
     thread: String,
-    on_title: impl FnMut(String) + Send + 'static,
+    endpoint: Option<PathBuf>,
+    mut on_title: impl FnMut(String) + Send + 'static,
 ) -> notify::Result<TitleWatch> {
     const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-    let database = home.join("state_5.sqlite");
-    let read_from = database.clone();
-    let mut checker = Checker {
-        read: Box::new(move |_| codex_name(&read_from, &thread)),
-        on_title: Box::new(on_title),
-        sent: None,
-    };
-    checker.check(&database);
-    // WAL notifications can arrive before a commit is visible, with no later
-    // notification when SQLite publishes it. Read the committed title directly.
+    let database = home.map(|home| home.join("state_5.sqlite"));
+    watch_reader("codex-title-reader", move |stopped| {
+        let mut last = None;
+        loop {
+            // A restored terminal can start watching before the wrapper publishes its endpoint.
+            if let Some(path) = endpoint
+                .as_ref()
+                .filter(|path| codex_app_server::title_endpoint_exists(path))
+            {
+                codex_app_server::follow_title(path, &thread, &stopped, on_title);
+                return;
+            }
+            // The WAL can change before SQLite makes a committed title visible to readers.
+            if let Some(title) = database.as_ref().and_then(|path| codex_name(path, &thread))
+                && last.as_ref() != Some(&title)
+            {
+                last = Some(title.clone());
+                on_title(title);
+            }
+            if !matches!(
+                stopped.recv_timeout(POLL_INTERVAL),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return;
+            }
+        }
+    })
+}
+
+fn watch_reader(
+    name: &str,
+    read: impl FnOnce(mpsc::Receiver<()>) + Send + 'static,
+) -> notify::Result<TitleWatch> {
     let (stop, stopped) = mpsc::channel();
     let _reader = std::thread::Builder::new()
-        .name("codex-title-reader".to_owned())
-        .spawn(move || {
-            while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(POLL_INTERVAL) {
-                checker.check(&database);
-            }
-        })
+        .name(name.to_owned())
+        .spawn(move || read(stopped))
         .map_err(notify::Error::io)?;
     Ok(TitleWatch {
-        _handle: WatchHandle::Database { _stop: stop },
+        _handle: WatchHandle::Reader { _stop: stop },
     })
 }
 
@@ -381,7 +399,7 @@ mod tests {
             )
             .unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let _watch = watch_codex_database(dir.path(), "a".to_owned(), move |title| {
+        let _watch = watch_codex(Some(dir.path()), "a".to_owned(), None, move |title| {
             let _ = sender.send(title);
         })
         .unwrap();
@@ -391,5 +409,65 @@ mod tests {
             .execute("UPDATE threads SET name = 'Meu nome' WHERE id = 'a'", [])
             .unwrap();
         assert_eq!(receiver.recv_timeout(wait).unwrap(), "Meu nome");
+    }
+    #[test]
+    fn a_watcher_can_switch_to_an_endpoint_published_after_startup() {
+        use std::net::{Ipv4Addr, TcpListener};
+        use tungstenite::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = dir.path().join("endpoint.json");
+        let db = Connection::open(dir.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT);
+             INSERT INTO threads VALUES ('a', NULL, 'SQLite');",
+        )
+        .unwrap();
+        let (send, titles) = mpsc::channel();
+        let _watch = watch_codex(
+            Some(dir.path()),
+            "a".to_owned(),
+            Some(endpoint.clone()),
+            move |title| {
+                let _ = send.send(title);
+            },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        assert_eq!(titles.recv_timeout(wait).unwrap(), "SQLite");
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(
+            endpoint,
+            serde_json::json!({ "port": port, "token": "a".repeat(64) }).to_string(),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + wait;
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the watcher did not connect"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => panic!("could not accept the watcher: {error}"),
+            }
+        };
+        stream.set_read_timeout(Some(wait)).unwrap();
+        let mut socket = tungstenite::accept(stream).unwrap();
+        socket.read().unwrap();
+        socket
+            .send(Message::text(r#"{"id":1,"result":{}}"#))
+            .unwrap();
+        socket.read().unwrap();
+        socket.read().unwrap();
+        socket.send(Message::text(r#"{"method":"thread/name/updated","params":{"threadId":"a","threadName":"WebSocket"}}"#)).unwrap();
+
+        assert_eq!(titles.recv_timeout(wait).unwrap(), "WebSocket");
     }
 }

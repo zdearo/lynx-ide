@@ -81,6 +81,13 @@ const RUNTIMES: &[&str] = &[
 /// the script a runtime was given. Other arguments do not count, so `vim claude.md` is not an agent.
 pub fn harness_of_job(argv: &[String]) -> Option<HarnessId> {
     let program = argv.first()?;
+    // The local App Server and TUI run under Lynx's foreground terminal job.
+    if argv
+        .get(1)
+        .is_some_and(|arg| arg == super::codex_app_server::FLAG)
+    {
+        return Some(HarnessId::Codex);
+    }
     if let Some(harness) = harness_of_program(program) {
         return Some(harness);
     }

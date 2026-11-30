@@ -2061,7 +2061,7 @@ await session("?mock=full&perf=team5", 1400, 860, async (p) => {
   );
   check(
     "coming back keeps the map: its cards are the same elements, none is built again",
-    // A node the team adopted after the snapshot is new, not rebuilt: the cards read before must all be the same.
+    // A node the team got after the snapshot is new, not rebuilt: the cards read before must all be the same.
     first.cards > 0 && first.before > 0 && first.sameCards === first.before,
     JSON.stringify(first),
   );
@@ -5830,7 +5830,7 @@ await session("?mock=full", 1400, 860, async (p) => {
         .count()) === 1,
   );
   check(
-    // Five members of the mock team, plus the seeded Claude session and the shell session, both adopted as loose nodes:
+    // Five members of the mock team, plus the seeded Claude session and the shell session, both members of their own:
     // every terminal of the worktree is a node of its team.
     "the org chart draws the team of the worktree, joined by four lines (three tree lines and the Builder-Reviewer pair)",
     (await teamNodes(p)) === 7 && (await teamEdges(p)) === 4,
@@ -6255,7 +6255,7 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${(await resizes()) - beforeTeam} resizes`,
   );
 
-  // The first member whose card holds a live terminal: the adopted session, or one the mock starts.
+  // The first member whose card holds a live terminal: the seeded session, or one the mock starts.
   const ids = [
     ...new Set(
       await p

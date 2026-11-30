@@ -17,10 +17,6 @@ pub mod terminal_session;
 
 #[cfg(test)]
 mod replay_capture_tests;
-#[cfg(test)]
-mod screen_emulator;
-#[cfg(test)]
-mod screen_emulator_tests;
 #[cfg(all(test, unix))]
 mod terminal_daemon_tests;
 #[cfg(all(test, unix))]

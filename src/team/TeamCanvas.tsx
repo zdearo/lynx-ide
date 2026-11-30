@@ -49,20 +49,25 @@ import { canOrchestrate, linkOf } from "@/team/team-hierarchy";
 import { cn } from "@/lib/utils";
 import { TeamMapActions, TeamZoomControls } from "@/team/TeamMapControls";
 import { TeamNodeCard } from "@/team/TeamNodeCard";
+import { TeamNodeSearch, type TeamSearchTarget } from "@/team/TeamNodeSearch";
 import { TeamNoteNode } from "@/team/TeamNoteNode";
 import {
   NOTE_WIDTH,
   noteEdgesOf,
   noteNameOf,
   noteNodeId,
-  placeNotes,
+  noteSlotAt,
+  notePortsOf,
+  topRowLefts,
+  TOP_ROW_Y,
+  type NoteSlot,
 } from "@/team/team-note-placement";
 import {
   linkCandidates,
   linkedMemberIds,
   type NoteLink,
 } from "@/team/team-note-links";
-import { stepStateOf, taskStatesOf } from "@/team/team-steps";
+import { noteSegments, routeNoteLink } from "@/team/team-note-route";
 import { waitEdgesOf } from "@/team/team-waits";
 import { useTeamStore } from "@/team/team-store";
 import { useGlidedPositions } from "@/team/use-glided-positions";
@@ -180,6 +185,73 @@ function cssColor(value: string, fallback: string): string {
     : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
 }
 
+/** The members on the top row, where the layout wants them: the cards the notes take their places among. */
+function topRowCardsOf(
+  positions: ReadonlyMap<string, TeamPosition>,
+  widthOf: (id: string) => number,
+): Map<string, { x: number; width: number }> {
+  const cards = new Map<string, { x: number; width: number }>();
+  for (const [id, corner] of positions) {
+    if (corner.y === TOP_ROW_Y)
+      cards.set(id, { x: corner.x, width: widthOf(id) });
+  }
+  return cards;
+}
+
+/** Updates the side ports and bends against the same card geometry the canvas uses. */
+function routeNoteEdges(cy: cytoscape.Core) {
+  const edges = cy.edges("[kind = 'note']");
+  if (edges.empty()) return;
+  const boxes = new Map(
+    cy
+      .nodes()
+      .map((node) => [
+        node.id(),
+        boxOf(node.position(), { width: node.width(), height: node.height() }),
+      ]),
+  );
+  cy.batch(() => {
+    edges.forEach((edge) => {
+      const source = edge.source();
+      const target = edge.target();
+      const note = boxes.get(source.id());
+      const member = boxes.get(target.id());
+      if (!note || !member) return;
+      const ports = notePortsOf(source.position("x"), target.position("x"));
+      const obstacles = [...boxes.values()].filter(
+        (box) => box !== note && box !== member,
+      );
+      const path = routeNoteLink(note, member, obstacles);
+      const segments =
+        path && noteSegments(path, source.position(), target.position());
+      const weights = segments ? segments.weights.join(" ") : "";
+      const distances = segments ? segments.distances.join(" ") : "";
+      const route = JSON.stringify([
+        ports.note,
+        Boolean(segments),
+        weights,
+        distances,
+      ]);
+      if (edge.scratch("noteRoute") === route) return;
+      edge.scratch("noteRoute", route);
+      if (!edge.hasClass(`note-${ports.note}`)) {
+        edge.removeClass("note-left note-right member-left member-right");
+        edge.addClass(`note-${ports.note} member-${ports.member}`);
+      }
+      if (!segments) {
+        edge.style("display", "none");
+      } else {
+        edge.removeStyle("display");
+        edge.style("curve-style", weights ? "segments" : "straight");
+        if (weights) {
+          edge.style("segment-weights", weights);
+          edge.style("segment-distances", distances);
+        }
+      }
+    });
+  });
+}
+
 function canvasStyle(): cytoscape.StylesheetStyle[] {
   // The lines are a quiet grey; the selected member's line takes the accent.
   const line = cssColor(
@@ -229,7 +301,24 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
         "curve-style": "straight",
         "line-style": "dashed",
         "line-dash-pattern": [2, 3],
+        "edge-distances": "node-position",
       },
+    },
+    {
+      selector: "edge[kind = 'note'].note-left",
+      style: { "source-endpoint": "-50% 0%" },
+    },
+    {
+      selector: "edge[kind = 'note'].note-right",
+      style: { "source-endpoint": "50% 0%" },
+    },
+    {
+      selector: "edge[kind = 'note'].member-left",
+      style: { "target-endpoint": "-50% 0%" },
+    },
+    {
+      selector: "edge[kind = 'note'].member-right",
+      style: { "target-endpoint": "50% 0%" },
     },
     // A wait is a straight line with an arrow head: the hierarchy has none, and a note link is dashed and thin.
     {
@@ -414,6 +503,8 @@ export function TeamCanvas({
   const [area, setArea] = useState<CardSize | null>(null);
   // The zoom in per cent, shown by the zoom controls.
   const [zoomPercent, setZoomPercent] = useState(100);
+  const [searchFocus, setSearchFocus] = useState<{ id: string } | null>(null);
+  const lastSearchFocus = useRef(searchFocus);
 
   const cardSizes = useTeamStore((state) => state.cardSizes);
   const terminalSizes = useTeamStore((state) => state.terminalSizes);
@@ -494,6 +585,11 @@ export function TeamCanvas({
     base,
     openWidths,
   ]);
+  // Where each note is on the top row: one of its places among the members, never a free position.
+  const [noteSlots, setNoteSlots] = useState<readonly NoteSlot[]>([]);
+  // Each note's height as drawn: an expanded note is taller, so the row under it moves down.
+  const [noteHeights, setNoteHeights] = useState<Record<string, number>>({});
+
   // The layout pushed apart: an open terminal takes its room and the cards beside it make way. The held card is
   // placed first, then the open terminals in the order they were opened, then the rest. The push is computed from the
   // layout each time, so a card that closes lets its neighbours go back to their places.
@@ -505,14 +601,46 @@ export function TeamCanvas({
     ];
     const seen = new Set<string>();
     const items: PushItem[] = [];
+    // With notes, the top row is packed with the grid's gap, so a note takes its place among the members.
+    const noteIds = notes.map(({ name }) => noteNodeId(name));
+    const lefts = noteIds.length
+      ? topRowLefts(
+          topRowCardsOf(targets, (id) => sizeNowOf(id).width),
+          noteIds,
+          noteSlots,
+        )
+      : new Map<string, number>();
     for (const id of priority) {
       const corner = targets.get(id);
       if (!corner || seen.has(id)) continue;
       seen.add(id);
-      items.push({ id, corner, size: sizeNowOf(id) });
+      const x = lefts.get(id);
+      items.push({
+        id,
+        corner: x === undefined ? corner : { x, y: corner.y },
+        size: sizeNowOf(id),
+      });
+    }
+    for (const id of noteIds) {
+      const x = lefts.get(id);
+      if (x === undefined) continue;
+      items.push({
+        id,
+        corner: { x, y: TOP_ROW_Y },
+        size: { width: NOTE_WIDTH, height: noteHeights[id] ?? 96 },
+      });
     }
     return pushApart(items);
-  }, [dragId, openList, members, targets, sizeNowOf]);
+  }, [
+    dragId,
+    openList,
+    members,
+    targets,
+    sizeNowOf,
+    notes,
+    noteSlots,
+    noteHeights,
+  ]);
   // Where each card is drawn: the others glide to their places, the held card stays under the pointer.
   const shown = useGlidedPositions(placed, drag);
   const focus = useMemo(
@@ -520,13 +648,7 @@ export function TeamCanvas({
     [members, pairs, selectedId],
   );
 
-  const noteConflicts = useTeamStore((state) => state.noteConflicts);
-  const [mapSizes, setMapSizes] = useState<{
-    noteHeights: Record<string, number>;
-    memberWidths: Record<string, number>;
-  }>({ noteHeights: {}, memberWidths: {} });
-
-  // Measure in canvas units, independent of zoom. Member widths can be between sizes during a CSS transition.
+  // Measure in canvas units, independent of zoom.
   const noteIds = JSON.stringify(notes.map((note) => noteNodeId(note.name)));
   const memberIds = JSON.stringify(
     members.filter((member) => base.has(member.id)).map((member) => member.id),
@@ -534,28 +656,21 @@ export function TeamCanvas({
   useEffect(() => {
     if (noteIds === "[]") return;
     const elements = [...cards.current].flatMap(([id, card]) => {
-      const note = noteNameOf(id) !== null;
-      const element = note ? card.firstElementChild : card;
-      return element instanceof HTMLElement ? [{ id, note, element }] : [];
+      const element = card.firstElementChild;
+      return noteNameOf(id) !== null && element instanceof HTMLElement
+        ? [{ id, element }]
+        : [];
     });
     const measure = () => {
-      const noteHeights: Record<string, number> = {};
-      const memberWidths: Record<string, number> = {};
-      for (const { id, note, element } of elements) {
-        const size = note ? element.offsetHeight : element.offsetWidth;
-        if (size > 0) (note ? noteHeights : memberWidths)[id] = size;
+      const heights: Record<string, number> = {};
+      for (const { id, element } of elements) {
+        if (element.offsetHeight > 0) heights[id] = element.offsetHeight;
       }
-      setMapSizes((previous) => {
-        const same = (
-          before: Record<string, number>,
-          after: Record<string, number>,
-        ) =>
-          Object.keys(before).length === Object.keys(after).length &&
-          Object.keys(after).every((id) => after[id] === before[id]);
-        return same(previous.noteHeights, noteHeights) &&
-          same(previous.memberWidths, memberWidths)
-          ? previous
-          : { noteHeights, memberWidths };
+      setNoteHeights((previous) => {
+        const same =
+          Object.keys(previous).length === Object.keys(heights).length &&
+          Object.keys(heights).every((id) => heights[id] === previous[id]);
+        return same ? previous : heights;
       });
     };
     const observer = new ResizeObserver(measure);
@@ -563,29 +678,18 @@ export function TeamCanvas({
       observer.observe(element, { box: "border-box" });
     measure();
     return () => observer.disconnect();
-  }, [memberIds, noteIds]);
+  }, [noteIds]);
 
-  const notePlaces = useMemo(
-    () =>
-      placeNotes(
-        [...shown, ...placed].map(([id, corner]) => {
-          const size = sizeNowOf(id);
-          return {
-            corner,
-            size: {
-              ...size,
-              width: Math.max(size.width, mapSizes.memberWidths[id] ?? 0),
-            },
-          };
-        }),
-        notes.map(({ name }) => {
-          const id = noteNodeId(name);
-          return { id, height: mapSizes.noteHeights[id] ?? 96 };
-        }),
-      ),
-    [shown, placed, sizeNowOf, notes, mapSizes],
-  );
-  const taskStates = useMemo(() => taskStatesOf(members), [members]);
+  // The notes as drawn: they glide along the top row like the cards, and a note held by the pointer stays under it.
+  const notePlaces = useMemo(() => {
+    const places = new Map<string, TeamPosition>();
+    for (const { name } of notes) {
+      const id = noteNodeId(name);
+      const corner = shown.get(id) ?? placed.get(id);
+      if (corner) places.set(id, corner);
+    }
+    return places;
+  }, [shown, placed, notes]);
 
   // Read by a pointer release, the camera and the sync, which outlive the render they started in.
   const latest = useRef({
@@ -599,6 +703,8 @@ export function TeamCanvas({
     shown,
     sizeNowOf,
     selected,
+    notes,
+    noteSlots,
   });
   useEffect(() => {
     latest.current = {
@@ -612,6 +718,8 @@ export function TeamCanvas({
       shown,
       sizeNowOf,
       selected,
+      notes,
+      noteSlots,
     };
   });
   useEffect(() => {
@@ -823,7 +931,7 @@ export function TeamCanvas({
       if (duration === 0) cy.viewport({ zoom, pan });
       else cy.animate({ zoom, pan }, motion);
     };
-    // One terminal opened is centred on; several at once (open all) fit the whole map on the screen.
+    // Centre on one opened terminal. Restoring several fits the whole map.
     const added = openList.filter((id) => !before.includes(id));
     const newest = added.length === 1 ? added[0] : undefined;
     const corner = newest === undefined ? undefined : places.get(newest);
@@ -925,7 +1033,7 @@ export function TeamCanvas({
       for (const [id, corner] of notePlaces) {
         const size = {
           width: NOTE_WIDTH,
-          height: mapSizes.noteHeights[id] ?? 96,
+          height: noteHeights[id] ?? 96,
         };
         const centre = centreOf(corner, size);
         const node = cy.getElementById(id);
@@ -946,7 +1054,7 @@ export function TeamCanvas({
       });
     });
     cy.emit("render");
-  }, [notePlaces, mapSizes.noteHeights]);
+  }, [notePlaces, noteHeights]);
 
   // The lines between the cards. They change with the team's lines, not with a glide: a line is drawn again only then.
   useEffect(() => {
@@ -986,6 +1094,24 @@ export function TeamCanvas({
     );
   }, [members, base, pairs, noteLinks, notes, worktree]);
 
+  // Route after both cards and edges have taken their positions for this frame.
+  useEffect(() => {
+    const cy = canvas.current;
+    if (cy) routeNoteEdges(cy);
+  }, [
+    members,
+    shown,
+    placed,
+    base,
+    sizeNowOf,
+    notePlaces,
+    noteHeights,
+    pairs,
+    noteLinks,
+    notes,
+    worktree,
+  ]);
+
   // The lines of the selected member's line of work take the accent; nothing else is faded.
   useEffect(() => {
     const cy = canvas.current;
@@ -1005,10 +1131,51 @@ export function TeamCanvas({
     const timer = window.setTimeout(() => {
       const cy = canvas.current;
       const element = surface.current;
-      if (latest.current.selected && cy && element) fitTeam(cy, element, true);
+      if (!latest.current.selected || !cy || !element) return;
+      if (searchFocus && searchFocus !== lastSearchFocus.current) {
+        lastSearchFocus.current = searchFocus;
+        const node = cy.getElementById(searchFocus.id);
+        if (!node.empty()) {
+          const bounds = fitArea(element, true);
+          const view = fitView(
+            [
+              boxOf(node.position(), {
+                width: node.width(),
+                height: node.height(),
+              }),
+            ],
+            bounds,
+            FIT_PADDING,
+            {
+              min: cy.minZoom(),
+              max: Math.max(0.82, Math.min(cy.zoom(), 1.2)),
+            },
+          );
+          cy.stop();
+          cy.viewport({ zoom: view.zoom, pan: view.pan });
+          return;
+        }
+      }
+      fitTeam(cy, element, true);
     }, 50);
     return () => window.clearTimeout(timer);
-  }, [memberIds, noteIds]);
+  }, [memberIds, noteIds, searchFocus]);
+
+  const pickSearchResult = async (target: TeamSearchTarget) => {
+    const store = useTeamStore.getState();
+    if ("member" in target) {
+      if (
+        !(await store.revealMember(target.member)) ||
+        !latest.current.selected
+      )
+        return;
+      store.select(target.member);
+      setSearchFocus({ id: target.member });
+    } else {
+      store.selectNote({ worktree, name: target.note });
+      setSearchFocus({ id: noteNodeId(target.note) });
+    }
+  };
 
   // The pointer's place in canvas units: the screen point, minus the canvas's pan, divided by its zoom.
   const onCanvas = (clientX: number, clientY: number): TeamPosition => {
@@ -1027,8 +1194,9 @@ export function TeamCanvas({
     // Each press starts afresh: a drop that no click followed must not swallow the next click.
     dropped.current = false;
     if (event.button !== 0) return;
-    if ((event.target as Element).closest("button")) return;
-    // Where the card is drawn now, with the push of the terminals above it: the pointer's offset is taken from there.
+    if ((event.target as Element).closest("button, textarea")) return;
+    const isNote = noteNameOf(id) !== null;
+    // The pointer's offset is taken from where the card is drawn now.
     const corner =
       latest.current.shown.get(id) ?? latest.current.placed.get(id);
     if (!corner) return;
@@ -1048,10 +1216,21 @@ export function TeamCanvas({
       // A drag is not text: a selection the press began is dropped.
       window.getSelection()?.removeAllRanges();
       const at = onCanvas(moment.clientX, moment.clientY);
-      setDrag({
-        id,
-        position: { x: at.x - offset.x, y: at.y - offset.y },
-      });
+      const left = at.x - offset.x;
+      if (isNote) {
+        const now = latest.current;
+        const next = noteSlotAt(
+          topRowCardsOf(now.base, (other) => now.sizeNowOf(other).width),
+          now.notes.map(({ name }) => noteNodeId(name)),
+          now.noteSlots,
+          id,
+          left,
+        );
+        if (next !== now.noteSlots) setNoteSlots(next);
+        setDrag({ id, position: { x: left, y: TOP_ROW_Y } });
+      } else {
+        setDrag({ id, position: { x: left, y: at.y - offset.y } });
+      }
     };
     const release = () => {
       window.removeEventListener("pointermove", move);
@@ -1059,9 +1238,14 @@ export function TeamCanvas({
       window.removeEventListener("pointercancel", release);
       if (!moving) return;
       dropped.current = true;
-      // The row and the place the card is let go in are what the team keeps; the others glide to them.
       const held = latest.current;
       if (!held.drag) return;
+      if (isNote) {
+        // The place was taken while it was dragged: the note glides to it.
+        setDrag(null);
+        return;
+      }
+      // The row and the place the card is let go in are what the team keeps; the others glide to them.
       const store = useTeamStore.getState();
       store.setExtraRows(
         held.drag.id,
@@ -1251,9 +1435,15 @@ export function TeamCanvas({
 
   // Where the held card would land: its place once the others have made room. The ghost is placed by the canvas's
   // own render, so it follows the zoom and the pan without a new render.
-  const spot = targets !== base && dragId ? placed.get(dragId) : undefined;
-  // The ghost is the size the held node has now: its terminal's size when it is open, its card's size when it is closed.
-  const ghostSize = sizeNowOf(dragId ?? "");
+  const draggingNote = dragId !== null && noteNameOf(dragId) !== null;
+  const spot =
+    dragId && (draggingNote || targets !== base)
+      ? placed.get(dragId)
+      : undefined;
+  const ghostSize =
+    draggingNote && dragId
+      ? { width: NOTE_WIDTH, height: noteHeights[dragId] ?? 96 }
+      : sizeNowOf(dragId ?? "");
   useEffect(() => {
     spotRef.current = spot ?? null;
     canvas.current?.emit("render");
@@ -1384,42 +1574,27 @@ export function TeamCanvas({
                 if (element) cards.current.set(id, element);
                 else cards.current.delete(id);
               }}
+              onPointerDown={(event) => startDrag(id, event)}
+              onClick={(event) => {
+                if (dropped.current) {
+                  dropped.current = false;
+                  return;
+                }
+                const target = event.target as Element;
+                if (
+                  !event.currentTarget.contains(target) ||
+                  target.closest("button, textarea")
+                )
+                  return;
+                useTeamStore
+                  .getState()
+                  .selectNote({ worktree, name: note.name });
+              }}
               style={{ width: NOTE_WIDTH }}
               className="group pointer-events-auto absolute top-0 left-0 origin-top-left"
             >
-              <TeamNoteNode
-                name={note.name}
-                body={note.body}
-                linked={members
-                  .filter((member) => linked.includes(member.id))
-                  .map((member) => ({
-                    id: member.id,
-                    role: member.role,
-                    state: stepStateOf(member, taskStates),
-                  }))}
-                conflict={noteConflicts.includes(id)}
-                onSave={(expected, body) =>
-                  useTeamStore
-                    .getState()
-                    .saveNote(worktree, note.name, expected, body)
-                }
-                onRemove={() =>
-                  void useTeamStore.getState().removeNote(worktree, note.name)
-                }
-                onUnlink={(memberId) =>
-                  void useTeamStore
-                    .getState()
-                    .unlinkNote(worktree, note.name, memberId)
-                }
-                onCancel={() =>
-                  useTeamStore.setState((state) => ({
-                    noteConflicts: state.noteConflicts.filter(
-                      (conflict) => conflict !== id,
-                    ),
-                  }))
-                }
-              />
-              {candidates.length > 0 && (
+              <TeamNoteNode note={note} />
+              {candidates.length > 0 ? (
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -1449,12 +1624,26 @@ export function TeamCanvas({
                     ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
-              )}
+              ) : linked.length > 0 ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    HANDLE_STYLE,
+                    HANDLE_PLACE.left,
+                    "pointer-events-none",
+                  )}
+                />
+              ) : null}
             </div>
           );
         })}
       </div>
       <TeamMapActions />
+      <TeamNodeSearch
+        members={members}
+        notes={notes}
+        onPick={(target) => void pickSearchResult(target)}
+      />
       <TeamZoomControls
         percent={zoomPercent}
         onZoom={zoomBy}

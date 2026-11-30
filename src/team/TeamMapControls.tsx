@@ -1,9 +1,4 @@
-import {
-  ArrowsInIcon,
-  ArrowsOutIcon,
-  MagnifyingGlassIcon,
-  UserPlusIcon,
-} from "@phosphor-icons/react";
+import { ArrowsOutIcon, UserPlusIcon } from "@phosphor-icons/react";
 
 import {
   MinusIcon,
@@ -12,9 +7,6 @@ import {
   TerminalWindowIcon,
 } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { Button } from "@/components/ui/button";
-import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
-import { useNavigationStore } from "@/navigation/navigation-store";
 import { useTeamStore } from "@/team/team-store";
 import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { copy } from "@/ui-copy";
@@ -22,62 +14,37 @@ import { copy } from "@/ui-copy";
 /** How much one zoom button changes the zoom: the reference's step. */
 const ZOOM_STEP = 1.16;
 
-/** Shows the projects panel with its search focused, as the lens beside New terminal does. */
-function showProjectSearch() {
-  useNavigationStore
-    .getState()
-    .showProjects(window.matchMedia(WIDE_LAYOUT_QUERY).matches);
-  requestAnimationFrame(() =>
-    document.querySelector<HTMLInputElement>("[data-project-search]")?.focus(),
-  );
-}
-
-/** The team's actions over the top left of the map: a terminal, the project search, and the actions on the whole team. */
 export function TeamMapActions() {
+  const control = "h-[30px] w-[34px] border border-hairline bg-sidebar px-0";
   return (
     <div
       role="group"
       aria-label={copy.team.mapActionsLabel}
-      className="absolute top-3.5 left-4 z-10 flex items-center gap-1"
+      className="absolute top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-hairline bg-sidebar p-1"
     >
-      <Button
-        variant="outline"
-        size="sm"
-        className="bg-card"
+      <TooltipIconButton
+        label={copy.team.newTerminal}
+        size="default"
+        className={control}
         onClick={() => void startShellInSelectedWorktree()}
       >
-        <PlusIcon />
-        {copy.team.newTerminal}
-      </Button>
-      <TooltipIconButton
-        label={copy.sidebar.search}
-        onClick={showProjectSearch}
-      >
-        <MagnifyingGlassIcon />
+        <TerminalWindowIcon />
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.note.create}
+        size="default"
+        className={control}
         onClick={() => useTeamStore.getState().startNote()}
       >
         <PencilSimpleIcon />
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.recruit}
+        size="default"
+        className={control}
         onClick={() => useTeamStore.getState().setAddOpen(true)}
       >
-        <UserPlusIcon weight="regular" />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={copy.team.openAll}
-        onClick={() => useTeamStore.getState().openAll()}
-      >
-        <TerminalWindowIcon />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={copy.team.closeAll}
-        onClick={() => useTeamStore.getState().closeAll()}
-      >
-        <ArrowsInIcon />
+        <UserPlusIcon />
       </TooltipIconButton>
     </div>
   );

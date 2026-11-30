@@ -9,7 +9,7 @@ import { useBrowserStore } from "@/browser/browser-store";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import { XIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { FilesPanel } from "@/files/FilesPanel";
+import { FilesPanel, FilesPanelActions } from "@/files/FilesPanel";
 import { cn } from "@/lib/utils";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
@@ -84,6 +84,11 @@ export function WorkspaceContext() {
                   >
                     <ArrowsOutIcon weight="regular" />
                   </TooltipIconButton>
+                )}
+                {section === "files" && (
+                  <div className="flex items-center">
+                    <FilesPanelActions />
+                  </div>
                 )}
                 <TooltipIconButton
                   label={copy.rightPanel.close}

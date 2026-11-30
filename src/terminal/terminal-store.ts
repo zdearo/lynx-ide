@@ -20,9 +20,11 @@ interface TerminalState {
   focusRequest: { id: string; nonce: number } | null;
 
   load: () => Promise<void>;
+  /** Starts a terminal. With `memberId` it is that member's session; without it the team gets a member for it. */
   create: (
     worktreePath: string,
     command: string | null,
+    memberId?: string,
   ) => Promise<TerminalInfo>;
   close: (id: string) => Promise<void>;
   /** The backend closed a session on its own: its tab goes as on a close, without asking the backend again. */
@@ -108,13 +110,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ sessions: await unwrap(commands.listTerminals()) });
   },
 
-  async create(worktreePath, command) {
+  async create(worktreePath, command, memberId) {
     const session = await unwrap(
       commands.createTerminal(
         worktreePath,
         command,
         INITIAL_COLS,
         INITIAL_ROWS,
+        memberId ?? null,
       ),
     );
     set((state) => ({

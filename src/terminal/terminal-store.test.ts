@@ -40,6 +40,7 @@ describe("create", () => {
       "claude",
       expect.any(Number),
       expect.any(Number),
+      null,
     );
   });
 

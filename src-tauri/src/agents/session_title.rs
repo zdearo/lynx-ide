@@ -1,12 +1,12 @@
-//! The name an agent keeps for its conversation, so a tab can show it. Claude writes it into the
-//! session's transcript. The file is watched while the session lives, and read again only when it grows.
+//! The name an agent keeps for its conversation, so a terminal can show it. Claude's transcript is
+//! watched for changes, and Codex's database is read periodically while its session is watched.
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -16,7 +16,12 @@ use super::harness::HarnessId;
 
 /// Keeps a title watch alive; dropping it stops the watch.
 pub struct TitleWatch {
-    _watcher: RecommendedWatcher,
+    _handle: WatchHandle,
+}
+
+enum WatchHandle {
+    Transcript { _watcher: RecommendedWatcher },
+    Database { _stop: mpsc::Sender<()> },
 }
 
 /// Calls `on_title` with the name the agent gives the conversation now, and again each time it changes.
@@ -74,8 +79,7 @@ fn watch_codex_database(
     thread: String,
     on_title: impl FnMut(String) + Send + 'static,
 ) -> notify::Result<TitleWatch> {
-    const QUIET: Duration = Duration::from_millis(100);
-    const MAX_WAIT: Duration = Duration::from_secs(1);
+    const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
     let database = home.join("state_5.sqlite");
     let read_from = database.clone();
@@ -84,48 +88,21 @@ fn watch_codex_database(
         on_title: Box::new(on_title),
         sent: None,
     };
-    let (changed, pending) = mpsc::sync_channel(1);
-    // Watch the folder so creation, removal and replacement of the WAL also wake the reader.
-    let mut watcher =
-        notify::recommended_watcher(move |event: notify::Result<Event>| match event {
-            Ok(event)
-                if !matches!(event.kind, EventKind::Access(_))
-                    && event.paths.iter().any(|path| is_codex_state(path)) =>
-            {
-                let _ = changed.try_send(());
-            }
-            Ok(_) => {}
-            Err(error) => log::error!("could not watch an agent title: {error}"),
-        })?;
-    watcher.watch(home, RecursiveMode::NonRecursive)?;
     checker.check(&database);
-    // A WAL write can notify before SQLite publishes the commit to readers. Read once the burst settles.
+    // WAL notifications can arrive before a commit is visible, with no later
+    // notification when SQLite publishes it. Read the committed title directly.
+    let (stop, stopped) = mpsc::channel();
     let _reader = std::thread::Builder::new()
         .name("codex-title-reader".to_owned())
         .spawn(move || {
-            while pending.recv().is_ok() {
-                let started = Instant::now();
-                while started.elapsed() < MAX_WAIT {
-                    match pending.recv_timeout(QUIET) {
-                        Ok(()) => {}
-                        Err(mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                }
+            while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(POLL_INTERVAL) {
                 checker.check(&database);
             }
         })
         .map_err(notify::Error::io)?;
-    Ok(TitleWatch { _watcher: watcher })
-}
-
-/// The database file and the write-ahead log that carries its newest commits. Other files in Codex's
-/// folder change all the time and are not read.
-fn is_codex_state(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(OsStr::to_str),
-        Some("state_5.sqlite" | "state_5.sqlite-wal")
-    )
+    Ok(TitleWatch {
+        _handle: WatchHandle::Database { _stop: stop },
+    })
 }
 
 /// The name Codex shows for a thread: the one the user gave with `/rename`, else the automatic title.
@@ -191,7 +168,9 @@ fn follow(
             .unwrap_or_else(PoisonError::into_inner)
             .check(&path);
     }
-    Ok(TitleWatch { _watcher: watcher })
+    Ok(TitleWatch {
+        _handle: WatchHandle::Transcript { _watcher: watcher },
+    })
 }
 
 type Reader = Box<dyn FnMut(&Path) -> Option<String> + Send>;

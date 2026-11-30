@@ -83,6 +83,9 @@ fn app_database_file(app_data: PathBuf) -> PathBuf {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The harness runs this same binary for each hook event; it answers and exits without a window.
+    if let Some(code) = agents::codex_app_server::run_if_requested() {
+        std::process::exit(code);
+    }
     let arguments: Vec<String> = std::env::args().collect();
     if let Some(code) = agents::hook_relay::run_if_requested(&arguments)
         .or_else(|| agents::tool_cli::run_if_requested(&arguments))
@@ -392,6 +395,18 @@ pub fn run() {
                 Some(daemon),
                 Some(terminal_database),
             );
+            // The Windows release binary is a GUI executable, so it cannot be this foreground job.
+            if cfg!(unix)
+                && let Some(executable) = executable.clone()
+            {
+                let directory = lynx_home(app.path().home_dir()?).join("codex-terminals");
+                match agents::codex_app_server::Runtime::new(directory, executable) {
+                    Ok(runtime) => terminals.enable_codex_app_server(runtime),
+                    Err(error) => {
+                        log::warn!("could not enable the Codex title connection: {error}")
+                    }
+                }
+            }
             app.manage(terminals.clone());
             app.manage(Arc::new(orchestration::agent_wake::AgentWakes::new(
                 terminals.clone(),

@@ -8,6 +8,7 @@ pub mod agent_prompt_file;
 pub mod agent_title;
 pub mod claude_hooks;
 pub mod cli_permissions;
+pub mod codex_app_server;
 pub mod codex_hooks;
 pub mod harness;
 pub mod hook_events;

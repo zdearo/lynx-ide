@@ -98,6 +98,32 @@ fn a_command_is_typed_into_the_shell_and_its_output_is_streamed() {
 }
 
 #[test]
+fn a_managed_codex_uses_the_wrapper_and_lists_the_requested_command() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (manager, sink, dir) = setup();
+    let wrapper = dir.path().join("lynx test wrapper");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\n[ \"$1\" = --codex-tui ] && [ -n \"$LYNX_CODEX_TITLE_ENDPOINT\" ] && printf 'wrapper-%s\\n' \"$3\"\n",
+    )
+    .expect("write wrapper");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).expect("make executable");
+    let runtime =
+        crate::agents::codex_app_server::Runtime::new(dir.path().join("servers"), wrapper)
+            .expect("runtime");
+    manager.enable_codex_app_server(runtime);
+
+    let command = "codex --model fixture";
+    let info = manager
+        .create(&path_of(&dir), Some(command), 80, 24)
+        .expect("create");
+    sink.wait_for_text(&info.id, "wrapper-fixture");
+    assert_eq!(info.command.as_deref(), Some(command));
+    manager.close(&info.id).expect("close");
+}
+
+#[test]
 fn the_shell_starts_in_the_requested_directory() {
     let (manager, sink, dir) = setup();
     let cwd = path_of(&dir);
@@ -790,8 +816,23 @@ fn a_live_session_lists_the_name_its_agent_gave_the_conversation() {
     assert_eq!(manager.info(&info.id).expect("info").title, None);
 
     database
-        .set_terminal_agent_title(&info.id, "Corrigir o login")
-        .expect("title");
+        .set_terminal_resume_id(&info.id, "current")
+        .expect("conversation");
+    assert!(
+        database
+            .set_title_for_conversation(&info.id, "current", "Corrigir o login")
+            .expect("title")
+    );
+    assert!(
+        !database
+            .set_title_for_conversation(&info.id, "previous", "Título atrasado")
+            .expect("unrelated title")
+    );
+    assert!(
+        !database
+            .set_title_for_conversation(&info.id, "current", "Corrigir o login")
+            .expect("duplicate title")
+    );
     assert_eq!(
         manager.info(&info.id).expect("info").title.as_deref(),
         Some("Corrigir o login")

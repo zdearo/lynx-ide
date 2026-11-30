@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lynx_pty_daemon::message::PendingEvent;
@@ -11,6 +11,7 @@ use lynx_pty_daemon::message::Request;
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::agent_monitor::{self, AgentInput};
+use crate::agents::codex_app_server;
 use crate::agents::harness::{
     HarnessId, harness_for_command, harness_name, harness_named, resume_arguments,
 };
@@ -44,6 +45,7 @@ struct Inner {
     /// Where events go: straight to the screen, or through the database record first.
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
+    codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
     owners: SessionOwners,
     /// Runs sessions in the PTY daemon when it is on; sessions run in the app otherwise.
     daemon: Option<DaemonHost>,
@@ -64,9 +66,13 @@ impl TerminalManager {
         daemon: Option<DaemonHost>,
         database: Option<Arc<AppDatabase>>,
     ) -> Self {
+        let codex_runtime = Arc::new(OnceLock::new());
         let sink = match &database {
-            Some(database) => Arc::new(SessionRecordSink::new(sink, Arc::clone(database)))
-                as Arc<dyn TerminalEventSink>,
+            Some(database) => Arc::new(SessionRecordSink::new(
+                sink,
+                Arc::clone(database),
+                Arc::clone(&codex_runtime),
+            )) as Arc<dyn TerminalEventSink>,
             None => sink,
         };
         Self {
@@ -74,6 +80,7 @@ impl TerminalManager {
                 shell,
                 sink,
                 hooks,
+                codex_runtime,
                 owners,
                 daemon,
                 database,
@@ -82,6 +89,10 @@ impl TerminalManager {
                 restorable: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    pub fn enable_codex_app_server(&self, runtime: codex_app_server::Runtime) {
+        let _ = self.inner.codex_runtime.set(runtime);
     }
 
     pub fn create(
@@ -97,7 +108,7 @@ impl TerminalManager {
         let harness = command.and_then(harness_for_command);
         // Recorded before the process starts, so an agent that names its conversation at once finds it.
         self.record_new(&id, worktree_path, harness, command, &shell.program);
-        self.launch(&id, worktree_path, command, &shell, cols, rows)
+        self.launch(&id, worktree_path, command, &shell, (cols, rows), None)
             .inspect_err(|_| self.record_ended(&id))
     }
 
@@ -109,8 +120,8 @@ impl TerminalManager {
         worktree_path: &str,
         command: Option<&str>,
         shell: &Shell,
-        cols: u16,
-        rows: u16,
+        (cols, rows): (u16, u16),
+        resume_id: Option<&str>,
     ) -> Result<TerminalInfo, TerminalError> {
         let harness = command.and_then(harness_for_command);
         // Set before anything below can fail, so each error path must remove it again.
@@ -128,7 +139,6 @@ impl TerminalManager {
                 return Err(error);
             }
         };
-        self.inner.hooks.register(id, monitor.input.clone());
         let mut env = self.inner.hooks.session_env(id);
         if let Some(daemon) = &self.inner.daemon {
             // A hook that finds the app closed leaves its event with this folder's daemon.
@@ -138,10 +148,29 @@ impl TerminalManager {
             ));
         }
 
+        let managed = self.inner.codex_runtime.get().and_then(|runtime| {
+            let line = runtime.launch_line(command?)?;
+            let file = runtime.endpoint_file(id)?;
+            // A previous job can have been killed before it removed its endpoint.
+            let _ = std::fs::remove_file(&file);
+            let file = file.into_os_string().into_string().ok()?;
+            env.push((codex_app_server::ENDPOINT_ENV.to_owned(), file));
+            Some(line)
+        });
+        // A resumed Codex can accept /rename before it emits the first hook.
+        if managed.is_some()
+            && let Some(thread) = resume_id
+        {
+            let _ = monitor
+                .input
+                .send(AgentInput::RestoreResume(thread.to_owned()));
+        }
+        self.inner.hooks.register(id, monitor.input.clone());
         let request = SpawnRequest {
             cwd: Path::new(worktree_path),
             shell,
             command,
+            initial_input: managed.as_deref().or(command),
             cols,
             rows,
             env: &env,
@@ -280,6 +309,20 @@ impl TerminalManager {
         let harness = record.harness.as_deref().and_then(harness_named);
         let monitor = agent_monitor::start(&record.id, harness, Arc::clone(&self.inner.sink))
             .map_err(|error| error.to_string())?;
+        if harness == Some(HarnessId::Codex)
+            && let Some(thread) = &record.resume_id
+            && self
+                .inner
+                .codex_runtime
+                .get()
+                .and_then(|runtime| runtime.endpoint_file(&record.id))
+                .is_some_and(|file| codex_app_server::title_endpoint_exists(&file))
+        {
+            // Seed the monitor before replaying hooks that may already refer to another thread.
+            let _ = monitor
+                .input
+                .send(AgentInput::RestoreResume(thread.clone()));
+        }
         self.inner.hooks.register(&record.id, monitor.input.clone());
         // Events the daemon kept while no window was open reach the agent state first, in order.
         for event in daemon.take_events(&record.id) {
@@ -298,7 +341,8 @@ impl TerminalManager {
         let request = SpawnRequest {
             cwd: Path::new(&record.worktree_path),
             shell: &shell,
-            command: None,
+            command: record.command.as_deref(),
+            initial_input: None,
             cols: 80,
             rows: 24,
             env: &[],
@@ -342,8 +386,8 @@ impl TerminalManager {
             &record.worktree_path,
             command.as_deref(),
             &shell,
-            80,
-            24,
+            (80, 24),
+            record.resume_id.as_deref(),
         )?;
         // Reopened after the start, so a failed start leaves the record as it was.
         if let Some(database) = self.inner.database.as_ref() {

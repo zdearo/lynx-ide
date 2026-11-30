@@ -51,6 +51,8 @@ pub enum AgentInput {
     Output(String),
     /// A hook report, from the harness the relay was started for.
     Hook { harness: HarnessId, payload: Value },
+    /// The last conversation of a managed Codex session before queued hooks are replayed.
+    RestoreResume(String),
     /// The user has looked at the session.
     Seen,
     /// Where the foreground of the session can be read. Sent once, when the shell starts.
@@ -101,6 +103,10 @@ fn run(
         match received {
             Ok(AgentInput::Output(text)) => monitor.on_output(&text),
             Ok(AgentInput::Hook { harness, payload }) => monitor.on_hook(harness, &payload),
+            Ok(AgentInput::RestoreResume(resume)) => {
+                monitor.sink.agent_resume(id, HarnessId::Codex, &resume);
+                monitor.resume = Some(resume);
+            }
             Ok(AgentInput::Seen) => monitor.on_seen(),
             Ok(AgentInput::Attach(source)) => monitor.foreground = Some(source),
             Err(RecvTimeoutError::Timeout) => monitor.on_tick(Instant::now()),

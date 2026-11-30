@@ -884,13 +884,20 @@ impl AppDatabase {
         Ok(())
     }
 
-    /// The name the agent keeps for the conversation, shown on the tab and the Team node.
-    pub fn set_terminal_agent_title(&self, id: &str, title: &str) -> Result<(), DatabaseError> {
-        self.lock().execute(
-            "UPDATE terminal_sessions SET agent_title = ?2 WHERE id = ?1",
-            params![id, title],
+    /// A delayed event from a previous conversation must not rename this terminal.
+    pub fn set_title_for_conversation(
+        &self,
+        id: &str,
+        resume_id: &str,
+        title: &str,
+    ) -> Result<bool, DatabaseError> {
+        let changed = self.lock().execute(
+            "UPDATE terminal_sessions SET agent_title = ?3
+             WHERE id = ?1 AND resume_id = ?2 AND ended_at IS NULL
+             AND agent_title IS NOT ?3",
+            params![id, resume_id, title],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     pub fn terminal_session(

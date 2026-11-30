@@ -5,7 +5,8 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -65,19 +66,57 @@ fn watch_codex(
     let Some(home) = home_of("CODEX_HOME", ".codex") else {
         return Ok(None);
     };
+    watch_codex_database(&home, resume_id.to_owned(), on_title).map(Some)
+}
+
+fn watch_codex_database(
+    home: &Path,
+    thread: String,
+    on_title: impl FnMut(String) + Send + 'static,
+) -> notify::Result<TitleWatch> {
+    const QUIET: Duration = Duration::from_millis(100);
+    const MAX_WAIT: Duration = Duration::from_secs(1);
+
     let database = home.join("state_5.sqlite");
-    let thread = resume_id.to_owned();
     let read_from = database.clone();
-    // The folder is watched, not the file: the file may not exist yet, and only its two names pass.
-    let watch = follow(
-        &home,
-        RecursiveMode::NonRecursive,
-        is_codex_state,
-        Some(database),
-        move |_path| codex_name(&read_from, &thread),
-        on_title,
-    )?;
-    Ok(Some(watch))
+    let mut checker = Checker {
+        read: Box::new(move |_| codex_name(&read_from, &thread)),
+        on_title: Box::new(on_title),
+        sent: None,
+    };
+    let (changed, pending) = mpsc::sync_channel(1);
+    // Watch the folder so creation, removal and replacement of the WAL also wake the reader.
+    let mut watcher =
+        notify::recommended_watcher(move |event: notify::Result<Event>| match event {
+            Ok(event)
+                if !matches!(event.kind, EventKind::Access(_))
+                    && event.paths.iter().any(|path| is_codex_state(path)) =>
+            {
+                let _ = changed.try_send(());
+            }
+            Ok(_) => {}
+            Err(error) => log::error!("could not watch an agent title: {error}"),
+        })?;
+    watcher.watch(home, RecursiveMode::NonRecursive)?;
+    checker.check(&database);
+    // A WAL write can notify before SQLite publishes the commit to readers. Read once the burst settles.
+    let _reader = std::thread::Builder::new()
+        .name("codex-title-reader".to_owned())
+        .spawn(move || {
+            while pending.recv().is_ok() {
+                let started = Instant::now();
+                while started.elapsed() < MAX_WAIT {
+                    match pending.recv_timeout(QUIET) {
+                        Ok(()) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                checker.check(&database);
+            }
+        })
+        .map_err(notify::Error::io)?;
+    Ok(TitleWatch { _watcher: watcher })
 }
 
 /// The database file and the write-ahead log that carries its newest commits. Other files in Codex's
@@ -363,17 +402,9 @@ mod tests {
             )
             .unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let read_from = path.clone();
-        let _watch = follow(
-            dir.path(),
-            RecursiveMode::NonRecursive,
-            is_codex_state,
-            Some(path.clone()),
-            move |_| codex_name(&read_from, "a"),
-            move |title| {
-                let _ = sender.send(title);
-            },
-        )
+        let _watch = watch_codex_database(dir.path(), "a".to_owned(), move |title| {
+            let _ = sender.send(title);
+        })
         .unwrap();
         let wait = std::time::Duration::from_secs(10);
         assert_eq!(receiver.recv_timeout(wait).unwrap(), "automatico");

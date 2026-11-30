@@ -446,6 +446,7 @@ mod tests {
         assert!(capture(dir.path(), &BTreeSet::new()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_is_read_as_its_target_and_never_followed() {
         let repo = TestRepository::new();

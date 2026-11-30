@@ -155,22 +155,6 @@ pub async fn team_set_dependencies(
     .await
 }
 
-/// Attaches the terminal session to an agent, or detaches it when `session_id` is None.
-#[tauri::command]
-#[specta::specta]
-pub async fn team_set_session(
-    app: AppHandle,
-    service: State<'_, Arc<TeamService>>,
-    member_id: String,
-    session_id: Option<String>,
-) -> Result<(), IpcError> {
-    let service = Arc::clone(service.inner());
-    change(&app, move || {
-        service.set_session(&member_id, session_id.as_deref())
-    })
-    .await
-}
-
 /// Opens or closes a member's branch in the team tree.
 #[tauri::command]
 #[specta::specta]

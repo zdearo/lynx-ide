@@ -120,23 +120,28 @@ fn a_worker_session_belongs_to_the_one_member_it_was_started_for() {
 }
 
 #[test]
-fn a_session_a_member_of_its_worktree_already_holds_answers_with_that_member() {
+fn a_session_a_member_already_holds_is_not_given_to_a_second_member() {
     let f = fixture();
     let first = f
         .team
         .add_member(agent("Shell", &f.worktree, Some("adopted-1")))
         .expect("add the member");
 
+    assert!(matches!(
+        f.team
+            .add_member(agent("Shell", &f.worktree, Some("adopted-1"))),
+        Err(TeamError::SessionTaken)
+    ));
+    // Adopting a session its member holds answers with that member, as a restart does.
     let again = f
         .team
-        .add_member(agent("Shell", &f.worktree, Some("adopted-1")))
-        .expect("the same session answers with its member");
+        .adopt_session("adopted-1", &f.worktree, None)
+        .expect("the holder answers");
 
     assert_eq!(again.id, first.id);
     assert_eq!(f.team.members().expect("read").len(), 1);
     assert!(matches!(
-        f.team
-            .add_member(agent("Shell", "/elsewhere", Some("adopted-1"))),
+        f.team.adopt_session("adopted-1", "/elsewhere", None),
         Err(TeamError::SessionTaken)
     ));
 }

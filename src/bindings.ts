@@ -442,8 +442,6 @@ export const commands = {
 	teamSetTask: (memberId: string, task: string, acceptance: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_task", { memberId, task, acceptance })),
 	/**  Removes a member. Returns the terminal session it ran in, if any, so the screen can close that terminal. */
 	teamDismissMember: (memberId: string) => typedError<string | null, IpcError>(__TAURI_INVOKE("team_dismiss_member", { memberId })),
-	/**  Attaches the terminal session to an agent, or detaches it when `session_id` is None. */
-	teamSetSession: (memberId: string, sessionId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_session", { memberId, sessionId })),
 	teamSetLinked: (a: string, b: string, linked: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_linked", { a, b, linked })),
 	/**  Sets what a member waits for. Only a member whose task has not started may change it. */
 	teamSetDependencies: (memberId: string, dependsOn: string[]) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_dependencies", { memberId, dependsOn })),

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::agents::harness::{HarnessId, harness_name};
+use crate::agents::harness::{HarnessId, harness_label, harness_name};
 use crate::changes::turn_changes::TurnChanges;
 use crate::persistence::AppDatabase;
 
@@ -110,25 +110,47 @@ impl TeamService {
     /// Adds a member to its worktree's team. An agent may start under an orchestrator of that worktree; without
     /// one it is the root of a new tree and gets no task. A bot joins as an orchestrator.
     pub fn add_member(&self, input: NewTeamMember) -> Result<TeamMember, TeamError> {
-        // shortcut: the screen still adopts sessions it sees, so a session a member of its worktree already holds
-        // answers with that member. Remove with the screen's adoption.
-        if let NewTeamMember::Agent {
-            session_id: Some(session),
-            worktree,
-            ..
-        } = &input
-        {
-            let _turn = self.turn();
-            let worktree = clean_worktree(worktree)?;
-            let held = self.database.team_members()?.into_iter().find(|member| {
-                member.session_id.as_deref() == Some(session.as_str())
-                    && member.worktree == worktree
-            });
-            if let Some(held) = held {
-                return Ok(held);
-            }
-        }
         let mut added = self.add_members(vec![input])?;
+        Ok(added.remove(0))
+    }
+
+    /// The member a terminal session of `worktree` belongs to: the member that holds the session already, or a new
+    /// one for it. The team takes a session nobody gave a member to, such as one a restart brought back.
+    pub fn adopt_session(
+        &self,
+        session_id: &str,
+        worktree: &str,
+        harness: Option<HarnessId>,
+    ) -> Result<TeamMember, TeamError> {
+        let _turn = self.turn();
+        let worktree = clean_worktree(worktree)?;
+        let held = self
+            .database
+            .team_members()?
+            .into_iter()
+            .find(|member| member.session_id.as_deref() == Some(session_id));
+        if let Some(held) = held {
+            return if held.worktree == worktree {
+                Ok(held)
+            } else {
+                Err(TeamError::SessionTaken)
+            };
+        }
+        // A shell's member is named "Shell"; an agent's takes the name the screen shows for the agent.
+        let role = harness.map_or("Shell", harness_label).to_owned();
+        let mut added = self.add_members_locked(vec![NewTeamMember::Agent {
+            role,
+            harness,
+            parent_id: None,
+            orchestrator: false,
+            task: String::new(),
+            acceptance: String::new(),
+            depends_on: Vec::new(),
+            worktree,
+            session_id: Some(session_id.to_owned()),
+            key: None,
+            start_when_released: false,
+        }])?;
         Ok(added.remove(0))
     }
 
@@ -137,6 +159,11 @@ impl TeamService {
     /// Returns the members in the order they were given.
     pub fn add_members(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
         let _turn = self.turn();
+        self.add_members_locked(inputs)
+    }
+
+    /// `add_members` for a caller that already holds the turn.
+    fn add_members_locked(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
         let existing = self.database.team_members()?;
         // The team as it stands, with the batch members built so far, so each check sees the ones before it.
         let mut members = existing.clone();

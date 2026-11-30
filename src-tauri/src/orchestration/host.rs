@@ -24,6 +24,7 @@ use crate::git::git_command::git;
 use crate::team::team_events::TeamChanged;
 use crate::terminal::Shell;
 use crate::terminal::pasted_text::as_paste;
+use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_events::WorktreeCreated;
 use crate::workspace::workspace_service::WorkspaceService;
@@ -190,9 +191,15 @@ impl WorkerHost for AppWorkers {
         land_branch(Path::new(from), Path::new(into))
     }
 
-    fn start(&self, worktree: &str, command: &str) -> Result<String, String> {
+    fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
         self.terminals()
-            .create(worktree, Some(command), 120, 32)
+            .create(
+                worktree,
+                Some(command),
+                120,
+                32,
+                Owner::Member(member_id.to_owned()),
+            )
             .map(|info| info.id)
             .map_err(|error| error.to_string())
     }

@@ -11,9 +11,10 @@ use crate::agents::hook_hub::HookHub;
 use crate::browser::SessionOwners;
 
 use super::Shell;
+use super::session_members::Owner;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_manager::TerminalManager;
-use super::terminal_test_support::{RecordingSink, answer_cursor_request, path_of};
+use super::terminal_test_support::{AcceptingTeam, RecordingSink, answer_cursor_request, path_of};
 
 /// A copy of PING.EXE named `claude.exe`. It runs for a while and stops on Ctrl+C, like an agent.
 fn fake_cli(dir: &Path) -> PathBuf {
@@ -44,10 +45,11 @@ fn an_agent_typed_into_cmd_is_followed_until_it_is_interrupted() {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     let dir = tempfile::tempdir().expect("temp dir");
     let cli = fake_cli(dir.path());
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     assert_eq!(info.harness, None, "a new shell is not an agent");
 

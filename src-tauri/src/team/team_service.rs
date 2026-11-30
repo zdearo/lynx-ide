@@ -110,6 +110,24 @@ impl TeamService {
     /// Adds a member to its worktree's team. An agent may start under an orchestrator of that worktree; without
     /// one it is the root of a new tree and gets no task. A bot joins as an orchestrator.
     pub fn add_member(&self, input: NewTeamMember) -> Result<TeamMember, TeamError> {
+        // shortcut: the screen still adopts sessions it sees, so a session a member of its worktree already holds
+        // answers with that member. Remove with the screen's adoption.
+        if let NewTeamMember::Agent {
+            session_id: Some(session),
+            worktree,
+            ..
+        } = &input
+        {
+            let _turn = self.turn();
+            let worktree = clean_worktree(worktree)?;
+            let held = self.database.team_members()?.into_iter().find(|member| {
+                member.session_id.as_deref() == Some(session.as_str())
+                    && member.worktree == worktree
+            });
+            if let Some(held) = held {
+                return Ok(held);
+            }
+        }
         let mut added = self.add_members(vec![input])?;
         Ok(added.remove(0))
     }
@@ -778,6 +796,23 @@ impl TeamService {
             remove_member(connection, member_id)
         })?;
         Ok(session_id)
+    }
+
+    /// Dismisses the member that holds a terminal session, if one does. Returns whether one did.
+    pub fn dismiss_holder(&self, session_id: &str) -> Result<bool, TeamError> {
+        let holder = self
+            .members()?
+            .into_iter()
+            .find(|member| member.session_id.as_deref() == Some(session_id));
+        let Some(holder) = holder else {
+            return Ok(false);
+        };
+        match self.dismiss_member(&holder.id) {
+            Ok(_) => Ok(true),
+            // Dismissed by another change since it was read: nothing left to do.
+            Err(TeamError::MemberNotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// The members `remove_bot` would take, without taking them: the bot's and every member under them.

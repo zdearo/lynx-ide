@@ -12,8 +12,10 @@ use crate::browser::SessionOwners;
 
 use super::Shell;
 use super::output_channels::output_frame;
+use super::session_members::Owner;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_manager::TerminalManager;
+use super::terminal_test_support::AcceptingTeam;
 
 /// What an output event looked like before output moved to channels, to size the JSON it cost.
 #[derive(serde::Serialize)]
@@ -98,6 +100,7 @@ fn setup() -> (TerminalManager, Arc<CountingSink>, tempfile::TempDir) {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     (manager, sink, tempfile::tempdir().expect("temp dir"))
 }
 
@@ -181,14 +184,16 @@ fn flood(name: &str, flood: &str) {
     let (manager, sink, dir) = setup();
     let cwd = dir.path().to_string_lossy().into_owned();
     for _ in 0..5 {
-        manager.create(&cwd, None, 120, 40).expect("idle");
+        manager
+            .create(&cwd, None, 120, 40, Owner::Loose)
+            .expect("idle");
     }
     let cpu_before = cpu_ms();
     let started = Instant::now();
     let flooding: Vec<String> = (0..3)
         .map(|_| {
             manager
-                .create(&cwd, Some(flood), 120, 40)
+                .create(&cwd, Some(flood), 120, 40, Owner::Loose)
                 .expect("flood")
                 .id
         })
@@ -228,7 +233,9 @@ fn bench_idle_sessions() {
     let (manager, _sink, dir) = setup();
     let cwd = dir.path().to_string_lossy().into_owned();
     for _ in 0..20 {
-        manager.create(&cwd, None, 120, 40).expect("idle");
+        manager
+            .create(&cwd, None, 120, 40, Owner::Loose)
+            .expect("idle");
     }
     // Let the shells print their prompts and the monitors settle.
     std::thread::sleep(Duration::from_secs(3));
@@ -255,8 +262,12 @@ fn bench_echo_latency_under_load() {
     let cwd = dir.path().to_string_lossy().into_owned();
     let line = "x".repeat(79);
     let flood = format!("yes {line} | head -c 60000000; exit");
-    let busy = manager.create(&cwd, Some(&flood), 120, 40).expect("flood");
-    let typing = manager.create(&cwd, None, 120, 40).expect("typing");
+    let busy = manager
+        .create(&cwd, Some(&flood), 120, 40, Owner::Loose)
+        .expect("flood");
+    let typing = manager
+        .create(&cwd, None, 120, 40, Owner::Loose)
+        .expect("typing");
     std::thread::sleep(Duration::from_millis(500));
     let mut samples = Vec::new();
     for _ in 0..40 {
@@ -312,7 +323,7 @@ fn bench_memory_sessions() {
     let ids: Vec<String> = (0..20)
         .map(|_| {
             manager
-                .create(&cwd, Some(&flood), 120, 40)
+                .create(&cwd, Some(&flood), 120, 40, Owner::Loose)
                 .expect("flood")
                 .id
         })
@@ -345,7 +356,7 @@ fn bench_session_churn() {
         let ids: Vec<String> = (0..40)
             .map(|_| {
                 manager
-                    .create(&cwd, Some("echo hello"), 120, 40)
+                    .create(&cwd, Some("echo hello"), 120, 40, Owner::Loose)
                     .expect("create")
                     .id
             })
@@ -383,7 +394,7 @@ fn bench_memory_soak() {
         let ids: Vec<String> = (0..8)
             .map(|_| {
                 manager
-                    .create(&cwd, Some(&flood), 120, 40)
+                    .create(&cwd, Some(&flood), 120, 40, Owner::Loose)
                     .expect("flood")
                     .id
             })

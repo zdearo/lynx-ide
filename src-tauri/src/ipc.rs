@@ -223,7 +223,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             team::team_set_role,
             team::team_set_task,
             team::team_dismiss_member,
-            team::team_set_session,
             team::team_set_linked,
             team::team_set_dependencies,
             team::team_set_expanded,

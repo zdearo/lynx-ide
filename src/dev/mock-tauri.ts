@@ -1925,15 +1925,19 @@ export function installMockTauri(scenario: string): void {
           return teamSnapshot();
         case "team_add_member": {
           const input = args.member as NewTeamMember;
-          // shortcut: as the backend, a session a member of its worktree already holds answers with that member.
-          if (input.kind === "agent" && input.sessionId) {
-            const held = mockMembers.find(
+          // As the backend: a session belongs to one member at most.
+          if (
+            input.kind === "agent" &&
+            input.sessionId &&
+            mockMembers.some(
               (member) =>
-                member.kind === "agent" &&
-                member.sessionId === input.sessionId &&
-                member.worktree === worktreeOf(input.worktree),
+                member.kind === "agent" && member.sessionId === input.sessionId,
+            )
+          ) {
+            throw teamError(
+              "teamRefused",
+              "that terminal already belongs to a member of a team",
             );
-            if (held) return recordOf(held);
           }
           const id = crypto.randomUUID();
           let added: MockTeamMember;
@@ -2064,17 +2068,6 @@ export function installMockTauri(scenario: string): void {
           const acceptance = cleanText(args.acceptance, 0, 2000, TEXT_MESSAGE);
           member.task = task;
           member.acceptance = acceptance;
-          return teamChanged();
-        }
-        case "team_set_session": {
-          const member = memberNamed(String(args.memberId));
-          if (member.kind === "bot") {
-            throw teamError("teamRefused", "a bot runs no terminal session");
-          }
-          const sessionId =
-            typeof args.sessionId === "string" ? args.sessionId : null;
-          // Clearing the session keeps the worktree, so a session started later goes back there.
-          member.sessionId = sessionId;
           return teamChanged();
         }
         case "team_dismiss_member": {

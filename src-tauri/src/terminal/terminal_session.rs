@@ -20,12 +20,12 @@ use crate::process::app_image_environment;
 #[cfg(unix)]
 use super::foreground_job::command_line;
 use super::output_coalescer::coalesce;
-use super::scrollback_buffer::ScrollbackBuffer;
 use super::shell_resolution::Shell;
 use super::terminal_error::TerminalError;
 use super::terminal_events::TerminalEventSink;
 #[cfg(unix)]
 use lynx_pty_daemon::process_group::hang_up_and_reap;
+use lynx_pty_daemon::scrollback_buffer::ScrollbackBuffer;
 
 const READ_BUFFER_BYTES: usize = 16 * 1024;
 /// Chunks the reader may get ahead of the thread that sends them on (about 4 MiB).

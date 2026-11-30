@@ -46,6 +46,7 @@ import {
   TEAM_ROOT_ID,
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
+import { TERMINAL_PRESETS } from "@/agents/agent-presets";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
@@ -1153,6 +1154,26 @@ export function installMockTauri(scenario: string): void {
   let mockPairs: TeamPair[] = full
     ? TEAM_PAIRS.map(([from, to]) => ({ from, to }))
     : [];
+  /** As the backend: a session that starts with no member gets a loose one in its worktree, named as the screen names its agent. */
+  const giveLooseMember = (session: TerminalInfo) => {
+    const preset = TERMINAL_PRESETS.find(
+      (candidate) =>
+        candidate.harness !== null && candidate.harness === session.harness,
+    );
+    mockMembers = [
+      ...mockMembers,
+      {
+        ...freshMember(
+          crypto.randomUUID(),
+          worktreeOf(session.worktreePath),
+          preset?.label ?? "Shell",
+        ),
+        kind: "agent",
+        harness: session.harness,
+        sessionId: session.id,
+      } as MockTeamMember,
+    ];
+  };
   // The members whose branch is open: the seeded lead and docs bot, as the backend seeds a root orchestrator.
   const mockExpanded = new Set<string>(full ? [TEAM_ROOT_ID, "docs-lead"] : []);
   // Development only, for measuring the team's terminals (`?mock=full&perf=teamN`): N agents, each with a session
@@ -1253,6 +1274,18 @@ export function installMockTauri(scenario: string): void {
     question: null as string | null,
     output: [] as string[],
   });
+  // The sessions seeded before the team was built each have a member of their own, as the backend would have made.
+  if (full) {
+    for (const session of sessions) {
+      if (
+        !mockMembers.some(
+          (m) => m.kind === "agent" && m.sessionId === session.id,
+        )
+      ) {
+        giveLooseMember(session);
+      }
+    }
+  }
   const recordOf = (member: MockTeamMember): TeamMemberRecord => ({
     id: member.id,
     worktree: member.worktree,
@@ -3572,19 +3605,7 @@ export function installMockTauri(scenario: string): void {
             const member = memberNamed(memberId);
             if (member.kind === "agent") member.sessionId = id;
           } else {
-            mockMembers = [
-              ...mockMembers,
-              {
-                ...freshMember(
-                  crypto.randomUUID(),
-                  worktreeOf(String(args.worktreePath)),
-                  "Shell",
-                ),
-                kind: "agent",
-                harness: null,
-                sessionId: id,
-              } as MockTeamMember,
-            ];
+            giveLooseMember(sessions.find((s) => s.id === id) as TerminalInfo);
           }
           teamChanged();
           return structuredClone(sessions.find((s) => s.id === id));

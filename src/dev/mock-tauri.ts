@@ -1925,6 +1925,16 @@ export function installMockTauri(scenario: string): void {
           return teamSnapshot();
         case "team_add_member": {
           const input = args.member as NewTeamMember;
+          // shortcut: as the backend, a session a member of its worktree already holds answers with that member.
+          if (input.kind === "agent" && input.sessionId) {
+            const held = mockMembers.find(
+              (member) =>
+                member.kind === "agent" &&
+                member.sessionId === input.sessionId &&
+                member.worktree === worktreeOf(input.worktree),
+            );
+            if (held) return recordOf(held);
+          }
           const id = crypto.randomUUID();
           let added: MockTeamMember;
           if (input.kind === "agent") {
@@ -2078,6 +2088,13 @@ export function installMockTauri(scenario: string): void {
             other.acceptance = "";
           }
           mockMembers = mockMembers.filter((member) => member.id !== id);
+          // As the backend: the member's session closes with it.
+          if (dismissed.kind === "agent" && dismissed.sessionId) {
+            const index = sessions.findIndex(
+              (s) => s.id === dismissed.sessionId,
+            );
+            if (index >= 0) sessions.splice(index, 1);
+          }
           mockPairs = mockPairs.filter(
             (pair) => pair.from !== id && pair.to !== id,
           );
@@ -3556,6 +3573,27 @@ export function installMockTauri(scenario: string): void {
             true,
             `${green("dev@host")} $ ${args.command ?? ""}\r\n`,
           );
+          // As the backend: the session is its member's, or a new member holds it.
+          const memberId = (args.memberId as string | null) ?? null;
+          if (memberId) {
+            const member = memberNamed(memberId);
+            if (member.kind === "agent") member.sessionId = id;
+          } else {
+            mockMembers = [
+              ...mockMembers,
+              {
+                ...freshMember(
+                  crypto.randomUUID(),
+                  worktreeOf(String(args.worktreePath)),
+                  "Shell",
+                ),
+                kind: "agent",
+                harness: null,
+                sessionId: id,
+              } as MockTeamMember,
+            ];
+          }
+          teamChanged();
           return structuredClone(sessions.find((s) => s.id === id));
         }
         case "terminal_attach": {
@@ -3600,6 +3638,12 @@ export function installMockTauri(scenario: string): void {
             sessions.findIndex((s) => s.id === args.id),
             1,
           );
+          // As the backend: closing a session by the person dismisses the member it belonged to.
+          mockMembers = mockMembers.filter(
+            (member) =>
+              !(member.kind === "agent" && member.sessionId === args.id),
+          );
+          teamChanged();
           return null;
         default:
           return null;

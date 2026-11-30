@@ -330,11 +330,14 @@ export function isSeededMember(id: string): boolean {
 async function startAgentSession(
   worktree: string,
   harness: HarnessId,
+  memberId: string,
 ): Promise<TerminalInfo | null> {
   try {
     const command = await agentLine(harness);
     if (command === null) throw new Error(`no terminal preset for ${harness}`);
-    return await useTerminalStore.getState().create(worktree, command);
+    return await useTerminalStore
+      .getState()
+      .create(worktree, command, memberId);
   } catch (error) {
     toast.error(copy.terminal.createFailed, {
       description: errorMessage(error),
@@ -350,10 +353,11 @@ async function startAgentSession(
 async function startMemberSession(
   worktree: string,
   harness: HarnessId,
+  memberId: string,
 ): Promise<TerminalInfo | null> {
   useTeamStore.setState({ addingSession: true });
   try {
-    const session = await startAgentSession(worktree, harness);
+    const session = await startAgentSession(worktree, harness, memberId);
     if (session) takenSessionIds.add(session.id);
     return session;
   } finally {
@@ -785,6 +789,16 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (parentId) await openBranch(parentId);
   },
   dismiss: async (id) => {
+    // A running session asks first, and closing it dismisses its member, as the person's close does.
+    const member = get().members.find((candidate) => candidate.id === id);
+    const sessionId = member?.kind === "agent" ? member.sessionId : null;
+    if (
+      sessionId &&
+      useTerminalStore.getState().sessions.some((s) => s.id === sessionId)
+    ) {
+      requestCloseTerminal(sessionId);
+      return;
+    }
     // Marked before the call, so a team read that the backend sends at once cannot close the session first.
     dismissedMemberIds.add(id);
     const done = await change(() => teamBackend.dismissMember(id));
@@ -795,8 +809,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     set((state) => ({
       selectedId: state.selectedId === id ? null : state.selectedId,
     }));
-    // An agent's terminal follows the close policy: a running session asks first. A bot has none.
-    if (done.value) requestCloseTerminal(done.value);
   },
   setLinked: async (from, to, linked) => {
     await change(() => teamBackend.setLinked(from, to, linked));
@@ -869,12 +881,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       return done ? showAdded(done.value, null) : false;
     }
 
-    // The agent starts right away in this worktree, and the member keeps that session.
+    // The member comes first; its agent then starts in this worktree as the member's session.
     const harness = draft.harness;
     if (!harness) return false;
-    const session = await startMemberSession(worktree, harness);
-    if (!session) return false;
-
     const done = await change(() =>
       teamBackend.addMember({
         ...draft,
@@ -883,12 +892,14 @@ export const useTeamStore = create<TeamState>((set, get) => ({
         task: "",
         acceptance: "",
         worktree,
-        sessionId: session.id,
+        sessionId: null,
       }),
     );
-    if (!done) {
-      // The team refused the member, so the session started for it is closed again.
-      await closeSessionQuietly(session.id);
+    if (!done) return false;
+    const session = await startMemberSession(worktree, harness, done.value.id);
+    if (!session) {
+      // The agent did not start, so its member leaves the team again.
+      await change(() => teamBackend.dismissMember(done.value.id));
       return false;
     }
     return showAdded(done.value, draft.parentId);
@@ -910,15 +921,13 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     // Set before the first await, so a second click while this one runs starts nothing.
     revivingIds.add(id);
     try {
-      const session = await startMemberSession(member.worktree, member.harness);
+      // The session starts as the member's, which replaces the old one.
+      const session = await startMemberSession(
+        member.worktree,
+        member.harness,
+        id,
+      );
       if (!session) return false;
-
-      const tied = await change(() => teamBackend.setSession(id, session.id));
-      if (!tied) {
-        // The member keeps its old session, so the one just started belongs to no one: it closes.
-        await closeSessionQuietly(session.id);
-        return false;
-      }
       await get().load();
       return true;
     } finally {

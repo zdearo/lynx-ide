@@ -10,8 +10,6 @@ export const teamBackend = {
     unwrap(commands.teamSetParent(memberId, parentId)),
   setOrchestrator: (memberId: string, orchestrator: boolean) =>
     unwrap(commands.teamSetOrchestrator(memberId, orchestrator)),
-  setSession: (memberId: string, sessionId: string | null) =>
-    unwrap(commands.teamSetSession(memberId, sessionId)),
   /** Removes the member. Returns the terminal session it ran in, so the caller can close it. */
   dismissMember: (memberId: string): Promise<string | null> =>
     unwrap(commands.teamDismissMember(memberId)),

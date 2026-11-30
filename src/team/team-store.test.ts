@@ -27,7 +27,6 @@ vi.mock("@/team/team-backend", () => ({
     addMember: vi.fn(),
     setParent: vi.fn(),
     setOrchestrator: vi.fn(),
-    setSession: vi.fn(),
     dismissMember: vi.fn(),
     setLinked: vi.fn(),
     setExpanded: vi.fn(),
@@ -607,26 +606,27 @@ describe("team sessions", () => {
     terminal.create.mockResolvedValue({ id: "s1" });
   });
 
-  it("starts the agent in the selected worktree and adds it with that session", async () => {
+  it("adds the agent member first, then starts its session as that member's", async () => {
     api.addMember.mockResolvedValue({
       ...snapshot().members[2],
       id: "scout",
       role: "Scout",
       worktree: AUTH,
-      sessionId: "s1",
+      sessionId: null,
     });
 
     expect(await store().addMember(agentDraft)).toBe(true);
 
     expect(agentLine).toHaveBeenCalledWith("claude");
-    expect(terminal.create).toHaveBeenCalledWith(AUTH, "claude");
     expect(api.addMember).toHaveBeenCalledWith(
       expect.objectContaining({
         role: "Scout",
         worktree: AUTH,
-        sessionId: "s1",
+        sessionId: null,
       }),
     );
+    expect(terminal.create).toHaveBeenCalledWith(AUTH, "claude", "scout");
+    expect(api.dismissMember).not.toHaveBeenCalled();
     expect(store().addingSession).toBe(false);
   });
 
@@ -655,7 +655,7 @@ describe("team sessions", () => {
     expect(store().addOpen).toBe(false);
   });
 
-  it("closes the session it started when the team refuses the member", async () => {
+  it("starts no session when the team refuses the member", async () => {
     api.addMember.mockRejectedValue(
       refused("an orchestrator cannot answer to one of its own members"),
     );
@@ -663,7 +663,7 @@ describe("team sessions", () => {
 
     expect(await store().addMember(agentDraft)).toBe(false);
 
-    expect(terminal.close).toHaveBeenCalledWith("s1");
+    expect(terminal.create).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(copy.team.changeRefused, {
       description: "an orchestrator cannot answer to one of its own members",
     });
@@ -686,21 +686,14 @@ describe("team sessions", () => {
     expect(terminal.create).not.toHaveBeenCalled();
   });
 
-  it("returns the session of a dismissed agent to the close policy", async () => {
+  it("asks about a dismissed agent's running terminal, and closing it is what dismisses the agent", async () => {
     await loadTeam(teamWithSessions({ builder: "s1" }));
-    api.dismissMember.mockResolvedValue("s1");
+    terminal.sessions = [session("s1")];
 
     await store().dismiss("builder");
-    // The backend sends the team again once the member is gone.
-    await loadTeam(
-      teamWithSessions(
-        {},
-        snapshot().members.filter((member) => member.id !== "builder"),
-      ),
-    );
 
-    expect(api.dismissMember).toHaveBeenCalledWith("builder");
     expect(requestCloseTerminal).toHaveBeenCalledWith("s1");
+    expect(api.dismissMember).not.toHaveBeenCalled();
     expect(terminal.close).not.toHaveBeenCalled();
   });
 
@@ -735,23 +728,23 @@ describe("team sessions", () => {
     expect(terminal.close).toHaveBeenCalledWith("s2");
   });
 
-  it("does not close a dismissed agent's session when the team read drops it first", async () => {
+  it("dismisses an agent whose terminal is already gone through the team, which closes nothing itself", async () => {
     await loadTeam(teamWithSessions({ builder: "s1" }));
-    // The backend sends the team again before the dismiss has answered.
-    api.dismissMember.mockImplementation(async () => {
-      await loadTeam(
-        teamWithSessions(
-          {},
-          snapshot().members.filter((member) => member.id !== "builder"),
-        ),
-      );
-      return "s1";
-    });
+    terminal.sessions = [];
+    api.dismissMember.mockResolvedValue(null);
 
     await store().dismiss("builder");
+    // The backend sends the team again once the member is gone.
+    await loadTeam(
+      teamWithSessions(
+        {},
+        snapshot().members.filter((member) => member.id !== "builder"),
+      ),
+    );
 
+    expect(api.dismissMember).toHaveBeenCalledWith("builder");
+    expect(requestCloseTerminal).not.toHaveBeenCalled();
     expect(terminal.close).not.toHaveBeenCalled();
-    expect(requestCloseTerminal).toHaveBeenCalledWith("s1");
   });
 
   it("dismisses the agent whose terminal was closed, and leaves the others", async () => {
@@ -1058,7 +1051,7 @@ describe("team sessions", () => {
 
     expect(api.addMember).toHaveBeenCalledTimes(1);
     expect(api.addMember).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: "t1" }),
+      expect.objectContaining({ sessionId: null }),
     );
   });
 
@@ -1167,14 +1160,12 @@ describe("team sessions", () => {
       await closedReviewer();
       vi.mocked(agentLine).mockResolvedValue("claude");
       terminal.create.mockResolvedValue(session("s2"));
-      api.setSession.mockResolvedValue(null);
       api.snapshot.mockResolvedValue(teamWithSessions({ reviewer: "s2" }));
 
       expect(await store().reviveMember("reviewer")).toBe(true);
 
       expect(agentLine).toHaveBeenCalledWith("claude");
-      expect(terminal.create).toHaveBeenCalledWith(AUTH, "claude");
-      expect(api.setSession).toHaveBeenCalledWith("reviewer", "s2");
+      expect(terminal.create).toHaveBeenCalledWith(AUTH, "claude", "reviewer");
       expect(member("reviewer")).toMatchObject({ sessionId: "s2" });
       expect(api.addMember).not.toHaveBeenCalled();
     });
@@ -1192,36 +1183,24 @@ describe("team sessions", () => {
         );
         return started;
       });
-      api.setSession.mockImplementation(async () => {
-        // The store reports the session again once the flag is clear: only the taken set keeps it out.
-        onTerminalChange(
-          { sessions: [started] } as never,
-          { sessions: [] } as never,
-        );
-        return null;
-      });
       api.snapshot.mockResolvedValue(teamWithSessions({ reviewer: "s2" }));
 
       expect(await store().reviveMember("reviewer")).toBe(true);
 
       expect(api.addMember).not.toHaveBeenCalled();
-      expect(api.setSession).toHaveBeenCalledWith("reviewer", "s2");
+      expect(terminal.create).toHaveBeenCalledWith(AUTH, "claude", "reviewer");
     });
 
-    it("closes the new session and keeps the old one when the backend refuses the tie", async () => {
+    it("keeps the old session and closes nothing when the start is refused", async () => {
       await closedReviewer();
       vi.mocked(agentLine).mockResolvedValue("claude");
-      terminal.create.mockResolvedValue(session("s2"));
-      api.setSession.mockRejectedValue(
+      terminal.create.mockRejectedValue(
         refused("the session belongs to another member"),
       );
 
       expect(await store().reviveMember("reviewer")).toBe(false);
 
-      expect(terminal.close).toHaveBeenCalledWith("s2");
-      expect(toast.error).toHaveBeenCalledWith(copy.team.changeRefused, {
-        description: "the session belongs to another member",
-      });
+      expect(terminal.close).not.toHaveBeenCalled();
       expect(member("reviewer")).toMatchObject({ sessionId: "old-1" });
     });
 
@@ -1234,7 +1213,6 @@ describe("team sessions", () => {
       expect(toast.error).toHaveBeenCalledWith(copy.terminal.createFailed, {
         description: "no shell",
       });
-      expect(api.setSession).not.toHaveBeenCalled();
     });
 
     it("starts nothing for a member whose session is still open", async () => {
@@ -1254,7 +1232,6 @@ describe("team sessions", () => {
           finishStart = resolve;
         }),
       );
-      api.setSession.mockResolvedValue(null);
       api.snapshot.mockResolvedValue(teamWithSessions({ reviewer: "s2" }));
 
       const first = store().reviveMember("reviewer");

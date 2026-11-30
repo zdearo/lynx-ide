@@ -939,19 +939,25 @@ mod tests {
 
     #[test]
     fn a_gated_run_asks_the_gate_before_the_calls_of_its_gated_servers_only() {
-        let settings = cli_settings_json(
-            Vec::new(),
-            Some((Path::new("/opt/it's/lynx-ide"), "mcp__(crm)__.*")),
-        );
+        let (executable, expected) = if cfg!(windows) {
+            (
+                r"C:\Program Files\Lynx\lynx-ide.exe",
+                r#""C:\Program Files\Lynx\lynx-ide.exe" --agent-gate claude"#,
+            )
+        } else {
+            (
+                "/opt/it's/lynx-ide",
+                r"'/opt/it'\''s/lynx-ide' --agent-gate claude",
+            )
+        };
+        let settings =
+            cli_settings_json(Vec::new(), Some((Path::new(executable), "mcp__(crm)__.*")));
 
         let hook = &settings["hooks"]["PreToolUse"][0];
         assert_eq!(hook["matcher"], "mcp__(crm)__.*");
         assert_eq!(hook["hooks"][0]["type"], "command");
         assert_eq!(hook["hooks"][0]["timeout"], 20);
-        assert_eq!(
-            hook["hooks"][0]["command"],
-            "'/opt/it'\\''s/lynx-ide' --agent-gate claude"
-        );
+        assert_eq!(hook["hooks"][0]["command"], expected);
         assert_eq!(cli_settings_json(Vec::new(), None).get("hooks"), None);
     }
 

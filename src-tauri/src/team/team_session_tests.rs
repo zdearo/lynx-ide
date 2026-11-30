@@ -10,6 +10,7 @@ use crate::browser::SessionOwners;
 use crate::persistence::AppDatabase;
 use crate::terminal::Shell;
 use crate::terminal::session_members::Owner;
+use crate::terminal::session_members::SessionMembers;
 use crate::terminal::terminal_events::TerminalEventSink;
 use crate::terminal::terminal_manager::TerminalManager;
 
@@ -187,4 +188,18 @@ fn a_backend_close_keeps_the_worker_member_so_its_card_can_show_how_it_ended() {
     let members = f.team.members().expect("read");
     assert_eq!(members.len(), 1, "the member stays");
     assert_eq!(members[0].session_id.as_deref(), Some(session.id.as_str()));
+}
+
+#[test]
+fn a_loose_member_of_an_agent_is_named_as_the_screen_names_the_agent() {
+    let f = fixture();
+
+    let members = TeamSessionMembers::new(Arc::clone(&f.team), Box::new(|| {}));
+    members
+        .adopt("agent-session", &f.worktree, Some(HarnessId::Claude))
+        .expect("adopt");
+
+    let members = f.team.members().expect("read");
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].role, "Claude Code");
 }

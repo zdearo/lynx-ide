@@ -244,7 +244,8 @@ export const commands = {
 	deleteFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("delete_folder", { folderId })),
 	setFolderCollapsed: (folderId: string, collapsed: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("set_folder_collapsed", { folderId, collapsed })),
 	moveRepo: (repoId: string, folderId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_repo", { repoId, folderId })),
-	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows })),
+	/**  Starts a terminal. With `member_id` the session is that member's; without it the team gets a member for it. */
+	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number, memberId: string | null) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows, memberId })),
 	listTerminals: () => typedError<TerminalInfo[], IpcError>(__TAURI_INVOKE("list_terminals")),
 	ptyDaemonStatus: () => typedError<DaemonStatus, IpcError>(__TAURI_INVOKE("pty_daemon_status")),
 	/**  The memory the daemon's sessions hold, in MiB; None when the daemon is off or does not answer. */

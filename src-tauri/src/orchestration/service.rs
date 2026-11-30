@@ -130,8 +130,9 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn land(&self, _from: &str, _into: &str) -> Result<String, String> {
         Err("this host cannot merge worktrees".to_owned())
     }
-    /// Starts a terminal in the worktree, with `command` typed into it. Returns the session.
-    fn start(&self, worktree: &str, command: &str) -> Result<String, String>;
+    /// Starts a terminal in the worktree for the member, with `command` typed into it. Returns the session, which
+    /// is the member's from the start.
+    fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String>;
     /// Whether the session still runs.
     fn running(&self, session: &str) -> bool;
     /// The agent status of the session, when it reports one.
@@ -799,7 +800,7 @@ impl Orchestration {
         let command = agent_command(harness, &line, &first.argument, setup.model.as_deref());
         let session = self
             .host
-            .start(&execution, &command)
+            .start(&member.id, &execution, &command)
             .map_err(OrchestrationError::Host)?;
         if let Err(error) = self
             .team

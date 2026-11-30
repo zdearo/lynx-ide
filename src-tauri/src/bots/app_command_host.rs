@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager};
 
 use super::bot_processes::CommandHost;
 use crate::orchestration::host::visible_text;
+use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
 
 pub struct AppCommandHost {
@@ -25,7 +26,7 @@ impl AppCommandHost {
 impl CommandHost for AppCommandHost {
     fn start(&self, cwd: &Path, command: &str) -> Result<String, String> {
         self.terminals()
-            .create(&cwd.to_string_lossy(), Some(command), 120, 32)
+            .create(&cwd.to_string_lossy(), Some(command), 120, 32, Owner::None)
             .map(|info| info.id)
             .map_err(|error| error.to_string())
     }

@@ -10,8 +10,29 @@ use crate::agents::activity::AgentStatus;
 use crate::agents::harness::HarnessId;
 use crate::workspace::linked_folder_sync::without_verbatim_prefix;
 
+use super::session_members::SessionMembers;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_session::TerminalInfo;
+
+/// A team that takes every session and keeps no members: for the tests of the terminal alone.
+pub(super) struct AcceptingTeam;
+
+impl SessionMembers for AcceptingTeam {
+    fn attach(&self, _member_id: &str, _session: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn adopt(
+        &self,
+        _session: &str,
+        _worktree: &str,
+        _harness: Option<HarnessId>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn dismiss_holder(&self, _session: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 pub(super) const WAIT: Duration = Duration::from_secs(10);
 

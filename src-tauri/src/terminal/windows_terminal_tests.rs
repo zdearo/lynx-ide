@@ -12,11 +12,13 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use crate::agents::hook_hub::HookHub;
 use crate::browser::SessionOwners;
 
+use super::session_members::Owner;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_manager::TerminalManager;
 use super::terminal_session::TerminalInfo;
 use super::terminal_test_support::{
-    RecordingSink, WAIT, answer_cursor_request, output_of, path_of, wait_for_plain_text,
+    AcceptingTeam, RecordingSink, WAIT, answer_cursor_request, output_of, path_of,
+    wait_for_plain_text,
 };
 use super::{Shell, TerminalError};
 
@@ -34,6 +36,7 @@ fn setup() -> (TerminalManager, Arc<RecordingSink>, tempfile::TempDir) {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     (manager, sink, tempfile::tempdir().expect("temp dir"))
 }
 
@@ -46,7 +49,9 @@ fn open(
     cols: u16,
     rows: u16,
 ) -> TerminalInfo {
-    let info = manager.create(cwd, command, cols, rows).expect("create");
+    let info = manager
+        .create(cwd, command, cols, rows, Owner::Loose)
+        .expect("create");
     answer_cursor_request(sink, manager, &info.id);
     info
 }
@@ -325,11 +330,11 @@ fn bad_requests_are_rejected_without_creating_a_session() {
     let cwd = path_of(&dir);
 
     assert!(matches!(
-        manager.create("C:\\definitely\\not\\here", None, 80, 24),
+        manager.create("C:\\definitely\\not\\here", None, 80, 24, Owner::Loose),
         Err(TerminalError::InvalidWorkingDirectory(_))
     ));
     assert!(matches!(
-        manager.create(&cwd, None, 0, 24),
+        manager.create(&cwd, None, 0, 24, Owner::Loose),
         Err(TerminalError::InvalidSize)
     ));
     assert!(matches!(

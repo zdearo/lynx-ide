@@ -12,6 +12,7 @@ use crate::orchestration::member_queries::QueryView;
 use crate::orchestration::service::Orchestration;
 use crate::orchestration::worker_progress::WorkerProgress;
 use crate::process::blocking_task::run_blocking;
+use crate::terminal::terminal_manager::TerminalManager;
 
 use super::team_error::TeamError;
 use super::team_events::TeamChanged;
@@ -122,10 +123,20 @@ pub async fn team_set_task(
 pub async fn team_dismiss_member(
     app: AppHandle,
     service: State<'_, Arc<TeamService>>,
+    terminals: State<'_, TerminalManager>,
     member_id: String,
 ) -> Result<Option<String>, IpcError> {
     let service = Arc::clone(service.inner());
-    change(&app, move || service.dismiss_member(&member_id)).await
+    let terminals = terminals.inner().clone();
+    change(&app, move || {
+        let session = service.dismiss_member(&member_id)?;
+        // The member's terminal closes with it. The screen confirms a running one before it asks for this.
+        if let Some(session) = &session {
+            let _ = terminals.close_and_announce(session);
+        }
+        Ok(session)
+    })
+    .await
 }
 
 /// Sets what a member waits for. Only a member whose task has not started may change it.

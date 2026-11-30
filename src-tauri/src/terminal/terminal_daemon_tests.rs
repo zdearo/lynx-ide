@@ -12,10 +12,11 @@ use crate::browser::SessionOwners;
 
 use super::Shell;
 use super::daemon_host::{DaemonHost, DaemonState};
+use super::session_members::Owner;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_manager::TerminalManager;
 use super::terminal_manager_tests::{is_running, read_pid, wait_until_stopped};
-use super::terminal_test_support::{RecordingSink, WAIT, path_of};
+use super::terminal_test_support::{AcceptingTeam, RecordingSink, WAIT, path_of};
 use crate::persistence::AppDatabase;
 
 /// A daemon serving `dir` on its own thread, as the app's daemon would.
@@ -60,6 +61,7 @@ fn manager_with(daemon: Option<DaemonHost>) -> (TerminalManager, Arc<RecordingSi
         daemon,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     (manager, sink)
 }
 
@@ -75,7 +77,13 @@ fn a_session_runs_in_the_daemon_and_its_output_comes_back() {
     let work = tempfile::tempdir().expect("temp dir");
 
     let info = manager
-        .create(&path_of(&work), Some("echo daemon-$((20+22))"), 80, 24)
+        .create(
+            &path_of(&work),
+            Some("echo daemon-$((20+22))"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     sink.wait_for_text(&info.id, "daemon-42");
@@ -94,7 +102,7 @@ fn input_and_exit_reach_the_daemon_session() {
     let (manager, sink) = manager_with(Some(host(daemon_dir.path().to_owned(), true)));
     let work = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&work), None, 80, 24)
+        .create(&path_of(&work), None, 80, 24, Owner::Loose)
         .expect("create");
 
     manager
@@ -115,7 +123,7 @@ fn closing_a_daemon_session_kills_its_program() {
     let pid_file = work.path().join("pid");
     let command = format!("sh -c 'echo $$ > {}; exec sleep 300'", pid_file.display());
     let info = manager
-        .create(&path_of(&work), Some(&command), 80, 24)
+        .create(&path_of(&work), Some(&command), 80, 24, Owner::Loose)
         .expect("create");
     let pid = read_pid(&pid_file);
     assert!(is_running(&pid));
@@ -133,7 +141,13 @@ fn with_the_daemon_off_the_session_runs_in_the_app() {
     let work = tempfile::tempdir().expect("temp dir");
 
     let info = manager
-        .create(&path_of(&work), Some("echo local-$((2*3))"), 80, 24)
+        .create(
+            &path_of(&work),
+            Some("echo local-$((2*3))"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     sink.wait_for_text(&info.id, "local-6");
@@ -150,7 +164,13 @@ fn without_a_daemon_to_reach_the_session_falls_back_to_the_app() {
     let work = tempfile::tempdir().expect("temp dir");
 
     let info = manager
-        .create(&path_of(&work), Some("echo fallback-$((4+4))"), 80, 24)
+        .create(
+            &path_of(&work),
+            Some("echo fallback-$((4+4))"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     sink.wait_for_text(&info.id, "fallback-8");
@@ -182,6 +202,7 @@ fn manager_on(
         Some(host(daemon_dir.to_owned(), true)),
         Some(Arc::clone(database)),
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     (manager, sink)
 }
 
@@ -194,7 +215,13 @@ fn a_session_the_daemon_still_runs_is_joined_again_after_a_restart() {
     let work = tempfile::tempdir().expect("temp dir");
     let (before, sink) = manager_on(daemon_dir.path(), &database);
     let info = before
-        .create(&path_of(&work), Some("echo survived-$((6*7))"), 80, 24)
+        .create(
+            &path_of(&work),
+            Some("echo survived-$((6*7))"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
     sink.wait_for_text(&info.id, "survived-42");
 
@@ -227,7 +254,7 @@ fn a_restart_keeps_the_daemon_process_running() {
     let command = format!("sh -c 'echo $$ > {}; exec sleep 300'", pid_file.display());
     let (before, _sink) = manager_on(daemon_dir.path(), &database);
     let info = before
-        .create(&path_of(&work), Some(&command), 80, 24)
+        .create(&path_of(&work), Some(&command), 80, 24, Owner::Loose)
         .expect("create");
     let pid = read_pid(&pid_file);
 
@@ -253,7 +280,13 @@ fn a_rejoined_session_follows_the_size_the_window_gives_it() {
     let work = tempfile::tempdir().expect("temp dir");
     let (before, sink) = manager_on(daemon_dir.path(), &database);
     let info = before
-        .create(&path_of(&work), Some("echo ready-$((6*7))"), 100, 30)
+        .create(
+            &path_of(&work),
+            Some("echo ready-$((6*7))"),
+            100,
+            30,
+            Owner::Loose,
+        )
         .expect("create");
     sink.wait_for_text(&info.id, "ready-42");
     before.set_keep_on_exit(true);
@@ -279,7 +312,7 @@ fn a_daemon_session_the_app_has_no_record_of_is_ended_when_the_app_starts() {
     let (stranger, sink) = manager_with(Some(host(daemon_dir.path().to_owned(), true)));
     let work = tempfile::tempdir().expect("temp dir");
     let info = stranger
-        .create(&path_of(&work), Some("sleep 300"), 80, 24)
+        .create(&path_of(&work), Some("sleep 300"), 80, 24, Owner::Loose)
         .expect("create");
 
     let (after, _) = manager_on(daemon_dir.path(), &database);
@@ -303,7 +336,7 @@ fn resizing_a_daemon_session_changes_the_size_its_program_sees() {
     let (manager, sink) = manager_with(Some(host(daemon_dir.path().to_owned(), true)));
     let work = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&work), None, 80, 24)
+        .create(&path_of(&work), None, 80, 24, Owner::Loose)
         .expect("create");
 
     manager.resize(&info.id, 132, 40).expect("resize");
@@ -322,7 +355,7 @@ fn the_daemon_reports_the_memory_its_sessions_hold() {
     let (manager, _sink) = manager_with(Some(host(daemon_dir.path().to_owned(), true)));
     let work = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&work), Some("sleep 300"), 80, 24)
+        .create(&path_of(&work), Some("sleep 300"), 80, 24, Owner::Loose)
         .expect("create");
 
     assert!(manager.daemon_memory_mib().is_some());
@@ -373,7 +406,7 @@ fn an_event_left_while_the_app_is_closed_reaches_the_session_when_it_opens() {
     let work = tempfile::tempdir().expect("temp dir");
     let (before, _sink) = manager_on(daemon_dir.path(), &database);
     let info = before
-        .create(&path_of(&work), None, 80, 24)
+        .create(&path_of(&work), None, 80, 24, Owner::Loose)
         .expect("create");
     before.set_keep_on_exit(true);
     before.quit();
@@ -460,7 +493,7 @@ fn a_daemon_terminal_sleeps_and_wakes_when_typed_into() {
         pid_file.display()
     );
     let info = manager
-        .create(&path_of(&work), Some(&command), 80, 24)
+        .create(&path_of(&work), Some(&command), 80, 24, Owner::Loose)
         .expect("create");
     let pid: u32 = read_pid(&pid_file).trim().parse().expect("a process id");
 
@@ -500,7 +533,7 @@ fn a_terminal_outside_the_daemon_cannot_sleep() {
     let (manager, _sink) = manager_with(None);
     let work = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&work), None, 80, 24)
+        .create(&path_of(&work), None, 80, 24, Owner::Loose)
         .expect("create");
 
     assert!(matches!(

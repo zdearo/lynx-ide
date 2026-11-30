@@ -509,6 +509,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_grants_file_is_private_to_its_owner() {
         use std::os::unix::fs::PermissionsExt;

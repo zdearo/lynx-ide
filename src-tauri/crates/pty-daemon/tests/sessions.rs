@@ -190,6 +190,54 @@ fn a_session_outlives_its_client_and_a_new_one_gets_the_output_so_far() {
     assert!(!is_running(daemon.dir.path()));
 }
 
+/// The daemon keeps 1 MiB of output, and evicting the first batches takes the modes they set with
+/// them. A client that attaches after a restart gets only the snapshot, so the snapshot must still
+/// set the alternate screen, the mouse reporting and the background the evicted output set.
+#[cfg(unix)]
+#[test]
+fn a_snapshot_after_the_output_was_evicted_still_sets_the_modes_it_lost() {
+    let daemon = start(Duration::from_secs(30));
+    let mut first = connect(daemon.dir.path());
+    let id = create(&mut first, daemon.dir.path());
+    first
+        .send(&Request::Attach { id: id.clone() })
+        .expect("send");
+    write(
+        &mut first,
+        &id,
+        "printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[44m'; head -c 1500000 /dev/zero | tr '\\0' a; echo done-$((1+1))\r",
+    );
+    read_until(&first, "done-2", &mut String::new());
+    drop(first);
+
+    // A second client, as the app would be after a restart.
+    let mut second = connect(daemon.dir.path());
+    second
+        .send(&Request::Attach { id: id.clone() })
+        .expect("send");
+    let snapshot = loop {
+        match second.next(WAIT) {
+            Some(Message::Snapshot { data, .. }) => break data,
+            Some(_) => {}
+            None => panic!("the daemon did not send a snapshot"),
+        }
+    };
+    assert!(
+        snapshot.len() < 1_500_000,
+        "the first batches were evicted: {} bytes kept",
+        snapshot.len()
+    );
+    assert!(
+        snapshot.contains("\u{1b}[?1049h"),
+        "the alternate screen the evicted output set is lost"
+    );
+    assert!(
+        snapshot.contains("\u{1b}[?1000h"),
+        "the mouse reporting the evicted output set is lost"
+    );
+    second.send(&Request::Kill { id }).expect("send");
+}
+
 #[test]
 fn a_second_daemon_in_the_same_folder_is_refused() {
     let daemon = start(Duration::from_secs(30));

@@ -1,6 +1,6 @@
 //! The daemon: owns the sessions, serves any number of connections, and leaves by itself.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,7 @@ use crate::message::{Message, OutsideSession, Request, SessionUsage};
 #[cfg(unix)]
 #[cfg(unix)]
 use crate::process_group::{self, hang_up_and_reap};
+use crate::scrollback_buffer::ScrollbackBuffer;
 use crate::usage;
 use crate::utf8_stream_decoder::Utf8StreamDecoder;
 
@@ -465,10 +466,9 @@ struct Session {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
-#[derive(Default)]
 struct State {
-    chunks: VecDeque<(u32, String)>,
-    bytes: usize,
+    /// The output the session printed, as a client that attaches now is given it.
+    scrollback: ScrollbackBuffer,
     seq: u32,
     output_done: bool,
     /// Read but not yet sent; it goes out with the next batch.
@@ -487,6 +487,22 @@ struct State {
 }
 
 impl State {
+    fn new() -> Self {
+        Self {
+            scrollback: ScrollbackBuffer::new(SCROLLBACK_BYTES),
+            seq: 0,
+            output_done: false,
+            pending: String::new(),
+            flush_scheduled: false,
+            exit: None,
+            #[cfg(unix)]
+            frozen: Vec::new(),
+            #[cfg(unix)]
+            frozen_through_shell: false,
+            attached: Vec::new(),
+        }
+    }
+
     /// Sends what is pending as one batch, and keeps it in the scrollback.
     fn flush(&mut self, id: &str) {
         self.flush_scheduled = false;
@@ -496,13 +512,7 @@ impl State {
         self.seq += 1;
         let seq = self.seq;
         let data = std::mem::take(&mut self.pending);
-        self.bytes += data.len();
-        self.chunks.push_back((seq, data.clone()));
-        while self.bytes > SCROLLBACK_BYTES && self.chunks.len() > 1 {
-            if let Some((_, dropped)) = self.chunks.pop_front() {
-                self.bytes -= dropped.len();
-            }
-        }
+        self.scrollback.push(data.clone());
         self.broadcast(&Message::Output {
             id: id.to_owned(),
             seq,
@@ -558,7 +568,7 @@ impl Session {
         let session = Arc::new(Self {
             id: id.to_owned(),
             pid,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::new()),
             output_drained: Condvar::new(),
             flush_due: Condvar::new(),
             writer: Mutex::new(writer),
@@ -656,7 +666,7 @@ impl Session {
         let mut state = lock(&self.state);
         let snapshot = Message::Snapshot {
             id: self.id.clone(),
-            data: state.chunks.iter().map(|(_, text)| text.as_str()).collect(),
+            data: state.scrollback.replay(),
             last_seq: state.seq,
             pid: self.pid,
         };

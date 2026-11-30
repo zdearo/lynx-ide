@@ -281,7 +281,7 @@ impl TeamService {
                         clean_role(&role)?,
                     )
                 };
-                // The screen adopts a terminal agent as it appears, which can race a worker a bot attached to it.
+                // A session belongs to one member at most, so a session another member holds is refused.
                 if let Some(session_id) = &member.session_id {
                     check_session_free(members, session_id, None)?;
                 }

@@ -2,11 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { commands } from "@/bindings";
 import { failure, ok, session } from "@/test-support";
-import {
-  activeSessionId,
-  isClosedByBackend,
-  useTerminalStore,
-} from "@/terminal/terminal-store";
+import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
 
 vi.mock("@/bindings", () => ({
   commands: {
@@ -27,6 +23,20 @@ beforeEach(() => {
 });
 
 describe("create", () => {
+  it("starts the session as its member's when it is given one", async () => {
+    api.createTerminal.mockResolvedValue(ok(session("t2", wt)));
+
+    await useTerminalStore.getState().create(wt, "claude", "member-1");
+
+    expect(api.createTerminal).toHaveBeenCalledWith(
+      wt,
+      "claude",
+      expect.any(Number),
+      expect.any(Number),
+      "member-1",
+    );
+  });
+
   it("adds the session and makes it the active tab of its worktree", async () => {
     api.createTerminal.mockResolvedValue(ok(session("t1", wt)));
 
@@ -163,14 +173,6 @@ describe("dropClosed", () => {
     useTerminalStore.getState().dropClosed("nope");
 
     expect(useTerminalStore.getState().sessions).toBe(before);
-  });
-
-  it("marks the session as closed by the backend, and a person's close as not", async () => {
-    useTerminalStore.getState().dropClosed("b");
-    await useTerminalStore.getState().close("c");
-
-    expect(isClosedByBackend("b")).toBe(true);
-    expect(isClosedByBackend("c")).toBe(false);
   });
 });
 

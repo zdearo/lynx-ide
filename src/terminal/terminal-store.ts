@@ -55,14 +55,6 @@ interface TerminalState {
 // The title events are listened to once, when the sessions first load.
 let listeningTitles = false;
 
-/** Sessions the backend closed on its own. The team keeps their members, so a worker's card can show how it ended. */
-const closedByBackend = new Set<string>();
-
-/** Whether the backend closed this session on its own, rather than the person closing it. */
-export function isClosedByBackend(id: string): boolean {
-  return closedByBackend.has(id);
-}
-
 /** The list and the active tabs without one session. When it was the active tab, the tab next to it takes over. */
 function withoutSession(
   state: Pick<TerminalState, "sessions" | "activeByWorktree">,
@@ -144,7 +136,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   dropClosed(id) {
     if (!get().sessions.some((s) => s.id === id)) return;
-    closedByBackend.add(id);
     set((state) => withoutSession(state, id));
   },
 

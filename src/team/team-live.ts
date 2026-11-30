@@ -4,7 +4,7 @@ import type {
   TeamActivity,
   TeamMember,
 } from "@/team/team-fixtures";
-import { liveSessionOf } from "@/team/team-sessions";
+import { liveSessionOf } from "@/team/member-session";
 import { formatAge } from "@/terminal/relative-time";
 import { copy } from "@/ui-copy";
 

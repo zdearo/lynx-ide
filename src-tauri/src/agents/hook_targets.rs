@@ -10,7 +10,6 @@ use super::codex_hooks::CodexHookTarget;
 use super::harness::{HarnessId, executable_name, supported};
 use super::hook_install::{HookInstallError, HookInstallState, HookInstallStatus, probe_version};
 use super::hook_ownership::OwnershipBook;
-use super::mcp_cleanup::McpCleanup;
 use super::omp_hooks;
 use super::opencode_hooks;
 use super::plugin_file::PluginFileTarget;
@@ -34,8 +33,6 @@ pub struct HookTargets {
     codex: HookTarget,
     opencode: HookTarget,
     omp: HookTarget,
-    /// The MCP entries of earlier builds, which the hooks' install and removal take out.
-    mcp: McpCleanup,
     /// Where each agent reads its skills from. The `lynx` skill goes there with the hooks.
     skills: SkillFolders,
     /// The app's own executable, which the skill's commands run. None when it cannot be found.
@@ -76,13 +73,6 @@ impl HookTargets {
         let opencode = folder("OPENCODE_CONFIG_DIR")
             .or_else(|| folder("XDG_CONFIG_HOME").map(|base| base.join("opencode")))
             .unwrap_or_else(|| user_home.join(".config").join("opencode"));
-        let mcp = McpCleanup::new(
-            folder("CLAUDE_CONFIG_DIR")
-                .unwrap_or_else(|| user_home.to_path_buf())
-                .join(".claude.json"),
-            folder_or("CODEX_HOME", ".codex").join("config.toml"),
-            opencode.join("opencode.json"),
-        );
         let skills = SkillFolders {
             claude: folder("CLAUDE_CONFIG_DIR")
                 .unwrap_or_else(|| user_home.join(".claude"))
@@ -92,7 +82,6 @@ impl HookTargets {
             omp: user_home.join(".omp").join("agent").join("skills"),
         };
         Self {
-            mcp,
             skills,
             executable: executable.map(Path::to_path_buf),
             codex_home: folder_or("CODEX_HOME", ".codex"),
@@ -132,18 +121,14 @@ impl HookTargets {
         }
     }
 
-    /// Turns the agent on: hooks first, then the browser tools. The hooks are what makes the
-    /// agent "on", so a refused MCP change leaves them in and says so in `detail`.
+    /// Turns the agent on: hooks first, then the skill and the CLI permission. The hooks are what makes
+    /// the agent "on", so a failed skill or permission write stays and says so in `detail`.
     pub fn install(&self, harness: HarnessId) -> Result<HookInstallStatus, HookInstallError> {
         let mut status = match self.target(harness) {
             HookTarget::Claude(target) => target.install(probe_version(executable_name(harness))),
             HookTarget::Codex(target) => target.install(probe_version(executable_name(harness))),
             HookTarget::Plugin(target) => target.install(),
         }?;
-        // Entries from earlier builds go; the tools come through the skill now.
-        if let Err(error) = self.mcp.remove_if_present(harness) {
-            status.detail = Some(format!("The old MCP entry was not removed: {error}"));
-        }
         if let Err(error) = self.write_skill(harness) {
             status.detail = Some(format!("The lynx skill was not added: {error}"));
         }
@@ -187,9 +172,6 @@ impl HookTargets {
             HookTarget::Codex(target) => target.remove(probe_version(executable_name(harness))),
             HookTarget::Plugin(target) => target.remove(),
         }?;
-        if let Err(error) = self.mcp.remove_if_present(harness) {
-            status.detail = Some(format!("The old MCP entry was not removed: {error}"));
-        }
         if let Err(error) = skill_file::remove(self.skills.of(harness)) {
             status.detail = Some(format!("The lynx skill was not removed: {error}"));
         }
@@ -199,15 +181,11 @@ impl HookTargets {
         Ok(status)
     }
 
-    /// For the agents that are on: rewrites the `lynx` skill so it names this app and the current tools, and
-    /// takes out an MCP entry an earlier build left. Blocks on the agent's CLI only when there is an entry.
+    /// For the agents that are on: rewrites the `lynx` skill so it names this app and the current tools.
     pub fn refresh_agent_tools(&self) {
         for harness in supported() {
             if self.status(harness).state != HookInstallState::Installed {
                 continue;
-            }
-            if let Err(error) = self.mcp.remove_if_present(harness) {
-                eprintln!("lynx: could not remove the old MCP entry of {harness:?}: {error}");
             }
             if let Err(error) = self.write_skill(harness) {
                 eprintln!("lynx: could not write the lynx skill for {harness:?}: {error}");

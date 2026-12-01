@@ -18,9 +18,11 @@ pub mod hook_ownership;
 pub mod hook_relay;
 pub mod hook_targets;
 pub mod hub_address;
+#[cfg(windows)]
+pub mod hub_file;
+pub mod hub_link;
 pub mod json_hook_file;
 pub mod launch_line;
-pub mod mcp_cleanup;
 pub mod omp_hooks;
 pub mod opencode_hooks;
 pub mod plugin_file;

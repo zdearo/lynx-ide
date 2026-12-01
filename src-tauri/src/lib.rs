@@ -247,14 +247,18 @@ pub fn run() {
             // The manager records each session's owner; the browser tools read it.
             let owners = browser::SessionOwners::default();
 
-            // Agents reach the browser through the same loopback listener their hooks use.
-            let hook_hub = HookHub::start();
+            // Agents reach the browser through the same listener their hooks use.
+            let hub_home = lynx_home(app.path().home_dir()?);
+            let hook_hub = HookHub::start(&hub_home);
+            // Windows only, until named pipes: its port changes with each run, so the address goes to a file.
             // A debug build keeps to its own variables unless it has a home of its own, so a
             // `tauri dev` next to the installed app does not take the file over from it.
-            if !cfg!(debug_assertions) || std::env::var_os("LYNX_HOME").is_some() {
-                // Without the file, agents fall back to the variables they started with.
-                let _ =
-                    hook_hub.publish_address(&lynx_home(app.path().home_dir()?).join("hub.json"));
+            #[cfg(windows)]
+            {
+                if !cfg!(debug_assertions) || std::env::var_os("LYNX_HOME").is_some() {
+                    // Without the file, agents fall back to the variables they started with.
+                    let _ = hook_hub.publish_address(&hub_home.join("hub.json"));
+                }
             }
             // A bot's Claude reaches the app through the hub, started from this executable. The registered
             // repositories are what it may ask to read.

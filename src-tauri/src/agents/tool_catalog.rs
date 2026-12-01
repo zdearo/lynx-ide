@@ -4,6 +4,7 @@
 use serde_json::Value;
 
 use crate::bots::bot_tools;
+use crate::bots::conversation_key::SessionKey;
 use crate::browser::agent_tool_definitions;
 use crate::orchestration::tools;
 
@@ -13,11 +14,11 @@ pub fn list() -> Vec<Value> {
     all
 }
 
-/// The tools a session is offered. A bot's session (`bot:<id>`) gets the bot tools, and an agent gets
+/// The tools a session is offered. A bot's session (`bot:<id>:<label>`) gets the bot tools, and an agent gets
 /// `list`.
 pub fn list_for(caller: Option<&str>) -> Vec<Value> {
     match caller {
-        Some(session) if session.starts_with("bot:") => bot_tools::definitions(),
+        Some(session) if session.parse::<SessionKey>().is_ok() => bot_tools::definitions(),
         _ => list(),
     }
 }

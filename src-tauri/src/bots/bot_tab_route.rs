@@ -27,13 +27,13 @@ use lynx_browser_protocol::message::PageId;
 use serde_json::Value;
 use url::Url;
 
-use super::bot_bridge;
 use super::bot_browser_pause::{
     self as pause, Checkpoint, Control, Observation, Origin, PauseError, PersonAction, Resumption,
     Stage, TabOwner,
 };
 use super::bot_browser_pause_store as store;
 use super::bot_tab_effects::{self as effects, Begin, Outcome};
+use super::conversation_key::SessionKey;
 use crate::browser::{
     AgentBrowser, BrowserService, Caller, Holder, PageOwner, ToolFailure, ToolOutput,
 };
@@ -88,9 +88,14 @@ pub enum PersonRequest {
 /// The origin of a bot's call, from the session its process was started with. A session that is not a bot
 /// thread's, or whose thread is not a thread Lynx keeps, has no origin, and so no tab.
 pub fn origin_of_call(session: Option<&str>) -> Result<Origin, RouteError> {
-    let session = session.ok_or(RouteError::Denied)?;
-    let (bot, thread) = bot_bridge::parse_session(session).ok_or(RouteError::Denied)?;
-    Origin::new(bot, thread).map_err(|_| RouteError::Denied)
+    let session: SessionKey = session
+        .ok_or(RouteError::Denied)?
+        .parse()
+        .map_err(|_| RouteError::Denied)?;
+    let SessionKey::Thread { bot, thread } = session else {
+        return Err(RouteError::Denied);
+    };
+    Origin::new(&bot, &thread).map_err(|_| RouteError::Denied)
 }
 
 /// The tab's owner, as the pause knows owners.

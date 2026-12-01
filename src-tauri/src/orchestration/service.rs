@@ -14,6 +14,7 @@ use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
 use crate::agents::launch_line::unattended_settings;
 use crate::bots::bot_bridge::bot_of_session;
+use crate::bots::conversation_key::SessionKey;
 use crate::config::app_config::{AgentEffort, OrchestrationConfig};
 use crate::persistence::DatabaseError;
 use crate::team::team_error::TeamError;
@@ -1146,7 +1147,7 @@ impl Orchestration {
             .team
             .members()?
             .into_iter()
-            .filter(|member| match bot {
+            .filter(|member| match bot.as_deref() {
                 Some(bot) => {
                     member.kind == TeamMemberKind::Bot && member.bot_id.as_deref() == Some(bot)
                 }
@@ -1602,7 +1603,7 @@ impl Orchestration {
     /// The progress of the workers a bot's thread started. `origin` is that thread's session, so another thread of the
     /// same bot, or a channel, sees none of them. Only read: the reports stay unread for the coordinator.
     pub fn worker_progress(&self, origin: &str) -> Result<Vec<WorkerProgress>, OrchestrationError> {
-        if crate::bots::bot_bridge::parse_session(origin).is_none() {
+        if origin.parse::<SessionKey>().is_err() {
             return Err(OrchestrationError::InvalidText(
                 "only a bot's thread has workers to show".to_owned(),
             ));

@@ -17,11 +17,10 @@ use specta::Type;
 
 use crate::agents::hook_install::gate_command;
 use crate::agents::skill_file;
-use crate::agents::tool_catalog::list_for;
 use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
-use super::bot_bridge::{BOT_SESSION_PREFIX, BotBridge, session_of};
+use super::bot_bridge::{BotBridge, session_of};
 use super::bot_folder::{BotError, BotFolder};
 use super::bot_mcp;
 use super::bot_memory;
@@ -416,7 +415,7 @@ impl ClaudeCli {
                 &skill_file::render(
                     cli,
                     skill_file::BOT_PURPOSE,
-                    &list_for(Some(BOT_SESSION_PREFIX)),
+                    &bot_tools::definitions(),
                     &bot_instructions(),
                 ),
             )?;

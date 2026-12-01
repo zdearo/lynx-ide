@@ -11,10 +11,11 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::bot_bridge::{parse_session, session_of};
+use super::bot_bridge::session_of;
 use super::bot_folder;
 use super::bot_mcp;
 use super::bot_thread;
+use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::mcp_confidential::{ConfidentialError, ConfidentialSources};
 use super::mcp_gate::{DecideError, Decision, McpGate, connection_identity, fingerprint};
 use super::mcp_policy::{Protection, RuleError};
@@ -32,7 +33,7 @@ impl Conversation<'_> {
     fn label(self) -> String {
         match self {
             Self::Thread(thread) => thread.to_owned(),
-            Self::Channel(channel) => format!("ch-{channel}"),
+            Self::Channel(channel) => channel_label(channel),
         }
     }
 }
@@ -239,18 +240,18 @@ impl From<ApprovalDecision> for Decision {
 
 /// The bot and the conversation a hub session belongs to, or None when the session is not a bot's.
 pub fn conversation_of_session(session: &str) -> Option<(String, ConversationRef)> {
-    let (bot, label) = parse_session(session)?;
-    let conversation = match label.strip_prefix("ch-") {
-        Some(channel) => ConversationRef {
+    let session: SessionKey = session.parse().ok()?;
+    let conversation = match session.conversation() {
+        ConversationKey::Channel { id } => ConversationRef {
             kind: ConversationKind::Channel,
-            id: channel.to_owned(),
+            id,
         },
-        None => ConversationRef {
+        ConversationKey::Thread { thread, .. } => ConversationRef {
             kind: ConversationKind::Thread,
-            id: label.to_owned(),
+            id: thread,
         },
     };
-    Some((bot.to_owned(), conversation))
+    Some((session.bot().to_owned(), conversation))
 }
 
 /// The requests the screen of a conversation shows. A channel shows none for a bot that holds a confidential

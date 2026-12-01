@@ -99,15 +99,21 @@ fn read_head(root: &Path) -> Option<String> {
         .map(|head| head.trim().to_owned())
 }
 
-/// Reads the tracker again every `interval`, until the returned sender is dropped.
-pub fn keep_reading(tracker: Arc<ChangeTracker>, interval: Duration) -> Sender<()> {
+/// Reads the tracker again every `interval`, until the returned sender is dropped. Without a
+/// native watch (`content_may_differ`), nothing tells the timer that a file's content changed, so
+/// each read is a version; with a watch, the watch reports content and the timer only list changes.
+pub fn keep_reading(
+    tracker: Arc<ChangeTracker>,
+    interval: Duration,
+    content_may_differ: bool,
+) -> Sender<()> {
     let (keep, stopped) = mpsc::channel::<()>();
     // Without the timer the screen still has the watch, or the reads it asks for.
     let _ = thread::Builder::new()
         .name("changes-tracker".to_owned())
         .spawn(move || {
             while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
-                if let Err(error) = tracker.publish(false) {
+                if let Err(error) = tracker.publish(content_may_differ) {
                     log::error!("could not read the worktree's changes: {error}");
                 }
             }
@@ -184,6 +190,45 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1].version, 2);
         assert!(!seen[1].git);
+    }
+
+    #[test]
+    fn without_a_watch_every_timer_read_is_a_version_even_when_nothing_changed() {
+        let repo = TestRepository::new();
+        let (tracker, seen) = tracker_of(&repo.path);
+        let timer = keep_reading(Arc::new(tracker), Duration::from_millis(10), true);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while seen.lock().expect("seen").len() < 3 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(timer);
+
+        let versions: Vec<u32> = seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .map(|change| change.version)
+            .collect();
+        assert!(versions.len() >= 3, "got {versions:?}");
+        assert!(
+            versions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{versions:?}"
+        );
+    }
+
+    #[test]
+    fn with_a_watch_an_unchanged_timer_read_is_no_event() {
+        let repo = TestRepository::new();
+        let (tracker, seen) = tracker_of(&repo.path);
+        let tracker = Arc::new(tracker);
+        tracker.publish(false).expect("first");
+        let timer = keep_reading(Arc::clone(&tracker), Duration::from_millis(10), false);
+
+        thread::sleep(Duration::from_millis(200));
+        drop(timer);
+
+        assert_eq!(seen.lock().expect("seen").len(), 1);
     }
 
     #[test]

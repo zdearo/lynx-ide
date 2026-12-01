@@ -91,7 +91,7 @@ pub async fn watch_worktree(
         } else {
             UNWATCHED_INTERVAL
         };
-        let timer = keep_reading(Arc::clone(&tracker), interval);
+        let timer = keep_reading(Arc::clone(&tracker), interval, watcher.is_none());
 
         // The first version is returned, not sent: the screen takes it before it listens for events.
         // A failure is reported, and the timer retries.

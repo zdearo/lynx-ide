@@ -81,6 +81,27 @@ describe("before the first snapshot", () => {
   });
 });
 
+describe("when the config cannot be read", () => {
+  it("keeps the reason and no snapshot, and a retry that succeeds clears the reason", async () => {
+    api.getConfig.mockResolvedValueOnce(
+      failure("brokenConfigFile", "the config file cannot be read"),
+    );
+
+    await useConfigStore.getState().load();
+
+    expect(useConfigStore.getState().snapshot).toBeNull();
+    expect(useConfigStore.getState().loadError).toBe(
+      "the config file cannot be read",
+    );
+
+    api.getConfig.mockResolvedValueOnce(ok(configSnapshot()));
+    await useConfigStore.getState().load();
+
+    expect(useConfigStore.getState().snapshot).not.toBeNull();
+    expect(useConfigStore.getState().loadError).toBeNull();
+  });
+});
+
 describe("friendlyConfigError", () => {
   it("drops the key prefix", () => {
     expect(

@@ -45,6 +45,7 @@ export const teamCopy = {
       agent: "Agent",
       bot: "Bot",
       noBots: "There is no bot to add. Make one in the Bots view.",
+      agentsLoading: "Loading agents…",
       role: "Role",
       rolePlaceholder: "Reviewer",
       noWorktree: "Select a worktree first",

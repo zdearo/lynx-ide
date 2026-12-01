@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { commands, type AppConfig } from "@/bindings";
 import { useConfigStore } from "@/config/config-store";
-import { TERMINAL_PRESETS, type TerminalPreset } from "@/agents/agent-presets";
+import type { TerminalPreset } from "@/agents/agent-presets";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 import { startPreset } from "@/terminal/terminal-actions";
 import { TEST_CONFIG, configSnapshot, session } from "@/test-support";
 
@@ -22,7 +23,7 @@ vi.mock("@/team/team-store", () => ({
 const api = vi.mocked(commands);
 
 function preset(id: string): TerminalPreset {
-  const found = TERMINAL_PRESETS.find((candidate) => candidate.id === id);
+  const found = AGENT_PRESETS_FIXTURE.find((candidate) => candidate.id === id);
   if (!found) throw new Error(`no preset ${id}`);
   return found;
 }

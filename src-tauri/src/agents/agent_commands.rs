@@ -11,6 +11,7 @@ use super::harness::HarnessId;
 use super::hook_install::HookInstallStatus;
 use super::hook_targets::HookTargets;
 use super::launch_line::launch_line;
+use super::terminal_presets::{TerminalPreset, presets};
 
 /// Every supported agent: whether it is on this computer, and whether its hooks are in.
 #[tauri::command]
@@ -61,6 +62,13 @@ pub async fn write_agent_prompt(prompt: String) -> Result<String, IpcError> {
         Ok(path.to_string_lossy().into_owned())
     })
     .await
+}
+
+/// The presets a new terminal offers: the shell, then each agent Lynx supports.
+#[tauri::command]
+#[specta::specta]
+pub fn agent_presets() -> Vec<TerminalPreset> {
+    presets()
 }
 
 /// The line that starts an agent, with the launch mode and the arguments Settings hold now.

@@ -265,7 +265,8 @@ function ArgumentsField({
   const name = text.harnesses[harness].name;
   const current = config.agents.launchArguments[harness];
   const enabled = current !== undefined;
-  const flag = yoloFlag(harness);
+  const presets = useAgentCatalogStore((state) => state.presets);
+  const flag = yoloFlag(presets, harness);
   const yolo = config.agents.launchMode === "yolo";
   const hint = [
     text.launchArguments.hint,

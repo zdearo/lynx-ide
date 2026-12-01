@@ -1,21 +1,11 @@
 //! The line that starts an agent in a terminal: its command, then in YOLO mode its flag that skips
-//! the permission prompts, then the arguments Settings set for it. The screen shows the same flags
-//! in Settings (`src/terminal/agent-presets.ts`), so a change to one needs the other.
+//! the permission prompts, then the arguments Settings set for it. The command and the YOLO flag
+//! come from `harness.rs`, the same place the screen's presets read them.
 
 use std::collections::BTreeMap;
 
-use crate::agents::harness::HarnessId;
+use crate::agents::harness::{HarnessId, executable_name, yolo_flag};
 use crate::config::app_config::{AgentEffort, LaunchMode};
-
-/// The command each agent is started with, and its YOLO flag.
-fn command_of(harness: HarnessId) -> (&'static str, &'static str) {
-    match harness {
-        HarnessId::Claude => ("claude", "--dangerously-skip-permissions"),
-        HarnessId::Codex => ("codex", "--dangerously-bypass-approvals-and-sandbox"),
-        HarnessId::Opencode => ("opencode", "--auto"),
-        HarnessId::Omp => ("omp", "--auto-approve"),
-    }
-}
 
 /// The line typed into the shell for an agent. Arguments that are blank add nothing.
 pub fn launch_line(
@@ -35,10 +25,9 @@ pub fn launch_line_with_effort(
     arguments: &BTreeMap<HarnessId, String>,
     effort: Option<AgentEffort>,
 ) -> String {
-    let (command, yolo) = command_of(harness);
-    let mut parts = vec![command.to_owned()];
+    let mut parts = vec![executable_name(harness).to_owned()];
     if mode == LaunchMode::Yolo {
-        parts.push(yolo.to_owned());
+        parts.push(yolo_flag(harness).to_owned());
     }
     if let Some(flag) = effort.and_then(|effort| effort_flag(harness, effort)) {
         parts.push(flag);
@@ -159,21 +148,6 @@ mod tests {
             launch_line(HarnessId::Opencode, LaunchMode::Manual, &set),
             "opencode --model x"
         );
-    }
-
-    /// The flags the Settings screen shows, pinned here so a change to one side fails a test.
-    #[test]
-    fn each_agent_has_the_yolo_flag_the_settings_screen_names() {
-        assert_eq!(
-            command_of(HarnessId::Claude).1,
-            "--dangerously-skip-permissions"
-        );
-        assert_eq!(
-            command_of(HarnessId::Codex).1,
-            "--dangerously-bypass-approvals-and-sandbox"
-        );
-        assert_eq!(command_of(HarnessId::Opencode).1, "--auto");
-        assert_eq!(command_of(HarnessId::Omp).1, "--auto-approve");
     }
 
     const LEVELS: [AgentEffort; 5] = [

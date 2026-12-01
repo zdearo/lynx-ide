@@ -1,5 +1,5 @@
 import type { HarnessId, PlanUsage, PlanWindow, UsageConfig } from "@/bindings";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { currentPresets } from "@/agents/agent-catalog-store";
 import { copy } from "@/ui-copy";
 
 export type UsageTone = "calm" | "close" | "full";
@@ -11,7 +11,7 @@ const MIN_ELAPSED_SECONDS = 10 * 60;
 
 export function nameOf(harness: HarnessId): string {
   return (
-    TERMINAL_PRESETS.find((preset) => preset.harness === harness)?.label ??
+    currentPresets().find((preset) => preset.harness === harness)?.label ??
     harness
   );
 }

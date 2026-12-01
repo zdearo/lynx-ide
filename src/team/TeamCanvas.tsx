@@ -10,6 +10,7 @@ import type { TeamNote } from "@/bindings";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -93,7 +94,7 @@ const DOT_GRID: CSSProperties = {
 };
 /** How far the pointer must move before a press on a card is a drag, in screen pixels. */
 const DRAG_THRESHOLD = 4;
-/** How long a card's size takes to change, in ms: the DOM card's transition, and the terminal's hold. */
+/** How long a card's open or close takes, in ms: its scale, and the camera's move. */
 const CARD_OPEN_MS = 280;
 const CARD_OPEN_EASING = "ease-in-out" as const;
 
@@ -144,20 +145,28 @@ function fitTeam(cy: cytoscape.Core, element: HTMLElement, reserve: boolean) {
   cy.viewport({ zoom: view.zoom, pan: view.pan });
 }
 
-/** Longest a terminal holds its size for a card's change, if the card's transition never ends. */
-const HOLD_FALLBACK_MS = 1000;
-
 /**
- * A node's size is changing: its card animates it in the DOM, and its terminal holds the process's size until the
- * card lands (its transition ends), so the process gets the final size once.
+ * A card's size changed: it takes the new size at once, so its layout (and its terminal's) is final from the start, and
+ * a scale from the old size plays over that box. The scale is composed with the card's own transform, which places it.
  */
-function holdForChange(id: string) {
-  // Without motion there is no transition to wait for: the size changes at once.
-  if (reducedMotion()) return;
-  useTeamStore.getState().setMoving(id, true);
-  window.setTimeout(
-    () => useTeamStore.getState().setMoving(id, false),
-    HOLD_FALLBACK_MS,
+function animateSize(
+  card: HTMLElement | undefined,
+  from: CardSize,
+  to: CardSize,
+) {
+  if (!card || reducedMotion()) return;
+  card.animate(
+    [
+      {
+        transform: `scale(${from.width / to.width}, ${from.height / to.height})`,
+      },
+      { transform: "scale(1, 1)" },
+    ],
+    {
+      duration: CARD_OPEN_MS,
+      easing: CARD_OPEN_EASING,
+      composite: "accumulate",
+    },
   );
 }
 
@@ -492,8 +501,10 @@ export function TeamCanvas({
   } | null>(null);
   // The card being resized, read by the sync: its size follows the pointer, so it is not animated.
   const resizingId = useRef<string | null>(null);
-  // The size each node was last drawn at: a change is animated by its card's transition in the DOM.
+  // The size each node was last drawn at: a change is animated by a scale of its card in the DOM.
   const sizesDrawn = useRef(new Map<string, CardSize>());
+  // The size each card's scale last ended at, read before the paint by the layout effect that starts a change.
+  const scaledSizes = useRef(new Map<string, CardSize>());
   // The open terminals, read by the render handler, which is set up once: every member in the expanded map.
   const openRef = useRef<readonly string[]>([]);
   // The open terminals on the screen, the only ones mounted, read by the render handler.
@@ -980,6 +991,26 @@ export function TeamCanvas({
     cy.viewport({ zoom: view.zoom, pan: view.pan });
   }, [area]);
 
+  // A card's size scale starts before the paint: the first frame of a size change is drawn at the old size, not the new.
+  // Its own effect, so the nodes' sync below keeps its order and its dependencies.
+  useLayoutEffect(() => {
+    for (const id of scaledSizes.current.keys()) {
+      if (!cards.current.has(id)) scaledSizes.current.delete(id);
+    }
+    for (const [id, card] of cards.current) {
+      const size = sizeNowOf(id);
+      const from = scaledSizes.current.get(id);
+      scaledSizes.current.set(id, size);
+      if (
+        from &&
+        (from.width !== size.width || from.height !== size.height) &&
+        resizingId.current !== id
+      ) {
+        animateSize(card, from, size);
+      }
+    }
+  }, [members, sizeNowOf]);
+
   // The nodes take where the cards are drawn. This runs on every frame of a glide, so it only moves the nodes: a node is
   // added or removed when its card is, and the lines are drawn again by the effect below.
   useEffect(() => {
@@ -1013,7 +1044,6 @@ export function TeamCanvas({
         ) {
           sizesDrawn.current.set(id, size);
           node.data({ w: size.width, h: size.height });
-          if (drawn && resizingId.current !== id) holdForChange(id);
         }
       }
       cy.nodes().forEach((node) => {
@@ -1494,11 +1524,6 @@ export function TeamCanvas({
                 else cards.current.delete(member.id);
               }}
               onPointerDown={(event) => startDrag(member.id, event)}
-              // The card's own size transition ended: its terminal may take the final size. Not a child's.
-              onTransitionEnd={(event) => {
-                if (event.target === event.currentTarget)
-                  useTeamStore.getState().setMoving(member.id, false);
-              }}
               onClickCapture={(event) => {
                 // The click that ends a drag is not a pick.
                 if (!dropped.current) return;
@@ -1510,10 +1535,7 @@ export function TeamCanvas({
                 width: sizeNowOf(member.id).width,
                 height: sizeNowOf(member.id).height,
               }}
-              className={cn(
-                "group pointer-events-auto absolute top-0 left-0 origin-top-left transition-[width,height] duration-[280ms] ease-in-out motion-reduce:transition-none",
-                resizing?.id === member.id && "transition-none",
-              )}
+              className="group pointer-events-auto absolute top-0 left-0 origin-top-left"
             >
               <TeamNodeCard
                 member={member}

@@ -40,7 +40,6 @@ function AgentBody({
   onScreen: boolean;
   resizeLive: boolean;
 }) {
-  const moving = useTeamStore((state) => state.movingIds.includes(member.id));
   // Of the open terminals, the picked one takes the keyboard.
   const focused = useTeamStore((state) => state.selectedId === member.id);
   const session = useTerminalStore((state) =>
@@ -78,7 +77,6 @@ function AgentBody({
         active
         focused={focused}
         inView={onScreen}
-        resizeHeld={moving}
         resizeLive={resizeLive}
       />
     </div>

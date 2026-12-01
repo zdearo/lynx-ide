@@ -1,6 +1,10 @@
 import { create } from "zustand";
 
-import { commands, type ChangedFile } from "@/bindings";
+import {
+  commands,
+  type ChangedFile,
+  type WorktreeChangesChanged,
+} from "@/bindings";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 
@@ -8,21 +12,25 @@ export interface WorktreeChanges {
   files: ChangedFile[];
   status: "loading" | "ready" | "error";
   error: string | null;
-  /** Counts every successful read, so a diff on screen knows to look again. */
-  tick: number;
+  /** The backend's version of the list. It grows with each change, so a diff on screen knows to look again. */
+  version: number;
 }
 
 const NONE: WorktreeChanges = {
   files: [],
   status: "loading",
   error: null,
-  tick: 0,
+  version: 0,
 };
 
 interface ChangesStoreState {
   byWorktree: Record<string, WorktreeChanges>;
-  /** Reads the changed files again. The previous list stays on screen meanwhile. */
+  /** Takes a version the backend sent. A version that is not newer than the one held is ignored. */
+  receive: (change: WorktreeChangesChanged) => void;
+  /** Asks the backend to read the changes again now, after this screen changed something on disk. */
   refresh: (worktreePath: string) => Promise<void>;
+  /** The backend could not read the worktree. The last list stays on screen when there is one. */
+  fail: (worktreePath: string, error: string) => void;
 }
 
 function sameFiles(a: ChangedFile[], b: ChangedFile[]): boolean {
@@ -32,37 +40,49 @@ function sameFiles(a: ChangedFile[], b: ChangedFile[]): boolean {
 export const useChangesStore = create<ChangesStoreState>((set, get) => ({
   byWorktree: {},
 
-  async refresh(worktreePath) {
-    const before = get().byWorktree[worktreePath] ?? NONE;
-    try {
-      const files = await unwrap(commands.listChanges(worktreePath));
-      set((state) => {
-        const current = state.byWorktree[worktreePath] ?? NONE;
-        return {
-          byWorktree: {
-            ...state.byWorktree,
-            [worktreePath]: {
-              // Same list, same array: rows do not redraw for nothing.
-              files: sameFiles(current.files, files) ? current.files : files,
-              status: "ready",
-              error: null,
-              tick: current.tick + 1,
-            },
+  receive(change) {
+    set((state) => {
+      const current = state.byWorktree[change.worktreePath] ?? NONE;
+      if (change.version <= current.version) return state;
+      return {
+        byWorktree: {
+          ...state.byWorktree,
+          [change.worktreePath]: {
+            // Same list, same array: rows do not redraw for nothing.
+            files: sameFiles(current.files, change.files)
+              ? current.files
+              : change.files,
+            status: "ready",
+            error: null,
+            version: change.version,
           },
-        };
-      });
+        },
+      };
+    });
+  },
+
+  async refresh(worktreePath) {
+    try {
+      await unwrap(commands.refreshChanges(worktreePath));
     } catch (error) {
-      set((state) => ({
+      get().fail(worktreePath, errorMessage(error));
+    }
+  },
+
+  fail(worktreePath, error) {
+    set((state) => {
+      const before = state.byWorktree[worktreePath] ?? NONE;
+      return {
         byWorktree: {
           ...state.byWorktree,
           [worktreePath]: {
             ...before,
             status: before.files.length ? before.status : "error",
-            error: errorMessage(error),
+            error,
           },
         },
-      }));
-    }
+      };
+    });
   },
 }));
 

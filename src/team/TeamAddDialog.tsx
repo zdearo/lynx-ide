@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 
 import type { HarnessId } from "@/bindings";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
+import { AgentField } from "@/team/AgentField";
+import { agentsOf } from "@/team/agent-options";
 import { useBotsStore } from "@/bots/bots-store";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,9 +42,7 @@ export function TeamAddDialog() {
   const open = useTeamStore((state) => state.addOpen);
   const members = useTeamMembers();
   const presets = useAgentCatalogStore((state) => state.presets);
-  const agents = presets.flatMap((preset) =>
-    preset.harness ? [{ harness: preset.harness, label: preset.label }] : [],
-  );
+  const agents = agentsOf(presets);
   const bots = useBotsStore((state) => state.bots);
   // A bot joins a worktree's team once, so the bots already in this team are not offered.
   const inTeam = new Set(
@@ -126,24 +126,11 @@ export function TeamAddDialog() {
                   autoFocus
                 />
               </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor="team-add-agent">{text.agent}</Label>
-                <Select
-                  value={harness ?? ""}
-                  onValueChange={(value) => setPicked(value as HarnessId)}
-                >
-                  <SelectTrigger id="team-add-agent" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {agents.map((agent) => (
-                      <SelectItem key={agent.harness} value={agent.harness}>
-                        {agent.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <AgentField
+                agents={agents}
+                harness={harness}
+                onPick={setPicked}
+              />
               <div className="flex items-center justify-between">
                 <Label htmlFor="team-add-orchestrator">
                   {copy.team.orchestrator}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AppConfig } from "@/bindings";
-import { DEFAULT_TERMINAL_CONFIG } from "@/config/config-store";
+import { TEST_CONFIG } from "@/test-support";
 import {
   TERMINAL_PRESETS,
   visiblePresets,
@@ -34,7 +34,7 @@ describe("visiblePresets", () => {
 });
 
 const config: AppConfig = {
-  terminal: DEFAULT_TERMINAL_CONFIG,
+  terminal: TEST_CONFIG.terminal,
   worktrees: { directory: null },
   agents: { launchMode: "manual", launchArguments: {} },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },

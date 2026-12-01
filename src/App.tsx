@@ -48,6 +48,7 @@ function App() {
   useWorktreeWatch(selectedWorktreePath);
   useLinkedFolderSync();
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
+  const configLoaded = useConfigStore((state) => state.snapshot !== null);
   const panelCollapsed = useNavigationStore((state) => state.panelCollapsed);
   const drawerOpen = useNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
@@ -243,6 +244,8 @@ function App() {
   }, []);
 
   const panelVisible = wide && !panelCollapsed;
+  // Settings decide how terminals look and behave, so nothing renders before the first snapshot.
+  if (!configLoaded) return null;
 
   return (
     <TooltipProvider delayDuration={400}>

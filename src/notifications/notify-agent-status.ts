@@ -2,7 +2,7 @@ import type { AgentStatusChanged } from "@/bindings";
 import { useConfigStore } from "@/config/config-store";
 import { agentNotification } from "@/notifications/agent-notification";
 import { sendSystemNotice } from "@/notifications/system-notification";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { currentPresets } from "@/agents/agent-catalog-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -30,7 +30,7 @@ export async function notifyAgentStatus(
   const config = useConfigStore.getState().snapshot?.config.notifications;
   if (!session || !config) return;
 
-  const preset = TERMINAL_PRESETS.find(
+  const preset = currentPresets().find(
     (candidate) => candidate.harness === change.harness,
   );
   const notification = agentNotification({

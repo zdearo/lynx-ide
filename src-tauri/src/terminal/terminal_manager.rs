@@ -1,3 +1,4 @@
+use crate::unix_secs::UnixSecs;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -767,7 +768,7 @@ fn restorable_info(record: &TerminalSessionRecord) -> TerminalInfo {
         running: false,
         hibernated: false,
         exit_code: record.exit_code,
-        started_at: u32::try_from(record.started_at).unwrap_or_default(),
+        started_at: UnixSecs::new(u32::try_from(record.started_at).unwrap_or_default()),
         harness: record.harness.as_deref().and_then(harness_named),
         agent_status: None,
         restorable: true,

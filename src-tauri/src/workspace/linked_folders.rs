@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use specta::Type;
@@ -9,10 +10,15 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 
-use super::linked_folder_scan::{is_repository, scan};
-use super::linked_folder_sync::{PlanInput, canonical_key, plan, without_verbatim_prefix};
+use super::linked_folder_scan::{ScanTree, is_repository, scan};
+use super::linked_projection::{
+    ProjectInput, Projection, canonical_key, project, without_verbatim_prefix,
+};
 use super::workspace_models::Folder;
 use super::workspace_service::{WorkspaceService, path_to_string, validate_folder_name};
+
+/// A read of a linked directory is reused this long: one load reads the tree several times at once.
+const SCAN_REUSE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkedFolderError {
@@ -20,10 +26,18 @@ pub enum LinkedFolderError {
     IsRepository(String),
     #[error("{0} overlaps a folder that is already linked")]
     Overlaps(String),
-    #[error("this folder mirrors a folder on disk; unlink the folder it belongs to first")]
+    #[error("this comes from a linked folder on disk; unlink that folder to change it")]
     Managed,
     #[error("this folder is not linked to a folder on disk")]
     NotLinked,
+}
+
+/// The last read of each linked directory. `tree` is `None` when the directory was gone.
+pub(super) type ScanCache = HashMap<PathBuf, CachedScan>;
+
+pub(super) struct CachedScan {
+    read_at: Instant,
+    tree: Option<Arc<ScanTree>>,
 }
 
 /// What linking a directory would bring in, shown before anything is created.
@@ -49,8 +63,8 @@ impl WorkspaceService {
         })
     }
 
-    /// Creates a folder that mirrors `path`: the directories under it become folders and the first
-    /// git repository on each branch becomes a project. Nothing on disk is touched.
+    /// Stores a linked folder for `path`. Its folders and projects are read from disk when they are
+    /// listed, so nothing else is written.
     pub fn link_folder(
         &self,
         name: &str,
@@ -78,80 +92,125 @@ impl WorkspaceService {
             missing: false,
         };
         self.database.insert_folder(&folder)?;
-        self.sync_root(&folder)?;
         Ok(folder)
     }
 
-    /// Reads the linked directories again and adds what is new, or all of them when `only` is
-    /// `None`. Returns whether anything changed, so the sidebar knows to reload.
-    pub fn sync_linked_folders(&self, only: Option<&str>) -> Result<bool, AppError> {
+    /// Reads one linked directory from disk now, not from the cache. True when what is there changed
+    /// since it was last read.
+    pub fn rescan_linked_folder(&self, folder_id: &str) -> Result<bool, AppError> {
         let _sync = self
             .linked_sync
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let roots: Vec<Folder> = self
-            .database
-            .list_folders()?
-            .into_iter()
-            .filter(|folder| folder.is_linked_root())
-            .filter(|folder| only.is_none_or(|id| id == folder.id))
-            .collect();
-        if let Some(id) = only
-            && roots.is_empty()
-        {
-            return Err(AppError::FolderNotFound(id.to_owned()));
-        }
-
-        let mut changed = false;
-        for root in &roots {
-            changed |= self.sync_root(root)?;
-        }
-        Ok(changed)
+        let (_, path) = self.linked_root(folder_id)?;
+        let previous = self.scans().remove(&path);
+        let fresh = self.scan_of(&path, true);
+        Ok(previous.is_some_and(|old| old.tree != fresh))
     }
 
-    /// The linked folder and everything under it become ordinary folders and projects.
+    /// Makes the linked folder ordinary: what its disk holds is stored as it is now, and the folder
+    /// stops reading the disk. Nothing on disk is touched.
     pub fn unlink_folder(&self, folder_id: &str) -> Result<(), AppError> {
         let _sync = self
             .linked_sync
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let folder = self.find_folder(folder_id)?;
-        if !folder.is_linked_root() {
+        let (root, path) = self.linked_root(folder_id)?;
+        let taken = self.taken_keys()?;
+        let found = self.project_root(&root, &path, &taken, true)?;
+        if !self
+            .database
+            .unlink_folder(folder_id, &found.folders, &found.repos)?
+        {
             return Err(LinkedFolderError::NotLinked.into());
         }
-        self.database.unlink_folder(folder_id)?;
+        self.scans().remove(&path);
         Ok(())
     }
 
-    /// Callers hold the sync lock, so two syncs never plan the same folder twice.
-    fn sync_root(&self, root: &Folder) -> Result<bool, AppError> {
-        let Some(source) = root.source_path.as_deref() else {
-            return Ok(false);
-        };
-        let source = PathBuf::from(source);
-        let tree = source.is_dir().then(|| scan(&source));
+    /// The folders and projects every linked folder shows, read from disk (through the short cache).
+    pub(super) fn linked_items(&self) -> Result<Projection, AppError> {
+        let taken = self.taken_keys()?;
+        let mut items = Projection::default();
+        for root in self
+            .database
+            .list_folders()?
+            .iter()
+            .filter(|folder| folder.is_linked_root())
+        {
+            let Some(path) = root.source_path.as_deref() else {
+                continue;
+            };
+            let found = self.project_root(root, Path::new(path), &taken, false)?;
+            items.folders.extend(found.folders);
+            items.repos.extend(found.repos);
+        }
+        Ok(items)
+    }
 
-        let folders = self.database.list_folders()?;
-        let repos = self.database.list_repos()?;
-        let taken: HashSet<String> = repos
+    /// A stored folder that is a linked folder, with the directory it mirrors.
+    fn linked_root(&self, folder_id: &str) -> Result<(Folder, PathBuf), AppError> {
+        let folder = self.find_folder(folder_id)?;
+        match folder.source_path.clone() {
+            Some(path) => Ok((folder, PathBuf::from(path))),
+            None => Err(LinkedFolderError::NotLinked.into()),
+        }
+    }
+
+    fn project_root(
+        &self,
+        root: &Folder,
+        path: &Path,
+        taken: &HashSet<String>,
+        fresh: bool,
+    ) -> Result<Projection, AppError> {
+        let Some(tree) = self.scan_of(path, fresh) else {
+            return Ok(Projection::default());
+        };
+        let excluded = self.database.linked_exclusions(&root.id)?;
+        Ok(project(&ProjectInput {
+            root,
+            scan: &tree,
+            taken,
+            excluded: &excluded,
+        }))
+    }
+
+    /// Reads `path` now when `fresh`, or reuses a read made within `SCAN_REUSE`. `None` when the
+    /// directory is not there.
+    fn scan_of(&self, path: &Path, fresh: bool) -> Option<Arc<ScanTree>> {
+        let mut scans = self.scans();
+        if !fresh
+            && let Some(cached) = scans.get(path)
+            && cached.read_at.elapsed() < SCAN_REUSE
+        {
+            return cached.tree.clone();
+        }
+        let tree = path.is_dir().then(|| Arc::new(scan(path)));
+        scans.insert(
+            path.to_owned(),
+            CachedScan {
+                read_at: Instant::now(),
+                tree: tree.clone(),
+            },
+        );
+        tree
+    }
+
+    fn scans(&self) -> std::sync::MutexGuard<'_, ScanCache> {
+        self.linked_scans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The canonical path of every stored repo, so a linked folder never shows one twice.
+    pub(super) fn taken_keys(&self) -> Result<HashSet<String>, AppError> {
+        Ok(self
+            .database
+            .list_repos()?
             .iter()
             .map(|repo| canonical_key(Path::new(&repo.path)))
-            .collect();
-        let excluded = self.database.linked_exclusions(&root.id)?;
-
-        let plan = plan(&PlanInput {
-            root,
-            scan: tree.as_ref(),
-            folders: &folders,
-            repos: &repos,
-            taken: &taken,
-            excluded: &excluded,
-        });
-        if plan.is_empty() {
-            return Ok(false);
-        }
-        self.database.apply_linked_plan(&plan)?;
-        Ok(true)
+            .collect())
     }
 
     /// The canonical directory to mirror, or why it cannot be mirrored.

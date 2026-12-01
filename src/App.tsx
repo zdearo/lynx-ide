@@ -29,7 +29,6 @@ import { useUpdateStore } from "@/updates/update-store";
 import { applyChangesVersion } from "@/changes/apply-changes-version";
 import { applyWorktreeChange } from "@/watching/apply-worktree-change";
 import { useWorktreeWatch } from "@/watching/use-worktree-watch";
-import { useLinkedFolderSync } from "@/workspace/projects/use-linked-folder-sync";
 import { useAppShortcuts } from "@/use-app-shortcuts";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import {
@@ -48,7 +47,6 @@ function App() {
     (state) => state.selectedWorktreePath,
   );
   useWorktreeWatch(selectedWorktreePath);
-  useLinkedFolderSync();
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
   const configLoaded = useConfigStore((state) => state.snapshot !== null);
   const configError = useConfigStore((state) => state.loadError);
@@ -220,7 +218,9 @@ function App() {
     const refreshOnFocus = () => {
       if (Date.now() - lastRefresh < REFRESH_ON_FOCUS_MS) return;
       lastRefresh = Date.now();
-      void useWorkspaceStore.getState().refreshAll();
+      // Linked folders are read from disk when the tree is listed, so the tree comes before the worktrees.
+      const workspace = useWorkspaceStore.getState();
+      void workspace.refreshStructure().then(() => workspace.refreshAll());
       const selected = useWorkspaceStore.getState().selectedWorktreePath;
       if (selected && useExplorerStore.getState().trees[selected]) {
         void useExplorerStore.getState().refresh(selected);

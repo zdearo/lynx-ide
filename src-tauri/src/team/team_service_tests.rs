@@ -1,6 +1,7 @@
 //! The team's changes against a real database in a temporary folder: each rule, its refusal, and what a
 //! change leaves behind. A team is the members of one worktree.
 
+use crate::unix_secs::UnixSecs;
 use std::sync::Arc;
 
 use super::team_model::TeamExchange;
@@ -1036,7 +1037,7 @@ fn the_snapshot_shows_each_members_newest_message_and_the_team_notes() {
             id: "second".to_owned(),
             kind: "done".to_owned(),
             body: "Segunda".to_owned(),
-            created_at: 20,
+            created_at: UnixSecs::new(20),
         })
     );
     assert_eq!(

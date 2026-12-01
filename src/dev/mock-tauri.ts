@@ -46,7 +46,7 @@ import {
   TEAM_ROOT_ID,
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
@@ -1173,7 +1173,7 @@ export function installMockTauri(scenario: string): void {
     : [];
   /** As the backend: a session that starts with no member gets a loose one in its worktree, named as the screen names its agent. */
   const giveLooseMember = (session: TerminalInfo) => {
-    const preset = TERMINAL_PRESETS.find(
+    const preset = AGENT_PRESETS_FIXTURE.find(
       (candidate) =>
         candidate.harness !== null && candidate.harness === session.harness,
     );
@@ -3108,7 +3108,7 @@ export function installMockTauri(scenario: string): void {
             };
           return { folders: 1, projects: 2, truncated: false };
         }
-        case "sync_linked_folders": {
+        case "rescan_linked_folder": {
           const roots = folders.filter(
             (f) =>
               f.linkedRootId === f.id &&
@@ -3335,6 +3335,8 @@ export function installMockTauri(scenario: string): void {
             found: onThisMachine.has(harness),
             hooks: hookStatusOf(harness),
           }));
+        case "agent_presets":
+          return AGENT_PRESETS_FIXTURE;
         case "hook_status":
           return hookStatusOf(String(args.harness));
         case "install_hooks":

@@ -236,8 +236,8 @@ export const commands = {
 	listFolders: () => typedError<Folder[], IpcError>(__TAURI_INVOKE("list_folders")),
 	createFolder: (name: string, parentId: string | null, sourcePath: string | null) => typedError<Folder, IpcError>(__TAURI_INVOKE("create_folder", { name, parentId, sourcePath })),
 	previewLinkedFolder: (path: string) => typedError<LinkedFolderPreview, IpcError>(__TAURI_INVOKE("preview_linked_folder", { path })),
-	/**  Reads the linked folders again (all, or just `folder_id`). True when something changed. */
-	syncLinkedFolders: (folderId: string | null) => typedError<boolean, IpcError>(__TAURI_INVOKE("sync_linked_folders", { folderId })),
+	/**  Reads a linked folder's directory again, past the short cache. True when what is on disk changed. */
+	rescanLinkedFolder: (folderId: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("rescan_linked_folder", { folderId })),
 	unlinkFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("unlink_folder", { folderId })),
 	renameFolder: (folderId: string, name: string) => typedError<Folder, IpcError>(__TAURI_INVOKE("rename_folder", { folderId, name })),
 	moveFolder: (folderId: string, parentId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_folder", { folderId, parentId })),
@@ -279,6 +279,8 @@ export const commands = {
 	closeTerminal: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("close_terminal", { id })),
 	/**  Every supported agent: whether it is on this computer, and whether its hooks are in. */
 	agentCatalog: () => typedError<AgentEntry[], IpcError>(__TAURI_INVOKE("agent_catalog")),
+	/**  The presets a new terminal offers: the shell, then each agent Lynx supports. */
+	agentPresets: () => __TAURI_INVOKE<TerminalPreset[]>("agent_presets"),
 	hookStatus: (harness: HarnessId) => typedError<HookInstallStatus, IpcError>(__TAURI_INVOKE("hook_status", { harness })),
 	/**
 	 *  Turns an agent on: writes its hooks and adds the browser tools. The switch in the settings is
@@ -869,7 +871,7 @@ export type ChatMessage_Deserialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -885,7 +887,7 @@ export type ChatMessage_Serialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -913,7 +915,7 @@ export type CommitEntry = {
 	subject: string,
 	author: string,
 	/**  Seconds since 1970, as git records them. */
-	timestamp: number,
+	timestamp: UnixSecs,
 	/**
 	 *  `false` for a commit the branch's upstream does not have. Without an upstream, nothing is
 	 *  known about the remote, so every commit reads as not pushed.
@@ -1375,7 +1377,7 @@ export type PlanUsage = {
 	reason: string | null,
 	windows: PlanWindow[],
 	/**  Unix seconds when these numbers were read. */
-	observedAt: number,
+	observedAt: UnixSecs,
 };
 
 export type PlanUsageState = 
@@ -1393,8 +1395,10 @@ export type PlanWindow = {
 	/**  Share of the window already used, rounded to a whole percent and possibly above 100 when the plan allows it. */
 	usedPercent: number,
 	/**  Unix seconds when the window starts over. */
-	resetsAt: number | null,
+	resetsAt: UnixSecs | null,
 };
+
+export type PresetKind = "shell" | "agent";
 
 /**  What a worker shows in the thread that started it. */
 export type ProgressState = 
@@ -1582,7 +1586,7 @@ export type RunningCommand = {
 	command: string,
 	running: boolean,
 	/**  Unix seconds. */
-	startedAt: number,
+	startedAt: UnixSecs,
 	/**  The last lines it printed. */
 	output: string,
 };
@@ -1609,8 +1613,8 @@ export type TeamLastMessage = {
 	id: string,
 	kind: string,
 	body: string,
-	/**  When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers. */
-	createdAt: number,
+	/**  When the message was kept. */
+	createdAt: UnixSecs,
 };
 
 export type TeamMember = {
@@ -1763,8 +1767,8 @@ export type TerminalInfo = {
 	/**  The daemon froze the session to save CPU. Typing into it runs it again. */
 	hibernated: boolean,
 	exitCode: number | null,
-	/**  Unix seconds when the session started. `u32` because the contract has no 64-bit integers. */
-	startedAt: number,
+	/**  When the session started. */
+	startedAt: UnixSecs,
 	/**  The agent CLI this session runs; None for a plain shell. */
 	harness: HarnessId | null,
 	/**  The agent's status while it runs; None for a plain shell or an exited session. */
@@ -1773,6 +1777,18 @@ export type TerminalInfo = {
 	restorable: boolean,
 	/**  The name the agent keeps for its conversation, when it has one. */
 	title: string | null,
+};
+
+export type TerminalPreset = {
+	id: string,
+	label: string,
+	/**  The program typed into the shell; null for a plain shell. */
+	command: string | null,
+	/**  The flag that starts the agent without its permission prompts; null when there is none. */
+	yolo: string | null,
+	/**  The agent this preset starts; null for a plain shell. */
+	harness: HarnessId | null,
+	kind: PresetKind,
 };
 
 export type TerminalSnapshot = {
@@ -1796,8 +1812,8 @@ export type TerminalTitleChanged = {
 export type ThreadSummary = {
 	id: string,
 	title: string,
-	createdAt: number,
-	updatedAt: number,
+	createdAt: UnixSecs,
+	updatedAt: UnixSecs,
 };
 
 export type TurnChangeKind = "added" | "modified" | 
@@ -1848,6 +1864,8 @@ export type TurnState =
 "running" | 
 /**  The answer was not written. Only the person's retry runs the turn again. */
 "interrupted";
+
+export type UnixSecs = number;
 
 /**  Where an update stands. The screen shows each case in its own words. */
 export type UpdatePhase = 
@@ -1926,7 +1944,7 @@ export type WorkerRow = {
 	sessionId: string | null,
 	dispatchState: DispatchState,
 	running: boolean,
-	agentStatus: string | null,
+	agentStatus: AgentStatus | null,
 };
 
 /**  Files changed in the watched worktree. Sent once a burst of changes has settled. */

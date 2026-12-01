@@ -276,7 +276,7 @@ pub struct WorkerRow {
     pub session_id: Option<String>,
     pub dispatch_state: DispatchState,
     pub running: bool,
-    pub agent_status: Option<String>,
+    pub agent_status: Option<AgentStatus>,
 }
 
 /// What a coordinator reads about one worker: its reports, what its terminal shows, and whether it still runs.
@@ -1588,8 +1588,7 @@ impl Orchestration {
                 agent_status: member
                     .session_id
                     .as_deref()
-                    .and_then(|session| self.host.status(session))
-                    .map(agent_status_name),
+                    .and_then(|session| self.host.status(session)),
             });
         }
         Ok(rows)

@@ -13,7 +13,7 @@ vi.mock("@/bindings", () => ({
     moveFolder: vi.fn(),
     deleteFolder: vi.fn(),
     unlinkFolder: vi.fn(),
-    syncLinkedFolders: vi.fn(),
+    rescanLinkedFolder: vi.fn(),
     setFolderCollapsed: vi.fn(),
     moveRepo: vi.fn(),
     addRepo: vi.fn(),
@@ -464,9 +464,11 @@ describe("linked folders", () => {
 
   it("leaves the sidebar alone when the scan found nothing new", async () => {
     useWorkspaceStore.setState({ folders: [linkedRoot], repos: [repoA] });
-    api.syncLinkedFolders.mockResolvedValue(ok(false));
+    api.rescanLinkedFolder.mockResolvedValue(ok(false));
 
-    const changed = await useWorkspaceStore.getState().syncLinkedFolders();
+    const changed = await useWorkspaceStore
+      .getState()
+      .rescanLinkedFolder("code");
 
     expect(changed).toBe(false);
     expect(api.listRepos).not.toHaveBeenCalled();
@@ -479,7 +481,7 @@ describe("linked folders", () => {
       repos: [repoA],
       worktrees: { a: [mainA] },
     });
-    api.syncLinkedFolders.mockResolvedValue(ok(true));
+    api.rescanLinkedFolder.mockResolvedValue(ok(true));
     api.listFolders.mockResolvedValue(ok([linkedRoot]));
     api.listRepos.mockResolvedValue(ok([repoA, found]));
     listsByRepo({
@@ -488,10 +490,10 @@ describe("linked folders", () => {
 
     const changed = await useWorkspaceStore
       .getState()
-      .syncLinkedFolders("code");
+      .rescanLinkedFolder("code");
 
     expect(changed).toBe(true);
-    expect(api.syncLinkedFolders).toHaveBeenCalledWith("code");
+    expect(api.rescanLinkedFolder).toHaveBeenCalledWith("code");
     expect(useWorkspaceStore.getState().repos).toEqual([repoA, found]);
     expect(api.listWorktrees).toHaveBeenCalledTimes(1);
     expect(api.listWorktrees).toHaveBeenCalledWith("n");

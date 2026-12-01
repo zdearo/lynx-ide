@@ -9,7 +9,7 @@ use crate::git::git_command::git;
 use crate::git::test_repository::{TestRepository, commit_file_in};
 use crate::persistence::AppDatabase;
 
-use super::linked_folder_sync::without_verbatim_prefix;
+use super::linked_projection::without_verbatim_prefix;
 use super::workspace_models::Repo;
 use super::workspace_service::WorkspaceService;
 

@@ -84,6 +84,17 @@ const watchRequests = (page) => {
   page.on("requestfinished", touch(-1));
   page.on("requestfailed", touch(-1));
 };
+// A card changes size by its own animation (a scale): a check that reads the card's box waits for it to end. The
+// settle ceiling is shorter than the animation under load, so it is not enough on its own.
+const untilAnimationsEnd = (page) =>
+  page
+    .waitForFunction(
+      () => document.getAnimations().every((a) => a.playState !== "running"),
+      null,
+      { timeout: 3000 },
+    )
+    .catch(() => {});
+
 const settle = async (page, ceilingMs) => {
   const started = Date.now();
   const inFlight = requestsInFlight.get(page);
@@ -5906,6 +5917,11 @@ await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("menuitem", { name: "Open terminal", exact: true }).click();
   await settle(p, 400);
   const builder = p.locator('[data-team-id="builder"]');
+  // The terminal mounts a few frames after the menu click, and under load that can pass the settle above.
+  await builder
+    .locator(".xterm")
+    .waitFor({ timeout: 8000 })
+    .catch(() => {});
   check(
     "Open terminal opens the member's terminal on the map, with its close button",
     (await builder
@@ -5917,6 +5933,7 @@ await session("?mock=full", 1400, 860, async (p) => {
     (await builder.getByText(/^Simulated output:/).count()) === 1,
   );
   // Centre the opened terminal in the part of the map left clear by the floating context panel.
+  await untilAnimationsEnd(p);
   const placed = await p.evaluate(() => {
     const map = document
       .querySelector('[aria-label="Team map"]')
@@ -6348,7 +6365,7 @@ await session("?mock=full", 1400, 860, async (p) => {
 
   // The card grows by a scale over its box: its layout is final from the first frame, so the process is sent its size
   // once (at the attach) and nothing while the card grows. The double click and the first frame are in one call.
-  const growing = await p.evaluate(
+  const [growing, growingKeyframes] = await p.evaluate(
     (id) =>
       new Promise((resolve) => {
         const root = document.querySelector(`[data-team-id="${id}"]`);
@@ -6366,8 +6383,15 @@ await session("?mock=full", 1400, 860, async (p) => {
           }),
         );
         const rows = [];
+        let keyframes = null;
         const start = performance.now();
         const tick = () => {
+          // The grow is the card's own animation: its keyframes are read once, when the first sample is taken.
+          keyframes ??= wrapper
+            .getAnimations()
+            .map((animation) =>
+              animation.effect.getKeyframes().map((frame) => frame.transform),
+            );
           rows.push([
             parseFloat(getComputedStyle(wrapper).width),
             scaleX(),
@@ -6375,19 +6399,27 @@ await session("?mock=full", 1400, 860, async (p) => {
           ]);
           // A timer, not a frame: the animation runs in time, and a loaded machine can starve the frames.
           if (performance.now() - start < 500) setTimeout(tick, 16);
-          else resolve(rows);
+          else resolve([rows, keyframes]);
         };
         // The first sample is after React has drawn the new size: the dispatch alone does not commit it yet.
         setTimeout(tick, 0);
       }),
     member,
   );
-  const [finalWidth, finalScale] = growing[growing.length - 1];
+  const [finalWidth] = growing[growing.length - 1];
   check(
     "the card's layout takes its final size at once, and grows by a scale over it",
     growing.every(([width]) => width === finalWidth) &&
-      growing.some(([, scale]) => scale < finalScale * 0.99),
-    JSON.stringify(growing.slice(0, 4)),
+      growingKeyframes.some(
+        (frames) =>
+          frames.length === 2 &&
+          frames[0] !== "scale(1, 1)" &&
+          frames[1] === "scale(1, 1)",
+      ),
+    JSON.stringify({
+      widths: growing.slice(0, 2),
+      keyframes: growingKeyframes,
+    }),
   );
   check(
     "the process is sent the card's size once while the card grows, not on every frame",

@@ -168,6 +168,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             agents::agent_catalog,
             agents::agent_presets,
             agents::hook_status,
+            agents::hub_status,
             agents::install_hooks,
             agents::remove_hooks,
             agents::write_agent_prompt,

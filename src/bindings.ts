@@ -282,6 +282,8 @@ export const commands = {
 	/**  The presets a new terminal offers: the shell, then each agent Lynx supports. */
 	agentPresets: () => __TAURI_INVOKE<TerminalPreset[]>("agent_presets"),
 	hookStatus: (harness: HarnessId) => typedError<HookInstallStatus, IpcError>(__TAURI_INVOKE("hook_status", { harness })),
+	/**  Whether the hub listens for hooks and CLI tools, and why not when it does not. */
+	hubStatus: () => __TAURI_INVOKE<HubStatus>("hub_status"),
 	/**
 	 *  Turns an agent on: writes its hooks and adds the browser tools. The switch in the settings is
 	 *  the user's yes; nothing here runs on its own.
@@ -1184,6 +1186,12 @@ export type HookInstallStatus = {
 	/**  The events Lynx listens to. */
 	events: string[],
 	detail: string | null,
+};
+
+/**  Whether the hub listens, and the reason when it does not. */
+export type HubStatus = {
+	listening: boolean,
+	reason: string | null,
 };
 
 export type ImpactMember = {

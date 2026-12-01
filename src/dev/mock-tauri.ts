@@ -3339,6 +3339,8 @@ export function installMockTauri(scenario: string): void {
           return AGENT_PRESETS_FIXTURE;
         case "hook_status":
           return hookStatusOf(String(args.harness));
+        case "hub_status":
+          return { listening: true, reason: null };
         case "install_hooks":
           hookStates[String(args.harness)] = "installed";
           browserToolsOn.add(String(args.harness));

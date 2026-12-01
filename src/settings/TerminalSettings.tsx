@@ -1,7 +1,6 @@
 import type { AppConfig, ColorScheme } from "@/bindings";
 import { PaletteIcon, SlidersIcon, TextAaIcon } from "@phosphor-icons/react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { DEFAULT_TERMINAL_CONFIG } from "@/config/config-store";
 import { isMacPlatform } from "@/platform-shortcuts";
 import type { ChoiceOption } from "@/settings/choice-field";
 import {
@@ -55,10 +54,11 @@ const THEMES: ChoiceOption[] = Object.entries(THEME_NAMES).map(
 );
 
 export function TerminalSettings() {
-  const { config, disabled, save } = useSettings();
+  const { config, defaults, disabled, save } = useSettings();
   const shells = useInstalledShells();
-  if (!config) return null;
+  if (!config || !defaults) return null;
   const terminal = config.terminal;
+  const defaultTerminal = defaults.terminal;
   const update = (patch: Partial<AppConfig["terminal"]>) =>
     save({ ...config, terminal: { ...terminal, ...patch } });
   const shellOptions: ChoiceOption[] = [
@@ -90,7 +90,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.fontFamily.label}
           hint={copy.settings.terminal.fontFamily.hint}
           value={terminal.fontFamily}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.fontFamily}
+          defaultValue={defaultTerminal.fontFamily}
           options={FONT_PRESETS}
           custom={{
             label: copy.settings.terminal.fontFamily.custom,
@@ -104,7 +104,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.fontSize.label}
           hint={copy.settings.terminal.fontSize.hint}
           value={terminal.fontSize}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.fontSize}
+          defaultValue={defaultTerminal.fontSize}
           min={MIN_FONT_SIZE}
           max={MAX_FONT_SIZE}
           disabled={disabled}
@@ -115,7 +115,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.scrollback.label}
           hint={copy.settings.terminal.scrollback.hint}
           value={String(terminal.scrollback)}
-          defaultValue={String(DEFAULT_TERMINAL_CONFIG.scrollback)}
+          defaultValue={String(defaultTerminal.scrollback)}
           options={SCROLLBACK_OPTIONS}
           disabled={disabled}
           onCommit={async (lines) => {
@@ -130,7 +130,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.colorScheme.label}
           hint={copy.settings.terminal.colorScheme.hint}
           value={terminal.colorScheme}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.colorScheme}
+          defaultValue={defaultTerminal.colorScheme}
           options={THEMES}
           disabled={disabled}
           onCommit={async (value) => {
@@ -144,7 +144,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.textColours.label}
           hint={copy.settings.terminal.textColours.hint}
           value={terminal.textColorScheme}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.textColorScheme}
+          defaultValue={defaultTerminal.textColorScheme}
           options={[
             {
               value: null,
@@ -169,7 +169,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.shell.label}
           hint={copy.settings.terminal.shell.hint}
           value={terminal.shell}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.shell}
+          defaultValue={defaultTerminal.shell}
           options={shellOptions}
           custom={{
             label: copy.settings.terminal.shell.custom,
@@ -199,7 +199,7 @@ export function TerminalSettings() {
           label={copy.settings.terminal.bell.label}
           hint={copy.settings.terminal.bell.hint}
           value={terminal.bell}
-          defaultValue={DEFAULT_TERMINAL_CONFIG.bell}
+          defaultValue={defaultTerminal.bell}
           options={BELL_OPTIONS}
           disabled={disabled}
           onCommit={(bell) =>

@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { commands, type AppConfig, type ConfigSnapshot } from "@/bindings";
-import { DEFAULT_TERMINAL_CONFIG, useConfigStore } from "@/config/config-store";
+import { commands, type AppConfig } from "@/bindings";
+import { useConfigStore } from "@/config/config-store";
 import { TERMINAL_PRESETS, type TerminalPreset } from "@/agents/agent-presets";
 import { startPreset } from "@/terminal/terminal-actions";
-import { session } from "@/test-support";
+import { TEST_CONFIG, configSnapshot, session } from "@/test-support";
 
 vi.mock("@/bindings", () => ({
   commands: {
@@ -28,44 +28,7 @@ function preset(id: string): TerminalPreset {
 }
 
 function withAgents(agents: AppConfig["agents"]) {
-  const snapshot: ConfigSnapshot = {
-    config: {
-      terminal: DEFAULT_TERMINAL_CONFIG,
-      worktrees: { directory: null },
-      agents,
-      notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
-      updates: { checkAutomatically: true },
-      bots: {
-        chatgpt: { enabled: false },
-        decider: { enabled: false },
-        memory: { capture: true },
-      },
-      browser: { agentAccess: "full", allowedSites: [] },
-      usage: {
-        visible: true,
-        providers: ["claude", "codex"],
-        showNames: true,
-        display: "used",
-        layout: "compact",
-        warnAt: 75,
-        criticalAt: 90,
-      },
-      git: {
-        commitMessageAgent: "auto",
-        commitMessageStyle: "conventional",
-        commitMessageInstructions: null,
-      },
-      orchestration: {
-        enabled: false,
-        releaseFinishedWorkers: true,
-      },
-    },
-    issues: [],
-    path: "/home/dev/.lynx/config.json",
-    fileExists: true,
-    fileBroken: false,
-  };
-  useConfigStore.getState().apply(snapshot);
+  useConfigStore.getState().apply(configSnapshot({ ...TEST_CONFIG, agents }));
 }
 
 /** The command a new terminal was asked to start with. */

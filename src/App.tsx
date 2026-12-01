@@ -8,6 +8,7 @@ import { DialogHost } from "@/dialog-host";
 import { useBotChatStore } from "@/bots/bot-chat-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
+import { ConfigLoadError } from "@/config/ConfigLoadError";
 import { useExplorerStore } from "@/files/explorer-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { Toaster } from "@/components/ui/sonner";
@@ -48,6 +49,8 @@ function App() {
   useWorktreeWatch(selectedWorktreePath);
   useLinkedFolderSync();
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
+  const configLoaded = useConfigStore((state) => state.snapshot !== null);
+  const configError = useConfigStore((state) => state.loadError);
   const panelCollapsed = useNavigationStore((state) => state.panelCollapsed);
   const drawerOpen = useNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
@@ -243,6 +246,10 @@ function App() {
   }, []);
 
   const panelVisible = wide && !panelCollapsed;
+  // Settings decide how terminals look and behave, so nothing renders before the first snapshot.
+  if (!configLoaded) {
+    return configError ? <ConfigLoadError message={configError} /> : null;
+  }
 
   return (
     <TooltipProvider delayDuration={400}>

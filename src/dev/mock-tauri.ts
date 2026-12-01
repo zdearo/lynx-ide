@@ -537,6 +537,7 @@ export function installMockTauri(scenario: string): void {
   if (scenario === "bench") seedBenchmark(seeded);
   let configSnapshot: ConfigSnapshot = {
     config: structuredClone(DEFAULT_CONFIG),
+    defaults: structuredClone(DEFAULT_CONFIG),
     issues:
       scenario === "broken"
         ? [

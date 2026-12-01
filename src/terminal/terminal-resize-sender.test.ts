@@ -57,39 +57,6 @@ describe("createResizeSender", () => {
   });
 });
 
-describe("createResizeSender hold", () => {
-  it("keeps the sizes while held and sends the latest one on release", async () => {
-    const sent: string[] = [];
-    const resize = createResizeSender(async ({ cols, rows }) => {
-      sent.push(`${cols}x${rows}`);
-      return true;
-    });
-
-    resize.hold(true);
-    resize({ cols: 100, rows: 30 });
-    resize({ cols: 180, rows: 30 });
-    await flush();
-    expect(sent).toEqual([]);
-
-    resize.hold(false);
-    await flush();
-    expect(sent).toEqual(["180x30"]);
-  });
-
-  it("sends nothing on release when no size came during the hold", async () => {
-    const sent: string[] = [];
-    const resize = createResizeSender(async ({ cols, rows }) => {
-      sent.push(`${cols}x${rows}`);
-      return true;
-    });
-
-    resize.hold(true);
-    resize.hold(false);
-    await flush();
-    expect(sent).toEqual([]);
-  });
-});
-
 describe("createResizeSender sizes", () => {
   it("does not send again the size it was last asked for", async () => {
     const sent: Array<{ cols: number; rows: number }> = [];
@@ -146,24 +113,6 @@ describe("createResizeSender acceptance", () => {
     await flush();
 
     expect(sent).toEqual(["100x30", "100x30"]);
-  });
-
-  it("sends nothing when a hold ends on the size the process already has", async () => {
-    const sent: string[] = [];
-    const resize = createResizeSender(async ({ cols, rows }) => {
-      sent.push(`${cols}x${rows}`);
-      return true;
-    });
-
-    resize({ cols: 100, rows: 30 });
-    await flush();
-    resize.hold(true);
-    resize({ cols: 120, rows: 30 });
-    resize({ cols: 100, rows: 30 });
-    resize.hold(false);
-    await flush();
-
-    expect(sent).toEqual(["100x30"]);
   });
 
   it("does not send again a size the process accepted", async () => {

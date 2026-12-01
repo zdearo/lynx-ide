@@ -3,11 +3,9 @@ export interface TerminalSize {
   rows: number;
 }
 
-/** A terminal's size sender: call it with each size, and hold it while the process must keep its size. */
+/** A terminal's size sender: call it with each size. */
 export interface ResizeSender {
   (size: TerminalSize): void;
-  /** While held, sizes are kept and nothing is sent; releasing sends the latest one, if the process lacks it. */
-  hold(held: boolean): void;
   /** The next size is sent even when the process has it, as when a session is attached. */
   forget(): void;
 }
@@ -25,14 +23,13 @@ export function createResizeSender(
   send: (size: TerminalSize) => Promise<boolean>,
 ): ResizeSender {
   let sending = false;
-  let held = false;
   let latest: TerminalSize | null = null;
   // The size the process has accepted: a size it already has is not sent again. A size changed back while held is one it has.
   let accepted: TerminalSize | null = null;
 
   async function drain() {
     sending = true;
-    while (latest && !held) {
+    while (latest) {
       const size = latest;
       latest = null;
       if (sameSize(accepted, size)) continue;
@@ -50,12 +47,8 @@ export function createResizeSender(
 
   const resize = ((size: TerminalSize) => {
     latest = size;
-    if (!sending && !held) void drain();
+    if (!sending) void drain();
   }) as ResizeSender;
-  resize.hold = (next: boolean) => {
-    held = next;
-    if (!held && !sending) void drain();
-  };
   resize.forget = () => {
     accepted = null;
   };

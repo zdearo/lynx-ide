@@ -84,7 +84,8 @@ impl BotTools {
         Ok(format!("Projetos registrados:\n{}", lines.join("\n")))
     }
 
-    fn request(&self, bot: &str, label: &str, arguments: &Value) -> Result<String, String> {
+    fn request(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let bot = session.bot();
         let kind = match arguments.get("kind").and_then(Value::as_str) {
             Some("project") => RequestKind::Project,
             Some("commands") => RequestKind::Commands,
@@ -124,7 +125,7 @@ impl BotTools {
         };
         match self
             .chat
-            .request_access(bot, label, request, &reason)
+            .request_access(session, request, &reason)
             .map_err(|error| error.to_string())?
         {
             RequestOutcome::Asked(message, thread) => {
@@ -201,12 +202,12 @@ impl BotTools {
         self.chat.topic_read(bot, topic).map_err(failed)
     }
 
-    fn start_command(&self, bot: &str, label: &str, arguments: &Value) -> Result<String, String> {
+    fn start_command(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
         let command = arguments
             .get("command")
             .and_then(Value::as_str)
             .ok_or("Informe o comando com o campo command.")?;
-        let session = self.processes.start(bot, label, command)?;
+        let session = self.processes.start(session, command)?;
         Ok(format!(
             "Iniciei \"{}\". Id: {session}. Ele continua rodando depois da sua resposta. Use {COMMANDS_STATUS} para ver a saída e {STOP_COMMAND} para parar.",
             command.trim()
@@ -341,11 +342,11 @@ impl ToolHandler for BotTools {
         let Ok(session) = session_id.parse::<SessionKey>() else {
             return result("Só um bot pode usar esta ferramenta.", true);
         };
-        let (bot, label) = (session.bot(), session.label());
+        let bot = session.bot();
         let outcome = match tool {
             LIST => self.list(bot),
-            REQUEST => self.request(bot, &label, &arguments),
-            START_COMMAND => self.start_command(bot, &label, &arguments),
+            REQUEST => self.request(&session, &arguments),
+            START_COMMAND => self.start_command(&session, &arguments),
             COMMANDS_STATUS => Ok(self.commands_status(bot)),
             STOP_COMMAND => self.stop_command(bot, &arguments),
             MEMORY => self.memory(bot, &arguments),
@@ -491,11 +492,11 @@ mod tests {
 
     use super::*;
     use crate::bots::bot_access::{Grant, RepoRef};
-    use crate::bots::bot_bridge::session_of;
     use crate::bots::bot_conversation;
     use crate::bots::bot_folder::{self, NewBot};
     use crate::bots::bot_processes::CommandHost;
     use crate::bots::claude_cli::ClaudeCli;
+    use crate::bots::conversation_key::SessionKey;
 
     /// Terminals that only exist in name: a command starts as `t1`, `t2`… and keeps running.
     #[derive(Default)]
@@ -583,7 +584,12 @@ mod tests {
 
     /// Calls a tool as the bot's session, and returns whether it failed and the text it answered.
     fn call(tools: &BotTools, bot: &str, tool: &str, arguments: Value) -> (bool, String) {
-        let answer = tools.call(&session_of(bot, "test"), "claude", tool, arguments);
+        let answer = tools.call(
+            &SessionKey::of(bot, "test").to_string(),
+            "claude",
+            tool,
+            arguments,
+        );
         let text = answer["content"][0]["text"].as_str().unwrap_or_default();
         (answer["isError"].as_bool().unwrap_or(true), text.to_owned())
     }

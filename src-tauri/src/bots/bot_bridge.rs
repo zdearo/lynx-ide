@@ -91,11 +91,6 @@ impl Drop for SessionGuard {
     }
 }
 
-/// The session id of one turn of a bot on the hub, as the hub and the tools read it back. See [`SessionKey`].
-pub fn session_of(bot: &str, label: &str) -> String {
-    SessionKey::of(bot, label).to_string()
-}
-
 /// The bot a session belongs to, or None when the session is not a bot's.
 pub fn bot_of_session(session: &str) -> Option<String> {
     session
@@ -134,7 +129,7 @@ mod tests {
         );
 
         let env: std::collections::HashMap<String, String> = bridge
-            .session_env(&session_of("ada", "t1"))
+            .session_env(&SessionKey::of("ada", "t1").to_string())
             .into_iter()
             .collect();
 
@@ -144,7 +139,7 @@ mod tests {
 
     #[test]
     fn a_session_names_its_bot_and_nothing_else_parses() {
-        let session = session_of("ada", "ch-dev");
+        let session = SessionKey::of("ada", "ch-dev").to_string();
         assert_eq!(bot_of_session(&session).as_deref(), Some("ada"));
         for other in ["bot:ada", "bot::t1", "bot:ada:", "ada:t1", "agent-1"] {
             assert_eq!(bot_of_session(other), None, "{other}");

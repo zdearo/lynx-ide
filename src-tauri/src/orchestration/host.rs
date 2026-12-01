@@ -67,9 +67,8 @@ impl WorkerHost for AppWorkers {
             return;
         };
         let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
-        let (bot, label) = (key.bot().to_owned(), key.label());
-        chat.wake_reports(&bot, &label);
-        BotChat::kick(chat, bot, label);
+        chat.wake_reports(&key);
+        BotChat::kick(chat, key);
     }
 
     fn changed(&self) {

@@ -371,7 +371,7 @@ fn canonical(value: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bots::bot_bridge::session_of;
+    use crate::bots::conversation_key::SessionKey;
 
     const TURN: &str = "bot:ada:t1";
 
@@ -463,9 +463,9 @@ mod tests {
         );
         let id = waiting(&gate, TURN)[0].id.clone();
 
-        let other_thread = session_of("ada", "t2");
-        let other_bot = session_of("bia", "t1");
-        let channel = session_of("ada", "ch-dev");
+        let other_thread = SessionKey::of("ada", "t2").to_string();
+        let other_bot = SessionKey::of("bia", "t1").to_string();
+        let channel = SessionKey::of("ada", "ch-dev").to_string();
         for session in [other_thread.as_str(), other_bot.as_str(), channel.as_str()] {
             assert_eq!(
                 gate.answer(session, &id, Decision::Approve, now),

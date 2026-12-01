@@ -6,6 +6,7 @@
 //!   cargo build -p lynx-ide
 //!   unshare -rn cargo test -p lynx-ide --lib mediation_ -- --ignored --nocapture
 
+use super::conversation_key::SessionKey;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -360,7 +361,7 @@ fn set_calls(script: &Mutex<Script>, calls: Vec<(&str, Value)>) {
 }
 
 fn ask(cli: &ClaudeCli, thread: &str, message: &str) -> ClaudeAnswer {
-    cli.ask_streaming("ada", thread, message, &mut |_| {})
+    cli.ask_streaming(&SessionKey::of("ada", thread), message, &mut |_| {})
 }
 
 /// The newest model answer's tool result, the text the model is told.
@@ -647,14 +648,22 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
         "mcp__crm__send_email",
         json!({ "to": "ana@example.com", "body": "oi" }),
     );
-    ungated.ask_streaming("ada", &ada_thread, "send it without the gate", &mut |_| {});
+    ungated.ask_streaming(
+        &SessionKey::of("ada", &ada_thread),
+        "send it without the gate",
+        &mut |_| {},
+    );
     assert_eq!(
         crm_calls.lock().expect("calls").len(),
         2,
         "an unmediated protected server is never called"
     );
     set_call(&script, "mcp__notes__get_contact", json!({ "id": "3" }));
-    ungated.ask_streaming("ada", &ada_thread, "note 3 without the gate", &mut |_| {});
+    ungated.ask_streaming(
+        &SessionKey::of("ada", &ada_thread),
+        "note 3 without the gate",
+        &mut |_| {},
+    );
     assert_eq!(notes_calls.lock().expect("calls").len(), 2);
 
     // 10. The arguments the person was shown are kept by Lynx for the screen only: no file Lynx writes holds
@@ -684,7 +693,7 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
 }
 
 fn ask_as(cli: &ClaudeCli, bot: &str, thread: &str, message: &str) -> ClaudeAnswer {
-    cli.ask_streaming(bot, thread, message, &mut |_| {})
+    cli.ask_streaming(&SessionKey::of(bot, thread), message, &mut |_| {})
 }
 
 /// The MCP tool names a server received, in order.
@@ -865,8 +874,7 @@ fn a_confidential_turn_runs_only_what_its_grant_names_and_nothing_else() {
     ungated.attach_confidential(Arc::clone(&grants));
     set_call(&script, "mcp__crm__get_contact", json!({ "id": "1" }));
     ungated.ask_streaming(
-        "ada",
-        &ada_thread,
+        &SessionKey::of("ada", &ada_thread),
         "look up contact 1 without the gate",
         &mut |_| {},
     );

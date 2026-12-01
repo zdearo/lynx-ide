@@ -549,8 +549,11 @@ export type AgentEntry = {
 	hooks: HookInstallStatus,
 };
 
-/**  What the user sees for an agent session. `Done` means it finished and nobody has looked yet. */
-export type AgentStatus = "working" | "needsYou" | "done" | "idle";
+/**
+ *  What the user sees for an agent session. `Done` means it finished and nobody has looked yet.
+ *  `Unknown` means no authoritative signal has arrived (no hook, and its job is not in the foreground).
+ */
+export type AgentStatus = "working" | "needsYou" | "done" | "idle" | "unknown";
 
 /**  What a session is running now: a harness and its status, or nothing for a plain shell. */
 export type AgentStatusChanged = {

@@ -4,7 +4,7 @@ import { commands, type ChangedFile } from "@/bindings";
 import { changeOf, useChangesStore } from "@/changes/changes-store";
 import { failure, ok } from "@/test-support";
 
-vi.mock("@/bindings", () => ({ commands: { listChanges: vi.fn() } }));
+vi.mock("@/bindings", () => ({ commands: { refreshChanges: vi.fn() } }));
 
 const api = vi.mocked(commands);
 const initialState = useChangesStore.getState();
@@ -19,39 +19,64 @@ const modified = (path: string): ChangedFile => ({
   unstaged: "modified",
 });
 
+const version = (number: number, files: ChangedFile[]) => ({
+  worktreePath: wt,
+  version: number,
+  files,
+  git: false,
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   useChangesStore.setState(initialState, true);
 });
 
-describe("refresh", () => {
-  it("stores the files and counts the read", async () => {
-    api.listChanges.mockResolvedValue(ok([modified("a.ts")]));
-
-    await useChangesStore.getState().refresh(wt);
+describe("receive", () => {
+  it("stores the files and the version the backend sent", () => {
+    useChangesStore.getState().receive(version(1, [modified("a.ts")]));
 
     const changes = useChangesStore.getState().byWorktree[wt];
-    expect(changes).toMatchObject({ status: "ready", tick: 1 });
+    expect(changes).toMatchObject({ status: "ready", version: 1 });
     expect(changeOf(changes, "a.ts")).toBeDefined();
     expect(changeOf(changes, "b.ts")).toBeUndefined();
   });
 
-  it("keeps the same list object when nothing changed", async () => {
-    api.listChanges.mockImplementation(async () => ok([modified("a.ts")]));
-    await useChangesStore.getState().refresh(wt);
+  it("ignores a version that is not newer than the one held", () => {
+    const { receive } = useChangesStore.getState();
+    receive(version(2, [modified("a.ts")]));
+
+    receive(version(1, [modified("b.ts")]));
+
+    const changes = useChangesStore.getState().byWorktree[wt];
+    expect(changes.version).toBe(2);
+    expect(changeOf(changes, "b.ts")).toBeUndefined();
+  });
+
+  it("keeps the same list object when a new version has the same files", () => {
+    const { receive } = useChangesStore.getState();
+    receive(version(1, [modified("a.ts")]));
     const first = useChangesStore.getState().byWorktree[wt].files;
 
-    await useChangesStore.getState().refresh(wt);
+    receive(version(2, [modified("a.ts")]));
 
     const second = useChangesStore.getState().byWorktree[wt];
     expect(second.files).toBe(first);
-    expect(second.tick).toBe(2);
+    expect(second.version).toBe(2);
+  });
+});
+
+describe("refresh", () => {
+  it("asks the backend to read the changes again", async () => {
+    api.refreshChanges.mockResolvedValue(ok(null));
+
+    await useChangesStore.getState().refresh(wt);
+
+    expect(api.refreshChanges).toHaveBeenCalledWith(wt);
   });
 
-  it("keeps the last list when a later read fails", async () => {
-    api.listChanges.mockResolvedValueOnce(ok([modified("a.ts")]));
-    await useChangesStore.getState().refresh(wt);
-    api.listChanges.mockResolvedValueOnce(failure("git", "boom"));
+  it("keeps the last list when the read fails", async () => {
+    useChangesStore.getState().receive(version(1, [modified("a.ts")]));
+    api.refreshChanges.mockResolvedValue(failure("git", "boom"));
 
     await useChangesStore.getState().refresh(wt);
 
@@ -62,7 +87,7 @@ describe("refresh", () => {
   });
 
   it("reports the failure when there is no list to keep", async () => {
-    api.listChanges.mockResolvedValue(failure("notAGitRepo", "not a repo"));
+    api.refreshChanges.mockResolvedValue(failure("notAGitRepo", "not a repo"));
 
     await useChangesStore.getState().refresh(wt);
 

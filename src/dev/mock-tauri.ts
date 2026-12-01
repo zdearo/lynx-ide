@@ -430,6 +430,22 @@ let MOCK_CHANGES: MockChange[] = [
     unstagedLines: { added: 0, removed: 8 },
   },
 ];
+
+let mockChangesVersion = 0;
+
+/** The changed files as the backend sends them: a new version each time something may have changed. */
+function nextMockChanges(worktreePath: string, git = false) {
+  return {
+    worktreePath,
+    version: ++mockChangesVersion,
+    files: structuredClone(MOCK_CHANGES),
+    git,
+  };
+}
+
+function publishMockChanges(worktreePath: string, git = false): void {
+  void emit("worktree-changes-changed", nextMockChanges(worktreePath, git));
+}
 /** What HEAD holds for the files above that exist there. */
 const MOCK_ORIGINAL: Record<string, string> = {
   "README.md": "# Sample\n\nA project.\n",
@@ -1528,10 +1544,12 @@ export function installMockTauri(scenario: string): void {
         }
         case "watch_worktree":
           // The mock backend can always watch; the e2e sends the events itself.
-          return args.worktreePath !== null;
-        case "list_changes":
+          if (args.worktreePath === null) return null;
+          return nextMockChanges(String(args.worktreePath), true);
+        case "refresh_changes":
           await delay(60);
-          return structuredClone(MOCK_CHANGES);
+          publishMockChanges(String(args.worktreePath));
+          return null;
         case "stage_change":
           await delay(60);
           stageMockChange(String(args.relativePath));
@@ -3765,6 +3783,7 @@ export function installMockTauri(scenario: string): void {
           everything: false,
           git: false,
         });
+        publishMockChanges(worktreePath);
       },
       /** Changes a file as if another program had written it. */
       touchFile(worktreePath: string, relative: string, content: string) {

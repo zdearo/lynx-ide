@@ -11,28 +11,12 @@ use super::branch_sync::{
     BranchSync, PullKind, fetch, force_push_with_lease, pull, push, read as read_branch_sync,
 };
 use super::change_discard::discard;
-use super::change_list::{ChangedFile, list_changes as list};
 use super::change_staging::{stage, stage_many, unstage};
 use super::commit_changes::{CommitMode, commit, last_message};
 use super::commit_history::{CommitEntry, CommitFile, list as list_history, list_files};
 use super::commit_message_draft::{DraftedMessage, draft_message};
 use super::commit_message_prompt::style_text;
 use super::file_diff::{DiffSource, FileDiff, read_diff};
-
-/// The files with changes in a worktree: staged, unstaged and untracked.
-#[tauri::command]
-#[specta::specta]
-pub async fn list_changes(
-    workspace: State<'_, WorkspaceService>,
-    worktree_path: String,
-) -> Result<Vec<ChangedFile>, IpcError> {
-    let workspace = workspace.inner().clone();
-    run_blocking(move || {
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        list(&root).map_err(crate::error::AppError::from)
-    })
-    .await
-}
 
 /// The two sides of one file's diff for a source: HEAD, the index, a commit or the base branch.
 /// `original_path` is the old path of a renamed file.

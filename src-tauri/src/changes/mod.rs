@@ -4,6 +4,7 @@ pub mod branch_sync;
 pub mod change_discard;
 pub mod change_list;
 pub mod change_staging;
+pub mod change_tracker;
 pub mod changes_commands;
 pub mod commit_changes;
 pub mod commit_history;

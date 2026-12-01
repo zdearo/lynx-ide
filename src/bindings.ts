@@ -307,8 +307,6 @@ export const commands = {
 	writeFile: (worktreePath: string, relativePath: string, content: string, expectedHash: string | null) => typedError<FileText, IpcError>(__TAURI_INVOKE("write_file", { worktreePath, relativePath, content, expectedHash })),
 	/**  Opens the folder that holds the item in the system file manager. */
 	revealInFileManager: (worktreePath: string, relativePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("reveal_in_file_manager", { worktreePath, relativePath })),
-	/**  The files with changes in a worktree: staged, unstaged and untracked. */
-	listChanges: (worktreePath: string) => typedError<ChangedFile[], IpcError>(__TAURI_INVOKE("list_changes", { worktreePath })),
 	/**
 	 *  The two sides of one file's diff for a source: HEAD, the index, a commit or the base branch.
 	 *  `original_path` is the old path of a renamed file.
@@ -412,11 +410,23 @@ export const commands = {
 	/**  Pushes the branch if the remote lacks it, then opens the pull request. */
 	createPullRequest: (worktreePath: string, request: CreatePullRequestRequest) => typedError<CreatedPullRequest, IpcError>(__TAURI_INVOKE("create_pull_request", { worktreePath, request })),
 	/**
-	 *  Watches this worktree, and stops watching the previous one. `None` only stops. Answers whether
-	 *  it is being watched: a worktree with too many folders, or a system that refuses, is not, and
-	 *  the interface then reads it again on a timer.
+	 *  Watches this worktree, and stops watching the previous one. `None` only stops. The changed
+	 *  files are read here too and sent to the screen as they change.
 	 */
-	watchWorktree: (worktreePath: string | null) => typedError<boolean, IpcError>(__TAURI_INVOKE("watch_worktree", { worktreePath })),
+	watchWorktree: (worktreePath: string | null) => typedError<{
+	worktreePath: string,
+	/**  Grows with every change; the screen keeps the newest version it has seen. */
+	version: number,
+	files: ChangedFile[],
+	/**  HEAD moved since the last version: the branch and the commits may differ too. */
+	git: boolean,
+} | null, IpcError>(__TAURI_INVOKE("watch_worktree", { worktreePath })),
+	/**
+	 *  Reads the changes of the worktree on screen again now, after the screen changed something on
+	 *  disk. A new version goes out even when the list is the same: a diff on screen may be stale.
+	 *  A worktree that is not on screen has nothing to read for, so it is a no-op.
+	 */
+	refreshChanges: (worktreePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("refresh_changes", { worktreePath })),
 	/**
 	 *  The plan limits the settings ask for. Nothing is read while the footer's limits are off.
 	 *  `force` skips the cache: used on refresh.
@@ -497,6 +507,7 @@ export const events = {
 	terminalTitleChanged: makeEvent<TerminalTitleChanged>("terminal-title-changed"),
 	updateStatusChanged: makeEvent<UpdateStatusChanged>("update-status-changed"),
 	worktreeChanged: makeEvent<WorktreeChanged>("worktree-changed"),
+	worktreeChangesChanged: makeEvent<WorktreeChangesChanged>("worktree-changes-changed"),
 	worktreeCreated: makeEvent<WorktreeCreated>("worktree-created"),
 };
 
@@ -1924,6 +1935,16 @@ export type WorktreeChanged = {
 	/**  Too many folders changed to list: read everything that is open again. */
 	everything: boolean,
 	/**  Git's own state moved: the index or `HEAD` was written (a stage, a commit, a checkout). */
+	git: boolean,
+};
+
+/**  The changed files of a worktree at one version. Sent only when something changed. */
+export type WorktreeChangesChanged = {
+	worktreePath: string,
+	/**  Grows with every change; the screen keeps the newest version it has seen. */
+	version: number,
+	files: ChangedFile[],
+	/**  HEAD moved since the last version: the branch and the commits may differ too. */
 	git: boolean,
 };
 

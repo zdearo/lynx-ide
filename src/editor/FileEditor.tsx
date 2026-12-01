@@ -84,6 +84,7 @@ function EditView({
     try {
       const outcome = await store.save(worktreePath, file.path, text, force);
       if (outcome === "saved") {
+        // The backend's changes are read again so the diff on screen is new, even when the list is not.
         void useChangesStore.getState().refresh(worktreePath);
       }
     } catch (error) {

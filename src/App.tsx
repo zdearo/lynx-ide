@@ -25,6 +25,7 @@ import { copy } from "@/ui-copy";
 import { notifyAgentStatus } from "@/notifications/notify-agent-status";
 import { notifyUpdate } from "@/updates/notify-update";
 import { useUpdateStore } from "@/updates/update-store";
+import { applyChangesVersion } from "@/changes/apply-changes-version";
 import { applyWorktreeChange } from "@/watching/apply-worktree-change";
 import { useWorktreeWatch } from "@/watching/use-worktree-watch";
 import { useLinkedFolderSync } from "@/workspace/projects/use-linked-folder-sync";
@@ -107,6 +108,13 @@ function App() {
     const unlistenWorktree = events.worktreeChanged.listen(({ payload }) => {
       applyWorktreeChange(payload);
     });
+
+    // The changed files of the worktree on screen, as the backend reads them.
+    const unlistenChanges = events.worktreeChangesChanged.listen(
+      ({ payload }) => {
+        applyChangesVersion(payload);
+      },
+    );
 
     // An agent made a worktree: the sidebar lists it only once the screen reads the project again.
     const unlistenWorktreeCreated = events.worktreeCreated.listen(
@@ -224,6 +232,7 @@ function App() {
       void unlistenClosed.then((unlisten) => unlisten());
       void unlistenAgentStatus.then((unlisten) => unlisten());
       void unlistenWorktree.then((unlisten) => unlisten());
+      void unlistenChanges.then((unlisten) => unlisten());
       void unlistenWorktreeCreated.then((unlisten) => unlisten());
       void unlistenChatGpt.then((unlisten) => unlisten());
       void unlistenBotReply.then((unlisten) => unlisten());

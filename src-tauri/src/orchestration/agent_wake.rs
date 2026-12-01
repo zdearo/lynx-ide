@@ -104,7 +104,9 @@ impl CoordinatorGate {
         }
         match live.status {
             Some(AgentStatus::Idle | AgentStatus::Done) => Step::Deliver,
-            Some(AgentStatus::Working | AgentStatus::NeedsYou) | None => Step::Wait,
+            Some(AgentStatus::Working | AgentStatus::NeedsYou | AgentStatus::Unknown) | None => {
+                Step::Wait
+            }
         }
     }
 }

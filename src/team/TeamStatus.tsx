@@ -1,5 +1,6 @@
 import {
   CheckCircleIcon,
+  CircleDashedIcon,
   QuestionIcon,
   RadioButtonIcon,
   SpinnerGapIcon,
@@ -34,6 +35,13 @@ export function TeamStatusIcon({ status }: { status: TeamStatus }) {
     case "failed":
       return (
         <XCircleIcon aria-hidden className="size-3 shrink-0 text-destructive" />
+      );
+    case "unknown":
+      return (
+        <CircleDashedIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
       );
     default:
       return (

@@ -8,6 +8,7 @@ describe("agentStatusText", () => {
     expect(agentStatusText(true, "needsYou", null)).toBe("needs you");
     expect(agentStatusText(true, "done", null)).toBe("done");
     expect(agentStatusText(true, "idle", null)).toBe("idle");
+    expect(agentStatusText(true, "unknown", null)).toBe("status unknown");
   });
 
   it("treats a running agent that has not reported yet as idle", () => {

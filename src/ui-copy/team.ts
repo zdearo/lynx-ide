@@ -18,6 +18,7 @@ export const teamCopy = {
       needsYou: "Needs you",
       done: "Done",
       idle: "Waiting",
+      unknown: "Unknown",
       closed: "Closed",
       failed: "Failed",
     },

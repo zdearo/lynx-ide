@@ -125,6 +125,7 @@ export const workspaceCopy = {
       needsYou: "needs you",
       done: "done",
       idle: "idle",
+      unknown: "status unknown",
     },
     group: (count: number, running: number) => {
       const agents = count === 1 ? "1 agent" : `${count} agents`;

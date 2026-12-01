@@ -34,6 +34,11 @@ export const shellCopy = {
     generic: "Something went wrong",
   },
 
+  configLoadError: {
+    title: "Lynx could not read its settings",
+    retry: "Try again",
+  },
+
   quit: {
     title: "Close Lynx?",
     body: (sessions: number) =>

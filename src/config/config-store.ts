@@ -8,6 +8,7 @@ import {
   type TerminalConfig,
   type UsageConfig,
 } from "@/bindings";
+import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 
 /** The plans whose limits Lynx reads, in the order the footer shows them. */
@@ -16,6 +17,8 @@ export const USAGE_PROVIDERS: HarnessId[] = ["claude", "codex"];
 interface ConfigState {
   /** Null until the first snapshot arrives. The app renders nothing before it, so nothing reads a guess. */
   snapshot: ConfigSnapshot | null;
+  /** Why the first snapshot did not arrive; the app shows it with a retry. Null while nothing failed. */
+  loadError: string | null;
   load: () => Promise<void>;
   /** Saves the whole config; rejects with the backend's reason when it is refused. */
   save: (config: AppConfig) => Promise<void>;
@@ -24,9 +27,14 @@ interface ConfigState {
 
 export const useConfigStore = create<ConfigState>((set) => ({
   snapshot: null,
+  loadError: null,
 
   async load() {
-    set({ snapshot: await unwrap(commands.getConfig()) });
+    try {
+      set({ snapshot: await unwrap(commands.getConfig()), loadError: null });
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
+    }
   },
 
   async save(config) {

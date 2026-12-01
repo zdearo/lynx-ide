@@ -130,8 +130,6 @@ interface TeamState {
   openingPending: number;
   /** The size of each open terminal the user resized, by id. A terminal not listed has the default size. */
   terminalSizes: Record<string, CardSize>;
-  /** The members whose node is changing size, or being resized: their terminals hold the process's size until it lands. */
-  movingIds: string[];
   /** Whether the add-member dialog is open. */
   addOpen: boolean;
 
@@ -141,7 +139,6 @@ interface TeamState {
   openTerminal: (id: string) => void;
   closeTerminal: (id: string) => void;
   setTerminalSize: (id: string, size: CardSize) => void;
-  setMoving: (id: string, moving: boolean) => void;
   select: (id: string | null, options?: { revealContext?: boolean }) => void;
   revealMember: (id: string) => Promise<boolean>;
   /** Picks a note on the map. It replaces a member's pick, and a member's pick replaces it. */
@@ -489,7 +486,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   openIds: [],
   openingPending: 0,
   terminalSizes: {},
-  movingIds: [],
   noteLinks: [],
   creatingNote: false,
   addOpen: false,
@@ -543,12 +539,6 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   setTerminalSize: (id, size) =>
     set((state) => ({
       terminalSizes: { ...state.terminalSizes, [id]: size },
-    })),
-  setMoving: (id, moving) =>
-    set((state) => ({
-      movingIds: moving
-        ? [...state.movingIds.filter((moved) => moved !== id), id]
-        : state.movingIds.filter((moved) => moved !== id),
     })),
   select: (selectedId, { revealContext = true } = {}) => {
     set((state) => ({

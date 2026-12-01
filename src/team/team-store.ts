@@ -12,7 +12,7 @@ import type {
   TeamSnapshot,
   TerminalInfo,
 } from "@/bindings";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { currentPresets } from "@/agents/agent-catalog-store";
 import { type BotProvider } from "@/bots/bot-colors";
 import { isMockBackend } from "@/dev/mock-mode";
 import { errorMessage } from "@/lib/error-message";
@@ -389,7 +389,7 @@ export function roleOf(
 /** The agent's name as the presets give it, e.g. "Claude Code". */
 export function agentNameOf(harness: HarnessId): string {
   return (
-    TERMINAL_PRESETS.find((preset) => preset.harness === harness)?.label ??
+    currentPresets().find((preset) => preset.harness === harness)?.label ??
     harness
   );
 }

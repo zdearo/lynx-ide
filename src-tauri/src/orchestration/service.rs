@@ -292,10 +292,9 @@ pub struct Reading {
 /// The state of one worker of an orchestrator's team, as the orchestrator reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerState {
-    pub member_id: String,
-    pub role: String,
-    pub harness: Option<HarnessId>,
-    pub task_state: TaskState,
+    /// The member itself: id, role, agent and task state are read from it, not copied.
+    pub member: TeamMember,
+    /// Live: whether the member's session runs. Not stored on the member.
     pub running: bool,
 }
 
@@ -2243,10 +2242,7 @@ impl Orchestration {
                         .is_some_and(|parent| parent_ids.contains(parent))
             })
             .map(|member| WorkerState {
-                member_id: member.id.clone(),
-                role: member.role.clone(),
-                harness: member.harness,
-                task_state: member.task_state.unwrap_or(TaskState::Pending),
+                member: member.clone(),
                 running: self.is_running(member),
             })
             .collect())

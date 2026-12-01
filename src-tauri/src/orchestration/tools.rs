@@ -715,10 +715,10 @@ fn check_answer(check: &Check) -> Value {
         .iter()
         .map(|worker| {
             json!({
-                "memberId": worker.member_id,
-                "role": worker.role,
-                "agent": worker.harness.map(harness_name),
-                "taskState": worker.task_state.as_str(),
+                "memberId": worker.member.id,
+                "role": worker.member.role,
+                "agent": worker.member.harness.map(harness_name),
+                "taskState": worker.member.task_state.unwrap_or(TaskState::Pending).as_str(),
                 "running": worker.running,
             })
         })

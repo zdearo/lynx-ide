@@ -4101,6 +4101,8 @@ await session("?mock=full", 1400, 800, async (p) => {
       ((await cleanUp.textContent()) ?? "").includes("closes its terminals"),
   );
   await p.evaluate(axeSource);
+  // axe reads colours: a dialog that is still fading in reads as low contrast.
+  await untilAnimationsEnd(p);
   const cleanUpAxe = await p.evaluate(async () => {
     const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
     return r.violations.map(

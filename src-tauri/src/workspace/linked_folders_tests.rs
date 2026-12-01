@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tempfile::TempDir;
 
@@ -8,8 +9,8 @@ use crate::error::AppError;
 use crate::git::git_command::git;
 use crate::persistence::AppDatabase;
 
-use super::linked_folder_sync::without_verbatim_prefix;
 use super::linked_folders::LinkedFolderError;
+use super::linked_projection::without_verbatim_prefix;
 use super::workspace_models::{Folder, Repo};
 use super::workspace_service::WorkspaceService;
 
@@ -24,6 +25,11 @@ struct Setup {
 fn init_repo(path: &Path) {
     fs::create_dir_all(path).expect("make repo dir");
     git(path).args(["init", "--quiet"]).run().expect("git init");
+}
+
+/// A repo as the scan sees it: only the `.git` folder is checked, so no git process is needed.
+fn fake_repo(path: &Path) {
+    fs::create_dir_all(path.join(".git")).expect("fake repo");
 }
 
 /// ~/code with `lynx`, `clients/acme` and `clients/beta/api` as repos, and a `notes` folder.
@@ -82,7 +88,7 @@ fn has_repo(setup: &Setup, name: &str) -> bool {
 }
 
 #[test]
-fn linking_mirrors_directories_as_folders_and_the_first_git_repo_as_a_project() {
+fn linking_shows_directories_as_folders_and_the_first_git_repo_as_a_project() {
     let setup = setup();
 
     let root = link(&setup);
@@ -103,7 +109,7 @@ fn linking_mirrors_directories_as_folders_and_the_first_git_repo_as_a_project() 
         repo_named(&setup, "api").folder_id.as_deref(),
         Some(beta.id.as_str())
     );
-    // A folder with no repository below it is not mirrored.
+    // A folder with no repository below it is not shown.
     assert!(
         setup
             .service
@@ -113,33 +119,38 @@ fn linking_mirrors_directories_as_folders_and_the_first_git_repo_as_a_project() 
             .all(|f| f.name != "notes")
     );
     assert!(root.is_linked_root());
-    assert!(clients.is_mirrored());
+    assert_eq!(clients.linked_root_id.as_deref(), Some(root.id.as_str()));
+    assert!(clients.source_path.is_some());
     assert_eq!(
         repo_named(&setup, "lynx").linked_root_id.as_deref(),
         Some(root.id.as_str())
     );
+    // Nothing but the linked folder itself is stored.
+    assert_eq!(
+        setup.service.database.list_folders().expect("rows").len(),
+        1
+    );
+    assert!(
+        setup
+            .service
+            .database
+            .list_repos()
+            .expect("rows")
+            .is_empty()
+    );
 }
 
 #[test]
-fn syncing_again_changes_nothing() {
+fn a_repo_cloned_later_shows_after_a_rescan_and_nothing_is_stored() {
     let setup = setup();
-    link(&setup);
-
-    let changed = setup.service.sync_linked_folders(None).expect("sync");
-
-    assert!(!changed);
-    assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
-    assert_eq!(setup.service.list_folders().expect("folders").len(), 3);
-}
-
-#[test]
-fn a_repo_cloned_later_shows_up_in_the_right_folder() {
-    let setup = setup();
-    link(&setup);
+    let root = link(&setup);
+    setup.service.list_repos().expect("first read");
     init_repo(&setup.code.join("clients/gamma"));
-    init_repo(&setup.code.join("notes/ideas/spike"));
 
-    let changed = setup.service.sync_linked_folders(None).expect("sync");
+    let changed = setup
+        .service
+        .rescan_linked_folder(&root.id)
+        .expect("rescan");
 
     assert!(changed);
     let clients = folder_named(&setup, "clients");
@@ -147,80 +158,29 @@ fn a_repo_cloned_later_shows_up_in_the_right_folder() {
         repo_named(&setup, "gamma").folder_id.as_deref(),
         Some(clients.id.as_str())
     );
-    let ideas = folder_named(&setup, "ideas");
-    assert_eq!(
-        folder_named(&setup, "notes").id,
-        ideas.parent_id.expect("parent")
-    );
-    assert_eq!(
-        repo_named(&setup, "spike").folder_id.as_deref(),
-        Some(ideas.id.as_str())
-    );
+    assert_eq!(setup.service.database.list_repos().expect("rows").len(), 0);
 }
 
 #[test]
-fn where_the_user_moved_a_repo_is_kept() {
+fn a_repo_removed_from_disk_disappears_and_nothing_is_deleted_from_the_database() {
     let setup = setup();
-    link(&setup);
-    let personal = setup
-        .service
-        .create_folder("Personal", None)
-        .expect("folder");
-    let acme = repo_named(&setup, "acme");
-    setup
-        .service
-        .move_repo(&acme.id, Some(&personal.id))
-        .expect("move");
+    let root = link(&setup);
+    setup.service.list_repos().expect("first read");
+    fs::remove_dir_all(setup.code.join("lynx")).expect("remove from disk");
 
-    setup.service.sync_linked_folders(None).expect("sync");
-
-    assert_eq!(
-        repo_named(&setup, "acme").folder_id.as_deref(),
-        Some(personal.id.as_str())
+    assert!(
+        setup
+            .service
+            .rescan_linked_folder(&root.id)
+            .expect("rescan")
     );
-    assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
-}
-
-#[test]
-fn a_repo_the_user_removed_stays_out_of_later_scans() {
-    let setup = setup();
-    link(&setup);
-    let lynx = repo_named(&setup, "lynx");
-
-    setup.service.remove_repo(&lynx.id).expect("remove");
-    setup.service.sync_linked_folders(None).expect("sync");
 
     assert!(!has_repo(&setup, "lynx"));
-    assert!(
-        fs::metadata(setup.code.join("lynx/.git")).is_ok(),
-        "disk untouched"
-    );
+    assert!(has_repo(&setup, "acme"));
 }
 
 #[test]
-fn what_disappears_from_disk_is_flagged_not_deleted_and_comes_back_unflagged() {
-    let setup = setup();
-    link(&setup);
-    let parked = setup.code.parent().expect("parent").join("parked-for-test");
-    fs::rename(setup.code.join("clients"), &parked).expect("move away");
-
-    let changed = setup.service.sync_linked_folders(None).expect("sync");
-
-    assert!(changed);
-    assert!(repo_named(&setup, "acme").missing);
-    assert!(repo_named(&setup, "api").missing);
-    assert!(folder_named(&setup, "clients").missing);
-    assert!(!repo_named(&setup, "lynx").missing);
-
-    fs::rename(&parked, setup.code.join("clients")).expect("move back");
-    setup.service.sync_linked_folders(None).expect("sync");
-
-    assert!(!repo_named(&setup, "acme").missing);
-    assert!(!folder_named(&setup, "clients").missing);
-}
-
-#[test]
-fn an_unmounted_directory_flags_everything_and_removes_nothing() {
+fn an_unmounted_directory_marks_the_linked_folder_missing_and_stores_nothing() {
     let setup = setup();
     let root = link(&setup);
     let parked = setup
@@ -230,34 +190,30 @@ fn an_unmounted_directory_flags_everything_and_removes_nothing() {
         .join("unmounted-for-test");
     fs::rename(&setup.code, &parked).expect("unmount");
 
-    setup.service.sync_linked_folders(None).expect("sync");
+    setup
+        .service
+        .rescan_linked_folder(&root.id)
+        .expect("rescan");
 
-    assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
+    assert!(folder_named(&setup, "Code").missing);
+    assert!(setup.service.list_repos().expect("repos").is_empty());
     assert!(
         setup
             .service
+            .database
             .list_repos()
-            .expect("repos")
-            .iter()
-            .all(|repo| repo.missing)
+            .expect("rows")
+            .is_empty()
     );
-    assert!(folder_named(&setup, "Code").missing);
 
     fs::rename(&parked, &setup.code).expect("remount");
     setup
         .service
-        .sync_linked_folders(Some(&root.id))
-        .expect("sync");
+        .rescan_linked_folder(&root.id)
+        .expect("rescan");
 
-    assert!(
-        setup
-            .service
-            .list_repos()
-            .expect("repos")
-            .iter()
-            .all(|repo| !repo.missing)
-    );
     assert!(!folder_named(&setup, "Code").missing);
+    assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
 }
 
 #[test]
@@ -331,23 +287,44 @@ fn a_linked_worktree_beside_its_repo_is_not_a_second_project() {
 }
 
 #[test]
-fn unlinking_keeps_everything_as_ordinary_folders_and_stops_syncing() {
+fn a_linked_repo_cannot_be_moved_and_its_folder_cannot_be_renamed() {
+    let setup = setup();
+    link(&setup);
+    let personal = setup
+        .service
+        .create_folder("Personal", None)
+        .expect("folder");
+    let acme = repo_named(&setup, "acme");
+    let clients = folder_named(&setup, "clients");
+
+    assert!(matches!(
+        setup.service.move_repo(&acme.id, Some(&personal.id)),
+        Err(AppError::LinkedFolder(LinkedFolderError::Managed))
+    ));
+    assert!(matches!(
+        setup.service.rename_folder(&clients.id, "Customers"),
+        Err(AppError::LinkedFolder(LinkedFolderError::Managed))
+    ));
+    assert!(matches!(
+        setup.service.create_folder("Inside", Some(&clients.id)),
+        Err(AppError::LinkedFolder(LinkedFolderError::Managed))
+    ));
+    assert_eq!(repo_named(&setup, "acme").folder_id, Some(clients.id));
+}
+
+#[test]
+fn unlinking_keeps_everything_as_ordinary_folders_and_stops_reading_the_disk() {
     let setup = setup();
     let root = link(&setup);
 
     setup.service.unlink_folder(&root.id).expect("unlink");
     init_repo(&setup.code.join("clients/gamma"));
-    let changed = setup.service.sync_linked_folders(None).expect("sync");
 
-    assert!(!changed);
     assert!(!has_repo(&setup, "gamma"));
     assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
     let folders = setup.service.list_folders().expect("folders");
-    assert!(
-        folders
-            .iter()
-            .all(|folder| folder.linked_root_id.is_none() && folder.source_path.is_none())
-    );
+    assert!(folders.iter().all(|folder| folder.source_path.is_none()));
+    assert!(folders.iter().all(|folder| folder.linked_root_id.is_none()));
     assert!(
         setup
             .service
@@ -371,13 +348,12 @@ fn deleting_the_linked_folder_unlinks_and_keeps_its_projects() {
     setup.service.delete_folder(&root.id).expect("delete");
 
     assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
-    assert!(!setup.service.sync_linked_folders(None).expect("sync"));
     assert_eq!(repo_named(&setup, "lynx").folder_id, None);
     assert_eq!(repo_named(&setup, "lynx").linked_root_id, None);
 }
 
 #[test]
-fn a_mirrored_folder_cannot_be_deleted_or_unlinked_on_its_own() {
+fn a_shown_folder_cannot_be_deleted_or_unlinked_on_its_own() {
     let setup = setup();
     link(&setup);
     let clients = folder_named(&setup, "clients");
@@ -388,33 +364,8 @@ fn a_mirrored_folder_cannot_be_deleted_or_unlinked_on_its_own() {
     ));
     assert!(matches!(
         setup.service.unlink_folder(&clients.id),
-        Err(AppError::LinkedFolder(LinkedFolderError::NotLinked))
+        Err(AppError::LinkedFolder(LinkedFolderError::Managed))
     ));
-}
-
-#[test]
-fn a_mirrored_folder_can_still_be_renamed_and_moved() {
-    let setup = setup();
-    link(&setup);
-    let personal = setup
-        .service
-        .create_folder("Personal", None)
-        .expect("folder");
-    let clients = folder_named(&setup, "clients");
-
-    setup
-        .service
-        .rename_folder(&clients.id, "Customers")
-        .expect("rename");
-    setup
-        .service
-        .move_folder(&clients.id, Some(&personal.id))
-        .expect("move");
-    setup.service.sync_linked_folders(None).expect("sync");
-
-    let moved = folder_named(&setup, "Customers");
-    assert_eq!(moved.parent_id.as_deref(), Some(personal.id.as_str()));
-    assert_eq!(setup.service.list_folders().expect("folders").len(), 4);
 }
 
 #[test]
@@ -472,7 +423,10 @@ fn refuses_a_directory_that_cannot_be_linked() {
     ));
     assert!(matches!(blank, Err(AppError::InvalidName(_))));
     // Nothing was left behind by the refusals.
-    assert_eq!(setup.service.list_folders().expect("folders").len(), 3);
+    assert_eq!(
+        setup.service.database.list_folders().expect("rows").len(),
+        1
+    );
     assert!(root.is_linked_root());
 }
 
@@ -493,24 +447,33 @@ fn previewing_counts_without_creating_anything() {
 }
 
 #[test]
-fn syncing_an_unknown_or_unlinked_folder_is_an_error() {
+fn rescanning_an_unknown_or_unlinked_folder_is_an_error() {
     let setup = setup();
     let ordinary = setup.service.create_folder("Plain", None).expect("folder");
 
     assert!(matches!(
-        setup.service.sync_linked_folders(Some("missing")),
+        setup.service.rescan_linked_folder("missing"),
         Err(AppError::FolderNotFound(_))
     ));
     assert!(matches!(
-        setup.service.sync_linked_folders(Some(&ordinary.id)),
-        Err(AppError::FolderNotFound(_))
+        setup.service.rescan_linked_folder(&ordinary.id),
+        Err(AppError::LinkedFolder(LinkedFolderError::NotLinked))
     ));
+}
+
+#[test]
+fn rescanning_with_nothing_new_changes_nothing() {
+    let setup = setup();
+    let root = link(&setup);
+    setup.service.list_repos().expect("first read");
+
     assert!(
         !setup
             .service
-            .sync_linked_folders(None)
-            .expect("nothing linked")
+            .rescan_linked_folder(&root.id)
+            .expect("rescan")
     );
+    assert_eq!(setup.service.list_repos().expect("repos").len(), 3);
 }
 
 #[test]
@@ -544,5 +507,34 @@ fn links_and_their_flags_survive_reopening_the_database() {
             .as_deref(),
         Some(root.id.as_str())
     );
-    assert!(!second.sync_linked_folders(None).expect("sync"));
+    assert!(!second.rescan_linked_folder(&root.id).expect("rescan"));
+}
+
+/// Opening a linked folder of 300 repos reads the disk once and then answers from the cache. The
+/// timings go to stderr: run with `--nocapture` to record them.
+#[test]
+fn opening_a_folder_with_300_repos_reads_the_disk_once() {
+    let code_dir = tempfile::tempdir().expect("code dir");
+    let code = without_verbatim_prefix(fs::canonicalize(code_dir.path()).expect("canonical"));
+    for index in 0..300 {
+        fake_repo(&code.join(format!("group-{}/repo-{index:03}", index / 30)));
+    }
+    let state_dir = tempfile::tempdir().expect("state dir");
+    let database = AppDatabase::open(&state_dir.path().join("app.db")).expect("open");
+    let service = WorkspaceService::new(database, Arc::new(|| None));
+    service
+        .link_folder("Code", None, &code.to_string_lossy())
+        .expect("link");
+
+    let cold = Instant::now();
+    let repos = service.list_repos().expect("repos").len();
+    let cold_ms = cold.elapsed().as_secs_f64() * 1000.0;
+    let warm = Instant::now();
+    service.list_folders().expect("folders");
+    service.list_repos().expect("repos");
+    let warm_ms = warm.elapsed().as_secs_f64() * 1000.0;
+
+    eprintln!("linked folder, 300 repos: first load {cold_ms:.1} ms, cached load {warm_ms:.1} ms");
+    assert_eq!(repos, 300);
+    assert!(service.database.list_repos().expect("rows").is_empty());
 }

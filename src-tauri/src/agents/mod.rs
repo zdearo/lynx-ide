@@ -20,7 +20,6 @@ pub mod hook_targets;
 pub mod hub_address;
 pub mod json_hook_file;
 pub mod launch_line;
-pub mod mcp_cleanup;
 pub mod omp_hooks;
 pub mod opencode_hooks;
 pub mod plugin_file;

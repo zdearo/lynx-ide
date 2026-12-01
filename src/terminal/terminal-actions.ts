@@ -2,7 +2,7 @@ import { toast } from "sonner";
 
 import type { HarnessId } from "@/bindings";
 import { commands } from "@/bindings";
-import { useConfigStore } from "@/config/config-store";
+import { currentConfig, useConfigStore } from "@/config/config-store";
 import { useDialogStore } from "@/dialog-store";
 import { copy } from "@/ui-copy";
 import { errorMessage } from "@/lib/error-message";
@@ -94,8 +94,7 @@ export function requestCloseTerminal(id: string): void {
   const session = useTerminalStore
     .getState()
     .sessions.find((candidate) => candidate.id === id);
-  const askFirst =
-    useConfigStore.getState().snapshot?.config.terminal.confirmClose ?? false;
+  const askFirst = currentConfig().terminal.confirmClose;
   if (session?.running && askFirst) {
     useDialogStore.getState().askCloseTerminal(id);
   } else {
@@ -114,7 +113,8 @@ export async function closeActiveTerminal(): Promise<void> {
 export function handleTerminalExit(id: string, exitCode: number | null): void {
   const store = useTerminalStore.getState();
   store.markExited(id, exitCode);
+  // An exit can arrive before the first snapshot (a restored program); then the tab keeps its output.
   const closeOnExit =
-    useConfigStore.getState().snapshot?.config.terminal.closeOnExit ?? false;
+    useConfigStore.getState().snapshot?.config.terminal.closeOnExit === true;
   if (closeOnExit) void store.close(id);
 }

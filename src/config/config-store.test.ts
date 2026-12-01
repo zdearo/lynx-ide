@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { commands, type ConfigSnapshot } from "@/bindings";
+import { commands } from "@/bindings";
 import {
-  DEFAULT_BOTS_CONFIG,
-  DEFAULT_TERMINAL_CONFIG,
+  currentConfig,
   friendlyConfigError,
   useConfigStore,
 } from "@/config/config-store";
-import { failure, ok } from "@/test-support";
+import { TEST_CONFIG, configSnapshot, failure, ok } from "@/test-support";
 
 vi.mock("@/bindings", () => ({
   commands: { getConfig: vi.fn(), updateConfig: vi.fn() },
@@ -16,44 +15,11 @@ vi.mock("@/bindings", () => ({
 const api = vi.mocked(commands);
 const initialState = useConfigStore.getState();
 
-function snapshot(fontSize: number): ConfigSnapshot {
-  return {
-    config: {
-      terminal: { ...DEFAULT_TERMINAL_CONFIG, fontSize },
-      worktrees: { directory: null },
-      agents: { launchMode: "manual", launchArguments: {} },
-      notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
-      updates: { checkAutomatically: true },
-      bots: {
-        chatgpt: { enabled: false },
-        decider: { enabled: false },
-        memory: { capture: true },
-      },
-      browser: { agentAccess: "full", allowedSites: [] },
-      usage: {
-        visible: true,
-        providers: ["claude", "codex"],
-        showNames: true,
-        display: "used",
-        layout: "compact",
-        warnAt: 75,
-        criticalAt: 90,
-      },
-      git: {
-        commitMessageAgent: "auto",
-        commitMessageStyle: "conventional",
-        commitMessageInstructions: null,
-      },
-      orchestration: {
-        enabled: false,
-        releaseFinishedWorkers: true,
-      },
-    },
-    issues: [],
-    path: "/home/dev/.lynx/config.json",
-    fileExists: true,
-    fileBroken: false,
-  };
+function snapshot(fontSize: number) {
+  return configSnapshot({
+    ...TEST_CONFIG,
+    terminal: { ...TEST_CONFIG.terminal, fontSize },
+  });
 }
 
 beforeEach(() => {
@@ -102,13 +68,16 @@ describe("config store", () => {
   });
 });
 
-describe("bots defaults", () => {
-  it("keeps the ChatGPT plan off until the user turns it on", () => {
-    expect(DEFAULT_BOTS_CONFIG).toEqual({
-      chatgpt: { enabled: false },
-      decider: { enabled: false },
-      memory: { capture: true },
-    });
+describe("before the first snapshot", () => {
+  it("has no config to read, so nothing renders from a guessed one", () => {
+    expect(useConfigStore.getState().snapshot).toBeNull();
+    expect(() => currentConfig()).toThrow(/before its first snapshot/);
+  });
+
+  it("takes the defaults from the snapshot the backend sends", async () => {
+    api.getConfig.mockResolvedValue(ok(configSnapshot()));
+    await useConfigStore.getState().load();
+    expect(useConfigStore.getState().snapshot?.defaults).toEqual(TEST_CONFIG);
   });
 });
 

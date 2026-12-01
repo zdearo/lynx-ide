@@ -1984,7 +1984,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 500);
   await openClaudeTerminal(p);
-  // The card grows to its size over its transition; the terminal fits once it has landed.
+  // The card grows to its size by a scale; its layout, and so the terminal's screen, is final from the start.
   await settle(p, 900);
   check(
     "a shown tab's screen fills its box, width and height",
@@ -5993,6 +5993,7 @@ await session("?mock=full", 1400, 860, async (p) => {
         Math.abs(beforeRelative[id].x - closedRelative[id].x) <= 3 &&
         Math.abs(beforeRelative[id].y - closedRelative[id].y) <= 3,
     ),
+    JSON.stringify({ beforeRelative, closedRelative }),
   );
   check(
     "Escape closes the open card, and the focus goes back to it",
@@ -6225,7 +6226,7 @@ await session("?mock=full", 1400, 860, async (p) => {
 });
 
 // A member's terminal lives in its card, in terminal mode: it stays mounted once it is open, on the screen or not, and its
-// process gets the card's size once the card has landed. A bot's chat and an agent with no session are drawn in the card.
+// process gets the card's size once it opens. A bot's chat and an agent with no session are drawn in the card.
 await session("?mock=full", 1400, 860, async (p) => {
   const card = (id) => p.locator(`[data-team-id="${id}"]`);
   const resizes = () => p.evaluate(() => window.__lynxMock.resizes());
@@ -6345,13 +6346,18 @@ await session("?mock=full", 1400, 860, async (p) => {
     )) === member,
   );
 
-  // The card grows over its animation: the process keeps its size until the card lands, then gets the final one.
-  // The double click and the first frame are in one call, so the frames start with the growth.
+  // The card grows by a scale over its box: its layout is final from the first frame, so the process is sent its size
+  // once (at the attach) and nothing while the card grows. The double click and the first frame are in one call.
   const growing = await p.evaluate(
     (id) =>
       new Promise((resolve) => {
         const root = document.querySelector(`[data-team-id="${id}"]`);
         const wrapper = root.parentElement;
+        // The card's transform is the map's zoom, times the grow scale: a matrix whose first value is the x scale.
+        const scaleX = () => {
+          const transform = getComputedStyle(wrapper).transform;
+          return transform === "none" ? 1 : parseFloat(transform.slice(7));
+        };
         root.dispatchEvent(
           new MouseEvent("dblclick", {
             bubbles: true,
@@ -6364,23 +6370,29 @@ await session("?mock=full", 1400, 860, async (p) => {
         const tick = () => {
           rows.push([
             parseFloat(getComputedStyle(wrapper).width),
+            scaleX(),
             window.__lynxMock.resizes(),
           ]);
-          if (performance.now() - start < 500) requestAnimationFrame(tick);
+          // A timer, not a frame: the animation runs in time, and a loaded machine can starve the frames.
+          if (performance.now() - start < 500) setTimeout(tick, 16);
           else resolve(rows);
         };
-        requestAnimationFrame(tick);
+        // The first sample is after React has drawn the new size: the dispatch alone does not commit it yet.
+        setTimeout(tick, 0);
       }),
     member,
   );
-  const landed = growing[growing.length - 1][0];
-  const beforeLanding = growing.filter(([width]) => width !== landed);
+  const [finalWidth, finalScale] = growing[growing.length - 1];
   check(
-    "while the card grows its process keeps its size, and the size is sent once it has landed",
-    beforeLanding.length > 0 &&
-      beforeLanding.every(([, sent]) => sent === beforeLanding[0][1]) &&
-      growing[growing.length - 1][1] - beforeLanding[0][1] <= 3,
+    "the card's layout takes its final size at once, and grows by a scale over it",
+    growing.every(([width]) => width === finalWidth) &&
+      growing.some(([, scale]) => scale < finalScale * 0.99),
     JSON.stringify(growing.slice(0, 4)),
+  );
+  check(
+    "the process is sent the card's size once while the card grows, not on every frame",
+    growing[growing.length - 1][2] - growing[0][2] <= 1,
+    JSON.stringify(growing.map(([, , sent]) => sent)),
   );
   await settle(p, 300);
   check(
@@ -6830,8 +6842,8 @@ await session("?mock=full&perf=team5", 1400, 860, async (p) => {
     .catch(() => {});
   await settle(p, 600);
   check(
-    "opening a terminal sends the process its size at its attach, and at the landing if the card changed size",
-    (await p.evaluate(() => window.__lynxMock.resizes())) - beforeOpen <= 2,
+    "opening a terminal sends the process its size once, at its attach: the card's layout is final from the start",
+    (await p.evaluate(() => window.__lynxMock.resizes())) - beforeOpen === 1,
     String((await p.evaluate(() => window.__lynxMock.resizes())) - beforeOpen),
   );
   check(

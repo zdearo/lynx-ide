@@ -1,160 +1,174 @@
-//! Where the app's hub listens, kept in a file as well as in each session's environment. The
-//! environment is fixed when a session starts, so an agent that outlives the app's run would
-//! keep a port and token nobody listens on; the file always names the current ones.
+//! Where the app's hub listens and the token that authorizes a call. On Unix both are fixed for the
+//! app's home folder: the socket never moves and the token is kept in a private file, so a session
+//! started before a restart still reaches the hub. Windows still reads its port from `hub_file`.
 
-use std::fs;
-use std::io;
-use std::path::Path;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
-use super::hook_hub::{FILE_ENV, PORT_ENV, TOKEN_ENV};
+#[cfg(all(windows, test))]
+use super::hook_hub::PORT_ENV;
+#[cfg(unix)]
+use super::hook_hub::SOCKET_ENV;
+#[cfg(any(unix, test))]
+use super::hook_hub::TOKEN_ENV;
+#[cfg(windows)]
+use super::hub_file;
+use super::hub_link::Endpoint;
+#[cfg(unix)]
 use crate::private_file;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The token's file in the app's home folder.
+#[cfg(unix)]
+pub const TOKEN_FILE: &str = "hub.token";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubAddress {
-    pub port: u16,
+    pub endpoint: Endpoint,
     pub token: String,
 }
 
-/// The file holds the hub's token, so it is written private to its owner.
-pub fn publish(file: &Path, address: &HubAddress) -> io::Result<()> {
-    private_file::write(file, serde_json::to_string(address)?.as_bytes())
-}
-
-/// None when the file is missing or is not an address, so the caller falls back.
-pub fn read(file: &Path) -> Option<HubAddress> {
-    serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
-}
-
-/// The address a hook relay or MCP process should use right now. Read on every call, because an
-/// MCP process lives as long as its agent and the app can restart under it.
+/// The address a hook relay or CLI call should use. Read from the session's variables on Unix.
 pub fn current() -> Option<HubAddress> {
-    resolve(
-        std::env::var_os(FILE_ENV).as_deref().map(Path::new),
-        std::env::var(PORT_ENV).ok().as_deref(),
-        std::env::var(TOKEN_ENV).ok().as_deref(),
-    )
+    #[cfg(unix)]
+    {
+        from_variables(|name| std::env::var(name).ok())
+    }
+    #[cfg(windows)]
+    {
+        hub_file::current()
+    }
 }
 
-/// The file wins over the variables: they are what the session started with, the file is what the
-/// app says now. Sessions from before the file existed only have the variables.
-fn resolve(file: Option<&Path>, port: Option<&str>, token: Option<&str>) -> Option<HubAddress> {
-    file.and_then(read).or_else(|| {
-        Some(HubAddress {
-            port: port?.parse().ok()?,
-            token: token?.to_owned(),
-        })
-    })
+/// The address a session's variables name. Empty values count as missing.
+#[cfg(any(unix, test))]
+pub fn from_variables(find: impl Fn(&str) -> Option<String>) -> Option<HubAddress> {
+    let token = find(TOKEN_ENV).filter(|token| !token.is_empty())?;
+    #[cfg(unix)]
+    let endpoint = Endpoint::Socket(PathBuf::from(find(SOCKET_ENV)?));
+    #[cfg(windows)]
+    let endpoint = Endpoint::Port(find(PORT_ENV)?.parse().ok()?);
+    Some(HubAddress { endpoint, token })
 }
 
+/// The hub's token. Kept in the home folder, so it outlives a run: a session that started before a
+/// restart still holds the token the folder names. A missing or empty file gets a new token.
+/// shortcut: when the file cannot be written, the token is new every run and such sessions need a restart.
+#[cfg(unix)]
+pub fn token_for(home: &Path) -> String {
+    let file = home.join(TOKEN_FILE);
+    if let Some(token) = std::fs::read_to_string(&file)
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|token| !token.is_empty())
+    {
+        return token;
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    if let Err(error) = private_file::write(&file, token.as_bytes()) {
+        log::error!(
+            "the hub token could not be saved, so agents need a restart after this run: {error}"
+        );
+    }
+    token
+}
+
+/// Lets a test read the address a session was given, the same way a relay does.
 #[cfg(test)]
+pub fn address_in(env: &[(String, String)]) -> HubAddress {
+    from_variables(|name| {
+        env.iter()
+            .find(|(key, _)| key.as_str() == name)
+            .map(|(_, value)| value.clone())
+    })
+    .expect("the session names a hub")
+}
+
+#[cfg(all(test, unix))]
 mod tests {
+    use std::fs;
+
     use super::*;
 
-    fn address(port: u16, token: &str) -> HubAddress {
-        HubAddress {
-            port,
-            token: token.to_owned(),
-        }
+    fn lookup(pairs: &[(&str, &str)], name: &str) -> Option<String> {
+        pairs
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
     }
 
     #[test]
-    fn a_published_address_reads_back() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
+    fn a_session_names_its_socket_and_token() {
+        let found = from_variables(|name| {
+            lookup(
+                &[
+                    (SOCKET_ENV, "/home/ada/.lynx/hub.sock"),
+                    (TOKEN_ENV, "secret"),
+                ],
+                name,
+            )
+        });
 
-        publish(&file, &address(4021, "secret")).expect("publish");
-
-        assert_eq!(read(&file), Some(address(4021, "secret")));
+        assert_eq!(
+            found,
+            Some(HubAddress {
+                endpoint: Endpoint::Socket(PathBuf::from("/home/ada/.lynx/hub.sock")),
+                token: "secret".to_owned(),
+            })
+        );
     }
 
     #[test]
-    fn publishing_again_replaces_the_address_and_leaves_no_temporary_file() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
-        publish(&file, &address(1, "old")).expect("publish");
-
-        publish(&file, &address(2, "new")).expect("publish again");
-
-        assert_eq!(read(&file), Some(address(2, "new")));
-        let names: Vec<_> = fs::read_dir(dir.path())
-            .expect("list")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert_eq!(names, ["hub.json"]);
+    fn without_a_socket_or_a_token_there_is_no_address() {
+        assert_eq!(
+            from_variables(|name| lookup(&[(TOKEN_ENV, "t")], name)),
+            None
+        );
+        assert_eq!(
+            from_variables(|name| lookup(&[(SOCKET_ENV, "/s")], name)),
+            None
+        );
+        assert_eq!(
+            from_variables(|name| lookup(&[(SOCKET_ENV, "/s"), (TOKEN_ENV, "")], name)),
+            None
+        );
     }
 
     #[test]
-    fn the_folder_is_created_when_it_does_not_exist() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("not").join("yet").join("hub.json");
+    fn the_token_is_the_same_every_time_the_folder_is_opened() {
+        let home = tempfile::tempdir().expect("temp dir");
 
-        publish(&file, &address(7, "t")).expect("publish");
+        let first = token_for(home.path());
+        let second = token_for(home.path());
 
-        assert_eq!(read(&file), Some(address(7, "t")));
+        assert_eq!(first, second);
+        assert_eq!(
+            fs::read_to_string(home.path().join(TOKEN_FILE)).expect("file"),
+            first
+        );
     }
 
     #[test]
-    fn a_missing_or_broken_file_reads_as_nothing() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
-        assert_eq!(read(&file), None);
-
-        fs::write(&file, "not json").expect("write");
-        assert_eq!(read(&file), None);
-
-        fs::write(&file, r#"{"port":"high","token":"t"}"#).expect("write");
-        assert_eq!(read(&file), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_the_owner_can_read_the_file() {
+    fn the_token_file_is_only_for_its_owner() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
+        let home = tempfile::tempdir().expect("temp dir");
 
-        publish(&file, &address(1, "t")).expect("publish");
+        token_for(home.path());
 
-        let mode = fs::metadata(&file).expect("metadata").permissions().mode();
+        let mode = fs::metadata(home.path().join(TOKEN_FILE))
+            .expect("metadata")
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
-    fn the_file_wins_over_the_variables_a_session_started_with() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
-        publish(&file, &address(5000, "fresh")).expect("publish");
+    fn an_empty_token_file_gets_a_new_token() {
+        let home = tempfile::tempdir().expect("temp dir");
+        fs::write(home.path().join(TOKEN_FILE), "  \n").expect("write");
 
-        let found = resolve(Some(&file), Some("4000"), Some("stale"));
+        let token = token_for(home.path());
 
-        assert_eq!(found, Some(address(5000, "fresh")));
-    }
-
-    #[test]
-    fn the_variables_are_used_when_there_is_no_usable_file() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let missing = dir.path().join("hub.json");
-        let broken = dir.path().join("broken.json");
-        fs::write(&broken, "{").expect("write");
-        let expected = Some(address(4000, "from-env"));
-
-        assert_eq!(resolve(None, Some("4000"), Some("from-env")), expected);
-        assert_eq!(
-            resolve(Some(&missing), Some("4000"), Some("from-env")),
-            expected
-        );
-        assert_eq!(
-            resolve(Some(&broken), Some("4000"), Some("from-env")),
-            expected
-        );
-    }
-
-    #[test]
-    fn without_a_file_or_complete_variables_there_is_no_address() {
-        assert_eq!(resolve(None, None, None), None);
-        assert_eq!(resolve(None, Some("4000"), None), None);
-        assert_eq!(resolve(None, Some("high"), Some("t")), None);
+        assert!(!token.is_empty());
+        assert_eq!(token_for(home.path()), token);
     }
 }

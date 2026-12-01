@@ -4,7 +4,6 @@ use crate::unix_secs::UnixSecs;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
 #[cfg(not(target_os = "linux"))]
 use std::process::Command;
@@ -13,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
-use crate::agents::hook_hub::{HookHub, PORT_ENV, TOKEN_ENV};
+use crate::agents::hook_hub::HookHub;
+use crate::agents::hub_address::address_in;
+use crate::agents::hub_link::Stream;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::config::app_config::LaunchMode;
 use crate::persistence::{AppDatabase, TerminalSessionRecord};
@@ -445,21 +446,15 @@ fn a_session_belongs_to_its_worktree_until_it_is_closed() {
 
 /// Posts a hook report the way the relay does, to the listener the session was given.
 fn post_hook(hub: &HookHub, session: &str, harness: &str, payload: &str) -> String {
-    let env = hub.session_env(session);
-    let value = |key: &str| {
-        env.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.clone())
-            .expect("the session has hook variables")
-    };
-    let port: u16 = value(PORT_ENV).parse().expect("port");
+    let address = address_in(&hub.session_env(session));
     let body = format!(r#"{{"sessionId":"{session}","harness":"{harness}","payload":{payload}}}"#);
     let request = format!(
         "POST /agent-hook HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Lynx-Token: {}\r\nContent-Length: {}\r\n\r\n{body}",
-        value(TOKEN_ENV),
+        address.token,
         body.len()
     );
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the listener");
+    let mut stream = Stream::connect(&address.endpoint, Duration::from_secs(2))
+        .expect("connect to the listener");
     stream.write_all(request.as_bytes()).expect("write");
     let mut answer = String::new();
     stream.read_to_string(&mut answer).expect("read");
@@ -473,7 +468,8 @@ fn a_shell_becomes_the_harness_that_reports_from_it_and_back(
     end: &str,
 ) {
     let sink = Arc::new(RecordingSink::default());
-    let hub = HookHub::start();
+    let home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(home.path());
     let shell = Arc::new(|| Shell {
         program: "/bin/sh".to_owned(),
         args: Vec::new(),
@@ -532,7 +528,8 @@ fn fake_cli(dir: &Path, name: &str) -> std::path::PathBuf {
 #[test]
 fn an_agent_typed_by_hand_in_a_shell_is_followed_until_it_exits() {
     let sink = Arc::new(RecordingSink::default());
-    let hub = HookHub::start();
+    let home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(home.path());
     let shell = Arc::new(|| Shell {
         program: "/bin/sh".to_owned(),
         args: Vec::new(),

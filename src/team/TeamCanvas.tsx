@@ -10,6 +10,7 @@ import type { TeamNote } from "@/bindings";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -502,6 +503,8 @@ export function TeamCanvas({
   const resizingId = useRef<string | null>(null);
   // The size each node was last drawn at: a change is animated by a scale of its card in the DOM.
   const sizesDrawn = useRef(new Map<string, CardSize>());
+  // The size each card's scale last ended at, read before the paint by the layout effect that starts a change.
+  const scaledSizes = useRef(new Map<string, CardSize>());
   // The open terminals, read by the render handler, which is set up once: every member in the expanded map.
   const openRef = useRef<readonly string[]>([]);
   // The open terminals on the screen, the only ones mounted, read by the render handler.
@@ -988,6 +991,26 @@ export function TeamCanvas({
     cy.viewport({ zoom: view.zoom, pan: view.pan });
   }, [area]);
 
+  // A card's size scale starts before the paint: the first frame of a size change is drawn at the old size, not the new.
+  // Its own effect, so the nodes' sync below keeps its order and its dependencies.
+  useLayoutEffect(() => {
+    for (const id of scaledSizes.current.keys()) {
+      if (!cards.current.has(id)) scaledSizes.current.delete(id);
+    }
+    for (const [id, card] of cards.current) {
+      const size = sizeNowOf(id);
+      const from = scaledSizes.current.get(id);
+      scaledSizes.current.set(id, size);
+      if (
+        from &&
+        (from.width !== size.width || from.height !== size.height) &&
+        resizingId.current !== id
+      ) {
+        animateSize(card, from, size);
+      }
+    }
+  }, [members, sizeNowOf]);
+
   // The nodes take where the cards are drawn. This runs on every frame of a glide, so it only moves the nodes: a node is
   // added or removed when its card is, and the lines are drawn again by the effect below.
   useEffect(() => {
@@ -1021,8 +1044,6 @@ export function TeamCanvas({
         ) {
           sizesDrawn.current.set(id, size);
           node.data({ w: size.width, h: size.height });
-          if (drawn && resizingId.current !== id)
-            animateSize(cards.current.get(id), drawn, size);
         }
       }
       cy.nodes().forEach((node) => {

@@ -1,5 +1,5 @@
 //! `lynx-ide --cli`: the tools the MCP server offers, run from a shell. An agent calls them with its Bash
-//! tool, and its skill says how. The app answers over the same loopback route as the MCP server, so the
+//! tool, and its skill says how. The app answers over the hub's tool route, so the
 //! session the terminal received identifies the caller. A bot's Bash gets the same session in its env.
 
 use std::fs;

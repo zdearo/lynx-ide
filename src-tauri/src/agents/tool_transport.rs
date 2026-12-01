@@ -1,16 +1,16 @@
-//! The way a tool call reaches the app. The CLI (`lynx-ide --cli`) hands each call to the running app over
-//! loopback, with the session and token the agent's terminal received. Outside a Lynx terminal every call says why it
+//! The way a tool call reaches the app. The CLI (`lynx-ide --cli`) hands each call to the running app through
+//! the hub, with the session and token the agent's terminal received. Outside a Lynx terminal every call says why it
 //! cannot run, and nothing else is reachable.
 
 use std::env;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::hook_hub::{SESSION_ENV, TOKEN_HEADER, TOOL_PATH};
 use super::hub_address::{self, HubAddress};
+use super::hub_link::Stream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// A tool can wait up to 30 s for a text and 20 s for a load; this leaves room beyond both.
@@ -77,11 +77,10 @@ impl LoopbackTransport {
             "arguments": arguments,
         })
         .to_string();
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, hub.port));
-        let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-            .map_err(|_| NOT_RUNNING.to_owned())?;
-        let _ = stream.set_read_timeout(Some(answer_deadline(base, arguments)));
-        let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+        let mut stream =
+            Stream::connect(&hub.endpoint, CONNECT_TIMEOUT).map_err(|_| NOT_RUNNING.to_owned())?;
+        stream.set_read_timeout(answer_deadline(base, arguments));
+        stream.set_write_timeout(CONNECT_TIMEOUT);
         let request = format!(
             "POST {TOOL_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
             token = hub.token,
@@ -133,7 +132,8 @@ mod tests {
     use std::sync::{Arc, mpsc};
 
     use super::*;
-    use crate::agents::hook_hub::{HookHub, PORT_ENV, TOKEN_ENV, ToolHandler};
+    use crate::agents::hook_hub::{HookHub, ToolHandler};
+    use crate::agents::hub_address::address_in;
 
     #[test]
     fn the_hub_answers_are_turned_into_results_or_reasons() {
@@ -171,22 +171,12 @@ mod tests {
                 json!({ "content": [{ "type": "text", "text": "done" }], "isError": false })
             }
         }
-        let hub = HookHub::start();
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         let (input, _inbox) = mpsc::channel();
         hub.register("s1", input);
         hub.set_tool_handler(Arc::new(Slow));
-        let env = hub.session_env("s1");
-        let port = env
-            .iter()
-            .find(|(name, _)| name == PORT_ENV)
-            .and_then(|(_, value)| value.parse().ok())
-            .expect("port");
-        let token = env
-            .iter()
-            .find(|(name, _)| name == TOKEN_ENV)
-            .expect("token")
-            .1
-            .clone();
+        let address = address_in(&hub.session_env("s1"));
         let transport = LoopbackTransport {
             session: Some("s1".to_owned()),
             agent: None,
@@ -194,7 +184,7 @@ mod tests {
 
         // 300 ms stands in for the base deadline a call gets when it asks for no wait (120 s), so the test stays fast.
         let answer = transport.call_hub(
-            &HubAddress { port, token },
+            &address,
             "s1",
             "lynx_check",
             &json!({ "waitSeconds": 3 }),

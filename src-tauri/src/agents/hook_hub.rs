@@ -1,10 +1,12 @@
-//! Loopback listener for hook reports. Each agent session gets its id, the port and a token in
-//! its environment; the relay posts reports with them, and they reach that session's monitor.
+//! Listener for hook reports and CLI tool calls. Each agent session gets its id, the hub's endpoint and a token
+//! in its environment; the relay and the CLI post with them, and they reach that session's monitor. On Unix the
+//! endpoint is a socket file in the app's home folder, the same after every restart.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +17,9 @@ use serde_json::Value;
 
 use super::agent_monitor::AgentInput;
 use super::harness::{HarnessId, harness_named};
+#[cfg(any(unix, test))]
+use super::hub_address;
+use super::hub_link::{Endpoint, Listener, Stream};
 
 pub const HOOK_PATH: &str = "/agent-hook";
 pub const TOOL_PATH: &str = "/agent-tool";
@@ -22,9 +27,14 @@ pub const TOOL_PATH: &str = "/agent-tool";
 pub const GATE_PATH: &str = "/agent-gate";
 pub const TOKEN_HEADER: &str = "X-Lynx-Token";
 pub const SESSION_ENV: &str = "LYNX_SESSION_ID";
-pub const PORT_ENV: &str = "LYNX_HOOK_PORT";
 pub const TOKEN_ENV: &str = "LYNX_HOOK_TOKEN";
-/// Where the app writes the hub's current port and token; see `hub_address`.
+/// The socket file the hub listens on: the same path after every restart of the app.
+#[cfg(unix)]
+pub const SOCKET_ENV: &str = "LYNX_HOOK_SOCKET";
+#[cfg(windows)]
+pub const PORT_ENV: &str = "LYNX_HOOK_PORT";
+/// Where the app writes the hub's current port and token; see `hub_file`.
+#[cfg(windows)]
 pub const FILE_ENV: &str = "LYNX_HUB_FILE";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -37,7 +47,7 @@ const MAX_CONNECTIONS: usize = 64;
 /// finds the session it came from; what the tool does is up to the handler.
 pub trait ToolHandler: Send + Sync + 'static {
     /// Returns the MCP `tools/call` result. Blocks while the tool works.
-    /// `agent` is the harness name the agent's MCP entry carries (`claude`, `codex`...), or empty.
+    /// `agent` is the harness the CLI call was started for (`claude`, `codex`...), or empty.
     fn call(&self, session_id: &str, agent: &str, tool: &str, arguments: Value) -> Value;
 }
 
@@ -70,10 +80,10 @@ pub trait GateHandler: Send + Sync + 'static {
     fn decide(&self, session_id: &str, payload: &Value) -> GateVerdict;
 }
 
-/// Clones share one listener, so every session in the app reports through the same port.
+/// Clones share one listener, so every session in the app reports through the same endpoint.
 #[derive(Clone)]
 pub struct HookHub {
-    port: Option<u16>,
+    endpoint: Option<Endpoint>,
     routes: Arc<Routes>,
 }
 
@@ -84,7 +94,8 @@ struct Routes {
     gate: Mutex<Option<Arc<dyn GateHandler>>>,
     /// Browser tool calls running per session, so a session in the middle of one is not frozen.
     tools_running: Mutex<HashMap<String, u32>>,
-    /// Set once the address is published, so sessions can be told where to read it.
+    /// Windows only: set once the address is published, so sessions can be told where to read it.
+    #[cfg(windows)]
     address_file: Mutex<Option<PathBuf>>,
 }
 
@@ -120,41 +131,50 @@ struct Envelope {
 }
 
 impl HookHub {
-    /// Opens the loopback listener. If that fails, hooks are off and status comes from the
-    /// terminal alone.
-    pub fn start() -> Self {
+    /// Opens the hub's listener for the app's `home` folder. If that fails, hooks are off and status
+    /// comes from the terminal alone.
+    pub fn start(home: &Path) -> Self {
+        #[cfg(unix)]
+        let token = hub_address::token_for(home);
+        #[cfg(windows)]
+        let token = uuid::Uuid::new_v4().to_string();
         let routes = Arc::new(Routes {
-            token: uuid::Uuid::new_v4().to_string(),
+            token,
             sessions: Mutex::new(HashMap::new()),
             tools: Mutex::new(None),
             gate: Mutex::new(None),
             tools_running: Mutex::new(HashMap::new()),
+            #[cfg(windows)]
             address_file: Mutex::new(None),
         });
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .ok()
-            .and_then(|listener| {
-                let port = listener.local_addr().ok()?.port();
+        let endpoint = match Listener::open(home) {
+            Ok((listener, endpoint)) => {
                 let served = Arc::clone(&routes);
                 std::thread::Builder::new()
                     .name("agent-hook-listener".to_owned())
                     .spawn(move || accept_loop(&listener, &served))
                     .ok()
-                    .map(|_| port)
-            });
-        Self { port, routes }
+                    .map(|_| endpoint)
+            }
+            Err(error) => {
+                log::error!("the hub could not listen, so hooks and CLI tools are off: {error}");
+                None
+            }
+        };
+        Self { endpoint, routes }
     }
 
     #[cfg(test)]
     pub fn disabled() -> Self {
         Self {
-            port: None,
+            endpoint: None,
             routes: Arc::new(Routes {
                 token: String::new(),
                 sessions: Mutex::new(HashMap::new()),
                 tools: Mutex::new(None),
                 gate: Mutex::new(None),
                 tools_running: Mutex::new(HashMap::new()),
+                #[cfg(windows)]
                 address_file: Mutex::new(None),
             }),
         }
@@ -171,42 +191,46 @@ impl HookHub {
 
     /// The variables a session's shell gets. Empty when the listener is off.
     pub fn session_env(&self, session_id: &str) -> Vec<(String, String)> {
-        let Some(port) = self.port else {
+        let Some(endpoint) = &self.endpoint else {
             return Vec::new();
         };
         let mut env = vec![
             (SESSION_ENV.to_owned(), session_id.to_owned()),
-            (PORT_ENV.to_owned(), port.to_string()),
             (TOKEN_ENV.to_owned(), self.routes.token.clone()),
         ];
-        // Always set, even empty: a hub file inherited from another app's session would otherwise be read
-        // first, and this session would talk to that hub instead of the one that registered it.
-        let file = self
-            .routes
-            .address_file
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|file| file.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        env.push((FILE_ENV.to_owned(), file));
+        match endpoint {
+            #[cfg(unix)]
+            Endpoint::Socket(path) => {
+                env.push((SOCKET_ENV.to_owned(), path.to_string_lossy().into_owned()));
+            }
+            #[cfg(windows)]
+            Endpoint::Port(port) => {
+                env.push((PORT_ENV.to_owned(), port.to_string()));
+                // Always set, even empty: a hub file inherited from another app's session would otherwise be read
+                // first, and this session would talk to that hub instead of the one that registered it.
+                let file = self
+                    .routes
+                    .address_file
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                env.push((FILE_ENV.to_owned(), file));
+            }
+        }
         env
     }
 
-    /// Writes the hub's port and token to `file` and tells later sessions where it is. Without
-    /// it, an agent that outlives this run keeps a port nobody listens on. A failure leaves
+    /// Windows only: writes the hub's port and token to `file` and tells later sessions where it is.
+    /// Without it, an agent that outlives this run keeps a port nobody listens on. A failure leaves
     /// sessions on their variables, which work for as long as this run does.
+    #[cfg(windows)]
     pub fn publish_address(&self, file: &Path) -> std::io::Result<()> {
-        let Some(port) = self.port else {
+        let Some(Endpoint::Port(port)) = &self.endpoint else {
             return Ok(());
         };
-        super::hub_address::publish(
-            file,
-            &super::hub_address::HubAddress {
-                port,
-                token: self.routes.token.clone(),
-            },
-        )?;
+        super::hub_file::publish(file, *port, &self.routes.token)?;
         *self
             .routes
             .address_file
@@ -249,9 +273,12 @@ impl HookHub {
     }
 }
 
-fn accept_loop(listener: &TcpListener, routes: &Arc<Routes>) {
+fn accept_loop(listener: &Listener, routes: &Arc<Routes>) {
     let open = Arc::new(AtomicUsize::new(0));
-    for stream in listener.incoming().flatten() {
+    loop {
+        let Ok(stream) = listener.accept() else {
+            continue;
+        };
         if open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::AcqRel);
             continue;
@@ -271,9 +298,9 @@ fn accept_loop(listener: &TcpListener, routes: &Arc<Routes>) {
     }
 }
 
-fn handle(mut stream: TcpStream, routes: &Routes) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+fn handle(mut stream: Stream, routes: &Routes) {
+    stream.set_read_timeout(IO_TIMEOUT);
+    stream.set_write_timeout(IO_TIMEOUT);
     let reply = match read_request(&mut stream) {
         Some(request) => route(&request, routes),
         None => Reply::status("400 Bad Request"),
@@ -294,7 +321,7 @@ struct Request {
     body: Vec<u8>,
 }
 
-fn read_request(stream: &mut TcpStream) -> Option<Request> {
+fn read_request(stream: &mut Stream) -> Option<Request> {
     let mut buffer = Vec::new();
     let head_end = loop {
         if let Some(end) = find(&buffer, b"\r\n\r\n") {
@@ -340,7 +367,7 @@ fn read_request(stream: &mut TcpStream) -> Option<Request> {
     })
 }
 
-fn read_more(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> Option<()> {
+fn read_more(stream: &mut Stream, buffer: &mut Vec<u8>) -> Option<()> {
     let mut chunk = [0u8; 4096];
     let read = stream.read(&mut chunk).ok()?;
     if read == 0 {
@@ -519,17 +546,39 @@ mod tests {
     use super::*;
     use crate::agents::harness::HarnessId;
 
-    /// Posts raw HTTP to the hub and returns the status line it answered with.
-    fn post(port: u16, token: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    /// A hub in a folder that lives as long as the returned guard: the socket file goes with it.
+    fn hub_in_temp() -> (tempfile::TempDir, HookHub) {
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
+        (home, hub)
+    }
+
+    /// The address a session was given, read the way a relay reads it.
+    fn address_of(hub: &HookHub, session: &str) -> hub_address::HubAddress {
+        hub_address::address_in(&hub.session_env(session))
+    }
+
+    /// Sends raw HTTP to the hub with `token` and returns the status line and the body it answered.
+    fn exchange(
+        address: &hub_address::HubAddress,
+        token: &str,
+        path: &str,
+        body: &str,
+    ) -> (String, String) {
+        let mut stream =
+            Stream::connect(&address.endpoint, Duration::from_secs(2)).expect("connect");
         let request = format!(
-            "POST {HOOK_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).expect("write");
         let mut answer = String::new();
         stream.read_to_string(&mut answer).expect("read");
-        answer.lines().next().unwrap_or_default().to_owned()
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+        (
+            head.lines().next().unwrap_or_default().to_owned(),
+            body.to_owned(),
+        )
     }
 
     fn env_value(env: &[(String, String)], key: &str) -> String {
@@ -541,15 +590,15 @@ mod tests {
 
     #[test]
     fn a_report_with_the_token_reaches_its_session() {
-        let hub = HookHub::start();
+        let (_home, hub) = hub_in_temp();
         let (input, inbox) = mpsc::channel();
         hub.register("s1", input);
-        let env = hub.session_env("s1");
-        let port: u16 = env_value(&env, PORT_ENV).parse().expect("port");
+        let address = address_of(&hub, "s1");
 
-        let status = post(
-            port,
-            &env_value(&env, TOKEN_ENV),
+        let (status, _) = exchange(
+            &address,
+            &address.token,
+            HOOK_PATH,
             r#"{"sessionId":"s1","harness":"claude","payload":{"hook_event_name":"Stop"}}"#,
         );
 
@@ -565,16 +614,15 @@ mod tests {
 
     #[test]
     fn a_wrong_token_is_refused_and_nothing_is_delivered() {
-        let hub = HookHub::start();
+        let (_home, hub) = hub_in_temp();
         let (input, inbox) = mpsc::channel();
         hub.register("s1", input);
-        let port: u16 = env_value(&hub.session_env("s1"), PORT_ENV)
-            .parse()
-            .expect("port");
+        let address = address_of(&hub, "s1");
 
-        let status = post(
-            port,
+        let (status, _) = exchange(
+            &address,
             "not-the-token",
+            HOOK_PATH,
             r#"{"sessionId":"s1","harness":"claude","payload":{}}"#,
         );
 
@@ -584,13 +632,13 @@ mod tests {
 
     #[test]
     fn a_report_for_an_unknown_session_is_not_found() {
-        let hub = HookHub::start();
-        let env = hub.session_env("nobody");
-        let port: u16 = env_value(&env, PORT_ENV).parse().expect("port");
+        let (_home, hub) = hub_in_temp();
+        let address = address_of(&hub, "nobody");
 
-        let status = post(
-            port,
-            &env_value(&env, TOKEN_ENV),
+        let (status, _) = exchange(
+            &address,
+            &address.token,
+            HOOK_PATH,
             r#"{"sessionId":"nobody","harness":"claude","payload":{}}"#,
         );
 
@@ -599,16 +647,16 @@ mod tests {
 
     #[test]
     fn a_session_that_is_unregistered_stops_receiving_reports() {
-        let hub = HookHub::start();
+        let (_home, hub) = hub_in_temp();
         let (input, _inbox) = mpsc::channel();
         hub.register("s1", input);
         hub.unregister("s1");
-        let env = hub.session_env("s1");
-        let port: u16 = env_value(&env, PORT_ENV).parse().expect("port");
+        let address = address_of(&hub, "s1");
 
-        let status = post(
-            port,
-            &env_value(&env, TOKEN_ENV),
+        let (status, _) = exchange(
+            &address,
+            &address.token,
+            HOOK_PATH,
             r#"{"sessionId":"s1","harness":"claude","payload":{}}"#,
         );
 
@@ -617,15 +665,15 @@ mod tests {
 
     #[test]
     fn a_report_from_an_unknown_harness_is_refused() {
-        let hub = HookHub::start();
+        let (_home, hub) = hub_in_temp();
         let (input, inbox) = mpsc::channel();
         hub.register("s1", input);
-        let env = hub.session_env("s1");
-        let port: u16 = env_value(&env, PORT_ENV).parse().expect("port");
+        let address = address_of(&hub, "s1");
 
-        let status = post(
-            port,
-            &env_value(&env, TOKEN_ENV),
+        let (status, _) = exchange(
+            &address,
+            &address.token,
+            HOOK_PATH,
             r#"{"sessionId":"s1","harness":"mystery","payload":{}}"#,
         );
 
@@ -633,26 +681,46 @@ mod tests {
         assert!(inbox.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_told_the_fixed_socket_and_the_token() {
+        let (home, hub) = hub_in_temp();
+
+        let env = hub.session_env("s1");
+
+        let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, [SESSION_ENV, TOKEN_ENV, SOCKET_ENV]);
+        assert_eq!(
+            env_value(&env, SOCKET_ENV),
+            home.path()
+                .join(crate::agents::hub_link::SOCKET_FILE)
+                .to_string_lossy()
+                .into_owned()
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn a_published_address_matches_the_hub_and_sessions_are_told_where_it_is() {
-        let hub = HookHub::start();
+        let (home, hub) = hub_in_temp();
         assert_eq!(
             env_value(&hub.session_env("s1"), FILE_ENV),
             "",
             "nothing is published, and an empty file name stops an inherited one being read"
         );
-        let dir = tempfile::tempdir().expect("temp dir");
-        let file = dir.path().join("hub.json");
+        let file = home.path().join("hub.json");
 
         hub.publish_address(&file).expect("publish");
 
         let env = hub.session_env("s1");
-        let address = super::super::hub_address::read(&file).expect("address");
+        let address = super::super::hub_file::read(&file).expect("address");
+        let Endpoint::Port(port) = address.endpoint;
         assert_eq!(env_value(&env, FILE_ENV), file.to_string_lossy());
-        assert_eq!(env_value(&env, PORT_ENV), address.port.to_string());
+        assert_eq!(env_value(&env, PORT_ENV), port.to_string());
         assert_eq!(env_value(&env, TOKEN_ENV), address.token);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_disabled_hub_publishes_nothing() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -677,41 +745,28 @@ mod tests {
     }
 
     /// Posts to the tool path and returns the status line and the body.
-    fn post_tool(port: u16, token: &str, body: &str) -> (String, String) {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
-        let request = format!(
-            "POST {TOOL_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).expect("write");
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).expect("read");
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
-        (
-            head.lines().next().unwrap_or_default().to_owned(),
-            body.to_owned(),
-        )
+    fn post_tool(address: &hub_address::HubAddress, token: &str, body: &str) -> (String, String) {
+        exchange(address, token, TOOL_PATH, body)
     }
 
-    fn hub_with_session(handler: bool) -> (HookHub, u16, String) {
-        let hub = HookHub::start();
+    fn hub_with_session(handler: bool) -> (tempfile::TempDir, HookHub, hub_address::HubAddress) {
+        let (home, hub) = hub_in_temp();
         let (input, _inbox) = mpsc::channel();
         hub.register("s1", input);
         if handler {
             hub.set_tool_handler(Arc::new(Echo));
         }
-        let env = hub.session_env("s1");
-        let port = env_value(&env, PORT_ENV).parse().expect("port");
-        (hub, port, env_value(&env, TOKEN_ENV))
+        let address = address_of(&hub, "s1");
+        (home, hub, address)
     }
 
     #[test]
     fn a_tool_call_from_a_known_session_reaches_the_handler_and_gets_its_answer() {
-        let (_hub, port, token) = hub_with_session(true);
+        let (_home, _hub, address) = hub_with_session(true);
 
         let (status, body) = post_tool(
-            port,
-            &token,
+            &address,
+            &address.token,
             r#"{"sessionId":"s1","agent":"claude","tool":"browser_click","arguments":{"ref":"e1"}}"#,
         );
 
@@ -725,11 +780,15 @@ mod tests {
 
     #[test]
     fn a_tool_call_needs_the_token_and_a_session_that_is_open() {
-        let (_hub, port, token) = hub_with_session(true);
+        let (_home, _hub, address) = hub_with_session(true);
 
-        let (wrong, _) = post_tool(port, "nope", r#"{"sessionId":"s1","tool":"t"}"#);
-        let (stranger, _) = post_tool(port, &token, r#"{"sessionId":"other","tool":"t"}"#);
-        let (malformed, _) = post_tool(port, &token, "not json");
+        let (wrong, _) = post_tool(&address, "nope", r#"{"sessionId":"s1","tool":"t"}"#);
+        let (stranger, _) = post_tool(
+            &address,
+            &address.token,
+            r#"{"sessionId":"other","tool":"t"}"#,
+        );
+        let (malformed, _) = post_tool(&address, &address.token, "not json");
 
         assert_eq!(wrong, "HTTP/1.1 401 Unauthorized");
         assert_eq!(stranger, "HTTP/1.1 404 Not Found");
@@ -738,9 +797,9 @@ mod tests {
 
     #[test]
     fn a_tool_call_before_a_handler_is_set_is_unavailable() {
-        let (_hub, port, token) = hub_with_session(false);
+        let (_home, _hub, address) = hub_with_session(false);
 
-        let (status, _) = post_tool(port, &token, r#"{"sessionId":"s1","tool":"t"}"#);
+        let (status, _) = post_tool(&address, &address.token, r#"{"sessionId":"s1","tool":"t"}"#);
 
         assert_eq!(status, "HTTP/1.1 503 Service Unavailable");
     }
@@ -752,6 +811,7 @@ mod gate_tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::agents::hub_address::{HubAddress, address_in};
 
     /// Records each call it is asked about, and answers with the verdict it was given.
     struct Recording {
@@ -781,30 +841,23 @@ mod gate_tests {
         })
     }
 
-    fn hub_with(handler: Option<Arc<dyn GateHandler>>) -> (HookHub, u16, String) {
-        let hub = HookHub::start();
+    /// A hub in a folder that lives as long as the returned guard, with its bot session's address.
+    fn hub_with(handler: Option<Arc<dyn GateHandler>>) -> (tempfile::TempDir, HookHub, HubAddress) {
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         let (input, _inbox) = mpsc::channel();
         hub.register("bot:ada:t1", input);
         if let Some(handler) = handler {
             hub.set_gate_handler(handler);
         }
-        let env = hub.session_env("bot:ada:t1");
-        let port = env
-            .iter()
-            .find(|(name, _)| name == PORT_ENV)
-            .and_then(|(_, value)| value.parse().ok())
-            .expect("the hub has a port");
-        let token = env
-            .iter()
-            .find(|(name, _)| name == TOKEN_ENV)
-            .map(|(_, value)| value.clone())
-            .expect("the hub has a token");
-        (hub, port, token)
+        let address = address_in(&hub.session_env("bot:ada:t1"));
+        (home, hub, address)
     }
 
     /// Posts to the gate path and returns the status line and the body.
-    fn post_gate(port: u16, token: &str, body: &str) -> (String, String) {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    fn post_gate(address: &HubAddress, token: &str, body: &str) -> (String, String) {
+        let mut stream =
+            Stream::connect(&address.endpoint, Duration::from_secs(2)).expect("connect");
         let request = format!(
             "POST {GATE_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
@@ -822,11 +875,11 @@ mod gate_tests {
     #[test]
     fn a_gate_request_from_an_open_session_gets_the_handlers_verdict() {
         let handler = recording(false);
-        let (_hub, port, token) = hub_with(Some(handler.clone()));
+        let (_home, _hub, address) = hub_with(Some(handler.clone()));
 
         let (status, body) = post_gate(
-            port,
-            &token,
+            &address,
+            &address.token,
             r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{"tool_name":"mcp__crm__send_email"}}"#,
         );
 
@@ -842,16 +895,16 @@ mod gate_tests {
 
     #[test]
     fn a_gate_request_needs_the_token_and_a_session_that_is_open() {
-        let (_hub, port, token) = hub_with(Some(recording(true)));
+        let (_home, _hub, address) = hub_with(Some(recording(true)));
 
         let (wrong, _) = post_gate(
-            port,
+            &address,
             "nope",
             r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{}}"#,
         );
         let (stranger, _) = post_gate(
-            port,
-            &token,
+            &address,
+            &address.token,
             r#"{"sessionId":"bot:ada:other","harness":"claude","payload":{}}"#,
         );
 
@@ -861,19 +914,19 @@ mod gate_tests {
 
     #[test]
     fn a_gate_request_without_a_handler_or_from_another_harness_is_refused() {
-        let (_unset, port, token) = hub_with(None);
+        let (_unset_home, _unset_hub, unset_address) = hub_with(None);
         let (unset, _) = post_gate(
-            port,
-            &token,
+            &unset_address,
+            &unset_address.token,
             r#"{"sessionId":"bot:ada:t1","harness":"claude","payload":{}}"#,
         );
-        let (_hub, port, token) = hub_with(Some(recording(true)));
+        let (_home, _hub, address) = hub_with(Some(recording(true)));
         let (codex, _) = post_gate(
-            port,
-            &token,
+            &address,
+            &address.token,
             r#"{"sessionId":"bot:ada:t1","harness":"codex","payload":{}}"#,
         );
-        let (malformed, _) = post_gate(port, &token, "not json");
+        let (malformed, _) = post_gate(&address, &address.token, "not json");
 
         assert_eq!(unset, "HTTP/1.1 503 Service Unavailable");
         assert_eq!(codex, "HTTP/1.1 400 Bad Request");
@@ -888,7 +941,8 @@ mod tool_count_tests {
     /// A session counts as busy while any of its tool calls runs, however they overlap.
     #[test]
     fn a_tool_that_panics_does_not_leave_the_session_busy() {
-        let hub = HookHub::start();
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         let routes = Arc::clone(&hub.routes);
         let result = std::thread::spawn(move || {
             let _running = ToolRun::start(&routes, "s1");
@@ -910,17 +964,16 @@ mod tool_count_tests {
 
     #[test]
     fn connections_past_the_limit_are_dropped_and_slots_come_back() {
-        let hub = HookHub::start();
-        let port = hub.port.expect("port");
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
+        let endpoint = hub_address::address_in(&hub.session_env("s1")).endpoint;
         // Silent clients hold their slots until the read timeout.
         let held: Vec<_> = (0..MAX_CONNECTIONS)
-            .map(|_| TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect"))
+            .map(|_| Stream::connect(&endpoint, Duration::from_secs(1)).expect("connect"))
             .collect();
         std::thread::sleep(Duration::from_millis(200));
-        let mut extra = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
-        extra
-            .set_read_timeout(Some(Duration::from_secs(1)))
-            .expect("timeout");
+        let mut extra = Stream::connect(&endpoint, Duration::from_secs(1)).expect("connect");
+        extra.set_read_timeout(Duration::from_secs(1));
         let mut answer = String::new();
         // Closed without a reply.
         assert!(matches!(extra.read_to_string(&mut answer), Ok(0)));
@@ -929,7 +982,8 @@ mod tool_count_tests {
 
     #[test]
     fn a_session_is_busy_until_its_last_tool_call_ends() {
-        let hub = HookHub::start();
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         assert!(!hub.tool_running("s1"));
 
         count_tool(&hub.routes, "s1", 1);

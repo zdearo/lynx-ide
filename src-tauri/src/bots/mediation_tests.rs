@@ -451,7 +451,8 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
     )
     .expect("the person sets the rule");
 
-    let hub = HookHub::start();
+    let hub_home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(hub_home.path());
     let gate = Arc::new(McpGate::default());
     hub.set_gate_handler(gate.clone());
     let bridge = BotBridge::new(hub.clone(), relay, Arc::new(NoRepos), Arc::clone(&gate));
@@ -773,7 +774,8 @@ fn a_confidential_turn_runs_only_what_its_grant_names_and_nothing_else() {
         )
         .expect("the person grants two tools");
 
-    let hub = HookHub::start();
+    let hub_home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(hub_home.path());
     let gate = Arc::new(McpGate::default());
     hub.set_gate_handler(gate.clone());
     let bridge = BotBridge::new(hub.clone(), relay, Arc::new(NoRepos), Arc::clone(&gate));

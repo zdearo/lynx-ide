@@ -125,8 +125,9 @@ mod tests {
 
     #[test]
     fn a_turns_environment_names_its_session_so_the_cli_acts_as_it() {
+        let home = tempfile::tempdir().expect("temp dir");
         let bridge = BotBridge::new(
-            HookHub::start(),
+            HookHub::start(home.path()),
             PathBuf::from("/opt/lynx/lynx"),
             Arc::new(Nothing),
             Arc::new(McpGate::default()),

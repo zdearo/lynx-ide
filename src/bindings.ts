@@ -869,7 +869,7 @@ export type ChatMessage_Deserialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -885,7 +885,7 @@ export type ChatMessage_Serialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -913,7 +913,7 @@ export type CommitEntry = {
 	subject: string,
 	author: string,
 	/**  Seconds since 1970, as git records them. */
-	timestamp: number,
+	timestamp: UnixSecs,
 	/**
 	 *  `false` for a commit the branch's upstream does not have. Without an upstream, nothing is
 	 *  known about the remote, so every commit reads as not pushed.
@@ -1375,7 +1375,7 @@ export type PlanUsage = {
 	reason: string | null,
 	windows: PlanWindow[],
 	/**  Unix seconds when these numbers were read. */
-	observedAt: number,
+	observedAt: UnixSecs,
 };
 
 export type PlanUsageState = 
@@ -1393,7 +1393,7 @@ export type PlanWindow = {
 	/**  Share of the window already used, rounded to a whole percent and possibly above 100 when the plan allows it. */
 	usedPercent: number,
 	/**  Unix seconds when the window starts over. */
-	resetsAt: number | null,
+	resetsAt: UnixSecs | null,
 };
 
 /**  What a worker shows in the thread that started it. */
@@ -1582,7 +1582,7 @@ export type RunningCommand = {
 	command: string,
 	running: boolean,
 	/**  Unix seconds. */
-	startedAt: number,
+	startedAt: UnixSecs,
 	/**  The last lines it printed. */
 	output: string,
 };
@@ -1609,8 +1609,8 @@ export type TeamLastMessage = {
 	id: string,
 	kind: string,
 	body: string,
-	/**  When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers. */
-	createdAt: number,
+	/**  When the message was kept. */
+	createdAt: UnixSecs,
 };
 
 export type TeamMember = {
@@ -1763,8 +1763,8 @@ export type TerminalInfo = {
 	/**  The daemon froze the session to save CPU. Typing into it runs it again. */
 	hibernated: boolean,
 	exitCode: number | null,
-	/**  Unix seconds when the session started. `u32` because the contract has no 64-bit integers. */
-	startedAt: number,
+	/**  When the session started. */
+	startedAt: UnixSecs,
 	/**  The agent CLI this session runs; None for a plain shell. */
 	harness: HarnessId | null,
 	/**  The agent's status while it runs; None for a plain shell or an exited session. */
@@ -1796,8 +1796,8 @@ export type TerminalTitleChanged = {
 export type ThreadSummary = {
 	id: string,
 	title: string,
-	createdAt: number,
-	updatedAt: number,
+	createdAt: UnixSecs,
+	updatedAt: UnixSecs,
 };
 
 export type TurnChangeKind = "added" | "modified" | 
@@ -1848,6 +1848,8 @@ export type TurnState =
 "running" | 
 /**  The answer was not written. Only the person's retry runs the turn again. */
 "interrupted";
+
+export type UnixSecs = number;
 
 /**  Where an update stands. The screen shows each case in its own words. */
 export type UpdatePhase = 
@@ -1926,7 +1928,7 @@ export type WorkerRow = {
 	sessionId: string | null,
 	dispatchState: DispatchState,
 	running: boolean,
-	agentStatus: string | null,
+	agentStatus: AgentStatus | null,
 };
 
 /**  Files changed in the watched worktree. Sent once a burst of changes has settled. */

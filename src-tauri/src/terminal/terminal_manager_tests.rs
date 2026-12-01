@@ -1,5 +1,6 @@
 //! Runs real shells on a PTY, so these are Unix-only.
 
+use crate::unix_secs::UnixSecs;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -399,19 +400,13 @@ fn closing_a_session_that_already_exited_signals_nothing_and_forgets_it() {
 #[test]
 fn a_session_records_when_it_started_and_keeps_that_time() {
     let (manager, _sink, dir) = setup();
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as u32;
+    let before = UnixSecs::now();
 
     let info = manager
         .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
 
-    let after = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as u32;
+    let after = UnixSecs::now();
     assert!(info.started_at >= before && info.started_at <= after);
     assert_eq!(manager.list()[0].started_at, info.started_at);
 }

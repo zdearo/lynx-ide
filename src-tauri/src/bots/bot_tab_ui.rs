@@ -12,6 +12,7 @@
     )
 )]
 
+use crate::unix_secs::UnixSecs;
 use std::path::Path;
 
 use lynx_browser_protocol::message::PageId;
@@ -65,7 +66,7 @@ pub fn tab_view(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<TabView, RouteError> {
     let pause = route::read_state(service, bots_dir, origin, now)?;
     let owner = PageOwner::Bot {
@@ -86,7 +87,7 @@ pub fn act(
     bots_dir: &Path,
     origin: &Origin,
     action: UiAction,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<UiOutcome, RouteError> {
     match action {
         UiAction::Resume => resumed(service, bots_dir, origin, PersonRequest::Resume, now),
@@ -114,7 +115,7 @@ fn resumed(
     bots_dir: &Path,
     origin: &Origin,
     request: PersonRequest,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<UiOutcome, RouteError> {
     let (checkpoint, outcome) = route::person_acts(service, bots_dir, origin, request, now)?;
     Ok(UiOutcome {
@@ -180,7 +181,7 @@ mod tests {
             "https://example.org/",
         );
 
-        let view = tab_view(&service, &bots, &origin, 1).unwrap();
+        let view = tab_view(&service, &bots, &origin, UnixSecs::new(1)).unwrap();
         assert_eq!(view.tab, Some(agent));
         assert_eq!(view.stage, None);
         assert_eq!(
@@ -197,16 +198,37 @@ mod tests {
         let page = bot_tab(&service);
         route::link(&service, page, &origin).unwrap();
         service.take_control(page).unwrap();
-        route::open_pause(&service, &bots, &origin, page, "pause-1", &[], 5).unwrap();
+        route::open_pause(
+            &service,
+            &bots,
+            &origin,
+            page,
+            "pause-1",
+            &[],
+            UnixSecs::new(5),
+        )
+        .unwrap();
         service.hand_back(page).unwrap();
-        route::bot_read(&service, &bots, &origin, 6).unwrap();
+        route::bot_read(&service, &bots, &origin, UnixSecs::new(6)).unwrap();
 
-        let note = act(&service, &bots, &origin, UiAction::Discard, 7)
-            .unwrap()
-            .note_for_bot
-            .unwrap();
+        let note = act(
+            &service,
+            &bots,
+            &origin,
+            UiAction::Discard,
+            UnixSecs::new(7),
+        )
+        .unwrap()
+        .note_for_bot
+        .unwrap();
         assert!(note.contains("Do not continue"), "{note}");
-        let linked_again = act(&service, &bots, &origin, UiAction::LinkNewTab { page }, 8);
+        let linked_again = act(
+            &service,
+            &bots,
+            &origin,
+            UiAction::LinkNewTab { page },
+            UnixSecs::new(8),
+        );
         assert!(
             linked_again.is_err(),
             "a discarded work does not come back by linking a tab"
@@ -227,7 +249,7 @@ mod tests {
             &bots,
             &origin,
             UiAction::AuthorizeTab { page: free },
-            2,
+            UnixSecs::new(2),
         )
         .unwrap();
         assert_eq!(route::tab_for_thread(&service, &origin), Some(free));
@@ -242,7 +264,9 @@ mod tests {
         ledger.finish("call-1", crate::bots::bot_tab_effects::Outcome::Unknown);
         crate::bots::bot_tab_effects::write(&bots, &origin, &ledger).unwrap();
         assert_eq!(
-            tab_view(&service, &bots, &origin, 3).unwrap().unknown,
+            tab_view(&service, &bots, &origin, UnixSecs::new(3))
+                .unwrap()
+                .unknown,
             vec!["call-1".to_owned()]
         );
 
@@ -254,11 +278,11 @@ mod tests {
                 call_id: "call-1".to_owned(),
                 happened: false,
             },
-            4,
+            UnixSecs::new(4),
         )
         .unwrap();
         assert!(
-            tab_view(&service, &bots, &origin, 5)
+            tab_view(&service, &bots, &origin, UnixSecs::new(5))
                 .unwrap()
                 .unknown
                 .is_empty()
@@ -278,13 +302,13 @@ mod tests {
             page,
             "pause-1",
             &["call-1".to_owned()],
-            5,
+            UnixSecs::new(5),
         )
         .unwrap();
         service.hand_back(page).unwrap();
-        route::bot_read(&service, &bots, &origin, 6).unwrap();
+        route::bot_read(&service, &bots, &origin, UnixSecs::new(6)).unwrap();
 
-        let outcome = act(&service, &bots, &origin, UiAction::Resume, 7).unwrap();
+        let outcome = act(&service, &bots, &origin, UiAction::Resume, UnixSecs::new(7)).unwrap();
         let note = outcome.note_for_bot.expect("a resume has a note");
         assert!(
             note.contains("call-1") && note.contains("do not send them again"),

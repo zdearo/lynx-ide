@@ -13,8 +13,9 @@ use serde_json::{Value, json};
 
 use crate::agents::harness::HarnessId;
 
-use super::plan_usage::{PlanUsage, PlanWindow, WindowKind, now_seconds, whole_percent};
+use super::plan_usage::{PlanUsage, PlanWindow, WindowKind, whole_percent};
 use super::provider_protocol::{ProviderCommand, lines_of, send, stop, take_input, wait_for};
+use crate::unix_secs::UnixSecs;
 
 const PROVIDER: &str = "Claude Code";
 const REQUEST_ID: &str = "lynx-plan-usage";
@@ -63,7 +64,7 @@ pub fn read(command: &ProviderCommand, timeout: Duration) -> Option<PlanUsage> {
     if !command.is_installed() {
         return None;
     }
-    let observed_at = now_seconds();
+    let observed_at = UnixSecs::now();
     let started = write_probe_settings(&probe_settings_path())
         .and_then(|()| command.spawn())
         .map_err(|error| error.to_string());
@@ -120,7 +121,7 @@ fn exchange(child: &mut Child, timeout: Duration) -> Result<Value, String> {
 }
 
 /// Turns the `get_usage` body into what the status bar shows. `None` when the account has no plan limits.
-pub fn parse_usage(body: &Value, observed_at: u32) -> Option<PlanUsage> {
+pub fn parse_usage(body: &Value, observed_at: UnixSecs) -> Option<PlanUsage> {
     if body["rate_limits_available"] != true {
         return None;
     }
@@ -160,9 +161,9 @@ fn window_of(value: &Value, minutes: u32) -> Option<PlanWindow> {
 }
 
 /// Claude gives reset times as RFC 3339 with an offset, such as `2026-10-20T12:00:00.390445+00:00`.
-fn reset_seconds(text: &str) -> Option<u32> {
+fn reset_seconds(text: &str) -> Option<UnixSecs> {
     let time = DateTime::parse_from_rfc3339(text).ok()?;
-    u32::try_from(time.timestamp()).ok()
+    u32::try_from(time.timestamp()).ok().map(UnixSecs::new)
 }
 
 #[cfg(test)]
@@ -189,7 +190,7 @@ mod tests {
 
     #[test]
     fn a_pro_account_shows_its_five_hour_and_weekly_windows() {
-        let usage = parse_usage(&body(PRO_ACCOUNT), 100).expect("a plan");
+        let usage = parse_usage(&body(PRO_ACCOUNT), UnixSecs::new(100)).expect("a plan");
 
         assert_eq!(usage.state, PlanUsageState::Ready);
         assert_eq!(usage.plan.as_deref(), Some("pro"));
@@ -205,7 +206,7 @@ mod tests {
         // 2026-10-20T12:00:00Z, checked with `date -u -d`
         assert_eq!(
             reset_seconds("2026-10-20T12:00:00+00:00"),
-            Some(1_792_497_600)
+            Some(UnixSecs::new(1_792_497_600))
         );
         // The same instant written with an offset is the same instant.
         assert_eq!(
@@ -218,7 +219,7 @@ mod tests {
     #[test]
     fn an_account_without_plan_limits_shows_nothing() {
         let api_key = body(r#"{ "rate_limits_available": false, "rate_limits": null }"#);
-        assert!(parse_usage(&api_key, 100).is_none());
+        assert!(parse_usage(&api_key, UnixSecs::new(100)).is_none());
     }
 
     #[test]
@@ -227,13 +228,15 @@ mod tests {
             r#"{ "rate_limits_available": true, "rate_limits": { "five_hour": null,
                 "seven_day": { "utilization": 40, "resets_at": "2026-10-26T20:00:00+00:00" } } }"#,
         );
-        let usage = parse_usage(&only_weekly, 100).expect("a plan");
+        let usage = parse_usage(&only_weekly, UnixSecs::new(100)).expect("a plan");
         assert_eq!(usage.windows.len(), 1);
         assert_eq!(usage.windows[0].kind, WindowKind::Weekly);
 
         let empty = body(r#"{ "rate_limits_available": true, "rate_limits": {} }"#);
         assert_eq!(
-            parse_usage(&empty, 100).expect("a plan").state,
+            parse_usage(&empty, UnixSecs::new(100))
+                .expect("a plan")
+                .state,
             PlanUsageState::Unavailable
         );
     }

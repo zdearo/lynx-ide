@@ -11,11 +11,11 @@
 // shortcut: nothing calls this yet; the IPC commands will, so drop this allow then.
 #![allow(dead_code)]
 
+use crate::unix_secs::UnixSecs;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -76,7 +76,7 @@ pub struct Draft {
     pub id: String,
     pub based_on: Option<u32>,
     /// Unix seconds.
-    pub at: u32,
+    pub at: UnixSecs,
     pub text: String,
     /// The comments the draft was written from.
     pub comments: Vec<String>,
@@ -89,7 +89,7 @@ pub struct Comment {
     pub id: String,
     pub version: u32,
     pub text: String,
-    pub at: u32,
+    pub at: UnixSecs,
 }
 
 /// What a screen shows of an artifact, read at one moment.
@@ -115,7 +115,7 @@ pub fn head(bot_dir: &Path, artifact: &str) -> Result<Option<u32>, ArtifactError
 pub struct ArtifactOrigin {
     pub thread: String,
     pub message: String,
-    pub at: u32,
+    pub at: UnixSecs,
 }
 
 /// Where the artifact came from, if it was saved from a reply.
@@ -140,7 +140,7 @@ pub fn set_origin(
     let origin = ArtifactOrigin {
         thread: thread.to_owned(),
         message: message.to_owned(),
-        at: now(),
+        at: UnixSecs::now(),
     };
     let text = serde_json::to_string_pretty(&origin)?;
     private_file::write(&dir(bot_dir, artifact)?.join(ORIGIN_FILE), text.as_bytes())?;
@@ -225,7 +225,7 @@ pub fn propose_draft(
     let draft = Draft {
         id: uuid::Uuid::new_v4().simple().to_string(),
         based_on,
-        at: now(),
+        at: UnixSecs::now(),
         text: text.to_owned(),
         comments,
     };
@@ -292,7 +292,7 @@ pub fn add_comment(
         id: uuid::Uuid::new_v4().simple().to_string(),
         version,
         text: text.to_owned(),
-        at: now(),
+        at: UnixSecs::now(),
     };
     comments.push(comment.clone());
     write_comments_at(&folder, &comments)?;
@@ -323,14 +323,6 @@ fn check_text(text: &str) -> Result<(), ArtifactError> {
         return Err(ArtifactError::TooLarge);
     }
     Ok(())
-}
-
-fn now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 fn version_path(folder: &Path, version: u32) -> PathBuf {

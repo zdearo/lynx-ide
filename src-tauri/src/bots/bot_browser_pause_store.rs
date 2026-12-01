@@ -70,6 +70,7 @@ mod tests {
     use super::super::bot_folder::BotFolder;
     use super::super::bot_thread;
     use super::*;
+    use crate::unix_secs::UnixSecs;
 
     fn bots(dir: &tempfile::TempDir) -> PathBuf {
         let bots = dir.path().join("bots");
@@ -84,7 +85,15 @@ mod tests {
 
     fn pause_in(thread: &str) -> Checkpoint {
         let origin = Origin::new("ada", thread).unwrap();
-        pause(origin, "pause-1", 7, "run-1", "example.com", 10).unwrap()
+        pause(
+            origin,
+            "pause-1",
+            7,
+            "run-1",
+            "example.com",
+            UnixSecs::new(10),
+        )
+        .unwrap()
     }
 
     #[test]

@@ -20,6 +20,7 @@
     )
 )]
 
+use crate::unix_secs::UnixSecs;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -206,7 +207,7 @@ fn refresh_locked(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Option<Checkpoint>, RouteError> {
     let Some(current) = store::read(bots_dir, origin)? else {
         return Ok(None);
@@ -223,7 +224,7 @@ pub fn read_state(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Option<Checkpoint>, RouteError> {
     let _guard = guard();
     refresh_locked(service, bots_dir, origin, now)
@@ -238,7 +239,7 @@ pub fn open_pause(
     page: PageId,
     id: &str,
     sent_before: &[String],
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Checkpoint, RouteError> {
     let _guard = guard();
     open_pause_locked(service, bots_dir, origin, page, id, sent_before, now)
@@ -251,7 +252,7 @@ fn open_pause_locked(
     page: PageId,
     id: &str,
     sent_before: &[String],
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Checkpoint, RouteError> {
     if service.owner_of(page)
         != Some(PageOwner::Bot {
@@ -282,7 +283,7 @@ pub fn bot_read(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Option<Checkpoint>, RouteError> {
     let _guard = guard();
     record_read_locked(service, bots_dir, origin, now)
@@ -292,7 +293,7 @@ fn record_read_locked(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Option<Checkpoint>, RouteError> {
     let Some(current) = refresh_locked(service, bots_dir, origin, now)? else {
         return Ok(None);
@@ -314,7 +315,7 @@ fn gate_locked(
     page: PageId,
     call_id: &str,
     tool: &str,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<(), RouteError> {
     let _guard = guard();
     if service.owner_of(page)
@@ -331,7 +332,7 @@ fn gate_locked(
     ledger.settle();
     if service.holder_of(page) == Holder::Person {
         effects::write(bots_dir, origin, &ledger)?;
-        let pause_id = format!("pause-{page}-{now}");
+        let pause_id = format!("pause-{page}-{}", now.get());
         let paused = open_pause_locked(
             service,
             bots_dir,
@@ -378,7 +379,7 @@ fn finish_locked(
     call_id: &str,
     tool: &str,
     outcome: &Result<ToolOutput, ToolFailure>,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<(), RouteError> {
     let _guard = guard();
     if is_mutating(tool) {
@@ -418,7 +419,7 @@ pub fn run_tool(
     call_id: &str,
     name: &str,
     arguments: &Value,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<ToolOutput, ToolFailure> {
     let service = agent.service();
     let page = tab_for_thread(service, origin)
@@ -485,7 +486,7 @@ pub fn person_acts(
     bots_dir: &Path,
     origin: &Origin,
     request: PersonRequest,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<(Checkpoint, Resumption), RouteError> {
     let _guard = guard();
     let current = refresh_locked(service, bots_dir, origin, now)?.ok_or(PauseError::NotPaused)?;
@@ -629,7 +630,15 @@ mod tests {
     }
 
     fn open(w: &World, origin: &Origin, page: PageId, id: &str) -> Result<Checkpoint, RouteError> {
-        open_pause(&w.service, &w.bots, origin, page, id, &[], 10)
+        open_pause(
+            &w.service,
+            &w.bots,
+            origin,
+            page,
+            id,
+            &[],
+            UnixSecs::new(10),
+        )
     }
 
     /// Runs a navigation on the thread's tab: a mutating call that reaches the engine, which is not running here.
@@ -642,7 +651,7 @@ mod tests {
             call_id,
             "browser_navigate",
             &serde_json::json!({ "url": "https://example.org/" }),
-            40,
+            UnixSecs::new(40),
         )
     }
 
@@ -784,7 +793,7 @@ mod tests {
         let text = failed_text(outcome);
         assert!(text.contains("paused") || text.contains("holds"), "{text}");
         assert!(
-            read_state(&w.service, &w.bots, &w.thread_a, 41)
+            read_state(&w.service, &w.bots, &w.thread_a, UnixSecs::new(41))
                 .unwrap()
                 .is_some(),
             "the pause is kept on disk"
@@ -813,7 +822,7 @@ mod tests {
             "read-1",
             "browser_console",
             &serde_json::json!({}),
-            41,
+            UnixSecs::new(41),
         );
         assert!(
             read.is_ok(),
@@ -871,7 +880,7 @@ mod tests {
         w.service.take_control(page).unwrap();
         let held = failed_text(navigate(&w, &w.thread_a, "call-2"));
         assert!(held.contains("paused") || held.contains("holds"), "{held}");
-        let paused = read_state(&w.service, &w.bots, &w.thread_a, 42)
+        let paused = read_state(&w.service, &w.bots, &w.thread_a, UnixSecs::new(42))
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -881,9 +890,15 @@ mod tests {
         );
 
         w.service.hand_back(page).unwrap();
-        bot_read(&w.service, &w.bots, &w.thread_a, 43).unwrap();
-        let (resumed, outcome) =
-            person_acts(&w.service, &w.bots, &w.thread_a, PersonRequest::Resume, 44).unwrap();
+        bot_read(&w.service, &w.bots, &w.thread_a, UnixSecs::new(43)).unwrap();
+        let (resumed, outcome) = person_acts(
+            &w.service,
+            &w.bots,
+            &w.thread_a,
+            PersonRequest::Resume,
+            UnixSecs::new(44),
+        )
+        .unwrap();
         assert_eq!(
             outcome,
             Resumption::Continue {
@@ -904,10 +919,23 @@ mod tests {
         w.service.take_control(page).unwrap();
         open(&w, &w.thread_a, page, "pause-1").unwrap();
         w.service.hand_back(page).unwrap();
-        bot_read(&w.service, &w.bots, &w.thread_a, 12).unwrap();
-        person_acts(&w.service, &w.bots, &w.thread_a, PersonRequest::Resume, 13).unwrap();
-        let (_, again) =
-            person_acts(&w.service, &w.bots, &w.thread_a, PersonRequest::Resume, 14).unwrap();
+        bot_read(&w.service, &w.bots, &w.thread_a, UnixSecs::new(12)).unwrap();
+        person_acts(
+            &w.service,
+            &w.bots,
+            &w.thread_a,
+            PersonRequest::Resume,
+            UnixSecs::new(13),
+        )
+        .unwrap();
+        let (_, again) = person_acts(
+            &w.service,
+            &w.bots,
+            &w.thread_a,
+            PersonRequest::Resume,
+            UnixSecs::new(14),
+        )
+        .unwrap();
         assert_eq!(
             again,
             Resumption::AlreadyResumed,
@@ -924,13 +952,19 @@ mod tests {
         w.service.hand_back(page).unwrap();
         w.service.remove_test_page(page);
 
-        let state = read_state(&w.service, &w.bots, &w.thread_a, 20)
+        let state = read_state(&w.service, &w.bots, &w.thread_a, UnixSecs::new(20))
             .unwrap()
             .unwrap();
         assert_eq!(state.stage, Stage::TabClosed);
         assert!(failed_text(navigate(&w, &w.thread_a, "call-3")).contains("no browser tab"));
         assert_eq!(
-            person_acts(&w.service, &w.bots, &w.thread_a, PersonRequest::Resume, 21),
+            person_acts(
+                &w.service,
+                &w.bots,
+                &w.thread_a,
+                PersonRequest::Resume,
+                UnixSecs::new(21)
+            ),
             Err(RouteError::Pause(PauseError::TabGone))
         );
 
@@ -941,7 +975,7 @@ mod tests {
             &w.bots,
             &w.thread_a,
             PersonRequest::LinkNewTab { page: other },
-            22,
+            UnixSecs::new(22),
         )
         .unwrap();
         assert_eq!(outcome, Resumption::Rebound);
@@ -962,7 +996,7 @@ mod tests {
         open(&w, &w.thread_a, page, "pause-1").unwrap();
         w.service.hand_back(page).unwrap();
         w.service.remove_test_page(page);
-        read_state(&w.service, &w.bots, &w.thread_a, 20).unwrap();
+        read_state(&w.service, &w.bots, &w.thread_a, UnixSecs::new(20)).unwrap();
 
         let taken = w.service.put_test_page(bot("ada"), "https://example.org/");
         w.service.assign_agent_page(taken).unwrap();
@@ -973,7 +1007,7 @@ mod tests {
                 &w.bots,
                 &w.thread_a,
                 PersonRequest::LinkNewTab { page: taken },
-                21,
+                UnixSecs::new(21),
             ),
             Err(RouteError::LinkedToOtherThread)
         );
@@ -996,7 +1030,7 @@ mod tests {
         );
         assert_ne!(restarted.engine_run(), w.service.engine_run());
 
-        let state = read_state(&restarted, &w.bots, &w.thread_a, 30)
+        let state = read_state(&restarted, &w.bots, &w.thread_a, UnixSecs::new(30))
             .unwrap()
             .unwrap();
         assert_eq!(state.stage, Stage::Restarted, "the id is of another run");
@@ -1015,7 +1049,7 @@ mod tests {
         );
         open(&w, &w.thread_a, page, "pause-a").unwrap();
         assert!(
-            read_state(&w.service, &w.bots, &w.thread_b, 11)
+            read_state(&w.service, &w.bots, &w.thread_b, UnixSecs::new(11))
                 .unwrap()
                 .is_none(),
             "thread B has no pause"
@@ -1074,8 +1108,14 @@ mod tests {
         open(&w, &w.thread_a, page, "pause-1").unwrap();
         w.service.hand_back(page).unwrap();
 
-        let (dropped, outcome) =
-            person_acts(&w.service, &w.bots, &w.thread_a, PersonRequest::Discard, 12).unwrap();
+        let (dropped, outcome) = person_acts(
+            &w.service,
+            &w.bots,
+            &w.thread_a,
+            PersonRequest::Discard,
+            UnixSecs::new(12),
+        )
+        .unwrap();
         assert_eq!(outcome, Resumption::Dropped);
         assert_eq!(dropped.stage, Stage::Discarded);
         assert!(failed_text(navigate(&w, &w.thread_a, "call-5")).contains("discarded"));

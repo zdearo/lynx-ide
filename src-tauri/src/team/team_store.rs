@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use rusqlite::types::Type;
 use rusqlite::{Connection, Row, params, params_from_iter};
 
+use crate::unix_secs::UnixSecs;
+
 use crate::agents::harness::{harness_name, harness_named};
 use crate::persistence::{AppDatabase, DatabaseError};
 
@@ -161,7 +163,7 @@ impl AppDatabase {
                     id: row.get(1)?,
                     kind: row.get(2)?,
                     body: row.get(3)?,
-                    created_at: row.get(4)?,
+                    created_at: UnixSecs::new(row.get(4)?),
                 },
             ))
         })?;

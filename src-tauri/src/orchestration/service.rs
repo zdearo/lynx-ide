@@ -2365,6 +2365,7 @@ pub fn agent_status_name(status: AgentStatus) -> String {
         AgentStatus::NeedsYou => "needs_you",
         AgentStatus::Done => "done",
         AgentStatus::Idle => "idle",
+        AgentStatus::Unknown => "unknown",
     }
     .to_owned()
 }

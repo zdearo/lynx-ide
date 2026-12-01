@@ -1,6 +1,7 @@
 import type { AgentStatus, HarnessId } from "@/bindings";
 import {
   CheckCircleIcon,
+  CircleDashedIcon,
   QuestionIcon,
   RadioButtonIcon,
   SpinnerGapIcon,
@@ -49,6 +50,13 @@ export function AgentStatusIcon({ agent }: { agent: AgentItem }) {
     case "done":
       return (
         <CheckCircleIcon aria-hidden className="size-3 shrink-0 text-live" />
+      );
+    case "unknown":
+      return (
+        <CircleDashedIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
       );
     default:
       return (

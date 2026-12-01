@@ -8,9 +8,10 @@
 )]
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use lynx_browser_protocol::message::PageId;
+
+use crate::unix_secs::UnixSecs;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -70,7 +71,8 @@ pub async fn bots_tab_view(
     thread: String,
 ) -> Result<BotTabView, IpcError> {
     let origin = origin_of(&bot, &thread)?;
-    let view = ui::tab_view(service.inner(), &root.0, &origin, now()).map_err(route_error)?;
+    let view =
+        ui::tab_view(service.inner(), &root.0, &origin, UnixSecs::now()).map_err(route_error)?;
     Ok(view.into())
 }
 
@@ -85,8 +87,14 @@ pub async fn bots_tab_act(
     choice: BotTabChoice,
 ) -> Result<BotTabOutcome, IpcError> {
     let origin = origin_of(&bot, &thread)?;
-    let outcome = ui::act(service.inner(), &root.0, &origin, action_of(choice), now())
-        .map_err(route_error)?;
+    let outcome = ui::act(
+        service.inner(),
+        &root.0,
+        &origin,
+        action_of(choice),
+        UnixSecs::now(),
+    )
+    .map_err(route_error)?;
     Ok(outcome.into())
 }
 
@@ -118,14 +126,6 @@ fn action_of(choice: BotTabChoice) -> UiAction {
             UiAction::SettleUnknown { call_id, happened }
         }
     }
-}
-
-fn now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX)
-        })
 }
 
 impl From<TabView> for BotTabView {

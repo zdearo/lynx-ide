@@ -2,6 +2,7 @@
 //! each worker member does. A worktree's team is the agents its terminal tabs show; nothing links two
 //! worktrees' teams. A worker is the member that was given the task, so the tree shows the work and who does it.
 
+use crate::unix_secs::UnixSecs;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -193,8 +194,8 @@ pub struct TeamLastMessage {
     pub id: String,
     pub kind: String,
     pub body: String,
-    /// When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers.
-    pub created_at: u32,
+    /// When the message was kept.
+    pub created_at: UnixSecs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

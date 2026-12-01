@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::unix_secs::UnixSecs;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -47,7 +49,7 @@ pub struct RunningCommand {
     pub command: String,
     pub running: bool,
     /// Unix seconds.
-    pub started_at: u32,
+    pub started_at: UnixSecs,
     /// The last lines it printed.
     pub output: String,
 }
@@ -55,7 +57,7 @@ pub struct RunningCommand {
 struct Started {
     session: String,
     command: String,
-    started_at: u32,
+    started_at: UnixSecs,
     /// Set when the bot or the person stopped it, so its end wakes nobody.
     stopped: Arc<AtomicBool>,
 }
@@ -153,7 +155,7 @@ impl BotProcesses {
         list.push(Started {
             session: session.clone(),
             command: command.to_owned(),
-            started_at: now(),
+            started_at: UnixSecs::now(),
             stopped,
         });
         if list.len() > MAX_KEPT {
@@ -287,14 +289,6 @@ fn tail(output: &str) -> String {
     let kept = lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n");
     let skip = kept.chars().count().saturating_sub(TAIL_CHARS);
     kept.chars().skip(skip).collect()
-}
-
-fn now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX)
-        })
 }
 
 #[cfg(test)]

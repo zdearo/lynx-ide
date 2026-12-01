@@ -10,7 +10,6 @@ import type { TeamNote } from "@/bindings";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -990,9 +989,8 @@ export function TeamCanvas({
   }, [area]);
 
   // The nodes take where the cards are drawn. This runs on every frame of a glide, so it only moves the nodes: a node is
-  // added or removed when its card is, and the lines are drawn again by the effect below. Before the paint: a card's
-  // size animation starts in the same frame as its new size, so the first frame is not drawn at the final size.
-  useLayoutEffect(() => {
+  // added or removed when its card is, and the lines are drawn again by the effect below.
+  useEffect(() => {
     const cy = canvas.current;
     if (!cy) return;
     const drawnAt = new Map<string, TeamPosition>();

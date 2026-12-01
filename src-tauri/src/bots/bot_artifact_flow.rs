@@ -186,6 +186,7 @@ mod tests {
     use crate::bots::bot_conversation::ChatMessage;
     use crate::bots::bot_folder::BotFolder;
     use crate::bots::claude_cli::ClaudeAnswer;
+    use crate::bots::conversation_key::SessionKey;
     use std::sync::{Arc, Mutex as StdMutex};
     use tempfile::TempDir;
 
@@ -222,8 +223,7 @@ mod tests {
     impl Engine for Fake {
         fn ask_streaming(
             &self,
-            _bot: &str,
-            _label: &str,
+            _session: &SessionKey,
             _message: &str,
             _on_text: &mut dyn FnMut(&str),
         ) -> ClaudeAnswer {
@@ -242,7 +242,7 @@ mod tests {
             }
         }
 
-        fn stop(&self, _bot: &str, _label: &str) -> bool {
+        fn stop(&self, _session: &SessionKey) -> bool {
             false
         }
     }

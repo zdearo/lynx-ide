@@ -13,7 +13,6 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::bot_access::{AccessRequest, AccessState, Grant};
-use super::bot_bridge::session_of;
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotError, BotFolder, BotSettings};
 use super::bot_memory;
@@ -26,6 +25,7 @@ use super::bot_turn::{self, TurnRecord, TurnState};
 use super::claude_cli::{ClaudeAnswer, ClaudeCli};
 use super::command_permissions;
 use super::confidential_ledger::{self, Ledger};
+use super::conversation_key::SessionKey;
 use super::mcp_confidential::{TurnPlan, narrow};
 use super::turn_note;
 use crate::orchestration::reports::{ReportSource, Reports};
@@ -66,7 +66,7 @@ pub struct BotChat {
     stream: OnceLock<StreamSink>,
     /// What each thread of a bot must hear about its runs, in order, until it has time to look. The key
     /// is `<bot>:<label>`, the label being the thread, or the channel a run came from.
-    wakes: Mutex<HashMap<String, VecDeque<Wake>>>,
+    wakes: Mutex<HashMap<SessionKey, VecDeque<Wake>>>,
     /// Where the reports of a bot's runs are read from, when its turn comes. Attached once the orchestration exists.
     reports: OnceLock<Arc<dyn ReportSource>>,
     /// Shows a reply a bot wrote on its own, such as one answering a run's news.
@@ -93,13 +93,12 @@ struct Captured {
 pub trait Engine: Send + Sync {
     fn ask_streaming(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer;
     fn ask_in(&self, dir: &Path, instructions: &str, message: &str) -> ClaudeAnswer;
-    fn stop(&self, bot: &str, label: &str) -> bool;
+    fn stop(&self, session: &SessionKey) -> bool;
 
     /// The plan a bot's next turn runs with. An engine that does not say is sealed: protected, with no source.
     fn plan_of(&self, _bot: &str) -> TurnPlan {
@@ -109,8 +108,7 @@ pub trait Engine: Send + Sync {
     /// Runs a turn under `plan`. An engine that cannot keep a protected turn apart refuses it, and never runs it.
     fn ask_planned(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
@@ -122,19 +120,18 @@ pub trait Engine: Send + Sync {
                 stopped: false,
             };
         }
-        self.ask_streaming(bot, label, message, on_text)
+        self.ask_streaming(session, message, on_text)
     }
 }
 
 impl Engine for ClaudeCli {
     fn ask_streaming(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        ClaudeCli::ask_streaming(self, bot, label, message, on_text)
+        ClaudeCli::ask_streaming(self, session, message, on_text)
     }
 
     fn plan_of(&self, bot: &str) -> TurnPlan {
@@ -143,21 +140,20 @@ impl Engine for ClaudeCli {
 
     fn ask_planned(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        ClaudeCli::ask_planned(self, bot, label, message, plan, on_text)
+        ClaudeCli::ask_planned(self, session, message, plan, on_text)
     }
 
     fn ask_in(&self, dir: &Path, instructions: &str, message: &str) -> ClaudeAnswer {
         ClaudeCli::ask_in(self, dir, instructions, message)
     }
 
-    fn stop(&self, bot: &str, label: &str) -> bool {
-        ClaudeCli::stop(self, bot, label)
+    fn stop(&self, session: &SessionKey) -> bool {
+        ClaudeCli::stop(self, session)
     }
 }
 
@@ -291,14 +287,14 @@ impl BotChat {
 
     /// Queues a note for a bot, for the thread (or channel) the run came from: what changed in its
     /// runs. It is read there on the bot's next turn.
-    pub fn wake(&self, bot: &str, label: &str, note: &str) {
-        self.queue(bot, label, Wake::Note(note.to_owned()));
+    pub fn wake(&self, session: &SessionKey, note: &str) {
+        self.queue(session, Wake::Note(note.to_owned()));
     }
 
     /// Queues the reports of a bot's runs for the thread they came from. The reports themselves are taken when the
     /// turn comes, so several reports make one turn, and none waiting makes none.
-    pub fn wake_reports(&self, bot: &str, label: &str) {
-        self.queue(bot, label, Wake::Reports);
+    pub fn wake_reports(&self, session: &SessionKey) {
+        self.queue(session, Wake::Reports);
     }
 
     /// Connects the reports of the orchestration, which the bot's turns take from.
@@ -306,36 +302,37 @@ impl BotChat {
         let _ = self.reports.set(reports);
     }
 
-    fn queue(&self, bot: &str, label: &str, wake: Wake) {
+    fn queue(&self, session: &SessionKey, wake: Wake) {
         self.wakes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry(wake_key(bot, label))
+            .entry(session.clone())
             .or_default()
             .push_back(wake);
     }
 
     /// Lets a bot read its queued notes for a thread now, on a thread of its own, unless that thread is
     /// answering. A note that finds it busy waits; the turn that ends the answer runs this again.
-    pub fn kick(chat: Arc<BotChat>, bot: String, label: String) {
-        std::thread::spawn(move || chat.run_wakes(&bot, &label));
+    pub fn kick(chat: Arc<BotChat>, session: SessionKey) {
+        std::thread::spawn(move || chat.run_wakes(&session));
     }
 
     /// Runs the queued wakes for a thread, one turn each, and shows each reply it writes. A wake of reports takes the
     /// reports waiting for the thread's runs when its turn comes: none waiting is no turn, and several are one turn.
-    fn run_wakes(&self, bot: &str, label: &str) {
+    fn run_wakes(&self, session: &SessionKey) {
+        let bot = session.bot();
         loop {
-            let Some(wake) = self.next_wake(bot, label) else {
+            let Some(wake) = self.next_wake(session) else {
                 return;
             };
             let (note, reports) = match &wake {
                 Wake::Note(note) => (note.clone(), None),
-                Wake::Reports => match self.take_reports(bot, label) {
+                Wake::Reports => match self.take_reports(session) {
                     Some(reports) => (reports.text.clone(), Some(reports)),
                     None => continue,
                 },
             };
-            let thread = match self.thread_for(bot, label) {
+            let thread = match self.thread_for(session) {
                 Ok(thread) => thread,
                 Err(_) => {
                     self.give_back(reports.as_ref());
@@ -356,7 +353,7 @@ impl BotChat {
                 }
                 Err(BotError::Busy) => {
                     self.give_back(reports.as_ref());
-                    self.requeue(bot, label, wake);
+                    self.requeue(session, wake);
                     return;
                 }
                 Err(_) => {
@@ -368,8 +365,8 @@ impl BotChat {
     }
 
     /// The reports waiting for the thread's runs, taken for this turn. None without any.
-    fn take_reports(&self, bot: &str, label: &str) -> Option<Reports> {
-        self.reports.get()?.take(&session_of(bot, label))
+    fn take_reports(&self, session: &SessionKey) -> Option<Reports> {
+        self.reports.get()?.take(&session.to_string())
     }
 
     /// Reports whose turn did not happen are unread again, so the next wake or a check gets them.
@@ -379,19 +376,19 @@ impl BotChat {
         }
     }
 
-    fn next_wake(&self, bot: &str, label: &str) -> Option<Wake> {
+    fn next_wake(&self, session: &SessionKey) -> Option<Wake> {
         self.wakes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&wake_key(bot, label))?
+            .get_mut(session)?
             .pop_front()
     }
 
-    fn requeue(&self, bot: &str, label: &str, wake: Wake) {
+    fn requeue(&self, session: &SessionKey, wake: Wake) {
         self.wakes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry(wake_key(bot, label))
+            .entry(session.clone())
             .or_default()
             .push_front(wake);
     }
@@ -452,7 +449,7 @@ impl BotChat {
         }
         run.stop = true;
         if run.asked {
-            self.claude.stop(id, thread);
+            self.claude.stop(&SessionKey::thread(id, thread));
         }
         true
     }
@@ -488,10 +485,11 @@ impl BotChat {
 
     /// The thread a run belongs to: the one it is named for, or, for a run that came from a channel or
     /// from a thread that is gone, the bot's most recent thread.
-    pub fn thread_for(&self, bot: &str, label: &str) -> Result<String, BotError> {
-        let folder = BotFolder::existing(&self.bots_dir, bot)?;
-        if bot_thread::dir(folder.dir(), label).is_ok() {
-            return Ok(label.to_owned());
+    pub fn thread_for(&self, session: &SessionKey) -> Result<String, BotError> {
+        let folder = BotFolder::existing(&self.bots_dir, session.bot())?;
+        let label = session.label();
+        if bot_thread::dir(folder.dir(), &label).is_ok() {
+            return Ok(label);
         }
         bot_thread::latest(folder.dir())
     }
@@ -838,6 +836,7 @@ impl BotChat {
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
         let key = turn_key(id, thread);
+        let session = SessionKey::thread(id, thread);
         if !self.enter_engine(&key) {
             self.leave_engine(&key);
             return ClaudeAnswer {
@@ -849,12 +848,10 @@ impl BotChat {
         let mut relay = |piece: &str| {
             on_text(piece);
             if self.stop_requested(&key) {
-                self.claude.stop(id, thread);
+                self.claude.stop(&session);
             }
         };
-        let answer = self
-            .claude
-            .ask_planned(id, thread, prompt, plan, &mut relay);
+        let answer = self.claude.ask_planned(&session, prompt, plan, &mut relay);
         self.leave_engine(&key);
         answer
     }
@@ -1049,12 +1046,12 @@ impl BotChat {
     /// its buttons.
     pub fn request_access(
         &self,
-        id: &str,
-        label: &str,
+        session: &SessionKey,
         request: AccessRequest,
         reason: &str,
     ) -> Result<RequestOutcome, BotError> {
-        let thread = self.thread_for(id, label)?;
+        let id = session.bot();
+        let thread = self.thread_for(session)?;
         let dir = self.thread_dir(id, &thread)?;
         let _guard = self.lock();
         let history = bot_conversation::read(&dir)?;
@@ -1376,17 +1373,12 @@ fn turn_key(bot: &str, thread: &str) -> String {
     format!("{bot}:{thread}")
 }
 
-/// What keys the notes waiting for a thread.
 /// What a bot is owed for a thread: a note about something that happened, or the reports of its runs, which are
 /// taken when the turn comes.
 #[derive(Debug, Clone)]
 enum Wake {
     Note(String),
     Reports,
-}
-
-fn wake_key(bot: &str, label: &str) -> String {
-    format!("{bot}:{label}")
 }
 
 fn lock<T>(busy: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1432,8 +1424,8 @@ mod tests {
         let source = Arc::new(NoReports::default());
         chat.attach_reports(source.clone());
 
-        chat.wake_reports("ada", "t1");
-        chat.run_wakes("ada", "t1");
+        chat.wake_reports(&SessionKey::of("ada", "t1"));
+        chat.run_wakes(&SessionKey::of("ada", "t1"));
 
         assert_eq!(
             *source.asked.lock().unwrap(),
@@ -1521,14 +1513,20 @@ mod tests {
             .expect("the other thread is free to go");
         lock(&chat.busy).remove(&turn_key("ada", &two));
 
-        assert_eq!(chat.thread_for("ada", &two).expect("its own"), two);
         assert_eq!(
-            chat.thread_for("ada", "ch-dev").expect("a channel's run"),
+            chat.thread_for(&SessionKey::of("ada", &two))
+                .expect("its own"),
+            two
+        );
+        assert_eq!(
+            chat.thread_for(&SessionKey::of("ada", "ch-dev"))
+                .expect("a channel's run"),
             two,
             "a run that came from a channel uses the most recent thread"
         );
         assert_eq!(
-            chat.thread_for("ada", &one).expect("a thread that is gone"),
+            chat.thread_for(&SessionKey::of("ada", &one))
+                .expect("a thread that is gone"),
             two
         );
     }
@@ -1588,8 +1586,7 @@ mod tests {
     impl Engine for FakeEngine {
         fn ask_streaming(
             &self,
-            _bot: &str,
-            _label: &str,
+            _session: &SessionKey,
             message: &str,
             on_text: &mut dyn FnMut(&str),
         ) -> ClaudeAnswer {
@@ -1637,8 +1634,7 @@ mod tests {
 
         fn ask_planned(
             &self,
-            bot: &str,
-            label: &str,
+            session: &SessionKey,
             message: &str,
             plan: &TurnPlan,
             on_text: &mut dyn FnMut(&str),
@@ -1653,10 +1649,10 @@ mod tests {
                 .lock()
                 .expect("planned")
                 .push((plan.clone(), marks));
-            self.ask_streaming(bot, label, message, on_text)
+            self.ask_streaming(session, message, on_text)
         }
 
-        fn stop(&self, _bot: &str, _label: &str) -> bool {
+        fn stop(&self, _session: &SessionKey) -> bool {
             if self.refuse_stop.load(Ordering::SeqCst) {
                 return false;
             }
@@ -2872,8 +2868,8 @@ mod tests {
         let question = ChatMessage::with_id("turno-1", Author::User, "Segunda");
         left_behind(&chat, &thread, &[], &[queued(&question)]);
 
-        chat.wake("ada", &thread, "Nota da Lynx.");
-        chat.run_wakes("ada", &thread);
+        chat.wake(&SessionKey::of("ada", &thread), "Nota da Lynx.");
+        chat.run_wakes(&SessionKey::of("ada", &thread));
 
         let streamed = streamed.lock().expect("streamed").clone();
         assert_eq!(

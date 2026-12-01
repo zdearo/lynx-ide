@@ -30,7 +30,7 @@ use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::{ChannelChat, ChannelSink};
 use super::chatgpt_login::{ChatGptLogin, ChatGptStatus};
 use super::command_permissions;
-use super::conversation_key::ConversationKey;
+use super::conversation_key::{ConversationKey, SessionKey};
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 
@@ -500,7 +500,7 @@ pub async fn bots_approve_access(
             .emit(&app);
         };
         let message = chat.resume(&id, &thread, &note, &mut on_text)?;
-        BotChat::kick(Arc::clone(&chat), id.clone(), thread.clone());
+        BotChat::kick(Arc::clone(&chat), SessionKey::thread(&id, &thread));
         Ok::<_, AppError>(BotReply {
             ok: message.author == Author::Bot,
             text: message.text,
@@ -879,7 +879,7 @@ fn stream_to(app: AppHandle, id: String, thread: String) -> impl FnMut(&str) {
 /// A queued message only waits, so it leaves nothing: the answer that holds the thread does this for it.
 fn after_answer(chat: &Arc<BotChat>, submitted: &Submitted, id: &str, thread: &str) {
     if matches!(submitted, Submitted::Answered { .. }) {
-        BotChat::kick(Arc::clone(chat), id.to_owned(), thread.to_owned());
+        BotChat::kick(Arc::clone(chat), SessionKey::thread(id, thread));
         BotChat::after_turn(Arc::clone(chat), id.to_owned(), thread.to_owned());
     }
 }
@@ -943,7 +943,7 @@ pub async fn bots_chat(
         };
         let reply = chat.send_streaming(&id, &thread, &text, &mut on_text)?;
         // News that came while the thread answered is read now that it is free.
-        BotChat::kick(Arc::clone(&chat), id.clone(), thread.clone());
+        BotChat::kick(Arc::clone(&chat), SessionKey::thread(&id, &thread));
         BotChat::after_turn(Arc::clone(&chat), id.clone(), thread.clone());
         Ok::<_, AppError>(reply)
     })

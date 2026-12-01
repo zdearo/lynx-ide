@@ -54,6 +54,14 @@ pub enum SessionKey {
 }
 
 impl SessionKey {
+    /// The session of a turn that answers in a thread.
+    pub fn thread(bot: &str, thread: &str) -> Self {
+        Self::Thread {
+            bot: bot.to_owned(),
+            thread: thread.to_owned(),
+        }
+    }
+
     /// The session of a bot's turn, from the label its turns carry.
     pub fn of(bot: &str, label: &str) -> Self {
         match label.strip_prefix(CHANNEL_LABEL) {

@@ -38,11 +38,6 @@ impl Folder {
     pub fn is_linked_root(&self) -> bool {
         self.linked_root_id.as_deref() == Some(self.id.as_str())
     }
-
-    /// True for a folder the scan made under a linked folder.
-    pub fn is_mirrored(&self) -> bool {
-        self.linked_root_id.is_some() && !self.is_linked_root()
-    }
 }
 
 /// What the app remembers about a worktree that Git itself does not.

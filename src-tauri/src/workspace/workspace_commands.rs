@@ -123,15 +123,15 @@ pub async fn preview_linked_folder(
     run_blocking(move || service.preview_linked_folder(&path)).await
 }
 
-/// Reads the linked folders again (all, or just `folder_id`). True when something changed.
+/// Reads a linked folder's directory again, past the short cache. True when what is on disk changed.
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_linked_folders(
+pub async fn rescan_linked_folder(
     service: State<'_, WorkspaceService>,
-    folder_id: Option<String>,
+    folder_id: String,
 ) -> Result<bool, IpcError> {
     let service = service.inner().clone();
-    run_blocking(move || service.sync_linked_folders(folder_id.as_deref())).await
+    run_blocking(move || service.rescan_linked_folder(&folder_id)).await
 }
 
 #[tauri::command]

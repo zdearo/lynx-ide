@@ -333,6 +333,31 @@ const MIGRATIONS: &[&str] = &[
          task_state = CASE WHEN task_state = 'running' THEN 'cancelled' ELSE task_state END
      WHERE rowid IN (SELECT member_row FROM ranked WHERE place > 1);
      CREATE UNIQUE INDEX team_members_one_session ON team_members (session_id) WHERE session_id IS NOT NULL;",
+    // Linked folders stop storing what they find: the disk is read on each load. Worktree metadata is
+    // keyed by the worktree path, so it no longer needs a repo row (its rows are copied before any repo
+    // row goes). Folders and repos a linked folder made are removed; the user's own rows under them move up
+    // to the linked folder. The linked folder keeps its path in `source_path`.
+    "CREATE TABLE worktree_meta_next (
+         path       TEXT PRIMARY KEY,
+         base_ref   TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+     );
+     INSERT INTO worktree_meta_next (path, base_ref, created_at)
+         SELECT path, base_ref, created_at FROM worktree_meta;
+     DROP TABLE worktree_meta;
+     ALTER TABLE worktree_meta_next RENAME TO worktree_meta;
+     UPDATE folders SET parent_id = (SELECT p.linked_root_id FROM folders p WHERE p.id = folders.parent_id)
+         WHERE linked_root_id IS NULL
+           AND parent_id IN (SELECT id FROM folders WHERE linked_root_id IS NOT NULL AND linked_root_id <> id);
+     UPDATE repos SET folder_id = (SELECT f.linked_root_id FROM folders f WHERE f.id = repos.folder_id)
+         WHERE linked_root_id IS NULL
+           AND folder_id IN (SELECT id FROM folders WHERE linked_root_id IS NOT NULL AND linked_root_id <> id);
+     DELETE FROM repos WHERE linked_root_id IS NOT NULL;
+     DELETE FROM folders WHERE linked_root_id IS NOT NULL AND linked_root_id <> id;
+     ALTER TABLE folders DROP COLUMN linked_root_id;
+     ALTER TABLE folders DROP COLUMN missing;
+     ALTER TABLE repos DROP COLUMN linked_root_id;
+     ALTER TABLE repos DROP COLUMN missing;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -751,9 +776,13 @@ mod tests {
     #[test]
     fn a_session_held_twice_keeps_one_owner_and_the_index_refuses_a_second() {
         // A database from before the index, with two members on one session and a third on it too.
+        let index_migration = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE UNIQUE INDEX team_members_one_session"))
+            .expect("a migration adds the index");
+        let last = index_migration + 1;
         let mut connection = Connection::open_in_memory().expect("open");
-        let last = MIGRATIONS.len();
-        for (index, sql) in MIGRATIONS.iter().enumerate().take(last - 1) {
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(index_migration) {
             apply(&mut connection, index as u32 + 1, sql).expect("apply");
         }
         let rows = [
@@ -792,5 +821,95 @@ mod tests {
             [],
         );
         assert!(second.is_err(), "the index refuses a second owner");
+    }
+
+    #[test]
+    fn linked_folders_leave_the_database_and_their_worktrees_keep_their_base_ref() {
+        // The version before the last migration: a linked folder with a mirrored folder, a repo it
+        // found (with a worktree), a repo the user put under the mirrored folder, and a plain repo.
+        let last = MIGRATIONS.len() - 1;
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(last) {
+            apply(&mut connection, index as u32 + 1, sql).expect("apply");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO folders (id, name, parent_id, collapsed, source_path, linked_root_id, missing, created_at)
+                     VALUES ('root', 'Code', NULL, 0, '/code', 'root', 0, 1),
+                            ('clients', 'clients', 'root', 0, '/code/clients', 'root', 0, 2),
+                            ('mine', 'mine', 'clients', 0, NULL, NULL, 0, 3);
+                 INSERT INTO repos (id, name, path, folder_id, linked_root_id, missing, created_at)
+                     VALUES ('acme', 'acme', '/code/clients/acme', 'clients', 'root', 0, 4),
+                            ('own', 'own', '/code/clients/own', 'clients', NULL, 0, 5),
+                            ('plain', 'plain', '/work/plain', NULL, NULL, 0, 6);
+                 INSERT INTO worktree_meta (repo_id, path, base_ref, created_at)
+                     VALUES ('acme', '/code/clients/acme-worktrees/feat', 'develop', 7),
+                            ('plain', '/work/plain-worktrees/x', 'main', 8);",
+            )
+            .expect("seed the previous version");
+
+        migrate(&mut connection).expect("migrate");
+
+        let text = |sql: &str| -> Vec<String> {
+            let mut statement = connection.prepare(sql).expect("prepare");
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .expect("query");
+            rows.collect::<Result<_, _>>().expect("rows")
+        };
+        // Base refs are kept under the worktree path, even for the repo the scan used to find.
+        assert_eq!(
+            text(
+                "SELECT base_ref FROM worktree_meta WHERE path = '/code/clients/acme-worktrees/feat'"
+            ),
+            ["develop"]
+        );
+        assert_eq!(
+            text("SELECT base_ref FROM worktree_meta WHERE path = '/work/plain-worktrees/x'"),
+            ["main"]
+        );
+        // The common repo is untouched; the repo the scan found has no row any more.
+        assert_eq!(
+            text("SELECT path || ' ' || IFNULL(folder_id, 'top') FROM repos WHERE id = 'plain'"),
+            ["/work/plain top"]
+        );
+        assert!(text("SELECT id FROM repos WHERE id = 'acme'").is_empty());
+        // The user's own repo and folder move up to the linked folder, which keeps its path.
+        assert_eq!(
+            text("SELECT folder_id FROM repos WHERE id = 'own'"),
+            ["root"]
+        );
+        assert_eq!(
+            text("SELECT parent_id FROM folders WHERE id = 'mine'"),
+            ["root"]
+        );
+        assert_eq!(
+            text("SELECT source_path FROM folders WHERE id = 'root'"),
+            ["/code"]
+        );
+        assert!(text("SELECT id FROM folders WHERE id = 'clients'").is_empty());
+        // The columns the scan used are gone.
+        assert!(
+            text("SELECT name FROM pragma_table_info('repos') WHERE name IN ('linked_root_id', 'missing')")
+                .is_empty()
+        );
+        assert!(
+            text("SELECT name FROM pragma_table_info('folders') WHERE name IN ('linked_root_id', 'missing')")
+                .is_empty()
+        );
+        assert!(
+            text("SELECT name FROM pragma_table_info('worktree_meta') WHERE name = 'repo_id'")
+                .is_empty()
+        );
+        // The ids a scan derives are fixed for a path.
+        let id = crate::workspace::linked_projection::path_id("/code/clients/acme");
+        assert_eq!(
+            id,
+            crate::workspace::linked_projection::path_id("/code/clients/acme")
+        );
+        assert_eq!(
+            uuid::Uuid::parse_str(&id).expect("uuid").get_version_num(),
+            5
+        );
     }
 }

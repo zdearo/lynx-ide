@@ -59,8 +59,8 @@ interface WorkspaceState {
   deleteFolder: (folderId: string) => Promise<void>;
   /** The folder and what it made stay, as ordinary folders and projects. */
   unlinkFolder: (folderId: string) => Promise<void>;
-  /** Reads linked directories again (all, or one). True when the sidebar changed. */
-  syncLinkedFolders: (folderId?: string | null) => Promise<boolean>;
+  /** Reads a linked folder's directory again, past the short cache. True when the sidebar changed. */
+  rescanLinkedFolder: (folderId: string) => Promise<boolean>;
   setFolderCollapsed: (folderId: string, collapsed: boolean) => Promise<void>;
   moveRepo: (repoId: string, folderId: string | null) => Promise<void>;
   refreshWorktrees: (repoId: string) => Promise<void>;
@@ -186,8 +186,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       await get().refreshStructure();
     },
 
-    async syncLinkedFolders(folderId = null) {
-      const changed = await unwrap(commands.syncLinkedFolders(folderId));
+    async rescanLinkedFolder(folderId) {
+      const changed = await unwrap(commands.rescanLinkedFolder(folderId));
       if (!changed) return false;
       await get().refreshStructure();
       // Only repos the sidebar has not read yet; the rest are already known.

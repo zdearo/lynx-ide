@@ -5,7 +5,11 @@ import {
   pickFixAgent,
   promptInstruction,
 } from "@/agents/fix-prompts";
-import { onAgents, useAgentCatalogStore } from "@/agents/agent-catalog-store";
+import {
+  currentPresets,
+  onAgents,
+  useAgentCatalogStore,
+} from "@/agents/agent-catalog-store";
 import { commands } from "@/bindings";
 import { currentConfig, useConfig } from "@/config/config-store";
 import { errorMessage } from "@/lib/error-message";
@@ -17,13 +21,17 @@ import { copy } from "@/ui-copy";
 /** Whether an agent that takes a first prompt is on, so the fix buttons have someone to hand it to. */
 export function useHasFixAgent(): boolean {
   const entries = useAgentCatalogStore((state) => state.entries);
+  const presets = useAgentCatalogStore((state) => state.presets);
   const configured = useConfig().git.commitMessageAgent;
-  return pickFixAgent(visiblePresets(onAgents(entries)), configured) !== null;
+  return (
+    pickFixAgent(visiblePresets(presets, onAgents(entries)), configured) !==
+    null
+  );
 }
 
 function presetsOn() {
   const entries = useAgentCatalogStore.getState().entries;
-  return visiblePresets(onAgents(entries));
+  return visiblePresets(currentPresets(), onAgents(entries));
 }
 
 function configuredAgent() {

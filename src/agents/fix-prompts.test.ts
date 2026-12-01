@@ -7,10 +7,10 @@ import {
   pickFixAgent,
   promptInstruction,
 } from "@/agents/fix-prompts";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 
 const preset = (id: string) => {
-  const found = TERMINAL_PRESETS.find((candidate) => candidate.id === id);
+  const found = AGENT_PRESETS_FIXTURE.find((candidate) => candidate.id === id);
   if (!found) throw new Error(`no preset ${id}`);
   return found;
 };

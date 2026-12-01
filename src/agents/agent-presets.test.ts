@@ -3,33 +3,37 @@ import { describe, expect, it } from "vitest";
 import type { AppConfig } from "@/bindings";
 import { TEST_CONFIG } from "@/test-support";
 import {
-  TERMINAL_PRESETS,
   visiblePresets,
   withLaunchArgument,
   withLaunchMode,
   yoloFlag,
 } from "@/agents/agent-presets";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 
 describe("visiblePresets", () => {
   it("offers only shells while no agent is on", () => {
-    expect(visiblePresets(new Set()).map((preset) => preset.id)).toEqual([
-      "shell",
-    ]);
+    expect(
+      visiblePresets(AGENT_PRESETS_FIXTURE, new Set()).map((p) => p.id),
+    ).toEqual(["shell"]);
   });
 
   it("adds each agent that is on, and keeps the shell", () => {
-    const ids = visiblePresets(new Set(["codex"])).map((preset) => preset.id);
+    const ids = visiblePresets(AGENT_PRESETS_FIXTURE, new Set(["codex"])).map(
+      (preset) => preset.id,
+    );
     expect(ids).toEqual(["shell", "codex"]);
   });
 
   it("offers every agent the settings list, so each one can be started", () => {
     const every = new Set(
-      TERMINAL_PRESETS.flatMap((preset) =>
+      AGENT_PRESETS_FIXTURE.flatMap((preset) =>
         preset.harness ? [preset.harness] : [],
       ),
     );
     expect(every.size).toBe(4);
-    expect(visiblePresets(every).map((preset) => preset.id)).toHaveLength(5);
+    expect(
+      visiblePresets(AGENT_PRESETS_FIXTURE, every).map((preset) => preset.id),
+    ).toHaveLength(5);
   });
 });
 
@@ -67,8 +71,10 @@ const config: AppConfig = {
 
 describe("yoloFlag", () => {
   it("names the flag of each agent that has one", () => {
-    expect(yoloFlag("claude")).toBe("--dangerously-skip-permissions");
-    expect(yoloFlag("omp")).toBe("--auto-approve");
+    expect(yoloFlag(AGENT_PRESETS_FIXTURE, "claude")).toBe(
+      "--dangerously-skip-permissions",
+    );
+    expect(yoloFlag(AGENT_PRESETS_FIXTURE, "omp")).toBe("--auto-approve");
   });
 });
 

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import type { HarnessId } from "@/bindings";
-import { TERMINAL_PRESETS } from "@/agents/agent-presets";
+import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { useBotsStore } from "@/bots/bots-store";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,9 +29,6 @@ import {
 } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
-const AGENTS = TERMINAL_PRESETS.flatMap((preset) =>
-  preset.harness ? [{ harness: preset.harness, label: preset.label }] : [],
-);
 const text = copy.team.add;
 
 /**
@@ -42,6 +39,10 @@ const text = copy.team.add;
 export function TeamAddDialog() {
   const open = useTeamStore((state) => state.addOpen);
   const members = useTeamMembers();
+  const presets = useAgentCatalogStore((state) => state.presets);
+  const agents = presets.flatMap((preset) =>
+    preset.harness ? [{ harness: preset.harness, label: preset.label }] : [],
+  );
   const bots = useBotsStore((state) => state.bots);
   // A bot joins a worktree's team once, so the bots already in this team are not offered.
   const inTeam = new Set(
@@ -52,7 +53,9 @@ export function TeamAddDialog() {
   const [kind, setKind] = useState<"agent" | "bot">("agent");
   const [pickedBot, setPickedBot] = useState<string | null>(null);
   const [role, setRole] = useState("");
-  const [harness, setHarness] = useState<HarnessId>(AGENTS[0].harness);
+  // Defaults to the first agent the backend lists, which is none until the presets load.
+  const [picked, setPicked] = useState<HarnessId | null>(null);
+  const harness = picked ?? agents[0]?.harness;
   const [orchestrator, setOrchestrator] = useState(false);
 
   // Defaults to the first bot that can still join the team.
@@ -71,7 +74,7 @@ export function TeamAddDialog() {
       if (added) setPickedBot(null);
       return;
     }
-    if (!role.trim()) return;
+    if (!role.trim() || !harness) return;
     const draft: MemberDraft = {
       kind: "agent",
       role: role.trim(),
@@ -126,14 +129,14 @@ export function TeamAddDialog() {
               <div className="grid gap-1.5">
                 <Label htmlFor="team-add-agent">{text.agent}</Label>
                 <Select
-                  value={harness}
-                  onValueChange={(value) => setHarness(value as HarnessId)}
+                  value={harness ?? ""}
+                  onValueChange={(value) => setPicked(value as HarnessId)}
                 >
                   <SelectTrigger id="team-add-agent" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {AGENTS.map((agent) => (
+                    {agents.map((agent) => (
                       <SelectItem key={agent.harness} value={agent.harness}>
                         {agent.label}
                       </SelectItem>

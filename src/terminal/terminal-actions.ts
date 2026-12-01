@@ -6,7 +6,8 @@ import { currentConfig, useConfigStore } from "@/config/config-store";
 import { useDialogStore } from "@/dialog-store";
 import { copy } from "@/ui-copy";
 import { errorMessage } from "@/lib/error-message";
-import { TERMINAL_PRESETS, type TerminalPreset } from "@/agents/agent-presets";
+import { currentPresets } from "@/agents/agent-catalog-store";
+import type { TerminalPreset } from "@/agents/agent-presets";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
@@ -24,7 +25,7 @@ export async function launchLine(
 
 /** The line that starts a harness's agent as a new conversation. Null when the harness has no preset. */
 export async function agentLine(harness: HarnessId): Promise<string | null> {
-  const preset = TERMINAL_PRESETS.find(
+  const preset = currentPresets().find(
     (candidate) => candidate.harness === harness,
   );
   return preset ? launchLine(preset) : null;

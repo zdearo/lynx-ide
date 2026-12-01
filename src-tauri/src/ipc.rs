@@ -145,7 +145,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             workspace::list_folders,
             workspace::create_folder,
             workspace::preview_linked_folder,
-            workspace::sync_linked_folders,
+            workspace::rescan_linked_folder,
             workspace::unlink_folder,
             workspace::rename_folder,
             workspace::move_folder,

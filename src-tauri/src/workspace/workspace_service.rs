@@ -10,8 +10,8 @@ use crate::persistence::AppDatabase;
 
 use super::empty_project::create_empty_project;
 use super::folder_hierarchy::would_create_cycle;
-use super::linked_folder_sync::canonical_key;
-use super::linked_folders::LinkedFolderError;
+use super::linked_folders::{LinkedFolderError, ScanCache};
+use super::linked_projection::canonical_key;
 use super::workspace_models::{Folder, RemoveWorktreeResult, Repo, WorktreeInfo, WorktreeMeta};
 
 pub(super) const MAX_NAME_LENGTH: usize = 100;
@@ -32,6 +32,8 @@ pub struct WorkspaceService {
     known_worktrees: Arc<Mutex<HashMap<String, HashSet<PathBuf>>>>,
     /// Held while a linked folder is scanned and applied, so two scans never plan the same folder.
     pub(super) linked_sync: Arc<Mutex<()>>,
+    /// The last read of each linked directory, reused for a few seconds.
+    pub(super) linked_scans: Arc<Mutex<ScanCache>>,
 }
 
 impl WorkspaceService {
@@ -41,11 +43,15 @@ impl WorkspaceService {
             worktrees_root,
             known_worktrees: Arc::new(Mutex::new(HashMap::new())),
             linked_sync: Arc::new(Mutex::new(())),
+            linked_scans: Arc::new(Mutex::new(ScanCache::new())),
         }
     }
 
+    /// Stored repos, then the ones each linked folder shows from disk.
     pub fn list_repos(&self) -> Result<Vec<Repo>, AppError> {
-        Ok(self.database.list_repos()?)
+        let mut repos = self.database.list_repos()?;
+        repos.extend(self.linked_items()?.repos);
+        Ok(repos)
     }
 
     pub fn add_repo(&self, path: &str) -> Result<Repo, AppError> {
@@ -71,7 +77,6 @@ impl WorkspaceService {
         // A linked folder may have registered it under another spelling of the same path.
         let key = canonical_key(&main.path);
         if let Some(known) = self
-            .database
             .list_repos()?
             .into_iter()
             .find(|repo| canonical_key(Path::new(&repo.path)) == key)
@@ -97,14 +102,22 @@ impl WorkspaceService {
         self.add_repo(&path_to_string(&created))
     }
 
-    /// Forgets the repo; nothing on disk is touched.
+    /// Forgets the repo; nothing on disk is touched. A repo a linked folder shows is kept out of that
+    /// folder's later reads instead.
     pub fn remove_repo(&self, repo_id: &str) -> Result<(), AppError> {
-        if self.database.delete_repo(repo_id)? {
-            self.known_worktrees().remove(repo_id);
-            Ok(())
-        } else {
-            Err(AppError::RepoNotFound(repo_id.to_owned()))
+        let repo = self.find_repo(repo_id)?;
+        match &repo.linked_root_id {
+            Some(root_id) => self.database.exclude_linked_repo(root_id, &repo.path)?,
+            None => {
+                self.database.delete_repo(repo_id)?;
+            }
         }
+        for entry in worktree_manager::list_worktrees(Path::new(&repo.path)).unwrap_or_default() {
+            self.database
+                .delete_worktree_meta(&path_to_string(&entry.path))?;
+        }
+        self.known_worktrees().remove(repo_id);
+        Ok(())
     }
 
     pub fn repo_refs(&self, repo_id: &str) -> Result<RepoRefs, AppError> {
@@ -115,7 +128,7 @@ impl WorkspaceService {
     pub fn list_worktrees(&self, repo_id: &str) -> Result<Vec<WorktreeInfo>, AppError> {
         let repo = self.find_repo(repo_id)?;
         let entries = worktree_manager::list_worktrees(Path::new(&repo.path))?;
-        let meta = self.database.worktree_meta(repo_id)?;
+        let meta = self.database.worktree_meta()?;
         self.remember_worktrees(
             repo_id,
             entries.iter().map(|entry| entry.path.clone()).collect(),
@@ -175,13 +188,10 @@ impl WorkspaceService {
             .or_default()
             .insert(created.path.clone());
 
-        self.database.set_worktree_meta(
-            &repo.id,
-            &created_path,
-            &WorktreeMeta { base_ref: base },
-        )?;
+        self.database
+            .set_worktree_meta(&created_path, &WorktreeMeta { base_ref: base })?;
 
-        let meta = self.database.worktree_meta(repo_id)?;
+        let meta = self.database.worktree_meta()?;
         Ok(to_worktree_info(&created, false, &meta))
     }
 
@@ -244,7 +254,7 @@ impl WorkspaceService {
         if let Some(known) = self.known_worktrees().get_mut(repo_id) {
             known.remove(&entry.path);
         }
-        self.database.delete_worktree_meta(repo_id, &removed_path)?;
+        self.database.delete_worktree_meta(&removed_path)?;
 
         Ok(delete_worktree_branch(
             repo_path,
@@ -283,8 +293,18 @@ impl WorkspaceService {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Stored folders, then the ones each linked folder shows. A linked folder reports whether its
+    /// directory is gone.
     pub fn list_folders(&self) -> Result<Vec<Folder>, AppError> {
-        Ok(self.database.list_folders()?)
+        let mut folders = self.database.list_folders()?;
+        for folder in folders.iter_mut().filter(|folder| folder.is_linked_root()) {
+            folder.missing = folder
+                .source_path
+                .as_deref()
+                .is_some_and(|path| !Path::new(path).is_dir());
+        }
+        folders.extend(self.linked_items()?.folders);
+        Ok(folders)
     }
 
     pub fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<Folder, AppError> {
@@ -326,11 +346,11 @@ impl WorkspaceService {
         Ok(())
     }
 
-    /// Projects and folders inside move up one level. Nothing is removed from disk. A folder made
-    /// by a linked folder stays: the next scan would bring it back.
+    /// Projects and folders inside move up one level. Nothing is removed from disk. A linked folder
+    /// is made ordinary first, so what its disk holds moves up with the rest.
     pub fn delete_folder(&self, folder_id: &str) -> Result<(), AppError> {
-        if self.find_folder(folder_id)?.is_mirrored() {
-            return Err(LinkedFolderError::Managed.into());
+        if self.find_folder(folder_id)?.is_linked_root() {
+            self.unlink_folder(folder_id)?;
         }
         if self.database.delete_folder(folder_id)? {
             Ok(())
@@ -339,16 +359,24 @@ impl WorkspaceService {
         }
     }
 
+    /// A folder a linked folder shows has no row to remember this in, so it opens again on the next load.
     pub fn set_folder_collapsed(&self, folder_id: &str, collapsed: bool) -> Result<(), AppError> {
         if self.database.set_folder_collapsed(folder_id, collapsed)? {
-            Ok(())
-        } else {
-            Err(AppError::FolderNotFound(folder_id.to_owned()))
+            return Ok(());
         }
+        if self
+            .linked_items()?
+            .folders
+            .iter()
+            .any(|folder| folder.id == folder_id)
+        {
+            return Ok(());
+        }
+        Err(AppError::FolderNotFound(folder_id.to_owned()))
     }
 
     pub fn move_repo(&self, repo_id: &str, folder_id: Option<&str>) -> Result<(), AppError> {
-        self.find_repo(repo_id)?;
+        self.stored_repo(repo_id)?;
         if let Some(folder) = folder_id {
             self.find_folder(folder)?;
         }
@@ -356,16 +384,41 @@ impl WorkspaceService {
         Ok(())
     }
 
+    /// A stored folder. One a linked folder shows is refused: it has no row to change.
     pub(super) fn find_folder(&self, folder_id: &str) -> Result<Folder, AppError> {
-        self.database
-            .find_folder(folder_id)?
-            .ok_or_else(|| AppError::FolderNotFound(folder_id.to_owned()))
+        if let Some(folder) = self.database.find_folder(folder_id)? {
+            return Ok(folder);
+        }
+        if self
+            .linked_items()?
+            .folders
+            .iter()
+            .any(|folder| folder.id == folder_id)
+        {
+            return Err(LinkedFolderError::Managed.into());
+        }
+        Err(AppError::FolderNotFound(folder_id.to_owned()))
     }
 
+    /// A stored repo, or one a linked folder shows from disk.
     fn find_repo(&self, repo_id: &str) -> Result<Repo, AppError> {
-        self.database
-            .find_repo(repo_id)?
+        if let Some(repo) = self.database.find_repo(repo_id)? {
+            return Ok(repo);
+        }
+        self.linked_items()?
+            .repos
+            .into_iter()
+            .find(|repo| repo.id == repo_id)
             .ok_or_else(|| AppError::RepoNotFound(repo_id.to_owned()))
+    }
+
+    /// A repo that can be changed. One a linked folder shows is refused: it has no row to change.
+    fn stored_repo(&self, repo_id: &str) -> Result<Repo, AppError> {
+        if let Some(repo) = self.database.find_repo(repo_id)? {
+            return Ok(repo);
+        }
+        self.find_repo(repo_id)?;
+        Err(LinkedFolderError::Managed.into())
     }
 }
 

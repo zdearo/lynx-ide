@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::HarnessId;
-use crate::workspace::linked_folder_sync::without_verbatim_prefix;
+use crate::workspace::linked_projection::without_verbatim_prefix;
 
 use super::session_members::SessionMembers;
 use super::terminal_events::TerminalEventSink;

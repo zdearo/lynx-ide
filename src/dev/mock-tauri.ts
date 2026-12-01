@@ -3108,7 +3108,7 @@ export function installMockTauri(scenario: string): void {
             };
           return { folders: 1, projects: 2, truncated: false };
         }
-        case "sync_linked_folders": {
+        case "rescan_linked_folder": {
           const roots = folders.filter(
             (f) =>
               f.linkedRootId === f.id &&

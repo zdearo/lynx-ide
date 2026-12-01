@@ -236,8 +236,8 @@ export const commands = {
 	listFolders: () => typedError<Folder[], IpcError>(__TAURI_INVOKE("list_folders")),
 	createFolder: (name: string, parentId: string | null, sourcePath: string | null) => typedError<Folder, IpcError>(__TAURI_INVOKE("create_folder", { name, parentId, sourcePath })),
 	previewLinkedFolder: (path: string) => typedError<LinkedFolderPreview, IpcError>(__TAURI_INVOKE("preview_linked_folder", { path })),
-	/**  Reads the linked folders again (all, or just `folder_id`). True when something changed. */
-	syncLinkedFolders: (folderId: string | null) => typedError<boolean, IpcError>(__TAURI_INVOKE("sync_linked_folders", { folderId })),
+	/**  Reads a linked folder's directory again, past the short cache. True when what is on disk changed. */
+	rescanLinkedFolder: (folderId: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("rescan_linked_folder", { folderId })),
 	unlinkFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("unlink_folder", { folderId })),
 	renameFolder: (folderId: string, name: string) => typedError<Folder, IpcError>(__TAURI_INVOKE("rename_folder", { folderId, name })),
 	moveFolder: (folderId: string, parentId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_folder", { folderId, parentId })),

@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
-use crate::workspace::linked_folder_sync::LinkedPlan;
 use crate::workspace::workspace_models::{Folder, Repo, WorktreeMeta};
 
 use super::schema_migrations::{self, MigrationError};
@@ -58,7 +57,7 @@ impl AppDatabase {
     pub fn list_repos(&self) -> Result<Vec<Repo>, DatabaseError> {
         let connection = self.lock();
         let mut statement = connection
-            .prepare("SELECT id, name, path, folder_id, linked_root_id, missing FROM repos ORDER BY created_at, rowid")?;
+            .prepare("SELECT id, name, path, folder_id FROM repos ORDER BY created_at, rowid")?;
         let repos = statement
             .query_map([], repo_from_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -69,7 +68,7 @@ impl AppDatabase {
         Ok(self
             .lock()
             .query_row(
-                "SELECT id, name, path, folder_id, linked_root_id, missing FROM repos WHERE id = ?1",
+                "SELECT id, name, path, folder_id FROM repos WHERE id = ?1",
                 [repo_id],
                 repo_from_row,
             )
@@ -87,7 +86,7 @@ impl AppDatabase {
             params![candidate.id, candidate.name, candidate.path, now_seconds()],
         )?;
         let repo = transaction.query_row(
-            "SELECT id, name, path, folder_id, linked_root_id, missing FROM repos WHERE path = ?1",
+            "SELECT id, name, path, folder_id FROM repos WHERE path = ?1",
             [&candidate.path],
             repo_from_row,
         )?;
@@ -98,7 +97,7 @@ impl AppDatabase {
     pub fn list_folders(&self) -> Result<Vec<Folder>, DatabaseError> {
         let connection = self.lock();
         let mut statement = connection.prepare(
-            "SELECT id, name, parent_id, collapsed, source_path, linked_root_id, missing FROM folders ORDER BY created_at, rowid",
+            "SELECT id, name, parent_id, collapsed, source_path FROM folders ORDER BY created_at, rowid",
         )?;
         let folders = statement
             .query_map([], folder_from_row)?
@@ -110,7 +109,7 @@ impl AppDatabase {
         Ok(self
             .lock()
             .query_row(
-                "SELECT id, name, parent_id, collapsed, source_path, linked_root_id, missing FROM folders WHERE id = ?1",
+                "SELECT id, name, parent_id, collapsed, source_path FROM folders WHERE id = ?1",
                 [folder_id],
                 folder_from_row,
             )
@@ -119,17 +118,14 @@ impl AppDatabase {
 
     pub fn insert_folder(&self, folder: &Folder) -> Result<(), DatabaseError> {
         self.lock().execute(
-            "INSERT INTO folders
-                 (id, name, parent_id, collapsed, source_path, linked_root_id, missing, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO folders (id, name, parent_id, collapsed, source_path, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 folder.id,
                 folder.name,
                 folder.parent_id,
                 i64::from(folder.collapsed),
                 folder.source_path,
-                folder.linked_root_id,
-                i64::from(folder.missing),
                 now_seconds()
             ],
         )?;
@@ -192,29 +188,55 @@ impl AppDatabase {
             "UPDATE repos SET folder_id = ?2 WHERE folder_id = ?1",
             params![folder_id, parent],
         )?;
-        // Without its linked folder nothing would keep the rest in sync, so it becomes ordinary.
-        clear_link(&transaction, folder_id)?;
+        transaction.execute(
+            "DELETE FROM linked_exclusions WHERE root_id = ?1",
+            [folder_id],
+        )?;
         transaction.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
         transaction.commit()?;
         Ok(true)
     }
 
-    /// Stops mirroring the directory: the linked folder, the folders under it and its repos stay
-    /// as ordinary ones. Returns whether the folder existed.
-    pub fn unlink_folder(&self, folder_id: &str) -> Result<bool, DatabaseError> {
+    /// Makes a linked folder ordinary: the folders and repos its disk held are stored as they were
+    /// found, and the folder stops reading the disk. Returns whether the folder was a linked one.
+    pub fn unlink_folder(
+        &self,
+        folder_id: &str,
+        found_folders: &[Folder],
+        found_repos: &[Repo],
+    ) -> Result<bool, DatabaseError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
-        let exists = transaction
-            .query_row("SELECT 1 FROM folders WHERE id = ?1", [folder_id], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some();
-        if exists {
-            clear_link(&transaction, folder_id)?;
+        let created_at = now_seconds();
+        let unlinked = transaction.execute(
+            "UPDATE folders SET source_path = NULL WHERE id = ?1 AND source_path IS NOT NULL",
+            [folder_id],
+        )?;
+        if unlinked == 0 {
+            return Ok(false);
         }
+        for folder in found_folders {
+            transaction.execute(
+                "INSERT INTO folders (id, name, parent_id, collapsed, source_path, created_at)
+                 VALUES (?1, ?2, ?3, 0, NULL, ?4)",
+                params![folder.id, folder.name, folder.parent_id, created_at],
+            )?;
+        }
+        for repo in found_repos {
+            // A path registered in the meantime keeps its row.
+            transaction.execute(
+                "INSERT INTO repos (id, name, path, folder_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(path) DO NOTHING",
+                params![repo.id, repo.name, repo.path, repo.folder_id, created_at],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM linked_exclusions WHERE root_id = ?1",
+            [folder_id],
+        )?;
         transaction.commit()?;
-        Ok(exists)
+        Ok(true)
     }
 
     /// Paths the user removed from a linked folder, which its scans must skip.
@@ -228,57 +250,6 @@ impl AppDatabase {
         Ok(paths)
     }
 
-    /// Applies a scan's result in one transaction, so a crash never leaves half a tree.
-    pub fn apply_linked_plan(&self, plan: &LinkedPlan) -> Result<(), DatabaseError> {
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let created_at = now_seconds();
-        for folder in &plan.new_folders {
-            transaction.execute(
-                "INSERT INTO folders (id, name, parent_id, collapsed, source_path, linked_root_id, created_at)
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
-                params![
-                    folder.id,
-                    folder.name,
-                    folder.parent_id,
-                    folder.source_path,
-                    plan.root_id,
-                    created_at
-                ],
-            )?;
-        }
-        for repo in &plan.new_repos {
-            // A path registered in the meantime keeps its row.
-            transaction.execute(
-                "INSERT INTO repos (id, name, path, folder_id, linked_root_id, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                 ON CONFLICT(path) DO NOTHING",
-                params![
-                    repo.id,
-                    repo.name,
-                    repo.path,
-                    repo.folder_id,
-                    plan.root_id,
-                    created_at
-                ],
-            )?;
-        }
-        for (folder_id, missing) in &plan.folder_missing {
-            transaction.execute(
-                "UPDATE folders SET missing = ?2 WHERE id = ?1",
-                params![folder_id, i64::from(*missing)],
-            )?;
-        }
-        for (repo_id, missing) in &plan.repo_missing {
-            transaction.execute(
-                "UPDATE repos SET missing = ?2 WHERE id = ?1",
-                params![repo_id, i64::from(*missing)],
-            )?;
-        }
-        transaction.commit()?;
-        Ok(())
-    }
-
     /// Returns whether a repo was found and moved.
     pub fn move_repo(&self, repo_id: &str, folder_id: Option<&str>) -> Result<bool, DatabaseError> {
         let changed = self.lock().execute(
@@ -288,40 +259,29 @@ impl AppDatabase {
         Ok(changed > 0)
     }
 
-    /// Returns whether a repo was removed. Its worktree metadata goes with it. A repo that a
-    /// linked folder found is also excluded, or the next scan would add it back.
+    /// Returns whether a repo was removed. Its worktree metadata is forgotten by the caller, which
+    /// knows the worktree paths.
     pub fn delete_repo(&self, repo_id: &str) -> Result<bool, DatabaseError> {
-        let mut connection = self.lock();
-        let transaction = connection.transaction()?;
-        let found: Option<(String, Option<String>)> = transaction
-            .query_row(
-                "SELECT path, linked_root_id FROM repos WHERE id = ?1",
-                [repo_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((path, linked_root_id)) = found else {
-            return Ok(false);
-        };
-        if let Some(root_id) = linked_root_id {
-            transaction.execute(
-                "INSERT OR IGNORE INTO linked_exclusions (root_id, path) VALUES (?1, ?2)",
-                params![root_id, path],
-            )?;
-        }
-        transaction.execute("DELETE FROM repos WHERE id = ?1", [repo_id])?;
-        transaction.commit()?;
-        Ok(true)
+        let changed = self
+            .lock()
+            .execute("DELETE FROM repos WHERE id = ?1", [repo_id])?;
+        Ok(changed > 0)
     }
 
-    pub fn worktree_meta(
-        &self,
-        repo_id: &str,
-    ) -> Result<BTreeMap<String, WorktreeMeta>, DatabaseError> {
+    /// Keeps a repo that a linked folder found out of that folder's later scans.
+    pub fn exclude_linked_repo(&self, root_id: &str, path: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT OR IGNORE INTO linked_exclusions (root_id, path) VALUES (?1, ?2)",
+            params![root_id, path],
+        )?;
+        Ok(())
+    }
+
+    /// Metadata of every worktree the app remembers, by worktree path.
+    pub fn worktree_meta(&self) -> Result<BTreeMap<String, WorktreeMeta>, DatabaseError> {
         let connection = self.lock();
-        let mut statement =
-            connection.prepare("SELECT path, base_ref FROM worktree_meta WHERE repo_id = ?1")?;
-        let rows = statement.query_map([repo_id], |row| {
+        let mut statement = connection.prepare("SELECT path, base_ref FROM worktree_meta")?;
+        let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 WorktreeMeta {
@@ -332,26 +292,19 @@ impl AppDatabase {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn set_worktree_meta(
-        &self,
-        repo_id: &str,
-        path: &str,
-        meta: &WorktreeMeta,
-    ) -> Result<(), DatabaseError> {
+    pub fn set_worktree_meta(&self, path: &str, meta: &WorktreeMeta) -> Result<(), DatabaseError> {
         self.lock().execute(
-            "INSERT INTO worktree_meta (repo_id, path, base_ref, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(repo_id, path) DO UPDATE SET base_ref = excluded.base_ref",
-            params![repo_id, path, meta.base_ref, now_seconds()],
+            "INSERT INTO worktree_meta (path, base_ref, created_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET base_ref = excluded.base_ref",
+            params![path, meta.base_ref, now_seconds()],
         )?;
         Ok(())
     }
 
-    pub fn delete_worktree_meta(&self, repo_id: &str, path: &str) -> Result<(), DatabaseError> {
-        self.lock().execute(
-            "DELETE FROM worktree_meta WHERE repo_id = ?1 AND path = ?2",
-            params![repo_id, path],
-        )?;
+    pub fn delete_worktree_meta(&self, path: &str) -> Result<(), DatabaseError> {
+        self.lock()
+            .execute("DELETE FROM worktree_meta WHERE path = ?1", [path])?;
         Ok(())
     }
 
@@ -403,44 +356,30 @@ fn set_aside(path: &Path) -> Result<(), DatabaseError> {
     Ok(())
 }
 
-/// Turns everything a linked folder found into ordinary folders and repos.
-fn clear_link(transaction: &rusqlite::Transaction<'_>, root_id: &str) -> rusqlite::Result<()> {
-    transaction.execute(
-        "UPDATE folders SET source_path = NULL, linked_root_id = NULL, missing = 0
-         WHERE linked_root_id = ?1",
-        [root_id],
-    )?;
-    transaction.execute(
-        "UPDATE repos SET linked_root_id = NULL, missing = 0 WHERE linked_root_id = ?1",
-        [root_id],
-    )?;
-    transaction.execute(
-        "DELETE FROM linked_exclusions WHERE root_id = ?1",
-        [root_id],
-    )?;
-    Ok(())
-}
-
+/// Repos are only ever stored as ordinary ones now: a repo a linked folder finds is read from disk.
 fn repo_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Repo> {
     Ok(Repo {
         id: row.get(0)?,
         name: row.get(1)?,
         path: row.get(2)?,
         folder_id: row.get(3)?,
-        linked_root_id: row.get(4)?,
-        missing: row.get::<_, i64>(5)? != 0,
+        linked_root_id: None,
+        missing: false,
     })
 }
 
+/// A folder with a `source_path` is a linked folder: its own id is its `linked_root_id`.
 fn folder_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Folder> {
+    let id: String = row.get(0)?;
+    let source_path: Option<String> = row.get(4)?;
     Ok(Folder {
-        id: row.get(0)?,
+        linked_root_id: source_path.as_ref().map(|_| id.clone()),
+        id,
         name: row.get(1)?,
         parent_id: row.get(2)?,
         collapsed: row.get::<_, i64>(3)? != 0,
-        source_path: row.get(4)?,
-        linked_root_id: row.get(5)?,
-        missing: row.get::<_, i64>(6)? != 0,
+        source_path,
+        missing: false,
     })
 }
 
@@ -506,7 +445,7 @@ mod tests {
             .get_or_insert_repo(&repo("a", "/work/a"))
             .expect("insert");
         first
-            .set_worktree_meta("a", "/work/a-worktrees/x", &meta("main"))
+            .set_worktree_meta("/work/a-worktrees/x", &meta("main"))
             .expect("meta");
         drop(first);
 
@@ -517,7 +456,7 @@ mod tests {
             vec![repo("a", "/work/a")]
         );
         assert_eq!(
-            reopened.worktree_meta("a").expect("meta")["/work/a-worktrees/x"],
+            reopened.worktree_meta().expect("meta")["/work/a-worktrees/x"],
             meta("main")
         );
     }
@@ -557,58 +496,44 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_repo_removes_its_worktree_metadata_only() {
+    fn deleting_a_repo_leaves_the_worktree_metadata_to_the_caller() {
         let (database, _dir) = database();
         database
             .get_or_insert_repo(&repo("a", "/work/a"))
             .expect("a");
         database
-            .get_or_insert_repo(&repo("b", "/work/b"))
-            .expect("b");
-        database
-            .set_worktree_meta("a", "/wt/a1", &meta("main"))
+            .set_worktree_meta("/wt/a1", &meta("main"))
             .expect("a meta");
-        database
-            .set_worktree_meta("b", "/wt/b1", &meta("dev"))
-            .expect("b meta");
 
         assert!(database.delete_repo("a").expect("delete"));
         assert!(!database.delete_repo("a").expect("delete again"));
 
         assert!(database.find_repo("a").expect("find").is_none());
-        assert!(database.worktree_meta("a").expect("meta a").is_empty());
-        assert_eq!(database.worktree_meta("b").expect("meta b").len(), 1);
+        assert_eq!(
+            database.worktree_meta().expect("meta")["/wt/a1"],
+            meta("main")
+        );
     }
 
     #[test]
-    fn worktree_meta_requires_an_existing_repo() {
-        let (database, _dir) = database();
-
-        let result = database.set_worktree_meta("ghost", "/wt/x", &meta("main"));
-
-        assert!(result.is_err(), "foreign keys must be enforced");
-    }
-
-    #[test]
-    fn setting_meta_again_updates_it_and_deleting_removes_it() {
+    fn worktree_metadata_is_keyed_by_the_worktree_path_alone() {
         let (database, _dir) = database();
         database
-            .get_or_insert_repo(&repo("a", "/work/a"))
-            .expect("a");
-        database
-            .set_worktree_meta("a", "/wt/x", &meta("main"))
+            .set_worktree_meta("/wt/x", &meta("main"))
             .expect("first");
         database
-            .set_worktree_meta("a", "/wt/x", &meta("dev"))
+            .set_worktree_meta("/wt/x", &meta("dev"))
             .expect("second");
+        database
+            .set_worktree_meta("/wt/y", &meta("main"))
+            .expect("third");
 
-        assert_eq!(
-            database.worktree_meta("a").expect("meta")["/wt/x"],
-            meta("dev")
-        );
+        let all = database.worktree_meta().expect("meta");
+        assert_eq!(all["/wt/x"], meta("dev"));
+        assert_eq!(all.len(), 2);
 
-        database.delete_worktree_meta("a", "/wt/x").expect("delete");
-        assert!(database.worktree_meta("a").expect("meta").is_empty());
+        database.delete_worktree_meta("/wt/x").expect("delete");
+        assert_eq!(database.worktree_meta().expect("meta").len(), 1);
     }
 
     #[test]

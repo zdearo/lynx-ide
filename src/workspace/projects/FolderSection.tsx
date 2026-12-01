@@ -47,8 +47,8 @@ export function FolderSection({
   const askMove = useDialogStore((state) => state.askMove);
   const askDeleteFolder = useDialogStore((state) => state.askDeleteFolder);
   const askUnlinkFolder = useDialogStore((state) => state.askUnlinkFolder);
-  const syncLinkedFolders = useWorkspaceStore(
-    (state) => state.syncLinkedFolders,
+  const rescanLinkedFolder = useWorkspaceStore(
+    (state) => state.rescanLinkedFolder,
   );
   const linked = isLinkedRoot(folder);
   const mirrored = isMirrored(folder);
@@ -64,7 +64,7 @@ export function FolderSection({
 
   async function rescan() {
     try {
-      const changed = await syncLinkedFolders(folder.id);
+      const changed = await rescanLinkedFolder(folder.id);
       toast.success(
         changed ? copy.folders.rescanFound : copy.folders.rescanned,
       );

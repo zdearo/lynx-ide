@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { toast } from "sonner";
 
-import { events } from "@/bindings";
+import { commands, events } from "@/bindings";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
@@ -79,6 +79,12 @@ function App() {
       useChatGptAuthStore.getState().load(),
     ]).catch((error: unknown) => {
       toast.error(copy.sidebar.loadError, { description: errorMessage(error) });
+    });
+
+    // Agents report through the hub. When it did not start, the person is told once and why.
+    void commands.hubStatus().then((status) => {
+      if (!status.listening)
+        toast.error(copy.hubOff, { description: status.reason ?? undefined });
     });
 
     const unlistenExit = events.terminalExit.listen(({ payload }) => {

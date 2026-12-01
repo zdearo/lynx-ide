@@ -55,7 +55,14 @@ impl Listener {
             // A socket left by an earlier run would make bind fail. The app runs once per home, so
             // nothing live is replaced.
             let _ = fs::remove_file(&path);
-            let listener = UnixListener::bind(&path)?;
+            // The system caps a socket path (108 bytes on Linux, 104 on macOS), so a long data folder is refused.
+            let listener = UnixListener::bind(&path).map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidInput => io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("the socket path {} is longer than the system allows; use a shorter data folder", path.display()),
+                ),
+                _ => error,
+            })?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
             Ok((Self::Socket(listener), Endpoint::Socket(path)))
         }
@@ -191,6 +198,16 @@ mod tests {
         let reopened = Listener::open(home.path());
 
         assert!(reopened.is_ok());
+    }
+
+    #[test]
+    fn a_data_folder_too_long_for_the_socket_path_is_refused_with_its_reason() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let long = home.path().join("x".repeat(120));
+
+        let error = Listener::open(&long).err().expect("refused");
+
+        assert!(error.to_string().contains("longer than the system allows"));
     }
 
     #[test]

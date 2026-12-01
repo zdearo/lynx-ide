@@ -15,8 +15,9 @@ use crate::agents::harness::HarnessId;
 use crate::agents::hook_install::HookInstallState;
 use crate::agents::hook_targets::HookTargets;
 use crate::agents::launch_line::launch_line_with_effort;
-use crate::bots::bot_bridge::{bot_of_session, parse_session};
+use crate::bots::bot_bridge::bot_of_session;
 use crate::bots::bot_chat::BotChat;
+use crate::bots::conversation_key::SessionKey;
 use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
@@ -58,7 +59,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn notify(&self, session: &str) {
-        let Some((bot, label)) = parse_session(session) else {
+        let Ok(key) = session.parse::<SessionKey>() else {
             // An agent orchestrator is woken through its terminal, once it is idle.
             if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {
                 wakes.note(session);
@@ -66,7 +67,7 @@ impl WorkerHost for AppWorkers {
             return;
         };
         let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
-        let (bot, label) = (bot.to_owned(), label.to_owned());
+        let (bot, label) = (key.bot().to_owned(), key.label());
         chat.wake_reports(&bot, &label);
         BotChat::kick(chat, bot, label);
     }
@@ -159,7 +160,7 @@ impl WorkerHost for AppWorkers {
         let allowed = self
             .app
             .state::<Arc<BotChat>>()
-            .worker_grants(bot)
+            .worker_grants(&bot)
             .is_ok_and(|grants| {
                 repo.is_some_and(|repo| grants.iter().any(|grant| grant.id == repo))
             });

@@ -16,6 +16,7 @@ use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotDetail, BotError};
 use super::channel::{self, ChannelSettings, ChannelSummary, NewChannel};
 use super::claude_cli::{ClaudeAnswer, ClaudeCli};
+use super::conversation_key::channel_label;
 use super::jev_decider::{Member, Question, RoomDecider, Route};
 use super::turn_note;
 
@@ -355,7 +356,7 @@ impl Drop for StopRegistered<'_> {
 
 /// What the runs a channel starts are called, to tell them from the runs of a bot's threads.
 fn run_label(channel: &str) -> String {
-    format!("ch-{channel}")
+    channel_label(channel)
 }
 
 /// Labels each line of a channel's conversation: the person, or the member who wrote it.

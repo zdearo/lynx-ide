@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::bot_folder::BotError;
+use super::conversation_key::ConversationKey;
 use crate::private_file;
 
 const THREADS_DIR: &str = "threads";
@@ -40,7 +41,11 @@ struct Meta {
 
 /// The key a thread's events and conversation go by on the screen.
 pub fn key_of(bot: &str, thread: &str) -> String {
-    format!("bot:{bot}:{thread}")
+    ConversationKey::Thread {
+        bot: bot.to_owned(),
+        thread: thread.to_owned(),
+    }
+    .to_string()
 }
 
 /// The folder of a thread that exists. An id that is not one of ours never reaches outside `threads/`.

@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 use crate::agents::hook_hub::ToolHandler;
 
 use super::bot_access::{AccessRequest, AccessState, RegisteredRepos, RequestKind, find_repo};
-use super::bot_bridge::parse_session;
 use super::bot_chat::{BotChat, RequestOutcome};
 use super::bot_conversation::ChatMessage;
 use super::bot_processes::BotProcesses;
 use super::bot_thread;
 use super::command_permissions;
+use super::conversation_key::SessionKey;
 
 /// The prefix of every tool a bot has, which the hub uses to send the call to the bots.
 pub const PREFIX: &str = "bot_";
@@ -338,13 +338,14 @@ impl BotTools {
 
 impl ToolHandler for BotTools {
     fn call(&self, session_id: &str, _agent: &str, tool: &str, arguments: Value) -> Value {
-        let Some((bot, label)) = parse_session(session_id) else {
+        let Ok(session) = session_id.parse::<SessionKey>() else {
             return result("Só um bot pode usar esta ferramenta.", true);
         };
+        let (bot, label) = (session.bot(), session.label());
         let outcome = match tool {
             LIST => self.list(bot),
-            REQUEST => self.request(bot, label, &arguments),
-            START_COMMAND => self.start_command(bot, label, &arguments),
+            REQUEST => self.request(bot, &label, &arguments),
+            START_COMMAND => self.start_command(bot, &label, &arguments),
             COMMANDS_STATUS => Ok(self.commands_status(bot)),
             STOP_COMMAND => self.stop_command(bot, &arguments),
             MEMORY => self.memory(bot, &arguments),

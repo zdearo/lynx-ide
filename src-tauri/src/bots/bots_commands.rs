@@ -30,6 +30,7 @@ use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::{ChannelChat, ChannelSink};
 use super::chatgpt_login::{ChatGptLogin, ChatGptStatus};
 use super::command_permissions;
+use super::conversation_key::ConversationKey;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 
@@ -725,7 +726,7 @@ pub async fn channels_chat(
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
         let mut events = ChannelEvents {
-            thread: format!("channel:{id}"),
+            thread: ConversationKey::Channel { id: id.clone() }.to_string(),
             app,
         };
         Ok::<_, AppError>(chat.send_streaming(&id, &text, &mut events)?)

@@ -39,6 +39,7 @@ pub mod chatgpt_protocol;
 pub mod claude_cli;
 pub mod command_permissions;
 pub mod confidential_ledger;
+pub mod conversation_key;
 pub mod jev_decider;
 pub mod jev_key;
 pub mod mcp_approval_commands;

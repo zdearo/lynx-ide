@@ -939,6 +939,8 @@ export type ConfigIssue = {
 /**  What the interface sees: the effective settings plus everything it should warn about. */
 export type ConfigSnapshot = {
 	config: AppConfig,
+	/**  What each setting is when the file does not set it. The interface reads defaults from here. */
+	defaults: AppConfig,
 	issues: ConfigIssue[],
 	path: string,
 	fileExists: boolean,

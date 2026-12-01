@@ -251,13 +251,11 @@ impl<'a> Monitor<'a> {
                     self.launch_until = None;
                     self.become_agent(harness);
                     self.seen = true;
-                    self.on_foreground_agent();
                 }
             }
             (Some(current), Some(Foreground::Job(argv))) => {
                 if harness_of_job(&argv) == Some(current) {
                     self.seen = true;
-                    self.on_foreground_agent();
                 }
             }
             // The agent's job has left the foreground: the agent is over. Not before it was seen,
@@ -268,13 +266,6 @@ impl<'a> Monitor<'a> {
                 }
             }
             (None, Some(Foreground::Shell)) | (_, None) => {}
-        }
-    }
-
-    /// The agent's own job is in front: that is what a session without hooks has to go on.
-    fn on_foreground_agent(&mut self) {
-        if let Some(next) = self.activity.on_foreground_agent() {
-            self.set_status(next);
         }
     }
 
@@ -406,13 +397,10 @@ mod tests {
         link.input
             .send(AgentInput::Output("omp\n".to_owned()))
             .expect("send");
-        wait_for_changes(&sink, 2);
+        wait_for_changes(&sink, 1);
         assert_eq!(
             sink.changes.lock().expect("lock").clone(),
-            vec![
-                (Some(HarnessId::Omp), Some(AgentStatus::Unknown)),
-                (Some(HarnessId::Omp), Some(AgentStatus::Idle)),
-            ]
+            vec![(Some(HarnessId::Omp), Some(AgentStatus::Unknown))]
         );
         // The job leaves the foreground on the next look: the session is a shell again.
         std::thread::sleep(Duration::from_millis(600));
@@ -622,11 +610,8 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            wait_for_changes(&sink, 2),
-            vec![
-                (Some(HarnessId::Claude), Some(AgentStatus::Unknown)),
-                (Some(HarnessId::Claude), Some(AgentStatus::Idle)),
-            ]
+            wait_for_changes(&sink, 1),
+            vec![(Some(HarnessId::Claude), Some(AgentStatus::Unknown))]
         );
     }
 

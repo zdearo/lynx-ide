@@ -166,6 +166,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             terminal::mark_agent_seen,
             terminal::close_terminal,
             agents::agent_catalog,
+            agents::agent_presets,
             agents::hook_status,
             agents::install_hooks,
             agents::remove_hooks,

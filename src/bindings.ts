@@ -279,6 +279,8 @@ export const commands = {
 	closeTerminal: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("close_terminal", { id })),
 	/**  Every supported agent: whether it is on this computer, and whether its hooks are in. */
 	agentCatalog: () => typedError<AgentEntry[], IpcError>(__TAURI_INVOKE("agent_catalog")),
+	/**  The presets a new terminal offers: the shell, then each agent Lynx supports. */
+	agentPresets: () => __TAURI_INVOKE<TerminalPreset[]>("agent_presets"),
 	hookStatus: (harness: HarnessId) => typedError<HookInstallStatus, IpcError>(__TAURI_INVOKE("hook_status", { harness })),
 	/**
 	 *  Turns an agent on: writes its hooks and adds the browser tools. The switch in the settings is
@@ -1396,6 +1398,8 @@ export type PlanWindow = {
 	resetsAt: number | null,
 };
 
+export type PresetKind = "shell" | "agent";
+
 /**  What a worker shows in the thread that started it. */
 export type ProgressState = 
 /**  Its task waits for the tasks it depends on. */
@@ -1773,6 +1777,18 @@ export type TerminalInfo = {
 	restorable: boolean,
 	/**  The name the agent keeps for its conversation, when it has one. */
 	title: string | null,
+};
+
+export type TerminalPreset = {
+	id: string,
+	label: string,
+	/**  The program typed into the shell; null for a plain shell. */
+	command: string | null,
+	/**  The flag that starts the agent without its permission prompts; null when there is none. */
+	yolo: string | null,
+	/**  The agent this preset starts; null for a plain shell. */
+	harness: HarnessId | null,
+	kind: PresetKind,
 };
 
 export type TerminalSnapshot = {

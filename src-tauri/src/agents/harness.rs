@@ -23,6 +23,9 @@ struct HarnessSpec {
     executable: &'static str,
     /// The name the screen shows for the agent, such as on a team member's card.
     label: &'static str,
+    /// The flag that starts the agent without its permission prompts (YOLO mode). Read from each
+    /// CLI's --help where it is installed.
+    yolo: &'static str,
 }
 
 const HARNESSES: &[HarnessSpec] = &[
@@ -31,24 +34,28 @@ const HARNESSES: &[HarnessSpec] = &[
         name: "claude",
         executable: "claude",
         label: "Claude Code",
+        yolo: "--dangerously-skip-permissions",
     },
     HarnessSpec {
         id: HarnessId::Codex,
         name: "codex",
         executable: "codex",
         label: "Codex",
+        yolo: "--dangerously-bypass-approvals-and-sandbox",
     },
     HarnessSpec {
         id: HarnessId::Opencode,
         name: "opencode",
         executable: "opencode",
         label: "OpenCode",
+        yolo: "--auto",
     },
     HarnessSpec {
         id: HarnessId::Omp,
         name: "omp",
         executable: "omp",
         label: "OMP",
+        yolo: "--auto-approve",
     },
 ];
 
@@ -134,6 +141,14 @@ pub fn harness_label(harness: HarnessId) -> &'static str {
         .iter()
         .find(|spec| spec.id == harness)
         .map_or("", |spec| spec.label)
+}
+
+/// The flag that starts a harness's agent without its permission prompts.
+pub fn yolo_flag(harness: HarnessId) -> &'static str {
+    HARNESSES
+        .iter()
+        .find(|spec| spec.id == harness)
+        .map_or("", |spec| spec.yolo)
 }
 
 /// The arguments that resume a conversation of this harness by the id the agent gave it.

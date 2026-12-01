@@ -5,12 +5,12 @@ Run: `bun run tauri build --debug --no-bundle && bun run e2e:parity` (and `bun r
 
 ## Ported (same check names, all passing against the real backend)
 
-| ui-smoke session | area | checks |
-| --- | --- | --- |
-| 328 | worktrees, shortcuts, tree keys (`smoke.mjs`) | 12 |
-| 442 | terminal fits its card, fonts | 8 |
-| 549, 565 | main screen axe, primary bar, settings modal | 12 |
-| 850 | terminal and worktree settings | 35 of 37 |
+| ui-smoke session | area                                          | checks   |
+| ---------------- | --------------------------------------------- | -------- |
+| 328              | worktrees, shortcuts, tree keys (`smoke.mjs`) | 12       |
+| 442              | terminal fits its card, fonts                 | 8        |
+| 549, 565         | main screen axe, primary bar, settings modal  | 12       |
+| 850              | terminal and worktree settings                | 35 of 37 |
 
 ## Differences (input the real app cannot be given the same way)
 

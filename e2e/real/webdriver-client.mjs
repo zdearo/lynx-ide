@@ -108,6 +108,40 @@ export class AppSession {
     return element ? element[ELEMENT_KEY] : null;
   }
 
+  // How many visible elements of `selector` have a name matching `pattern` (any name when omitted).
+  count(selector, pattern) {
+    return this.run(
+      `const [selector, source] = arguments;
+       const re = source === null ? null : new RegExp(source);
+       const name = (el) => el.getAttribute('aria-label') ?? el.textContent ?? '';
+       return [...document.querySelectorAll(selector)].filter(
+         (el) => el.getClientRects().length > 0 && (re === null || re.test(name(el).trim()))).length;`,
+      selector,
+      pattern?.source ?? null,
+    );
+  }
+
+  // The bounding box of the first visible element of `selector`, or null.
+  box(selector) {
+    return this.run(
+      `const el = [...document.querySelectorAll(arguments[0])].find((e) => e.getClientRects().length > 0);
+       if (!el) return null;
+       const r = el.getBoundingClientRect();
+       return { x: r.x, y: r.y, width: r.width, height: r.height };`,
+      selector,
+    );
+  }
+
+  // axe-core violations (WCAG A/AA) of the page as it is now.
+  async axe(source) {
+    await this.run(source);
+    await this
+      .run(`window.__axe = null; axe.run(document, { runOnly: ['wcag2a', 'wcag2aa'] }).then((r) => {
+      window.__axe = r.violations.map((v) => v.id + ' (' + v.nodes.length + '): ' + v.nodes[0].html.slice(0, 120));
+    });`);
+    return this.waitFor(() => this.run("return window.__axe"), 20000, "axe");
+  }
+
   button = (pattern) => this.find("button, [role=button]", pattern);
 
   async click(element) {

@@ -4,11 +4,12 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
+
+use crate::unix_secs::UnixSecs;
 
 use super::bot_access::AccessRequest;
 use super::bot_folder::BotError;
@@ -39,7 +40,7 @@ pub struct ChatMessage {
     pub id: String,
     pub author: Author,
     pub text: String,
-    pub at: u32,
+    pub at: UnixSecs,
     #[serde(default)]
     pub speaker: Option<String>,
     /// Set on a message that asks the person for access to a repository.
@@ -61,7 +62,7 @@ impl ChatMessage {
             id: id.to_owned(),
             author,
             text: text.to_owned(),
-            at: now_seconds(),
+            at: UnixSecs::now(),
             speaker: None,
             request: None,
             stopped: false,
@@ -83,14 +84,6 @@ impl ChatMessage {
         self.request = Some(request);
         self
     }
-}
-
-fn now_seconds() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 /// Every message so far, oldest first. A folder with no conversation yet has none.

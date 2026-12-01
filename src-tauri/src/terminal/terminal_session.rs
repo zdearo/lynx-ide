@@ -1,3 +1,4 @@
+use crate::unix_secs::UnixSecs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,8 +59,8 @@ pub struct TerminalInfo {
     /// The daemon froze the session to save CPU. Typing into it runs it again.
     pub hibernated: bool,
     pub exit_code: Option<i32>,
-    /// Unix seconds when the session started. `u32` because the contract has no 64-bit integers.
-    pub started_at: u32,
+    /// When the session started.
+    pub started_at: UnixSecs,
     /// The agent CLI this session runs; None for a plain shell.
     pub harness: Option<HarnessId>,
     /// The agent's status while it runs; None for a plain shell or an exited session.
@@ -88,7 +89,7 @@ pub struct TerminalSession {
     worktree_path: String,
     command: Option<String>,
     shell_name: String,
-    started_at: u32,
+    started_at: UnixSecs,
     shared: Arc<SessionShared>,
     /// Every session has one; it also knows whether the session currently runs an agent.
     monitor: MonitorLink,
@@ -235,7 +236,7 @@ impl TerminalSession {
             worktree_path: request.cwd.to_string_lossy().into_owned(),
             command: request.command.map(str::to_owned),
             shell_name: request.shell.display_name(),
-            started_at: unix_seconds_now(),
+            started_at: UnixSecs::now(),
             shared,
             monitor,
             pty,
@@ -568,12 +569,4 @@ fn spawn_waiter(
         })
         .map(|_| ())
         .map_err(TerminalError::Io)
-}
-
-fn unix_seconds_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX)
-        })
 }

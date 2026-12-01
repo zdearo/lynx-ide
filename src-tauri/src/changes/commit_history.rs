@@ -1,5 +1,6 @@
 //! The commits already made on the current branch, newest first, marked with whether the remote has them.
 
+use crate::unix_secs::UnixSecs;
 use std::collections::HashSet;
 use std::path::Path;
 use std::thread;
@@ -28,7 +29,7 @@ pub struct CommitEntry {
     pub subject: String,
     pub author: String,
     /// Seconds since 1970, as git records them.
-    pub timestamp: u32,
+    pub timestamp: UnixSecs,
     /// `false` for a commit the branch's upstream does not have. Without an upstream, nothing is
     /// known about the remote, so every commit reads as not pushed.
     pub pushed: bool,
@@ -41,7 +42,7 @@ fn parse_log(text: &str) -> Vec<CommitEntry> {
             let hash = fields.next()?.to_owned();
             let short_hash = fields.next()?.to_owned();
             let author = fields.next()?.to_owned();
-            let timestamp = fields.next()?.parse::<u32>().unwrap_or(0);
+            let timestamp = UnixSecs::new(fields.next()?.parse::<u32>().unwrap_or(0));
             let subject = fields.next()?.to_owned();
             Some(CommitEntry {
                 hash,
@@ -180,7 +181,7 @@ mod tests {
 
         assert_eq!(commits.len(), 1);
         assert_eq!(commits[0].short_hash, "ab");
-        assert_eq!(commits[0].timestamp, 1_700_000_000);
+        assert_eq!(commits[0].timestamp, UnixSecs::new(1_700_000_000));
         assert_eq!(commits[0].subject, "fix: a | b, c");
     }
 

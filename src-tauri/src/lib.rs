@@ -19,6 +19,7 @@ mod process;
 mod pull_request;
 mod team;
 mod terminal;
+mod unix_secs;
 mod updates;
 mod usage;
 mod watching;

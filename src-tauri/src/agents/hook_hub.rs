@@ -12,8 +12,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use specta::Type;
 
 use super::agent_monitor::AgentInput;
 use super::harness::{HarnessId, harness_named};
@@ -84,7 +85,17 @@ pub trait GateHandler: Send + Sync + 'static {
 #[derive(Clone)]
 pub struct HookHub {
     endpoint: Option<Endpoint>,
+    /// Why the listener did not start, for the person to see once.
+    listen_error: Option<String>,
     routes: Arc<Routes>,
+}
+
+/// Whether the hub listens, and the reason when it does not.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HubStatus {
+    pub listening: bool,
+    pub reason: Option<String>,
 }
 
 struct Routes {
@@ -147,27 +158,39 @@ impl HookHub {
             #[cfg(windows)]
             address_file: Mutex::new(None),
         });
-        let endpoint = match Listener::open(home) {
-            Ok((listener, endpoint)) => {
-                let served = Arc::clone(&routes);
-                std::thread::Builder::new()
-                    .name("agent-hook-listener".to_owned())
-                    .spawn(move || accept_loop(&listener, &served))
-                    .ok()
-                    .map(|_| endpoint)
-            }
+        let opened = Listener::open(home).and_then(|(listener, endpoint)| {
+            let served = Arc::clone(&routes);
+            std::thread::Builder::new()
+                .name("agent-hook-listener".to_owned())
+                .spawn(move || accept_loop(&listener, &served))
+                .map(|_| endpoint)
+        });
+        let (endpoint, listen_error) = match opened {
+            Ok(endpoint) => (Some(endpoint), None),
             Err(error) => {
                 log::error!("the hub could not listen, so hooks and CLI tools are off: {error}");
-                None
+                (None, Some(error.to_string()))
             }
         };
-        Self { endpoint, routes }
+        Self {
+            endpoint,
+            listen_error,
+            routes,
+        }
+    }
+
+    pub fn status(&self) -> HubStatus {
+        HubStatus {
+            listening: self.endpoint.is_some(),
+            reason: self.listen_error.clone(),
+        }
     }
 
     #[cfg(test)]
     pub fn disabled() -> Self {
         Self {
             endpoint: None,
+            listen_error: None,
             routes: Arc::new(Routes {
                 token: String::new(),
                 sessions: Mutex::new(HashMap::new()),
@@ -586,6 +609,25 @@ mod tests {
             .find(|(name, _)| name == key)
             .map(|(_, value)| value.clone())
             .expect("variable is set")
+    }
+
+    // Windows listens on a port, which has no path length to run into.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_too_long_for_the_socket_leaves_the_hub_off_and_says_why() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let long = home.path().join("x".repeat(120));
+
+        let hub = HookHub::start(&long);
+
+        let status = hub.status();
+        assert!(!status.listening);
+        assert!(
+            status
+                .reason
+                .is_some_and(|reason| reason.contains("longer than the system allows"))
+        );
+        assert!(hub.session_env("s1").is_empty());
     }
 
     #[test]

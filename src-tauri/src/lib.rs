@@ -250,6 +250,7 @@ pub fn run() {
             // Agents reach the browser through the same listener their hooks use.
             let hub_home = lynx_home(app.path().home_dir()?);
             let hook_hub = HookHub::start(&hub_home);
+            app.manage(hook_hub.clone());
             // Windows only, until named pipes: its port changes with each run, so the address goes to a file.
             // A debug build keeps to its own variables unless it has a home of its own, so a
             // `tauri dev` next to the installed app does not take the file over from it.

@@ -349,14 +349,12 @@ pub fn run() {
             app.manage(Arc::clone(&bot_processes));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
-            bot_processes.on_ended(Arc::new(move |bot: &str, label: &str, note: &str| {
-                waking.wake(bot, label, note);
-                bots::bot_chat::BotChat::kick(
-                    Arc::clone(&waking),
-                    bot.to_owned(),
-                    label.to_owned(),
-                );
-            }));
+            bot_processes.on_ended(Arc::new(
+                move |session: &bots::conversation_key::SessionKey, note: &str| {
+                    waking.wake(session, note);
+                    bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
+                },
+            ));
             let bot_tools = Arc::new(bots::bot_tools::BotTools::new(
                 bot_chat,
                 Arc::clone(&registered),

@@ -196,9 +196,9 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::agents::hook_hub::GateHandler;
-    use crate::bots::bot_bridge::session_of;
     use crate::bots::bot_folder::BotFolder;
     use crate::bots::bot_mcp;
+    use crate::bots::conversation_key::SessionKey;
     use crate::bots::mcp_approval_commands::{
         Conversation, ConversationKind, approvals_on_screen, conversation_of_session, grant_tools,
         grants_view, pending_approvals, revoke_grant,
@@ -298,7 +298,7 @@ mod tests {
     #[test]
     fn a_channel_shows_no_request_for_a_bot_with_a_confidential_source() {
         let (_root, bots, sources, gate) = fixture();
-        let session = session_of("ada", "ch-dev");
+        let session = SessionKey::of("ada", "ch-dev").to_string();
         let _turn = gate.open_turn(
             &session,
             HashMap::from([(
@@ -338,13 +338,13 @@ mod tests {
     #[test]
     fn a_session_names_its_bot_and_its_thread_or_channel() {
         let (bot, conversation) =
-            conversation_of_session(&session_of("ada", "t1")).expect("a bot's");
+            conversation_of_session(&SessionKey::of("ada", "t1").to_string()).expect("a bot's");
         assert_eq!(bot, "ada");
         assert_eq!(conversation.kind, ConversationKind::Thread);
         assert_eq!(conversation.id, "t1");
 
-        let (_, channel) =
-            conversation_of_session(&session_of("ada", "ch-dev")).expect("a channel's");
+        let (_, channel) = conversation_of_session(&SessionKey::of("ada", "ch-dev").to_string())
+            .expect("a channel's");
         assert_eq!(channel.kind, ConversationKind::Channel);
         assert_eq!(channel.id, "dev");
 
@@ -378,7 +378,7 @@ mod tests {
         let thread = crate::bots::bot_thread::create(&bots.join("ada"))
             .expect("a thread")
             .id;
-        let session = session_of("ada", &thread);
+        let session = SessionKey::of("ada", &thread).to_string();
         let _turn = gate.open_turn(
             &session,
             HashMap::from([(

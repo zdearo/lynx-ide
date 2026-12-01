@@ -16,6 +16,7 @@ use specta::Type;
 
 use super::bot_folder::{self, BotError};
 use super::command_permissions;
+use super::conversation_key::SessionKey;
 
 /// How many commands one bot may have running at once.
 const MAX_RUNNING: usize = 5;
@@ -62,9 +63,9 @@ struct Started {
     stopped: Arc<AtomicBool>,
 }
 
-/// What happens when a command ends by itself: the bot, the thread it was started from, and a note
+/// What happens when a command ends by itself: the turn it was started from, and a note
 /// for it. The app wakes the bot.
-pub type Ended = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+pub type Ended = Arc<dyn Fn(&SessionKey, &str) + Send + Sync>;
 
 pub struct BotProcesses {
     host: Arc<dyn CommandHost>,
@@ -91,23 +92,11 @@ impl BotProcesses {
     }
 
     /// Looks at a command until it ends, and tells the hook if nobody stopped it.
-    fn watch(
-        &self,
-        bot: &str,
-        label: &str,
-        session: &str,
-        command: &str,
-        stopped: Arc<AtomicBool>,
-    ) {
+    fn watch(&self, owner: &SessionKey, session: &str, command: &str, stopped: Arc<AtomicBool>) {
         let host = Arc::clone(&self.host);
         let ended = Arc::clone(&self.ended);
         let poll = self.poll;
-        let (bot, label, session, command) = (
-            bot.to_owned(),
-            label.to_owned(),
-            session.to_owned(),
-            command.to_owned(),
-        );
+        let (owner, session, command) = (owner.clone(), session.to_owned(), command.to_owned());
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(poll);
@@ -116,11 +105,7 @@ impl BotProcesses {
                 }
                 if !host.running(&session) {
                     if let Some(hook) = ended.get() {
-                        hook(
-                            &bot,
-                            &label,
-                            &ended_note(&command, &tail(&host.output(&session))),
-                        );
+                        hook(&owner, &ended_note(&command, &tail(&host.output(&session))));
                     }
                     return;
                 }
@@ -128,9 +113,10 @@ impl BotProcesses {
         });
     }
 
-    /// Starts a command for a bot, in the bot's folder, on behalf of a thread (`label`). Returns the id
+    /// Starts a command for a bot, in the bot's folder, on behalf of the turn `owner`. Returns the id
     /// to look at it or stop it by.
-    pub fn start(&self, bot: &str, label: &str, command: &str) -> Result<String, String> {
+    pub fn start(&self, owner: &SessionKey, command: &str) -> Result<String, String> {
+        let bot = owner.bot();
         let folder =
             bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let patterns =
@@ -151,7 +137,7 @@ impl BotProcesses {
         // The terminal ends with the command, so "running" means the command is.
         let session = self.host.start(&folder, &format!("{command}; exit"))?;
         let stopped = Arc::new(AtomicBool::new(false));
-        self.watch(bot, label, &session, command, Arc::clone(&stopped));
+        self.watch(owner, &session, command, Arc::clone(&stopped));
         list.push(Started {
             session: session.clone(),
             command: command.to_owned(),
@@ -404,7 +390,7 @@ mod tests {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
 
         let session = processes
-            .start(&bot, "t1", "  minha-cli serve ")
+            .start(&SessionKey::of(&bot, "t1"), "  minha-cli serve ")
             .expect("started");
 
         assert_eq!(fake.started(), ["minha-cli serve; exit"]);
@@ -424,7 +410,7 @@ mod tests {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
 
         let refused = processes
-            .start(&bot, "t1", "rm -rf x")
+            .start(&SessionKey::of(&bot, "t1"), "rm -rf x")
             .expect_err("refused");
 
         assert!(refused.contains("bot_request"), "{refused}");
@@ -434,7 +420,9 @@ mod tests {
     #[test]
     fn a_bot_stops_only_what_it_started_and_has_a_limit_of_running_ones() {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
-        let first = processes.start(&bot, "t1", "minha-cli a").expect("started");
+        let first = processes
+            .start(&SessionKey::of(&bot, "t1"), "minha-cli a")
+            .expect("started");
 
         assert!(processes.stop(&bot, "t99").is_err(), "not its own");
         assert!(processes.stop("outro", &first).is_err(), "not that bot's");
@@ -443,17 +431,25 @@ mod tests {
 
         for n in 0..MAX_RUNNING {
             processes
-                .start(&bot, "t1", &format!("minha-cli {n}"))
+                .start(&SessionKey::of(&bot, "t1"), &format!("minha-cli {n}"))
                 .expect("started");
         }
-        assert!(processes.start(&bot, "t1", "minha-cli extra").is_err());
+        assert!(
+            processes
+                .start(&SessionKey::of(&bot, "t1"), "minha-cli extra")
+                .is_err()
+        );
     }
 
     #[test]
     fn deleting_a_bot_stops_all_its_commands() {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
-        processes.start(&bot, "t1", "minha-cli a").expect("started");
-        processes.start(&bot, "t1", "minha-cli b").expect("started");
+        processes
+            .start(&SessionKey::of(&bot, "t1"), "minha-cli a")
+            .expect("started");
+        processes
+            .start(&SessionKey::of(&bot, "t1"), "minha-cli b")
+            .expect("started");
 
         processes.stop_all(&bot);
 
@@ -478,10 +474,10 @@ mod tests {
     fn quick(processes: BotProcesses) -> (BotProcesses, Woken) {
         let woken = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&woken);
-        processes.on_ended(Arc::new(move |bot: &str, _label: &str, note: &str| {
+        processes.on_ended(Arc::new(move |owner: &SessionKey, note: &str| {
             seen.lock()
                 .expect("lock")
-                .push((bot.to_owned(), note.to_owned()));
+                .push((owner.bot().to_owned(), note.to_owned()));
         }));
         (
             BotProcesses {
@@ -497,7 +493,7 @@ mod tests {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
         let (processes, woken) = quick(processes);
         let session = processes
-            .start(&bot, "t1", "minha-cli build")
+            .start(&SessionKey::of(&bot, "t1"), "minha-cli build")
             .expect("started");
 
         fake.end(&session);
@@ -519,7 +515,7 @@ mod tests {
         let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
         let (processes, woken) = quick(processes);
         let session = processes
-            .start(&bot, "t1", "minha-cli serve")
+            .start(&SessionKey::of(&bot, "t1"), "minha-cli serve")
             .expect("started");
 
         processes.stop(&bot, &session).expect("stopped");

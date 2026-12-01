@@ -61,16 +61,6 @@ impl AgentActivity {
         }
     }
 
-    /// The agent's job was seen in the foreground. That proves it runs, not what it does, so it
-    /// only lifts `Unknown`; a hook that already spoke is not overridden.
-    pub fn on_foreground_agent(&mut self) -> Option<AgentStatus> {
-        if self.status == AgentStatus::Unknown {
-            self.change(AgentStatus::Idle)
-        } else {
-            None
-        }
-    }
-
     /// The user looked at the session, so a finished turn is no longer news.
     pub fn mark_seen(&mut self) -> Option<AgentStatus> {
         if self.status == AgentStatus::Done {
@@ -146,12 +136,11 @@ mod tests {
     }
 
     #[test]
-    fn the_foreground_lifts_unknown_to_idle_and_never_overrides_a_hook() {
+    fn without_a_hook_the_agent_stays_unknown_and_a_hook_still_decides() {
+        // The foreground job proves the agent runs, not what it does: no status without a hook.
         let mut activity = AgentActivity::default();
-        assert_eq!(activity.on_foreground_agent(), Some(AgentStatus::Idle));
-        assert_eq!(activity.on_foreground_agent(), None);
+        assert_eq!(activity.status, AgentStatus::Unknown);
         activity.on_hook(HookEvent::Working);
-        assert_eq!(activity.on_foreground_agent(), None);
         assert_eq!(activity.status, AgentStatus::Working);
     }
 

@@ -27,7 +27,7 @@ function failureText(state: Extract<DiffState, { status: "error" }>): string {
   }
 }
 
-/** HEAD against the working tree for one file, or against the unsaved text when there is some. */
+/** Compares the selected Git states; only the manual HEAD view can include unsaved edits. */
 export function FileDiffView({
   worktreePath,
   file,
@@ -38,11 +38,20 @@ export function FileDiffView({
   const mode = useDiffModeStore((state) => state.mode);
   // A new read of the changes means the files may have changed: look again.
   const tick = useChangesStore((state) => state.byWorktree[worktreePath]?.tick);
-  const modified = useChangesStore((state) =>
-    Boolean(changeOf(state.byWorktree[worktreePath], file.path)),
+  const change = useChangesStore((state) =>
+    changeOf(state.byWorktree[worktreePath], file.path),
   );
   // A tab of an old commit compares that commit with its parent; the others follow the picked source.
   const isHead = !file.commit && file.diffSource.kind === "head";
+  const isUnstaged = !file.commit && file.diffSource.kind === "unstaged";
+  // After a staged rename the index already has the new name. Only a rename
+  // (or copy) still in the working tree needs the old path on the index side.
+  const originalPath =
+    isUnstaged &&
+    change?.unstaged !== "renamed" &&
+    change?.unstaged !== "copied"
+      ? null
+      : file.originalPath;
   const realPath = file.commit?.path ?? file.path;
   const [state, setState] = useState<DiffState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -55,7 +64,7 @@ export function FileDiffView({
           commands.readFileDiff(
             worktreePath,
             file.commit?.path ?? file.path,
-            file.originalPath,
+            originalPath,
             file.commit
               ? { kind: "commit", hash: file.commit.hash }
               : file.diffSource,
@@ -90,7 +99,7 @@ export function FileDiffView({
   }, [
     worktreePath,
     file.path,
-    file.originalPath,
+    originalPath,
     file.commit,
     file.diffSource,
     file.revision,
@@ -127,7 +136,7 @@ export function FileDiffView({
     );
   }
 
-  // Unsaved edits belong in the diff: it answers "what will my change look like".
+  // The manual HEAD preview can show unsaved edits. Staged and Unstaged report on-disk Git state.
   const kept =
     file.dirty && isHead
       ? getDocument(documentKey(worktreePath, file.path))
@@ -137,7 +146,7 @@ export function FileDiffView({
       ? kept.state.doc.toString()
       : state.modified;
 
-  if (state.original === modifiedText && (!isHead || !modified)) {
+  if (state.original === modifiedText && (!isHead || !change)) {
     return (
       <p className="px-4 pt-3 text-ui text-muted-foreground">
         {copy.diff.noChanges}

@@ -23,6 +23,7 @@ import type {
   ConfigSnapshot,
   Folder,
   HarnessId,
+  MergeState,
   NewBot,
   NewChannel,
   NewTeamMember,
@@ -326,6 +327,9 @@ const mockPrStates = new Map<
   number,
   { state: string; isDraft: boolean; autoMerge: boolean }
 >([[42, { state: "open", isDraft: false, autoMerge: false }]]);
+
+/** The result GitHub reports for the fixture pull request. */
+let mockPrMergeState: MergeState = "unstable";
 
 /** Pull requests created from the form during this session, by worktree. */
 const createdPullRequests = new Map<
@@ -1691,7 +1695,7 @@ export function installMockTauri(scenario: string): void {
             headBranch: "feat/auth",
             headSha: "5f2c1e0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e",
             baseBranch: "main",
-            mergeState: "unstable",
+            mergeState: mockPrMergeState,
             autoMerge: held42?.autoMerge ?? false,
             checks: [
               {
@@ -3685,6 +3689,10 @@ export function installMockTauri(scenario: string): void {
           worktree(repo.path, name, name, "origin/main"),
         ];
         void emit("worktree-created", { repoId: repo.id });
+      },
+      /** Reports a different merge state on the next PR read. */
+      setPullRequestMergeState(state: MergeState) {
+        mockPrMergeState = state;
       },
       /** Pretends the remote has this many commits the branch lacks. */
       setBehind(count: number) {

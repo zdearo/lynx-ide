@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { brokenChecksPrompt } from "@/agents/fix-prompts";
@@ -175,6 +175,7 @@ export function PullRequestPanel({
       ) : (
         <ScrollArea className="min-h-0 flex-1">
           <PullRequestDetails
+            key={JSON.stringify([path, view.pullRequest.number])}
             compact={embedded && !full}
             worktreePath={path}
             pullRequest={view.pullRequest}
@@ -210,10 +211,18 @@ function PullRequestDetails({
 }) {
   const badge = badgeOf(pullRequest);
   const counts = countChecks(pullRequest.checks);
+  const mergeStatusId = useId();
+  const detailsContent = useRef<HTMLDivElement>(null);
   const hasFixAgent = useHasFixAgent();
   const [subview, setSubview] = useState<"checks" | "discussion" | "files">(
     "discussion",
   );
+  function showDetails(view: "checks" | "discussion") {
+    setSubview(view);
+    // The selected section is mounted by the next render, including from Files.
+    requestAnimationFrame(() => detailsContent.current?.focus());
+  }
+
   const discussion = usePullRequestDiscussionStore(
     (state) => state.byWorktree[worktreePath],
   );
@@ -284,6 +293,76 @@ function PullRequestDetails({
     </>
   );
 
+  const reviewNeedsAttention =
+    review === "reviewRequired" || review === "changesRequested";
+  const statusSummary = (
+    <section
+      aria-label={copy.pullRequest.actions.statusLabel}
+      className={cn(
+        "min-w-0 space-y-2 border-t border-hairline pt-2.5",
+        !compact && "rounded-lg border bg-card px-3 py-2.5",
+      )}
+    >
+      {pullRequest.state === "open" && !pullRequest.isDraft && (
+        <p
+          id={mergeStatusId}
+          className={cn(
+            "text-meta break-words",
+            pullRequest.mergeState === "blocked" ||
+              pullRequest.mergeState === "conflicting"
+              ? "text-diff-removed"
+              : "text-muted-foreground",
+          )}
+        >
+          {copy.pullRequest.actions.mergeState[pullRequest.mergeState](
+            pullRequest.baseBranch,
+          )}
+        </p>
+      )}
+      <dl
+        className={cn(
+          "grid min-w-0 gap-1.5 text-ui",
+          !compact && "sm:grid-cols-2 sm:gap-4",
+        )}
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <dt className="text-muted-foreground">
+            {copy.pullRequest.review.title}
+          </dt>
+          <dd className={cn("text-right", reviewClass)}>{reviewText}</dd>
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+          <dt className="text-muted-foreground">
+            {copy.pullRequest.discussion.checksTab}
+          </dt>
+          <dd className={cn("text-right tabular-nums", checksClass)}>
+            {checksText}
+          </dd>
+        </div>
+      </dl>
+      {!compact && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            className="rounded-sm text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            onClick={() => showDetails("checks")}
+          >
+            {copy.pullRequest.actions.viewChecks}
+          </button>
+          {reviewNeedsAttention && (
+            <button
+              type="button"
+              className="rounded-sm text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => showDetails("discussion")}
+            >
+              {copy.pullRequest.actions.viewReview}
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+
   const cleanUp = onCleanUp && (
     <div className="space-y-1.5">
       <p className="text-meta text-muted-foreground">{copy.cleanUp.merged}</p>
@@ -316,27 +395,13 @@ function PullRequestDetails({
           </p>
         </header>
 
-        <dl className="grid gap-1.5 border-t border-hairline pt-2.5 text-ui">
-          <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted-foreground">
-              {copy.pullRequest.review.title}
-            </dt>
-            <dd className={cn("text-right", reviewClass)}>{reviewText}</dd>
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <dt className="text-muted-foreground">
-              {copy.pullRequest.discussion.checksTab}
-            </dt>
-            <dd className={cn("text-right tabular-nums", checksClass)}>
-              {checksText}
-            </dd>
-          </div>
-        </dl>
+        {statusSummary}
 
         <div className="border-t border-hairline pt-2.5">
           <PullRequestActions
             worktreePath={worktreePath}
             pullRequest={pullRequest}
+            mergeStatusId={mergeStatusId}
             compact
           />
         </div>
@@ -377,6 +442,8 @@ function PullRequestDetails({
         </p>
       </header>
 
+      {statusSummary}
+
       <FilterStrip
         label={copy.pullRequest.discussion.viewGroup}
         options={[
@@ -409,9 +476,9 @@ function PullRequestDetails({
           head={pullRequest.headSha}
         />
       ) : (
-        // The side card holds the review and the actions. The files view has no side card, so its diff keeps the full width.
+        // The side card holds the actions. The files view has no side card, so its diff keeps the full width.
         <div className="grid min-w-0 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(13.25rem,15.625rem)]">
-          <div className="min-w-0">
+          <div ref={detailsContent} tabIndex={-1} className="min-w-0">
             {subview === "discussion" && (
               <PullRequestDiscussion
                 worktreePath={worktreePath}
@@ -479,30 +546,11 @@ function PullRequestDetails({
           </div>
 
           <aside className="min-w-0 overflow-hidden rounded-lg border border-hairline bg-card">
-            <section className="space-y-1 px-3 py-2.5">
-              <h3 className="text-meta font-semibold">
-                {copy.pullRequest.review.title}
-              </h3>
-              <p className={cn("text-ui", reviewClass)}>{reviewText}</p>
-            </section>
-            <div className="border-t border-hairline p-1.5">
-              <button
-                type="button"
-                aria-current={subview === "checks" ? "true" : undefined}
-                onClick={() => setSubview("checks")}
-                className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-ui hover:bg-sidebar-accent/60 focus-visible:outline-2 focus-visible:outline-ring aria-[current=true]:bg-sidebar-accent"
-              >
-                <span>{copy.pullRequest.discussion.checksTab}</span>
-                <span className={cn("text-meta tabular-nums", checksClass)}>
-                  {checksText}
-                </span>
-              </button>
-            </div>
-            <section className="space-y-2 border-t border-hairline px-3 py-2.5">
+            <section className="space-y-2 px-3 py-2.5">
               <PullRequestActions
                 worktreePath={worktreePath}
                 pullRequest={pullRequest}
-                compact={false}
+                mergeStatusId={mergeStatusId}
               />
             </section>
             {cleanUp && (

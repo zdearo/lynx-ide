@@ -243,10 +243,11 @@ export const changesCopy = {
       },
     },
     actions: {
+      statusLabel: "Pull request status",
       mergeState: {
         clean: (base: string) => `Ready to merge into ${base}`,
         blocked: (base: string) =>
-          `Merging into ${base} is blocked: a required check or review is missing`,
+          `Merging into ${base} is blocked: requirements are unmet or the branch needs an update.`,
         conflicting: (base: string) => `Has conflicts with ${base}`,
         unstable: (base: string) =>
           `Merging into ${base}: checks are failing or still running`,
@@ -258,8 +259,11 @@ export const changesCopy = {
         merge: "Create a merge commit",
         rebase: "Rebase and merge",
       },
-      merge: "Merge",
+      merge: "Merge now",
       confirmMerge: "Confirm merge",
+      cancelMerge: "Cancel",
+      viewChecks: "View checks",
+      viewReview: "View review",
       mergeWarning: (number: number, base: string) =>
         `Merges #${number} into ${base}. This cannot be undone from here.`,
       autoMerge: "Enable auto-merge",

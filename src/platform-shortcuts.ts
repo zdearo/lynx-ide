@@ -9,12 +9,15 @@ export type ShortcutAction =
   | "newWorktree"
   | "toggleSidebar"
   | "openSettings"
-  | "toggleFilesPanel";
+  | "toggleFilesPanel"
+  | "toggleTerminalFocus";
 
 interface ShortcutDefinition {
   key: string;
   /** Whether a shell already uses plain Ctrl+key, so Shift must be added outside macOS. */
   shellKey: boolean;
+  /** Leaves Cmd+F available for Find on macOS. */
+  shiftOnMac?: boolean;
 }
 
 const SHORTCUTS: Record<ShortcutAction, ShortcutDefinition> = {
@@ -24,6 +27,7 @@ const SHORTCUTS: Record<ShortcutAction, ShortcutDefinition> = {
   toggleSidebar: { key: "b", shellKey: true },
   openSettings: { key: ",", shellKey: false },
   toggleFilesPanel: { key: "e", shellKey: true },
+  toggleTerminalFocus: { key: "f", shellKey: true, shiftOnMac: true },
 };
 
 const ACTIONS = Object.keys(SHORTCUTS) as ShortcutAction[];
@@ -43,7 +47,12 @@ function modifiersMatch(
   mac: boolean,
 ): boolean {
   if (event.altKey) return false;
-  if (mac) return event.metaKey && !event.ctrlKey && !event.shiftKey;
+  if (mac)
+    return (
+      event.metaKey &&
+      !event.ctrlKey &&
+      event.shiftKey === (definition.shiftOnMac ?? false)
+    );
   return (
     event.ctrlKey && !event.metaKey && event.shiftKey === definition.shellKey
   );
@@ -67,8 +76,8 @@ export function shortcutLabel(
   action: ShortcutAction,
   mac = isMacPlatform(),
 ): string {
-  const { key, shellKey } = SHORTCUTS[action];
+  const { key, shellKey, shiftOnMac } = SHORTCUTS[action];
   const shown = key.toUpperCase();
-  if (mac) return `⌘${shown}`;
+  if (mac) return `${shiftOnMac ? "⌘⇧" : "⌘"}${shown}`;
   return shellKey ? `Ctrl+Shift+${shown}` : `Ctrl+${shown}`;
 }

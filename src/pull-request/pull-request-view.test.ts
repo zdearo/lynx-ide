@@ -5,6 +5,7 @@ import {
   badgeOf,
   countChecks,
   hasJobLog,
+  mergeAvailability,
   sortChecks,
 } from "@/pull-request/pull-request-view";
 
@@ -99,5 +100,35 @@ describe("hasJobLog", () => {
     );
     expect(hasJobLog(withUrl("https://ci.example.com/build/9"))).toBe(false);
     expect(hasJobLog(withUrl(null))).toBe(false);
+  });
+});
+
+describe("mergeAvailability", () => {
+  it.each([
+    ["blocked", false, true],
+    ["conflicting", false, false],
+    ["clean", true, false],
+    ["unstable", true, true],
+    ["unknown", true, false],
+  ] as const)(
+    "handles %s without confusing immediate and automatic merge",
+    (mergeState, now, auto) => {
+      expect(
+        mergeAvailability({ ...pullRequest("open", false), mergeState }),
+      ).toEqual({ now, auto });
+    },
+  );
+
+  it("never offers either merge action for draft, merged, or closed PRs", () => {
+    for (const pr of [
+      pullRequest("open", true),
+      pullRequest("merged", false),
+      pullRequest("closed", false),
+    ]) {
+      expect(mergeAvailability({ ...pr, mergeState: "blocked" })).toEqual({
+        now: false,
+        auto: false,
+      });
+    }
   });
 });

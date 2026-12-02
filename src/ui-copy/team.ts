@@ -53,6 +53,8 @@ export const teamCopy = {
     },
     botsLoadFailed: "Could not load the bots",
     fit: "Fit to screen",
+    focusTerminal: "Focus terminal",
+    backToMap: "Back to team map",
     zoomIn: "Zoom in",
     zoomOut: "Zoom out",
     zoomLabel: "Canvas zoom",

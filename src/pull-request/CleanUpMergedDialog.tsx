@@ -74,7 +74,9 @@ export function CleanUpMergedDialog() {
             {copy.cleanUp.cancel}
           </AlertDialogCancel>
           <AlertDialogAction
-            variant="destructive"
+            variant="outline"
+            // The label spells out the destructive action. Keep full text contrast in both themes.
+            className="border-destructive/50! bg-background! text-foreground! hover:border-destructive!"
             disabled={busy}
             onClick={(event) => {
               // Stay open until the backend answers, so a second click cannot start another run.

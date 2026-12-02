@@ -123,6 +123,8 @@ interface TeamState {
   siblingOrder: SiblingOrder;
   /** Fits the drawn map on screen. Set while the map is on screen, null otherwise. */
   fitMap: (() => void) | null;
+  /** Toggles the selected map’s terminal focus, returning whether it took the shortcut. */
+  toggleTerminalFocus: (() => boolean) | null;
   /** The members whose terminal is open on the map, in the order they were opened. Kept per member, across reloads. */
   openIds: string[];
   /** Terminals still to open by a batch (open all, or the restore on load). The camera waits for them. */
@@ -138,8 +140,8 @@ interface TeamState {
 
   /** Reads the team from the backend. A read that a newer one overtakes is dropped. */
   load: () => Promise<void>;
-  showSession: (sessionId: string) => void;
-  openTerminal: (id: string) => void;
+  showSession: (sessionId: string, options?: { keepCamera?: boolean }) => void;
+  openTerminal: (id: string, options?: { keepCamera?: boolean }) => void;
   closeTerminal: (id: string) => void;
   setTerminalSize: (id: string, size: CardSize) => void;
   setMoving: (id: string, moving: boolean) => void;
@@ -391,7 +393,13 @@ function closeVanishedSessions(
  * taken again.
  */
 const takenSessionIds = new Set<string>();
-let sessionToShow: string | null = null;
+let sessionToShow: { id: string; keepCamera: boolean } | null = null;
+const cameraHeldOnOpen = new Set<string>();
+
+/** A newly launched terminal adds a card without moving an already visible map. */
+export function shouldFollowTerminalOpen(id: string): boolean {
+  return !cameraHeldOnOpen.has(id);
+}
 
 /**
  * Adds each PTY that no member has as a loose member of its own worktree's team, as "No one" does. A
@@ -438,8 +446,8 @@ async function adoptSession(session: TerminalInfo): Promise<void> {
       void dismissClosedAgent(member.id);
       return;
     }
-    if (sessionToShow === session.id)
-      useTeamStore.getState().showSession(session.id);
+    if (sessionToShow?.id === session.id)
+      useTeamStore.getState().showSession(session.id, sessionToShow);
   } catch (error) {
     takenSessionIds.delete(session.id);
     toast.error(copy.team.loadFailed, { description: errorMessage(error) });
@@ -638,6 +646,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   cardSizes: {},
   siblingOrder: {},
   fitMap: null,
+  toggleTerminalFocus: null,
   openIds: [],
   openingPending: 0,
   terminalSizes: {},
@@ -659,17 +668,22 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       const kept = openIds.filter((id) =>
         members.some((member) => member.id === id),
       );
-      if (kept.length !== openIds.length) set({ openIds: kept });
+      if (kept.length !== openIds.length) {
+        for (const id of openIds) {
+          if (!kept.includes(id)) cameraHeldOnOpen.delete(id);
+        }
+        set({ openIds: kept });
+      }
       // The first read has no earlier team, so no member can have left it.
       if (loaded) closeVanishedSessions(before, get().members);
       if (
         sessionToShow &&
         members.some(
           (member) =>
-            member.kind === "agent" && member.sessionId === sessionToShow,
+            member.kind === "agent" && member.sessionId === sessionToShow?.id,
         )
       ) {
-        get().showSession(sessionToShow);
+        get().showSession(sessionToShow.id, sessionToShow);
       }
       // A read makes the team ready for the sessions that waited for it.
       adoptLooseSessions(useTerminalStore.getState().sessions);
@@ -677,22 +691,25 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       toast.error(copy.team.loadFailed, { description: errorMessage(error) });
     }
   },
-  showSession: (sessionId) => {
+  showSession: (sessionId, { keepCamera = false } = {}) => {
     const member = get().members.find(
       (entry) => entry.kind === "agent" && entry.sessionId === sessionId,
     );
-    sessionToShow = member ? null : sessionId;
+    sessionToShow = member ? null : { id: sessionId, keepCamera };
     if (member) {
-      get().openTerminal(member.id);
+      get().openTerminal(member.id, { keepCamera });
       get().select(member.id);
     }
   },
-  openTerminal: (id) => {
+  openTerminal: (id, { keepCamera = false } = {}) => {
+    if (keepCamera) cameraHeldOnOpen.add(id);
+    else cameraHeldOnOpen.delete(id);
     set((state) => ({
       openIds: [...state.openIds.filter((open) => open !== id), id],
     }));
   },
   closeTerminal: (id) => {
+    cameraHeldOnOpen.delete(id);
     opening = opening.filter((pending) => pending !== id);
     set((state) => ({
       openIds: state.openIds.filter((open) => open !== id),

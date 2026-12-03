@@ -109,7 +109,8 @@ export async function startIsolatedApp({ application }) {
     const touched = before
       .filter(([dir, time]) => newestWrite(dir) > time)
       .map(([dir]) => dir);
-    rmSync(root, { recursive: true, force: true });
+    // The native webview can still finish a write as its driver shuts down.
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
     return touched;
   };
   try {

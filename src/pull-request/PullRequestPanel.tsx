@@ -116,7 +116,7 @@ export function PullRequestPanel({
 
   if (!selected || !worktreePath) {
     return (
-      <p className="px-3 pt-2 text-ui text-muted-foreground">
+      <p className="px-3 py-3 text-ui text-muted-foreground">
         {copy.pullRequest.noWorktree}
       </p>
     );
@@ -143,18 +143,20 @@ export function PullRequestPanel({
       )}
 
       {!view || view.status === "loading" ? (
-        <p className="px-3 pt-1 text-ui text-muted-foreground" aria-busy="true">
+        <p className="px-3 py-3 text-ui text-muted-foreground" aria-busy="true">
           {copy.pullRequest.loading}
         </p>
       ) : view.status === "error" ? (
-        <div className="px-3 pt-1" role="alert">
-          <p className="text-ui text-destructive">
-            {copy.pullRequest.error.title}
-          </p>
-          <p className="mt-1 text-meta break-words text-muted-foreground">
-            {errorText(view)}
-          </p>
-          <div className="mt-2 flex gap-2">
+        <div className="space-y-2.5 px-3 py-3" role="alert">
+          <div className="space-y-1">
+            <p className="text-ui text-destructive">
+              {copy.pullRequest.error.title}
+            </p>
+            <p className="text-meta break-words text-muted-foreground">
+              {errorText(view)}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={refresh}>
               {copy.pullRequest.retry}
             </Button>
@@ -379,7 +381,7 @@ function PullRequestDetails({
 
   if (compact) {
     return (
-      <div className="min-w-0 space-y-3 px-3 pt-2 pb-3">
+      <div className="min-w-0 space-y-3 px-3 py-3">
         <header className="min-w-0 space-y-2">
           <div className="flex min-w-0 items-center justify-between gap-2">
             <span className="font-mono text-meta text-muted-foreground">

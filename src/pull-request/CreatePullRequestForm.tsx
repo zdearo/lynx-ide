@@ -74,16 +74,16 @@ export function CreatePullRequestForm({
 
   if (!info || info.status === "loading") {
     return (
-      <p className="px-3 pt-1 text-ui text-muted-foreground" aria-busy="true">
+      <p className="px-3 py-3 text-ui text-muted-foreground" aria-busy="true">
         {copy.pullRequest.loading}
       </p>
     );
   }
   if (info.status === "error") {
     return (
-      <div className="px-3 pt-1" role="alert">
+      <div className="space-y-1 px-3 py-3" role="alert">
         <p className="text-ui text-destructive">{text.loadFailed}</p>
-        <p className="mt-1 text-meta break-words text-muted-foreground">
+        <p className="text-meta break-words text-muted-foreground">
           {info.message}
         </p>
       </div>
@@ -151,7 +151,7 @@ export function CreatePullRequestForm({
         event.preventDefault();
         void submit();
       }}
-      className="space-y-2 px-3 pt-1 pb-3"
+      className="space-y-2.5 px-3 py-3"
     >
       <h3 className="text-meta font-medium tracking-wide text-muted-foreground uppercase">
         {text.heading}
@@ -222,7 +222,7 @@ export function CreatePullRequestForm({
         onChange={(event) => update({ body: event.target.value })}
       />
 
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Switch
           id="pull-request-draft"
           checked={fields.draft}

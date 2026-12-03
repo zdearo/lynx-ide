@@ -13,6 +13,33 @@ export const settingsCopy = {
         appearance: "Appearance",
         behavior: "Behavior",
       },
+      groups: {
+        text: "Text",
+        colors: "Colors",
+        newTerminals: "New terminals",
+        interaction: "Interaction",
+      },
+      preview: {
+        title: "Live preview",
+        sample: "Sample output",
+        window: "Terminal · main",
+        repository: "lynx-ide",
+        branch: "on main",
+        prompt: "❯",
+        command: "git status --short",
+        modified: "src/settings/TerminalSettings.tsx",
+        untracked: "docs/settings.md",
+        applies: "Font and theme changes apply to open terminals.",
+      },
+      restore: {
+        title: "Restore appearance defaults",
+        hint: "Resets the font, size, theme and text colours without affecting terminal behavior.",
+        action: "Restore defaults",
+      },
+      saved: "Terminal setting saved",
+      undo: "Undo",
+      undone: "Change undone",
+      undoUnavailable: "This setting has already changed again",
       colorScheme: {
         label: "Theme",
         hint: "The terminal's background. Its colours also become the text colours, unless you pick others below.",
@@ -41,7 +68,7 @@ export const settingsCopy = {
       fontFamily: {
         label: "Font",
         hint: "Tried before the bundled JetBrains Mono, so a Nerd Font here keeps your prompt icons.",
-        bundled: "JetBrains Mono (bundled)",
+        bundled: "JetBrains Mono",
         sfMono: "SF Mono (macOS)",
         cascadia: "Cascadia Mono (Windows)",
         fira: "Fira Code",
@@ -50,7 +77,7 @@ export const settingsCopy = {
       },
       fontSize: {
         label: "Font size",
-        hint: "From 8 to 32.",
+        hint: "Measured in pixels. Allowed range: 8–32.",
       },
       scrollback: {
         label: "Scrollback",
@@ -95,6 +122,11 @@ export const settingsCopy = {
       tabs: { label: "Agent settings", setup: "Setup" },
       intro:
         "Turn an agent on to let Lynx follow its sessions, offer it in the new terminal menu and give it the browser tools. Turning it on adds Lynx's own entries to the agent's settings, and turning it off removes them.",
+      checking: "Checking for agents…",
+      catalogFailed: "Could not check for agents",
+      noneDetected: "No coding agents detected.",
+      review: "Review setup",
+      reviewFor: (name: string) => `Review setup for ${name}`,
       detected: "On this computer",
       undetected: "Other supported agents",
       notFound: "Not found on this computer",
@@ -103,6 +135,7 @@ export const settingsCopy = {
       failed: "Could not update the agent settings",
       partlyDone: "The agent is on, but one part did not go in",
       launchMode: {
+        group: "New agent sessions",
         label: "Launch mode",
         hint: "Manual keeps each agent's permission prompts. YOLO starts every agent with the flag that skips them, after you confirm.",
         manual: "Manual",
@@ -130,17 +163,39 @@ export const settingsCopy = {
       },
       hooks: {
         states: {
-          partial: "Partly on",
+          partial: "Partial setup",
           error: "Settings cannot be read",
+          active: "Active",
+          detected: "Detected",
         },
+        hints: {
+          active: "Session tracking is ready.",
+          detected:
+            "Enable Lynx integration for session tracking and the new terminal menu.",
+          partial: "Some Lynx integration entries need repair.",
+          error: "Check the agent’s settings, then select Check again.",
+          missing: "Install the CLI outside Lynx, then select Check again.",
+        },
+        repair: "Repair Lynx integration",
+        repairHint:
+          "This reinstalls Lynx’s own integration entries and leaves the rest of the agent’s settings in place.",
       },
     },
     worktrees: {
       title: "Worktrees",
       directory: {
         label: "Worktrees folder",
-        hint: "New worktrees are created in <folder>/<repository>/<name>. Leave empty to create them next to each repository. Existing worktrees do not move.",
+        hint: "Applies to new worktrees only. Leave empty to create them next to each repository. Existing worktrees are not moved.",
         placeholder: "Next to each repository",
+        group: "Worktree location",
+        preview: "Example destination",
+        previewInvalid: "Enter an absolute path or start with ~.",
+        clear: "Use default",
+        save: "Save folder",
+        saved: "Worktrees folder saved",
+        undo: "Undo",
+        undone: "Worktrees folder restored",
+        undoUnavailable: "The worktrees folder has already changed again",
         browse: "Choose folder…",
       },
     },
@@ -382,7 +437,7 @@ export const settingsCopy = {
     done: (agent: string) => `${agent} finished`,
     needsYou: (agent: string) => `${agent} needs you`,
     updateAvailable: (version: string) => `Lynx ${version} is available`,
-    updateBody: "Install it from Settings > Updates.",
+    updateBody: "Install it from Settings > System > Updates.",
     updateView: "View",
   },
 } as const;

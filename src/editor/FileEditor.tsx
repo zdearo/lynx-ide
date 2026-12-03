@@ -5,12 +5,7 @@ import { useChangesStore } from "@/changes/changes-store";
 import { CodeEditor } from "@/editor/CodeEditor";
 import { FileDiffView } from "@/editor/FileDiffView";
 import { ImageView } from "@/editor/ImageView";
-import { LanguageModeSelect } from "@/editor/LanguageModeSelect";
-import {
-  useEditorLanguageMode,
-  useEditorLanguageModes,
-} from "@/editor/editor-language-modes";
-import { resolveLanguage, type LanguageName } from "@/editor/file-language";
+import { languageNameFor, type LanguageName } from "@/editor/file-language";
 import { FileToolbar } from "@/editor/FileToolbar";
 import { documentKey, liveText } from "@/editor/editor-documents";
 import {
@@ -46,18 +41,7 @@ export function FileEditor({
   worktreePath: string;
   file: OpenFile;
 }) {
-  const path = editorFilePath(file);
-  const languageMode = useEditorLanguageMode(worktreePath, path);
-  const languageName = resolveLanguage(path, languageMode);
-  const picker = !file.imageUrl && file.status !== "error" && (
-    <LanguageModeSelect
-      path={path}
-      mode={languageMode}
-      onChange={(mode) =>
-        useEditorLanguageModes.getState().setMode(worktreePath, path, mode)
-      }
-    />
-  );
+  const languageName = languageNameFor(editorFilePath(file));
   const change = useChangesStore((state) =>
     state.byWorktree[worktreePath]?.files.find(
       (entry) => entry.path === file.path,
@@ -66,11 +50,7 @@ export function FileEditor({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {file.view === "diff" && (
-        <FileToolbar
-          worktreePath={worktreePath}
-          file={file}
-          languagePicker={picker}
-        />
+        <FileToolbar worktreePath={worktreePath} file={file} />
       )}
       {file.view === "edit" && (
         <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-meta text-muted-foreground">
@@ -82,7 +62,6 @@ export function FileEditor({
           ) : file.dirty ? (
             <span>{copy.editor.unsaved}</span>
           ) : null}
-          {picker}
           {change && !file.imageUrl && (
             <Button
               variant="ghost"

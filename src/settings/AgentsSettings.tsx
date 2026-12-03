@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
@@ -18,54 +18,65 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  ArrowsClockwiseIcon,
-  GaugeIcon,
-  SparkleIcon,
-} from "@phosphor-icons/react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { UsageSettings } from "@/settings/UsageSettings";
+import { ArrowsClockwiseIcon } from "@phosphor-icons/react";
+import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import {
   ChoiceSetting,
   SwitchSetting,
   TextSetting,
 } from "@/settings/SettingFields";
+import { updateSettings } from "@/settings/update-settings";
 import { useSettings } from "@/settings/use-settings";
+import { SettingsFieldGroup } from "@/settings/SettingsFieldGroup";
 import {
   withLaunchArgument,
   withLaunchMode,
   yoloFlag,
 } from "@/agents/agent-presets";
 import { errorMessage } from "@/lib/error-message";
+import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
-
-/** Reloads the catalog; the settings and the new-terminal menu both read it from the store. */
-function refreshCatalog(): Promise<void> {
-  return useAgentCatalogStore
-    .getState()
-    .load()
-    .catch((error: unknown) => {
-      toast.error(copy.settings.agents.failed, {
-        description: errorMessage(error),
-      });
-    });
-}
 
 /** The agents found on this computer get a switch; the rest are listed for information only. */
 export function AgentsSettings() {
   const entries = useAgentCatalogStore((state) => state.entries);
-  const { config, disabled, save } = useSettings();
+  const { config, disabled } = useSettings();
+  const [installReview, setInstallReview] = useState<AgentEntry | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [yoloPending, setYoloPending] = useState(false);
   const [busy, setBusy] = useState(false);
   const text = copy.settings.agents;
 
+  const load = useAgentCatalogStore((state) => state.load);
   useEffect(() => {
-    void refreshCatalog();
-  }, []);
+    let current = true;
+    void load().catch((error: unknown) => {
+      if (current) setRefreshError(errorMessage(error));
+    });
+    return () => {
+      current = false;
+    };
+  }, [load]);
+
+  async function refreshCatalog() {
+    setRefreshing(true);
+    setRefreshError(null);
+    try {
+      await load();
+    } catch (error) {
+      setRefreshError(errorMessage(error));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function updateMode(mode: AppConfig["agents"]["launchMode"]) {
+    await updateSettings((latest) => withLaunchMode(latest, mode));
+  }
 
   const onThisComputer = (entries ?? []).filter(
     (entry) => entry.found || entry.hooks.state !== "notInstalled",
@@ -76,6 +87,7 @@ export function AgentsSettings() {
 
   /** The switch is the yes: the agent's settings change as soon as it is flipped. */
   async function setOn(entry: AgentEntry, turnOn: boolean) {
+    setInstallReview(null);
     setBusy(true);
     try {
       const status = await unwrap(
@@ -85,11 +97,17 @@ export function AgentsSettings() {
       );
       // The agent is on once its hooks are in; the browser tools are a part that can fail alone.
       if (status.detail) {
-        toast.warning(text.partlyDone, { description: status.detail });
+        toast.warning(text.partlyDone, {
+          description: status.detail,
+          toasterId: "settings",
+        });
       }
       await refreshCatalog();
     } catch (error) {
-      toast.error(text.failed, { description: errorMessage(error) });
+      toast.error(text.failed, {
+        description: errorMessage(error),
+        toasterId: "settings",
+      });
     } finally {
       setBusy(false);
     }
@@ -99,42 +117,155 @@ export function AgentsSettings() {
     if (!config) return;
     setBusy(true);
     try {
-      await save(withLaunchMode(config, "yolo"));
+      await updateMode("yolo");
       setYoloPending(false);
     } catch (error) {
-      toast.error(text.failed, { description: errorMessage(error) });
+      toast.error(text.failed, {
+        description: errorMessage(error),
+        toasterId: "settings",
+      });
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Tabs defaultValue="setup" className="gap-6">
-      <TabsList variant="line" aria-label={text.tabs.label}>
-        <TabsTrigger value="setup">
-          <SparkleIcon aria-hidden className="size-3.5" />
-          {text.tabs.setup}
-        </TabsTrigger>
-        <TabsTrigger value="limits">
-          <GaugeIcon aria-hidden className="size-3.5" />
-          {copy.settings.usage.title}
-        </TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="setup" className="flex flex-col gap-6">
-        <div className="flex items-start justify-between gap-3">
-          <p className="text-sm text-muted-foreground">{text.intro}</p>
-          <TooltipIconButton
-            label={text.refresh}
-            className="size-7 shrink-0"
+    <div className="grid gap-5">
+      <Section
+        id="agents-detected"
+        title={text.detected}
+        action={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={refreshing || busy}
             onClick={() => void refreshCatalog()}
           >
-            <ArrowsClockwiseIcon />
-          </TooltipIconButton>
-        </div>
+            <ArrowsClockwiseIcon
+              aria-hidden
+              className={cn(refreshing && "motion-safe:animate-spin")}
+            />
+            {refreshing ? text.checking : text.refresh}
+          </Button>
+        }
+      >
+        {refreshError && (
+          <li role="alert" className="px-3.5 py-3 text-nested text-destructive">
+            {text.catalogFailed}: {refreshError}
+          </li>
+        )}
+        {entries === null && !refreshError && (
+          <li
+            role="status"
+            className="px-3.5 py-3 text-nested text-muted-foreground"
+          >
+            {text.checking}
+          </li>
+        )}
+        {entries !== null && onThisComputer.length === 0 && !refreshError && (
+          <li className="px-3.5 py-3 text-nested text-muted-foreground">
+            {text.noneDetected}
+          </li>
+        )}
+        {onThisComputer.map((entry) => {
+          const name = text.harnesses[entry.harness].name;
+          const partial = entry.hooks.state === "partial";
+          const unreadable = entry.hooks.state === "error";
+          const installed = entry.hooks.state === "installed";
+          return (
+            <li
+              key={entry.harness}
+              id={`agent-${entry.harness}`}
+              className="grid gap-3 px-3.5 py-3"
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <AgentIcon harness={entry.harness} />
+                <div className="min-w-24 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="text-ui font-medium">{name}</span>
+                    <AgentState entry={entry} />
+                  </div>
+                  <p className="mt-0.5 text-nested wrap-anywhere text-muted-foreground">
+                    {entry.hooks.detail ??
+                      (unreadable
+                        ? text.hooks.hints.error
+                        : !entry.found
+                          ? text.hooks.hints.missing
+                          : partial
+                            ? text.hooks.hints.partial
+                            : installed
+                              ? text.hooks.hints.active
+                              : text.hooks.hints.detected)}
+                  </p>
+                </div>
+                {partial && entry.found ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busy || refreshing}
+                    aria-label={text.reviewFor(name)}
+                    onClick={() => setInstallReview(entry)}
+                  >
+                    {text.review}
+                  </Button>
+                ) : (
+                  <Switch
+                    id={`agent-${entry.harness}-switch`}
+                    aria-label={text.use(name)}
+                    checked={installed}
+                    disabled={
+                      busy ||
+                      refreshing ||
+                      unreadable ||
+                      (!entry.found && !installed)
+                    }
+                    onCheckedChange={(turnOn) => void setOn(entry, turnOn)}
+                  />
+                )}
+              </div>
+              {config && installed && (
+                <ArgumentsField
+                  harness={entry.harness}
+                  config={config}
+                  disabled={disabled}
+                />
+              )}
+            </li>
+          );
+        })}
+      </Section>
 
-        {config && (
+      {elsewhere.length > 0 && (
+        <Section id="agents-elsewhere" title={text.undetected}>
+          {elsewhere.map((entry) => (
+            <li
+              key={entry.harness}
+              id={`agent-${entry.harness}`}
+              className="flex items-center gap-3 px-3.5 py-3"
+            >
+              <AgentIcon harness={entry.harness} muted />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="text-ui font-medium">
+                    {text.harnesses[entry.harness].name}
+                  </span>
+                  <AgentState entry={entry} />
+                </div>
+                <p className="mt-0.5 text-nested text-muted-foreground">
+                  {text.hooks.hints.missing}
+                </p>
+              </div>
+            </li>
+          ))}
+        </Section>
+      )}
+
+      {config && (
+        <SettingsFieldGroup title={text.launchMode.group}>
           <ChoiceSetting
+            inline
             id="agents-launch-mode"
             label={text.launchMode.label}
             hint={text.launchMode.hint}
@@ -144,73 +275,44 @@ export function AgentsSettings() {
               { value: "manual", label: text.launchMode.manual },
               { value: "yolo", label: text.launchMode.yolo },
             ]}
-            disabled={disabled}
+            disabled={disabled || busy}
             onCommit={async (mode) => {
-              // YOLO skips every permission prompt, so it waits for a yes; the select keeps its value.
+              // YOLO skips permission prompts; the existing confirmation still applies.
               if (mode === "yolo") setYoloPending(true);
-              else await save(withLaunchMode(config, "manual"));
+              else await updateMode("manual");
             }}
           />
-        )}
+        </SettingsFieldGroup>
+      )}
 
-        <Section id="agents-detected" title={text.detected}>
-          {onThisComputer.map((entry) => (
-            <li key={entry.harness} className="grid gap-3 py-2.5">
-              <div className="flex items-center gap-3">
-                <AgentIcon harness={entry.harness} />
-                <span className="min-w-0 flex-1 truncate text-sm">
-                  {text.harnesses[entry.harness].name}
-                </span>
-                {entry.hooks.state === "partial" && (
-                  <span className="shrink-0 text-meta text-muted-foreground">
-                    {text.hooks.states.partial}
-                  </span>
-                )}
-                {entry.hooks.state === "error" && (
-                  <span className="shrink-0 text-meta text-destructive">
-                    {text.hooks.states.error}
-                  </span>
-                )}
-                <Switch
-                  aria-label={text.use(text.harnesses[entry.harness].name)}
-                  checked={entry.hooks.state === "installed"}
-                  disabled={busy || entry.hooks.state === "error"}
-                  onCheckedChange={(turnOn) => void setOn(entry, turnOn)}
-                />
-              </div>
-              {config && entry.hooks.state === "installed" && (
-                <ArgumentsField
-                  harness={entry.harness}
-                  config={config}
-                  disabled={disabled}
-                  save={save}
-                />
-              )}
-            </li>
-          ))}
-        </Section>
-
-        {elsewhere.length > 0 && (
-          <Section id="agents-elsewhere" title={text.undetected}>
-            {elsewhere.map((entry) => (
-              <li
-                key={entry.harness}
-                className="flex items-center gap-3 py-2.5 text-muted-foreground"
-              >
-                <AgentIcon harness={entry.harness} muted />
-                <span className="min-w-0 flex-1 truncate text-sm">
-                  {text.harnesses[entry.harness].name}
-                </span>
-                <span className="shrink-0 text-meta">{text.notFound}</span>
-              </li>
-            ))}
-          </Section>
-        )}
-      </TabsContent>
-
-      <TabsContent value="limits" className="grid gap-5">
-        <UsageSettings />
-      </TabsContent>
+      <AlertDialog
+        open={installReview !== null}
+        onOpenChange={(open) => {
+          if (!open) setInstallReview(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {installReview &&
+                text.reviewFor(text.harnesses[installReview.harness].name)}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {text.hooks.repairHint}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{text.launchMode.cancel}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (installReview) void setOn(installReview, true);
+              }}
+            >
+              {text.hooks.repair}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={yoloPending}
@@ -242,7 +344,7 @@ export function AgentsSettings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Tabs>
+    </div>
   );
 }
 
@@ -254,12 +356,10 @@ function ArgumentsField({
   harness,
   config,
   disabled,
-  save,
 }: {
   harness: HarnessId;
   config: AppConfig;
   disabled: boolean;
-  save: (next: AppConfig) => Promise<void>;
 }) {
   const text = copy.settings.agents;
   const name = text.harnesses[harness].name;
@@ -288,7 +388,9 @@ function ArgumentsField({
         checked={enabled}
         disabled={disabled}
         onCommit={(on) =>
-          save(withLaunchArgument(config, harness, on ? "" : null))
+          updateSettings((latest) =>
+            withLaunchArgument(latest, harness, on ? "" : null),
+          )
         }
       />
       {enabled && (
@@ -300,7 +402,9 @@ function ArgumentsField({
           value={current || null}
           disabled={disabled}
           onCommit={(next) =>
-            save(withLaunchArgument(config, harness, next ?? ""))
+            updateSettings((latest) =>
+              withLaunchArgument(latest, harness, next ?? ""),
+            )
           }
         />
       )}
@@ -312,18 +416,60 @@ function Section({
   id,
   title,
   children,
+  action,
 }: {
   id: string;
   title: string;
-  children: React.ReactNode;
+  children: ReactNode;
+  action?: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-1">
-      <h3 id={id} className="text-sm font-medium">
-        {title}
-      </h3>
-      <ul className="flex flex-col divide-y divide-border/50">{children}</ul>
+    <section aria-labelledby={id} className="grid min-w-0 gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 id={id} className="text-ui font-semibold">
+          {title}
+        </h3>
+        {action}
+      </div>
+      <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+        {children}
+      </ul>
     </section>
+  );
+}
+
+function AgentState({ entry }: { entry: AgentEntry }) {
+  const text = copy.settings.agents;
+  const state = entry.hooks.state;
+  const label =
+    state === "error"
+      ? text.hooks.states.error
+      : !entry.found
+        ? text.notFound
+        : state === "installed"
+          ? text.hooks.states.active
+          : state === "partial"
+            ? text.hooks.states.partial
+            : text.hooks.states.detected;
+  const tone = !entry.found
+    ? "text-muted-foreground"
+    : state === "installed"
+      ? "border-live/25 bg-live/8 text-live"
+      : state === "error"
+        ? "border-destructive/25 bg-destructive/8 text-destructive"
+        : state === "partial"
+          ? "border-attention/25 bg-attention/8 text-attention"
+          : "text-muted-foreground";
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-sm border border-hairline px-1.5 py-0.5 text-meta",
+        tone,
+      )}
+    >
+      <span aria-hidden className="size-1.5 rounded-full bg-current" />
+      {label}
+    </span>
   );
 }
 

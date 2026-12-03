@@ -10,15 +10,16 @@ import {
   ArrowsClockwiseIcon,
   ArrowsInSimpleIcon,
   CrosshairIcon,
+  EyeIcon,
   FunnelSimpleIcon,
-  MagnifyingGlassIcon,
+  GitBranchIcon,
   PlusIcon,
   XIcon,
 } from "@phosphor-icons/react";
 
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { SidebarSearch } from "@/components/SidebarSearch";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -86,12 +87,12 @@ function TreeScroller({
   return embedded ? (
     <div
       ref={scrollerRef}
-      className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
+      className="mt-2 min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
     >
       {children}
     </div>
   ) : (
-    <ScrollArea className="min-h-0 flex-1">{children}</ScrollArea>
+    <ScrollArea className="mt-2 min-h-0 flex-1">{children}</ScrollArea>
   );
 }
 
@@ -387,7 +388,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
 
   if (!selectedWorktree || !worktreePath) {
     return (
-      <p className="px-3 pt-2 text-ui text-muted-foreground">
+      <p className="px-3 py-3 text-ui text-muted-foreground">
         {copy.files.noWorktree}
       </p>
     );
@@ -523,23 +524,23 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
         </div>
       )}
 
-      <label className="mx-2.5 mt-2.5 flex items-center gap-1.5 rounded-md border border-input bg-background px-2 focus-within:border-ring">
-        <MagnifyingGlassIcon
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <Input
+      <div className="shrink-0 px-3 pt-2 pb-1">
+        <SidebarSearch
           ref={searchRef}
-          type="search"
           aria-label={copy.files.search}
           placeholder={copy.files.search}
-          className="h-7 min-w-0 border-0 bg-transparent px-0 text-ui shadow-none focus-visible:ring-0"
           value={query}
           onChange={(event) => changeQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && query) {
+              event.stopPropagation();
+              changeQuery("");
+            }
+          }}
         />
-      </label>
+      </div>
       {scope && (
-        <div className="flex items-center justify-between gap-1 px-3 pt-1 text-meta text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 px-3 py-1 text-meta text-muted-foreground">
           <span className="truncate">{copy.files.scoped(scope)}</span>
           <TooltipIconButton
             label={copy.files.clearScope}
@@ -549,9 +550,10 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
           </TooltipIconButton>
         </div>
       )}
-      <div className="flex items-end">
+      <div className="flex shrink-0 items-end">
         <div className="min-w-0 flex-1">
           <FilterStrip
+            className="gap-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&>button]:mb-0"
             label={copy.files.views.label}
             options={[
               { value: "all", label: copy.files.views.all },
@@ -571,7 +573,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
             }}
           />
         </div>
-        <div className="flex h-8 items-center border-b border-hairline pr-2">
+        <div className="flex h-8 shrink-0 items-center border-b border-hairline pr-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <TooltipIconButton label={copy.files.visibility}>
@@ -580,23 +582,30 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
                 />
               </TooltipIconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent
+              align="end"
+              className="w-max min-w-44 max-w-[calc(100vw-1rem)]"
+            >
               <DropdownMenuCheckboxItem
+                className="min-h-8 gap-2 px-2 pr-8"
                 checked={showIgnored}
                 onCheckedChange={(checked) => {
                   setSearch(null);
                   setShowIgnored(checked);
                 }}
               >
+                <GitBranchIcon aria-hidden className="text-muted-foreground" />
                 {copy.files.showIgnored}
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
+                className="min-h-8 gap-2 px-2 pr-8"
                 checked={showHidden}
                 onCheckedChange={(checked) => {
                   setSearch(null);
                   setShowHidden(checked);
                 }}
               >
+                <EyeIcon aria-hidden className="text-muted-foreground" />
                 {copy.files.showHidden}
               </DropdownMenuCheckboxItem>
             </DropdownMenuContent>
@@ -605,19 +614,19 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
       </div>
 
       {searching && search?.worktree !== path ? (
-        <p className="px-3 pt-2 text-ui text-muted-foreground" aria-busy="true">
+        <p className="px-3 py-3 text-ui text-muted-foreground" aria-busy="true">
           {copy.files.loading}
         </p>
       ) : searching && search?.error ? (
-        <p role="alert" className="px-3 pt-2 text-ui text-destructive">
+        <p role="alert" className="px-3 py-3 text-ui text-destructive">
           {copy.files.searchFailed}: {search.error}
         </p>
       ) : results?.length === 0 ? (
-        <p className="px-3 pt-2 text-ui text-muted-foreground">
+        <p className="px-3 py-3 text-ui text-muted-foreground">
           {copy.files.searchEmpty}
         </p>
       ) : !results && root?.status === "error" && root.entries.length === 0 ? (
-        <div className="px-3 pt-1" role="alert">
+        <div className="px-3 py-3" role="alert">
           <p className="text-ui text-destructive">{copy.files.loadFailed}</p>
           <p className="mt-1 text-meta break-words text-muted-foreground">
             {root.error}
@@ -632,7 +641,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
           </Button>
         </div>
       ) : !results && loadingFirstTime ? (
-        <p className="px-3 pt-1 text-ui text-muted-foreground" aria-busy="true">
+        <p className="px-3 py-3 text-ui text-muted-foreground" aria-busy="true">
           {copy.files.loading}
         </p>
       ) : (
@@ -726,7 +735,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
             </div>
           </div>
           {results && (
-            <p className="px-3 pb-2 text-meta text-muted-foreground">
+            <p className="border-t border-hairline px-3 py-2.5 text-meta text-muted-foreground">
               {results.length >= 250
                 ? copy.files.limitedSearch
                 : copy.files.details(results.length)}

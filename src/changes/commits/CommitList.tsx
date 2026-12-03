@@ -176,14 +176,14 @@ export function CommitList({ worktreePath }: { worktreePath: string }) {
 
   if (!read) {
     return (
-      <p className="px-3 pt-1 text-ui text-muted-foreground" aria-busy="true">
+      <p className="px-3 py-3 text-ui text-muted-foreground" aria-busy="true">
         {copy.commits.loading}
       </p>
     );
   }
   if (read.commits.length === 0) {
     return (
-      <p className="px-3 pt-1 text-ui text-muted-foreground">
+      <p className="px-3 py-3 text-ui text-muted-foreground">
         {copy.commits.empty}
       </p>
     );
@@ -203,7 +203,7 @@ export function CommitList({ worktreePath }: { worktreePath: string }) {
     <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
       <ul
         aria-label={copy.commits.list}
-        className="grid grid-cols-1 px-1.5 pb-2"
+        className="grid grid-cols-1 px-1.5 pt-1.5 pb-2"
       >
         {read.commits.map((commit) => (
           <CommitRow

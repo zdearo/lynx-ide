@@ -262,3 +262,8 @@
   --diff-modified: oklch(0.82 0.13 85);
   --diff-removed: oklch(0.74 0.15 25);
 }
+
+[data-settings-highlight] {
+  outline: 1px solid var(--agent);
+  outline-offset: 3px;
+}

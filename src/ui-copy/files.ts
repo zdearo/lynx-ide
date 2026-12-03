@@ -49,7 +49,8 @@ export const filesCopy = {
     createFailed: "Could not create the item",
     active: "Open in editor",
     scoped: (directory: string) => `In ${directory}`,
-    details: (count: number) => `${count} matching files`,
+    details: (count: number) =>
+      count === 1 ? "1 matching file" : `${count} matching files`,
 
     tree: "Files in the selected worktree",
     refresh: "Refresh",
@@ -77,11 +78,6 @@ export const filesCopy = {
     tabs: "Open files",
     preview: "preview",
     toolbar: "File view",
-    language: {
-      label: "Language mode",
-      automatic: (language: string) => `Auto: ${language}`,
-      plain: "Plain Text",
-    },
     viewEdit: "Edit",
     viewDiff: "Diff",
     viewGroup: "View",

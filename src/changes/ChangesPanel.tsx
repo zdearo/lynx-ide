@@ -73,7 +73,7 @@ export function ChangesPanel({
 
   if (!selected || !worktreePath) {
     return (
-      <p className="px-3 pt-2 text-ui text-muted-foreground">
+      <p className="px-3 py-3 text-ui text-muted-foreground">
         {copy.changes.noWorktree}
       </p>
     );
@@ -192,24 +192,28 @@ export function ChangesPanel({
 
       <div className={cn("flex min-h-0 flex-col", !compact && "flex-1")}>
         {compact && view === "changes" && sections.length > 0 && (
-          <p className="px-3 pt-1.5 text-meta text-muted-foreground tabular-nums">
+          <p className="px-3 pt-2.5 pb-1 text-meta text-muted-foreground tabular-nums">
             {copy.changes.summary(count, totals.added, totals.removed)}
           </p>
         )}
         {view === "commits" ? (
           <CommitList worktreePath={path} />
         ) : changes?.status === "error" && !count ? (
-          <div className="px-3 pt-1" role="alert">
-            <p className="text-ui text-destructive">
-              {copy.changes.loadFailed}
-            </p>
-            <p className="mt-1 text-meta break-words text-muted-foreground">
-              {changes.error}
-            </p>
+          <div
+            className="flex flex-col items-start gap-2.5 px-3 py-3"
+            role="alert"
+          >
+            <div className="min-w-0 w-full space-y-1">
+              <p className="text-ui text-destructive">
+                {copy.changes.loadFailed}
+              </p>
+              <p className="text-meta break-words text-muted-foreground">
+                {changes.error}
+              </p>
+            </div>
             <Button
               variant="outline"
               size="sm"
-              className="mt-2"
               onClick={() => void useChangesStore.getState().refresh(path)}
             >
               {copy.changes.retry}
@@ -217,13 +221,13 @@ export function ChangesPanel({
           </div>
         ) : loadingFirstTime ? (
           <p
-            className="px-3 pt-1 text-ui text-muted-foreground"
+            className="px-3 py-3 text-ui text-muted-foreground"
             aria-busy="true"
           >
             {copy.changes.loading}
           </p>
         ) : sections.length === 0 ? (
-          <p className="px-3 pt-1 text-ui text-muted-foreground">
+          <p className="px-3 py-3 text-ui text-muted-foreground">
             {copy.changes.clean}
           </p>
         ) : (
@@ -235,7 +239,7 @@ export function ChangesPanel({
               role="group"
               aria-label={copy.changes.list}
               onKeyDown={onKeyDown}
-              className="px-1.5 pb-2"
+              className={cn("px-1.5 pb-2", !compact && "pt-1.5")}
             >
               {sections.map((section, sectionIndex) => {
                 const foldable = FOLDABLE.has(section.id);

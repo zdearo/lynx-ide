@@ -1,9 +1,9 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
-import { FolderSimpleIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { FilterStrip, type SegmentOption } from "@/components/SegmentedControl";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { Input } from "@/components/ui/input";
+import { SidebarSearch } from "@/components/SidebarSearch";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
 import { useBrowserStore } from "@/browser/browser-store";
@@ -81,24 +81,16 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
       </div>
       {!empty && (
         <div className="flex flex-col items-start gap-2 px-2 pb-2">
-          <div className="relative w-full">
-            <MagnifyingGlassIcon
-              aria-hidden
-              className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              data-project-search
-              type="search"
-              value={query}
-              aria-label={copy.sidebar.search}
-              placeholder={copy.sidebar.searchPlaceholder}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setQuery("");
-              }}
-              className="h-[34px] border-hairline bg-muted/35 pl-7 text-nested shadow-none focus-visible:bg-muted/60"
-            />
-          </div>
+          <SidebarSearch
+            data-project-search
+            value={query}
+            aria-label={copy.sidebar.search}
+            placeholder={copy.sidebar.searchPlaceholder}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setQuery("");
+            }}
+          />
           <FilterStrip
             label={copy.sidebar.filterLabel}
             options={FILTER_OPTIONS}

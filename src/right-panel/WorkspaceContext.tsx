@@ -63,7 +63,7 @@ export function WorkspaceContext() {
         {open &&
           (section ? (
             <>
-              <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-3">
+              <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
                 <TooltipIconButton
                   label={copy.rightPanel.back}
                   onClick={() => state.selectSection(null)}

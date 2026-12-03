@@ -266,7 +266,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
         event.preventDefault();
         void (action.kind === "commit" ? commit() : remoteAction());
       }}
-      className="shrink-0 space-y-1.5 border-t border-sidebar-border p-2"
+      className="shrink-0 space-y-2 border-t border-sidebar-border px-3 py-2.5"
     >
       <div className="relative">
         <Input
@@ -319,7 +319,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
           </Label>
         </div>
       )}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-2">
         <p
           role="status"
           className="min-w-0 flex-1 truncate text-meta text-muted-foreground"
@@ -362,7 +362,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
         </p>
       )}
       {error && (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           <p role="alert" className="text-meta break-words text-destructive">
             {error}
           </p>

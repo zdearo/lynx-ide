@@ -151,7 +151,16 @@ fn run(
     }
 }
 
-fn take_lock(dir: &Path) -> Result<File, DaemonError> {
+struct DaemonLock(File);
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        // A concurrent Unix fork holds a copy of the descriptor until exec. Unlock before closing.
+        let _ = self.0.unlock();
+    }
+}
+
+fn take_lock(dir: &Path) -> Result<DaemonLock, DaemonError> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -161,7 +170,7 @@ fn take_lock(dir: &Path) -> Result<File, DaemonError> {
         fs::TryLockError::WouldBlock => DaemonError::AlreadyRunning,
         fs::TryLockError::Error(error) => DaemonError::Io(error),
     })?;
-    Ok(file)
+    Ok(DaemonLock(file))
 }
 
 /// Where a connection's messages go. Its own thread writes them, so a client that stops reading
@@ -850,4 +859,26 @@ pub const PROTOCOL: u32 = 1;
 /// a daemon of another version never answers for this one's sessions.
 pub fn daemon_dir(home: &Path) -> PathBuf {
     home.join("daemon").join(format!("pty-v{PROTOCOL}"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_unlocks_even_with_an_inherited_descriptor() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let lock = take_lock(dir.path()).expect("daemon lock");
+        // Like fork before exec, dup keeps the same open file description alive.
+        let inherited = lock.0.try_clone().expect("duplicate descriptor");
+        assert!(matches!(
+            take_lock(dir.path()),
+            Err(DaemonError::AlreadyRunning)
+        ));
+
+        drop(lock);
+        let _next =
+            take_lock(dir.path()).expect("lock released before inherited descriptor closed");
+        drop(inherited);
+    }
 }

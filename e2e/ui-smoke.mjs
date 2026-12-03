@@ -1606,7 +1606,12 @@ await session("?mock=full", 1400, 800, async (p) => {
     await p.getByRole("alertdialog").waitFor();
   };
   await ask();
-  await p.getByRole("button", { name: "Cancel", exact: true }).click();
+  const dialog = p.getByRole("alertdialog");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  // While the modal closes, Radix keeps the explorer and file tabs hidden from AT.
+  await dialog.waitFor({ state: "hidden" });
+  await item.waitFor();
+  await editorTab.waitFor();
   check(
     "canceling a file deletion retains the explorer row and editor tab",
     (await item.count()) === 1 && (await editorTab.count()) === 1,
@@ -4366,8 +4371,8 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.evaluate(axeSource);
   // axe reads colours: a dialog that is still fading in reads as low contrast.
   await untilAnimationsEnd(p);
-  const cleanUpAxe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
+  const cleanUpAxe = await cleanUp.evaluate(async (dialog) => {
+    const r = await axe.run(dialog, { runOnly: ["wcag2a", "wcag2aa"] });
     return r.violations.map(
       (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
     );
@@ -4731,10 +4736,11 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.evaluate((path) => {
     window.__lynxMock.agentWritesFile(path, "", "agent-notes.md");
   }, worktree);
-  await settle(p, 500);
+  const newFile = p.getByRole("treeitem", { name: /^agent-notes\.md/ });
+  await newFile.waitFor();
   check(
     "a file an agent writes appears in the explorer by itself",
-    (await p.getByRole("treeitem", { name: /^agent-notes\.md/ }).count()) === 1,
+    (await newFile.count()) === 1,
   );
 
   await openSidePanelSection(p, "Changes");

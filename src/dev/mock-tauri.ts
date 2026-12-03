@@ -3885,7 +3885,7 @@ export function installMockTauri(scenario: string): void {
       },
       /** An agent creates a file: the listing and the changed files have it, and the watcher reports it. */
       agentWritesFile(worktreePath: string, folder: string, name: string) {
-        MOCK_FILES[folder]?.push({ name, kind: "file" });
+        filesFor(worktreePath)[folder]?.push({ name, kind: "file" });
         MOCK_CHANGES.push({
           path: folder ? `${folder}/${name}` : name,
           originalPath: null,

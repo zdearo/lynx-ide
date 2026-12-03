@@ -437,7 +437,7 @@ export const settingsCopy = {
     done: (agent: string) => `${agent} finished`,
     needsYou: (agent: string) => `${agent} needs you`,
     updateAvailable: (version: string) => `Lynx ${version} is available`,
-    updateBody: "Install it from Settings > System > Updates.",
+    updateBody: "Install it from Settings > Updates.",
     updateView: "View",
   },
 } as const;

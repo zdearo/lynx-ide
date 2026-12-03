@@ -4798,7 +4798,6 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
   await settingsSection(p, "System").click();
-  await settingsTab(p, "Notifications").click();
   await settle(p, 300);
   const finishedSwitch = p.getByRole("switch", { name: "Agent finished" });
   check(
@@ -5236,8 +5235,15 @@ await session("?mock=full", 1400, 800, async (p) => {
 await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await settingsSection(p, "System").click();
-  await settingsTab(p, "Updates").click();
+  await settingsSection(p, "Updates").click();
+  check(
+    "Updates is the last Settings section and is directly selected",
+    (
+      await settingsSections(p).getByRole("button").last().textContent()
+    )?.trim() === "Updates" &&
+      (await settingsSection(p, "Updates").getAttribute("aria-current")) ===
+        "page",
+  );
   await settle(p, 300);
   check(
     "the Updates page shows the installed version and a check button",

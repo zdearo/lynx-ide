@@ -1,6 +1,5 @@
 import {
   ArrowsClockwiseIcon,
-  BellIcon,
   CodeIcon,
   FolderSimpleIcon,
   GaugeIcon,
@@ -87,22 +86,9 @@ export const SETTINGS_SECTIONS: Record<SettingsSectionId, SettingsSection> = {
       },
     ],
   },
-  system: {
-    icon: SlidersIcon,
-    tabs: [
-      {
-        id: "notifications",
-        label: copy.settings.notifications.title,
-        icon: BellIcon,
-      },
-      {
-        id: "updates",
-        label: copy.settings.updates.title,
-        icon: ArrowsClockwiseIcon,
-      },
-    ],
-  },
+  system: { icon: SlidersIcon },
   advanced: { icon: CodeIcon },
+  updates: { icon: ArrowsClockwiseIcon },
 };
 
 export const SETTINGS_GROUPS: readonly {
@@ -114,7 +100,7 @@ export const SETTINGS_GROUPS: readonly {
     label: page.workspace,
     sections: ["terminal", "projects", "agents", "bots", "browser"],
   },
-  { label: page.application, sections: ["system", "advanced"] },
+  { label: page.application, sections: ["system", "advanced", "updates"] },
 ];
 
 export interface SettingsRoute {
@@ -148,9 +134,7 @@ export function settingsRouteFromLink(
     case "orchestration":
       return { section: "agents", tab: "team" };
     case "notifications":
-      return { section: "system", tab: "notifications" };
-    case "updates":
-      return { section: "system", tab: "updates" };
+      return defaultSettingsRoute("system");
     default:
       return Object.hasOwn(SETTINGS_SECTIONS, link)
         ? defaultSettingsRoute(link as SettingsSectionId)
@@ -409,28 +393,28 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   ),
   target(
     "system",
-    "notifications",
+    undefined,
     "notifications-done",
     n.done.label,
     "end done notificação terminou",
   ),
   target(
     "system",
-    "notifications",
+    undefined,
     "notifications-needs-you",
     n.needsYou.label,
     "permission approval notificação resposta",
   ),
   target(
     "system",
-    "notifications",
+    undefined,
     "notifications-update",
     n.update.label,
     "release notificação atualização",
   ),
   target(
-    "system",
     "updates",
+    undefined,
     "updates-automatic",
     text.updates.automatic.label,
     "automatic updates updates atualização versão",

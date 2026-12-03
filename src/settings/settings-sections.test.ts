@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   defaultSettingsRoute,
   findSettings,
+  SETTINGS_GROUPS,
   settingsRouteFromLink,
 } from "@/settings/settings-sections";
 
@@ -15,10 +16,22 @@ describe("settings navigation", () => {
     expect(defaultSettingsRoute("advanced")).toEqual({ section: "advanced" });
   });
 
+  it("places Updates last in Application and opens it directly from search", () => {
+    expect(SETTINGS_GROUPS.at(-1)?.sections).toEqual([
+      "system",
+      "advanced",
+      "updates",
+    ]);
+    expect(findSettings("check automatically", false)[0]).toMatchObject({
+      id: "updates-automatic",
+      section: "updates",
+      tab: undefined,
+    });
+  });
+
   it("opens existing deep links in their grouped locations", () => {
     expect(settingsRouteFromLink("updates")).toEqual({
-      section: "system",
-      tab: "updates",
+      section: "updates",
     });
     expect(settingsRouteFromLink("orchestration")).toEqual({
       section: "agents",

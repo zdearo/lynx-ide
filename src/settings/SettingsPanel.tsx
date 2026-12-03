@@ -85,11 +85,7 @@ export function SettingsPanel({
         <BrowserSettings />
       );
     case "system":
-      return route.tab === "updates" ? (
-        <Card>
-          <UpdatesSettings />
-        </Card>
-      ) : (
+      return (
         <section className="grid gap-2">
           <h3 className="text-ui font-semibold">{text.notificationGroup}</h3>
           <Card>
@@ -99,6 +95,12 @@ export function SettingsPanel({
       );
     case "advanced":
       return <Advanced />;
+    case "updates":
+      return (
+        <Card>
+          <UpdatesSettings />
+        </Card>
+      );
   }
 }
 

@@ -131,6 +131,7 @@ export function TerminalWorkspace({
           return (
             <div
               key={teamPath}
+              data-terminal-worktree={teamPath}
               inert={!shown}
               className={cn("absolute inset-0", !shown && "invisible")}
             >

@@ -27,6 +27,10 @@ import { TerminalStreamGate } from "@/terminal/terminal-stream-gate";
 import { TerminalWriteQueue } from "@/terminal/terminal-write-queue";
 import { queueTerminalFrame } from "@/terminal/terminal-frame-queue";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
+import {
+  canUseTerminalSurface,
+  guardTerminalInput,
+} from "@/terminal/terminal-input";
 
 interface TerminalViewProps {
   terminalId: string;
@@ -215,6 +219,7 @@ function mountTerminal(
       output.push(`\x1b[31m${reason}\x1b[0m\r\n`);
     });
 
+  const releaseInputGuard = guardTerminalInput(container);
   const input = terminal.onData((data) => {
     // A dead session rejects input; there is nothing useful to do about it.
     void commands.writeTerminal(terminalId, data);
@@ -277,6 +282,7 @@ function mountTerminal(
       output.clear();
       if (liveTimer !== null) clearTimeout(liveTimer);
       observer.disconnect();
+      releaseInputGuard();
       input.dispose();
       bell.dispose();
       container.removeEventListener("animationend", endFlash);
@@ -337,6 +343,12 @@ function TerminalViewBase({
   const gpuPending = useRef<() => void>(() => {});
   const visibleRef = useRef(false);
   const shownRef = useRef(false);
+  const focusIfVisible = useCallback(() => {
+    const slot = containerRef.current;
+    if (activeRef.current && slot && canUseTerminalSurface(slot)) {
+      mountedRef.current?.terminal.focus();
+    }
+  }, []);
 
   // The GPU renderer starts once the replay is parsed, in a frame of its own, and only while the terminal is shown.
   const requestGpu = useCallback((mounted: Mounted) => {
@@ -352,7 +364,7 @@ function TerminalViewBase({
     });
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onExitRef.current = onExit;
     activeRef.current = active;
     focusedRef.current = focused;
@@ -386,7 +398,7 @@ function TerminalViewBase({
       mounted.setShown(shownRef.current);
       mounted.holdResize(heldRef.current);
       mounted.setLiveResize(liveRef.current);
-      if (activeRef.current && focusedRef.current) mounted.terminal.focus();
+      if (focusedRef.current) focusIfVisible();
     };
     if (terminalHosts.has(terminalId)) {
       attach();
@@ -411,7 +423,7 @@ function TerminalViewBase({
       }
       mountedRef.current = null;
     };
-  }, [terminalId, requestGpu]);
+  }, [terminalId, requestGpu, focusIfVisible]);
 
   // On a screen now: a visible terminal keeps its GPU context, and a hidden one gives it to the budget's next claim.
   useLayoutEffect(() => {
@@ -469,22 +481,24 @@ function TerminalViewBase({
   // Something outside (an agent row in the sidebar) wants this terminal focused.
   useEffect(() => {
     if (!active || focusRequest?.id !== terminalId) return;
-    const frame = requestAnimationFrame(() =>
-      mountedRef.current?.terminal.focus(),
-    );
+    const frame = requestAnimationFrame(() => {
+      if (useTerminalStore.getState().focusRequest === focusRequest) {
+        focusIfVisible();
+      }
+    });
     return () => cancelAnimationFrame(frame);
-  }, [focusRequest, active, terminalId]);
+  }, [focusRequest, active, terminalId, focusIfVisible]);
 
   // Before the paint: the tab is shown in the same commit, so the first frame already has the final size.
   useLayoutEffect(() => {
     if (!active) return;
     mountedRef.current?.refit();
-    if (focusedRef.current) mountedRef.current?.terminal.focus();
+    if (focusedRef.current) focusIfVisible();
     // The DOM view is usable at once; the GPU renderer follows in a frame of its own, with the other terminals' work.
     const mounted = mountedRef.current;
     if (mounted) requestGpu(mounted);
     return undefined;
-  }, [active, requestGpu, terminalId]);
+  }, [active, requestGpu, terminalId, focusIfVisible]);
 
   return (
     // The padding lives out here: xterm sizes itself from its parent's box and

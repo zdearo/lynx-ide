@@ -2048,6 +2048,105 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
+// Switching the store and sending input in the same task tests the gap before React hides the old card.
+await session("?mock=full", 1400, 860, async (p) => {
+  const auth = p.getByRole("button", { name: /^feat\/auth/ });
+  await auth.click();
+  const newTerminal = p
+    .locator("[data-terminal-worktree]:not([inert])")
+    .getByRole("button", { name: "New terminal", exact: true });
+  await newTerminal.click();
+  const terminalInput = p
+    .locator("[data-terminal-worktree]:not([inert]) .xterm-helper-textarea")
+    .last();
+  await terminalInput.waitFor({ state: "attached" });
+  await terminalInput.focus();
+  const test = await terminalInput.evaluate(async (input) => {
+    const { useWorkspaceStore } =
+      await import("/src/workspace/workspace-store.ts");
+    const { selectWorktree, selectedWorktreePath, worktrees } =
+      useWorkspaceStore.getState();
+    const target = Object.values(worktrees)
+      .flat()
+      .find((worktree) => worktree.branch === "fix/pty");
+    if (!target || !selectedWorktreePath) throw new Error("Missing worktree");
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const writes = [];
+    tauri.invoke = (command, args, ...rest) => {
+      if (command === "write_terminal") writes.push([args.id, args.data]);
+      return invoke.call(tauri, command, args, ...rest);
+    };
+    const enter = () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    const paste = (value) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", value);
+      input.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    };
+    enter();
+    const readyBefore = writes.length === 1;
+    selectWorktree(target.path);
+    const stillOnOldSurface = !input.closest("[inert]");
+    enter();
+    paste("stale paste");
+    const afterSwitch = writes.slice(1);
+    window.__terminalInputCase = { input, writes, originalId: writes[0]?.[0] };
+    return { readyBefore, stillOnOldSurface, afterSwitch };
+  });
+  check(
+    "a worktree switch blocks stale Enter and paste before the old terminal is hidden",
+    test.readyBefore && test.stillOnOldSurface && test.afterSwitch.length === 0,
+    JSON.stringify(test),
+  );
+  await p.waitForFunction(() =>
+    window.__terminalInputCase.input.closest("[inert]"),
+  );
+  await newTerminal.click();
+  await terminalInput.waitFor({ state: "attached" });
+  await terminalInput.focus();
+  const beforeTyping = await p.evaluate(
+    () => window.__terminalInputCase.writes.length,
+  );
+  await p.keyboard.type("new worktree");
+  const writes = await p.evaluate(
+    (offset) => window.__terminalInputCase.writes.slice(offset),
+    beforeTyping,
+  );
+  check(
+    "the newly visible terminal receives actual keyboard input, not the previous session",
+    writes.length > 0 &&
+      writes.map(([, text]) => text).join("") === "new worktree" &&
+      (await p.evaluate(
+        (entries) =>
+          entries.every(([id]) => id !== window.__terminalInputCase.originalId),
+        writes,
+      )),
+    JSON.stringify(writes),
+  );
+  await auth.click();
+  await p.waitForFunction(
+    () => !window.__terminalInputCase.input.closest("[inert]"),
+  );
+  check(
+    "returning to the worktree keeps the same terminal element",
+    await p.evaluate(() => window.__terminalInputCase.input.isConnected),
+  );
+});
+
 // Coming back to a worktree puts its open terminals in place before the first frame, each the element it was: none is
 // built again, and none waits its turn in a frame of its own.
 await session("?mock=full&perf=team5", 1400, 860, async (p) => {

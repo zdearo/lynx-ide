@@ -4,6 +4,7 @@ use std::path::Path;
 use serde::Serialize;
 use specta::Type;
 
+use crate::git::git_command::git;
 use crate::git::ignored_paths::ignored_paths;
 
 use super::files_error::FilesError;
@@ -111,8 +112,30 @@ fn mark_ignored(root: &Path, relative: &str, entries: &mut [FileEntry]) {
         })
         .collect();
     let ignored = ignored_paths(root, &asked);
+    let tracked = if entries
+        .iter()
+        .zip(&asked)
+        .any(|(entry, path)| entry.kind == FileKind::Directory && ignored.contains(path))
+    {
+        git(root)
+            .args(["ls-files", "-z", "--cached", "--"])
+            .literal_paths()
+            .arg(if relative.is_empty() { "." } else { relative })
+            .run()
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let tracked = tracked
+        .split('\0')
+        .collect::<std::collections::BTreeSet<_>>();
     for (entry, path) in entries.iter_mut().zip(&asked) {
-        entry.ignored = ignored.contains(path);
+        let contains_tracked = entry.kind == FileKind::Directory
+            && tracked
+                .range(path.as_str()..)
+                .next()
+                .is_some_and(|candidate| candidate.starts_with(path));
+        entry.ignored = ignored.contains(path) && !contains_tracked;
     }
 }
 
@@ -139,6 +162,41 @@ mod tests {
         fs::write(repo.path.join("Cargo.toml"), "").expect("write");
         fs::write(repo.path.join("debug.log"), "").expect("write");
         repo
+    }
+
+    #[test]
+    fn a_directory_that_contains_a_tracked_file_stays_visible() {
+        let repo = TestRepository::new();
+        fs::create_dir(repo.path.join("generated")).unwrap();
+        repo.commit_file("generated/keep.txt", "keep", "track");
+        repo.commit_file(".gitignore", "generated/\n", "ignore other generated files");
+        fs::write(repo.path.join("generated/other.txt"), "not tracked").unwrap();
+        let root = list_directory(&repo.path, "").unwrap();
+        assert!(
+            !root
+                .entries
+                .iter()
+                .find(|e| e.name == "generated")
+                .unwrap()
+                .ignored
+        );
+        let child = list_directory(&repo.path, "generated").unwrap();
+        assert!(
+            child
+                .entries
+                .iter()
+                .find(|e| e.name == "other.txt")
+                .unwrap()
+                .ignored
+        );
+        assert!(
+            !child
+                .entries
+                .iter()
+                .find(|e| e.name == "keep.txt")
+                .unwrap()
+                .ignored
+        );
     }
 
     #[test]

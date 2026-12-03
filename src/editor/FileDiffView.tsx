@@ -6,7 +6,7 @@ import { changeOf, useChangesStore } from "@/changes/changes-store";
 import { useDiffModeStore } from "@/editor/diff-mode";
 import { DiffEditor } from "@/editor/DiffEditor";
 import { documentKey, getDocument } from "@/editor/editor-documents";
-import type { OpenFile } from "@/editor/editor-store";
+import { editorFilePath, type OpenFile } from "@/editor/editor-store";
 import { errorMessage } from "@/lib/error-message";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -35,13 +35,14 @@ export function FileDiffView({
   worktreePath: string;
   file: OpenFile;
 }) {
+  const realPath = editorFilePath(file);
   const mode = useDiffModeStore((state) => state.mode);
   // A new version of the changes means the files may have changed: look again.
   const version = useChangesStore(
     (state) => state.byWorktree[worktreePath]?.version,
   );
   const change = useChangesStore((state) =>
-    changeOf(state.byWorktree[worktreePath], file.path),
+    changeOf(state.byWorktree[worktreePath], realPath),
   );
   // A tab of an old commit compares that commit with its parent; the others follow the picked source.
   const isHead = !file.commit && file.diffSource.kind === "head";
@@ -54,7 +55,6 @@ export function FileDiffView({
     change?.unstaged !== "copied"
       ? null
       : file.originalPath;
-  const realPath = file.commit?.path ?? file.path;
   const [state, setState] = useState<DiffState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -65,7 +65,7 @@ export function FileDiffView({
         const read = await unwrap(
           commands.readFileDiff(
             worktreePath,
-            file.commit?.path ?? file.path,
+            realPath,
             originalPath,
             file.commit
               ? { kind: "commit", hash: file.commit.hash }
@@ -100,7 +100,7 @@ export function FileDiffView({
     };
   }, [
     worktreePath,
-    file.path,
+    realPath,
     originalPath,
     file.commit,
     file.diffSource,
@@ -140,7 +140,7 @@ export function FileDiffView({
 
   // The manual HEAD preview can show unsaved edits. Staged and Unstaged report on-disk Git state.
   const kept =
-    file.dirty && isHead
+    !file.reviewPath && file.dirty && isHead
       ? getDocument(documentKey(worktreePath, file.path))
       : undefined;
   const modifiedText =

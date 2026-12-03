@@ -300,6 +300,10 @@ export const commands = {
 	openConfigFile: () => typedError<null, IpcError>(__TAURI_INVOKE("open_config_file")),
 	/**  One folder of a worktree. `relative_path` is empty for the root and uses `/`. */
 	listDirectory: (worktreePath: string, relativePath: string) => typedError<DirectoryListing, IpcError>(__TAURI_INVOKE("list_directory", { worktreePath, relativePath })),
+	searchWorktreeFiles: (worktreePath: string, directory: string, query: string, includeIgnored: boolean, includeHidden: boolean) => typedError<FileMatch[], IpcError>(__TAURI_INVOKE("search_worktree_files", { worktreePath, directory, query, includeIgnored, includeHidden })),
+	createWorktreePath: (worktreePath: string, directory: string, name: string, folder: boolean) => typedError<string, IpcError>(__TAURI_INVOKE("create_worktree_path", { worktreePath, directory, name, folder })),
+	renameWorktreeFile: (worktreePath: string, relativePath: string, name: string) => typedError<string, IpcError>(__TAURI_INVOKE("rename_worktree_file", { worktreePath, relativePath, name })),
+	deleteWorktreeFile: (worktreePath: string, relativePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("delete_worktree_file", { worktreePath, relativePath })),
 	/**  The text of one file, for the editor. Refuses what it cannot show as text. */
 	readFile: (worktreePath: string, relativePath: string) => typedError<FileText, IpcError>(__TAURI_INVOKE("read_file", { worktreePath, relativePath })),
 	/**  The bytes of one image, for the viewer. */
@@ -1122,6 +1126,11 @@ export type FileImage = {
 };
 
 export type FileKind = "directory" | "file";
+
+export type FileMatch = {
+	path: string,
+	ignored: boolean,
+};
 
 export type FileText = {
 	content: string,

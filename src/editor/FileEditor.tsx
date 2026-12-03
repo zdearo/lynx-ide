@@ -7,7 +7,11 @@ import { FileDiffView } from "@/editor/FileDiffView";
 import { ImageView } from "@/editor/ImageView";
 import { FileToolbar } from "@/editor/FileToolbar";
 import { documentKey, liveText } from "@/editor/editor-documents";
-import { useEditorStore, type OpenFile } from "@/editor/editor-store";
+import {
+  openWorkingDiff,
+  useEditorStore,
+  type OpenFile,
+} from "@/editor/editor-store";
 import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
 
@@ -35,10 +39,42 @@ export function FileEditor({
   worktreePath: string;
   file: OpenFile;
 }) {
+  const change = useChangesStore((state) =>
+    state.byWorktree[worktreePath]?.files.find(
+      (entry) => entry.path === file.path,
+    ),
+  );
   return (
     <div className="flex h-full min-h-0 flex-col">
       {file.view === "diff" && (
         <FileToolbar worktreePath={worktreePath} file={file} />
+      )}
+      {file.view === "edit" && (
+        <div className="flex min-h-8 shrink-0 items-center gap-2 border-b border-border px-3 text-meta text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate font-mono" title={file.path}>
+            {file.path}
+          </span>
+          {file.saving ? (
+            <span>{copy.editor.saving}</span>
+          ) : file.dirty ? (
+            <span>{copy.editor.unsaved}</span>
+          ) : null}
+          {change && !file.imageUrl && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => {
+                void openWorkingDiff(
+                  worktreePath,
+                  file.path,
+                  change.originalPath,
+                );
+              }}
+            >
+              {copy.files.viewDiff}
+            </Button>
+          )}
+        </div>
       )}
       <div className="min-h-0 flex-1">
         {file.view === "diff" ? (

@@ -15,6 +15,7 @@ const GIT_STATE_FILES: [&str; 2] = ["index", "HEAD"];
 pub struct ChangeSummary {
     directories: BTreeSet<String>,
     git: bool,
+    ignore_rules: bool,
 }
 
 impl ChangeSummary {
@@ -25,6 +26,9 @@ impl ChangeSummary {
             && let Ok(inside) = path.strip_prefix(git_dir)
         {
             let name = inside.to_str().unwrap_or_default();
+            if name == "info/exclude" || name == "info\\exclude" {
+                self.ignore_rules = true;
+            }
             if GIT_STATE_FILES.contains(&name) {
                 self.git = true;
             }
@@ -36,17 +40,23 @@ impl ChangeSummary {
         if relative.components().any(|part| part.as_os_str() == ".git") {
             return;
         }
+        if relative
+            .file_name()
+            .is_some_and(|name| name == ".gitignore")
+        {
+            self.ignore_rules = true;
+        }
         // The folder that holds the changed entry is the listing that is now out of date.
         let parent = relative.parent().unwrap_or(Path::new(""));
         self.directories.insert(slash_separated(parent));
     }
 
     pub fn is_empty(&self) -> bool {
-        self.directories.is_empty() && !self.git
+        self.directories.is_empty() && !self.git && !self.ignore_rules
     }
 
     pub fn into_event(self, worktree_path: &str) -> WorktreeChanged {
-        let everything = self.directories.len() > MAX_LISTED_DIRECTORIES;
+        let everything = self.ignore_rules || self.directories.len() > MAX_LISTED_DIRECTORIES;
         WorktreeChanged {
             worktree_path: worktree_path.to_owned(),
             directories: if everything {
@@ -79,6 +89,15 @@ mod tests {
 
     fn root() -> PathBuf {
         PathBuf::from("/work/app")
+    }
+
+    #[test]
+    fn ignore_rule_changes_reload_visible_descendants() {
+        let mut summary = ChangeSummary::default();
+        summary.add(&root(), None, &root().join("src/.gitignore"));
+        let event = summary.into_event("/work/app");
+        assert!(event.everything);
+        assert!(!event.git);
     }
 
     #[test]

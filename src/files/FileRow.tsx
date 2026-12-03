@@ -1,4 +1,14 @@
-import { LinkIcon, SpinnerGapIcon } from "@phosphor-icons/react";
+import {
+  FilePlusIcon,
+  FolderPlusIcon,
+  GitDiffIcon,
+  LinkIcon,
+  PaperPlaneTiltIcon,
+  PencilSimpleIcon,
+  SpinnerGapIcon,
+  TerminalWindowIcon,
+  TrashIcon,
+} from "@phosphor-icons/react";
 import { CaretRightIcon, DotsThreeIcon } from "@/components/icons/line-icons";
 
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -7,6 +17,9 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { ChangeKind } from "@/bindings";
@@ -15,7 +28,7 @@ import {
   absolutePath,
   copyToClipboard,
   openContainingFolder,
-  sendPathToTerminal,
+  openFolderInTerminal,
 } from "@/files/file-actions";
 import { FileTypeIcon } from "@/files/FileTypeIcon";
 import type { EntryRow } from "@/files/file-tree-rows";
@@ -45,6 +58,15 @@ interface FileRowProps {
   embedded: boolean;
   worktreePath: string;
   selected: boolean;
+  active: boolean;
+  onSelect: () => void;
+  onPin: () => void;
+  onDiff: () => void;
+  onNew: (folder: boolean) => void;
+  onSearch: () => void;
+  onSend: () => void;
+  onRename: () => void;
+  onDelete: () => void;
   /** How this file changed against HEAD, when it did. */
   change: ChangeKind | undefined;
   /** A folder with a changed file somewhere inside it. */
@@ -63,6 +85,15 @@ export function FileRow({
   embedded,
   worktreePath,
   selected,
+  active,
+  onSelect,
+  onPin,
+  onDiff,
+  onNew,
+  onSearch,
+  onSend,
+  onRename,
+  onDelete,
   change,
   containsChanges,
   focusable,
@@ -76,6 +107,7 @@ export function FileRow({
       role="treeitem"
       aria-label={rowLabel(row, change, containsChanges)}
       data-tree-path={row.path}
+      aria-current={active ? "true" : undefined}
       aria-level={row.depth + 1}
       aria-expanded={row.isDirectory ? row.expanded : undefined}
       aria-selected={selected}
@@ -84,7 +116,7 @@ export function FileRow({
       onDoubleClick={row.isDirectory ? undefined : onOpen}
       onContextMenu={(event) => {
         event.preventDefault();
-        onActivate();
+        onSelect();
         onMenuOpenChange(true);
       }}
       style={{ paddingLeft: BASE_PADDING_PX + row.depth * INDENT_PX }}
@@ -94,6 +126,8 @@ export function FileRow({
         selected
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
           : "hover:bg-sidebar-accent/50",
+        active &&
+          "before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-agent",
         row.ignored ? "text-muted-foreground" : "text-sidebar-foreground",
       )}
     >
@@ -130,12 +164,13 @@ export function FileRow({
           className="size-3 shrink-0 text-muted-foreground"
         />
       )}
+      {active && <span className="sr-only">{copy.files.active}</span>}
       {change && <ChangeMark kind={change} />}
       {containsChanges && <FolderChangeMark />}
 
       <div
         className={cn(
-          "absolute top-0.5 right-1 rounded-md bg-sidebar-accent opacity-0 transition-opacity",
+          "w-5 shrink-0 rounded-md opacity-0 transition-opacity",
           "group-focus-within/file:opacity-100 group-hover/file:opacity-100",
           menuOpen && "opacity-100",
         )}
@@ -152,27 +187,89 @@ export function FileRow({
             </TooltipIconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-52">
-            <DropdownMenuItem
-              onSelect={() => void sendPathToTerminal(worktreePath, row.path)}
-            >
-              {copy.files.sendToTerminal}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              onSelect={() =>
-                void copyToClipboard(absolutePath(worktreePath, row.path))
-              }
-            >
-              {copy.files.copyPath}
-            </DropdownMenuItem>
+            {row.isDirectory ? (
+              <>
+                <DropdownMenuItem onSelect={() => onNew(false)}>
+                  <FilePlusIcon aria-hidden />
+                  {copy.files.newFileHere}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onNew(true)}>
+                  <FolderPlusIcon aria-hidden />
+                  {copy.files.newFolderHere}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onSearch}>
+                  {copy.files.searchHere}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void openFolderInTerminal(worktreePath, row.path)
+                  }
+                >
+                  <TerminalWindowIcon aria-hidden />
+                  {copy.files.openInTerminal}
+                </DropdownMenuItem>
+              </>
+            ) : (
+              <>
+                <DropdownMenuItem onSelect={onOpen}>
+                  {copy.files.open}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onPin}>
+                  {copy.files.pin}
+                </DropdownMenuItem>
+                {change && (
+                  <DropdownMenuItem onSelect={onDiff}>
+                    <GitDiffIcon aria-hidden />
+                    {copy.files.viewDiff}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
+                {!row.symlink && (
+                  <DropdownMenuItem onSelect={onRename}>
+                    <PencilSimpleIcon aria-hidden />
+                    {copy.files.rename}
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem onSelect={onSend}>
+                  <PaperPlaneTiltIcon aria-hidden />
+                  {copy.files.sendToAgent}
+                </DropdownMenuItem>
+              </>
+            )}
             <DropdownMenuItem onSelect={() => void copyToClipboard(row.path)}>
               {copy.files.copyRelativePath}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => void openContainingFolder(worktreePath, row.path)}
-            >
-              {copy.files.openFolder}
-            </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                {copy.files.moreActions}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void copyToClipboard(absolutePath(worktreePath, row.path))
+                  }
+                >
+                  {copy.files.copyPath}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() =>
+                    void openContainingFolder(worktreePath, row.path)
+                  }
+                >
+                  {copy.files.openFolder}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            {!row.isDirectory && !row.symlink && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                  <TrashIcon aria-hidden />
+                  {copy.files.delete}
+                </DropdownMenuItem>
+              </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

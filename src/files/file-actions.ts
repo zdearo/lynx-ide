@@ -6,6 +6,7 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+import { startTerminal } from "@/terminal/terminal-actions";
 
 export function absolutePath(worktreePath: string, relative: string): string {
   return relative ? `${worktreePath}/${relative}` : worktreePath;
@@ -48,4 +49,25 @@ export async function openContainingFolder(
       description: errorMessage(error),
     });
   }
+}
+
+export function quoteFilePath(relative: string): string | null {
+  const windows = /Windows/.test(navigator.userAgent);
+  if (
+    [...relative].some(
+      (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+    ) ||
+    (windows && !/^[\w ./-]+$/.test(relative))
+  )
+    return null;
+  return quotePathForShell(relative, windows);
+}
+
+export async function openFolderInTerminal(worktree: string, path: string) {
+  const quoted = quoteFilePath(`./${path}`);
+  if (!quoted) {
+    toast.error(copy.files.unsafeTerminalPath);
+    return;
+  }
+  await startTerminal(worktree, `cd ${quoted}`);
 }

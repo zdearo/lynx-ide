@@ -90,7 +90,12 @@ mod tests {
         ) -> String {
             String::new()
         }
-        fn start(&self, _worktree: &str, _command: &str) -> Result<String, String> {
+        fn start(
+            &self,
+            _member_id: &str,
+            _worktree: &str,
+            _command: &str,
+        ) -> Result<String, String> {
             Err("no terminals".to_owned())
         }
         fn running(&self, _session: &str) -> bool {

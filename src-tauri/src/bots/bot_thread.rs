@@ -6,13 +6,14 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::bot_folder::BotError;
+use super::conversation_key::ConversationKey;
 use crate::private_file;
+use crate::unix_secs::UnixSecs;
 
 const THREADS_DIR: &str = "threads";
 const META_FILE: &str = "thread.json";
@@ -27,20 +28,24 @@ const TITLE_FROM_MESSAGE: usize = 40;
 pub struct ThreadSummary {
     pub id: String,
     pub title: String,
-    pub created_at: u32,
-    pub updated_at: u32,
+    pub created_at: UnixSecs,
+    pub updated_at: UnixSecs,
 }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Meta {
     title: String,
-    created_at: u32,
+    created_at: UnixSecs,
 }
 
 /// The key a thread's events and conversation go by on the screen.
 pub fn key_of(bot: &str, thread: &str) -> String {
-    format!("bot:{bot}:{thread}")
+    ConversationKey::Thread {
+        bot: bot.to_owned(),
+        thread: thread.to_owned(),
+    }
+    .to_string()
 }
 
 /// The folder of a thread that exists. An id that is not one of ours never reaches outside `threads/`.
@@ -75,7 +80,7 @@ pub fn create(bot_dir: &Path) -> Result<ThreadSummary, BotError> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     let dir = bot_dir.join(THREADS_DIR).join(&id);
     fs::create_dir_all(&dir)?;
-    let now = now();
+    let now = UnixSecs::now();
     write_meta(
         &dir,
         &Meta {
@@ -169,9 +174,7 @@ fn summary(id: &str, dir: &Path) -> Option<ThreadSummary> {
     let meta = read_meta(dir)?;
     let updated = fs::metadata(dir.join(CONVERSATION_FILE))
         .and_then(|file| file.modified())
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok())
+        .map(UnixSecs::from_system_time)
         .unwrap_or(meta.created_at);
     Some(ThreadSummary {
         id: id.to_owned(),
@@ -195,17 +198,10 @@ fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
-fn now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX)
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn bot() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")

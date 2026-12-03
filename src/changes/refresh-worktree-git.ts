@@ -2,17 +2,21 @@ import { useBranchSyncStore } from "@/changes/branch-sync-store";
 import { useChangesStore } from "@/changes/changes-store";
 import { useCommitsStore } from "@/changes/commits/commits-store";
 
+type Read = "branch" | "all";
+
 interface Reading {
-  /** Someone asked again while this one was running, so what it read may already be old. */
-  again: boolean;
+  /** The most complete follow-up requested while the current one is running. */
+  next: Read | null;
   done: Promise<void>;
 }
 
 const reading = new Map<string, Reading>();
 
-function readOnce(worktreePath: string) {
+function readOnce(worktreePath: string, scope: Read) {
   return Promise.all([
-    useChangesStore.getState().refresh(worktreePath),
+    ...(scope === "all"
+      ? [useChangesStore.getState().refresh(worktreePath)]
+      : []),
     useBranchSyncStore.getState().refresh(worktreePath),
     useCommitsStore.getState().refresh(worktreePath),
   ]);
@@ -23,20 +27,30 @@ function readOnce(worktreePath: string) {
  * window focus, the file watcher and saves all ask for this, often at once; each worktree reads
  * once at a time, and any asks made meanwhile share one more read that starts afterwards.
  */
-export function refreshWorktreeGit(worktreePath: string): Promise<unknown> {
+export function refreshWorktreeGit(worktreePath: string): Promise<void> {
+  return queueRead(worktreePath, "all");
+}
+
+/** Branch metadata after the backend already delivered a new version of the files. */
+export function refreshWorktreeBranch(worktreePath: string): Promise<void> {
+  return queueRead(worktreePath, "branch");
+}
+
+function queueRead(worktreePath: string, scope: Read): Promise<void> {
   const current = reading.get(worktreePath);
   if (current) {
-    current.again = true;
+    if (current.next !== "all") current.next = scope;
     return current.done;
   }
-  const job: Reading = { again: false, done: Promise.resolve() };
+  const job: Reading = { next: scope, done: Promise.resolve() };
   reading.set(worktreePath, job);
   job.done = (async () => {
     try {
-      do {
-        job.again = false;
-        await readOnce(worktreePath);
-      } while (job.again);
+      while (job.next) {
+        const next = job.next;
+        job.next = null;
+        await readOnce(worktreePath, next);
+      }
     } finally {
       reading.delete(worktreePath);
     }

@@ -13,7 +13,7 @@ vi.mock("@/bindings", () => ({
     moveFolder: vi.fn(),
     deleteFolder: vi.fn(),
     unlinkFolder: vi.fn(),
-    syncLinkedFolders: vi.fn(),
+    rescanLinkedFolder: vi.fn(),
     setFolderCollapsed: vi.fn(),
     moveRepo: vi.fn(),
     addRepo: vi.fn(),
@@ -462,15 +462,91 @@ describe("linked folders", () => {
     expect(api.createFolder).toHaveBeenCalledWith("Code", null, null);
   });
 
-  it("leaves the sidebar alone when the scan found nothing new", async () => {
-    useWorkspaceStore.setState({ folders: [linkedRoot], repos: [repoA] });
-    api.syncLinkedFolders.mockResolvedValue(ok(false));
+  it("keeps a mirrored subfolder folded across a structure refresh without trying to persist it", async () => {
+    const child = {
+      ...linkedRoot,
+      id: "linked-child",
+      parentId: linkedRoot.id,
+      collapsed: false,
+    };
+    useWorkspaceStore.setState({ folders: [linkedRoot, child] });
+    api.listFolders.mockResolvedValue(ok([linkedRoot, child]));
+    api.listRepos.mockResolvedValue(ok([]));
 
-    const changed = await useWorkspaceStore.getState().syncLinkedFolders();
+    await useWorkspaceStore.getState().setFolderCollapsed(child.id, true);
+    await useWorkspaceStore.getState().refreshStructure();
+
+    expect(useWorkspaceStore.getState().folders).toEqual([
+      linkedRoot,
+      { ...child, collapsed: true },
+    ]);
+    expect(api.setFolderCollapsed).not.toHaveBeenCalled();
+  });
+
+  it("does not reread known worktrees when a rescan leaves the sidebar unchanged", async () => {
+    useWorkspaceStore.setState({
+      folders: [linkedRoot],
+      repos: [repoA],
+      worktrees: { a: [mainA] },
+    });
+    api.rescanLinkedFolder.mockResolvedValue(ok(false));
+    api.listFolders.mockResolvedValue(ok([linkedRoot]));
+    api.listRepos.mockResolvedValue(ok([repoA]));
+
+    const changed = await useWorkspaceStore
+      .getState()
+      .rescanLinkedFolder("code");
 
     expect(changed).toBe(false);
-    expect(api.listRepos).not.toHaveBeenCalled();
+    expect(api.listRepos).toHaveBeenCalledOnce();
     expect(api.listWorktrees).not.toHaveBeenCalled();
+  });
+
+  it("updates a sidebar that missed a change already in the disk cache", async () => {
+    useWorkspaceStore.setState({
+      folders: [linkedRoot],
+      repos: [repoA],
+      worktrees: { a: [mainA] },
+    });
+    api.rescanLinkedFolder.mockResolvedValue(ok(false));
+    api.listFolders.mockResolvedValue(ok([linkedRoot]));
+    api.listRepos.mockResolvedValue(ok([repoA, found]));
+    const newlyVisible = worktree(found.path);
+    listsByRepo({ [found.id]: [newlyVisible] });
+
+    await useWorkspaceStore.getState().rescanLinkedFolder(linkedRoot.id);
+
+    const state = useWorkspaceStore.getState();
+    expect(state.repos).toEqual([repoA, found]);
+    expect(state.worktrees[found.id]).toEqual([newlyVisible]);
+  });
+
+  it("moves selection off a vanished linked project without resurrecting it from an in-flight read", async () => {
+    const removed = worktree(found.path);
+    useWorkspaceStore.setState({
+      folders: [linkedRoot],
+      repos: [repoA, found],
+      worktrees: { a: [mainA], [found.id]: [removed] },
+      selectedWorktreePath: removed.path,
+    });
+    api.rescanLinkedFolder.mockResolvedValue(ok(true));
+    api.listFolders.mockResolvedValue(ok([linkedRoot]));
+    api.listRepos.mockResolvedValue(ok([repoA]));
+    let resolve!: (result: ReturnType<typeof ok<(typeof removed)[]>>) => void;
+    api.listWorktrees.mockReturnValueOnce(
+      new Promise((done) => (resolve = done)),
+    );
+    const lateRead = useWorkspaceStore.getState().refreshWorktrees(found.id);
+
+    await useWorkspaceStore.getState().rescanLinkedFolder(linkedRoot.id);
+    resolve(ok([removed]));
+    await lateRead;
+
+    const state = useWorkspaceStore.getState();
+    expect(state.repos).toEqual([repoA]);
+    expect(state.worktrees[found.id]).toBeUndefined();
+    expect(state.selectedWorktreePath).toBe(mainA.path);
+    expect(api.listWorktrees).toHaveBeenCalledTimes(1);
   });
 
   it("reloads the tree after a change and reads worktrees only for new repos", async () => {
@@ -479,7 +555,7 @@ describe("linked folders", () => {
       repos: [repoA],
       worktrees: { a: [mainA] },
     });
-    api.syncLinkedFolders.mockResolvedValue(ok(true));
+    api.rescanLinkedFolder.mockResolvedValue(ok(true));
     api.listFolders.mockResolvedValue(ok([linkedRoot]));
     api.listRepos.mockResolvedValue(ok([repoA, found]));
     listsByRepo({
@@ -488,10 +564,10 @@ describe("linked folders", () => {
 
     const changed = await useWorkspaceStore
       .getState()
-      .syncLinkedFolders("code");
+      .rescanLinkedFolder("code");
 
     expect(changed).toBe(true);
-    expect(api.syncLinkedFolders).toHaveBeenCalledWith("code");
+    expect(api.rescanLinkedFolder).toHaveBeenCalledWith("code");
     expect(useWorkspaceStore.getState().repos).toEqual([repoA, found]);
     expect(api.listWorktrees).toHaveBeenCalledTimes(1);
     expect(api.listWorktrees).toHaveBeenCalledWith("n");

@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 use crate::agents::harness::HarnessId;
 
-use super::plan_usage::{PlanUsage, PlanWindow, WindowKind, now_seconds, whole_percent};
+use super::plan_usage::{PlanUsage, PlanWindow, WindowKind, whole_percent};
 use super::provider_protocol::{ProviderCommand, lines_of, send, stop, take_input, wait_for};
+use crate::unix_secs::UnixSecs;
 
 const PROVIDER: &str = "Codex";
 const INITIALIZE_ID: u64 = 1;
@@ -25,7 +26,7 @@ pub fn read(command: &ProviderCommand, timeout: Duration) -> Option<PlanUsage> {
     if !command.is_installed() {
         return None;
     }
-    let observed_at = now_seconds();
+    let observed_at = UnixSecs::now();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -97,7 +98,7 @@ fn answers(message: &Value, id: u64) -> bool {
 }
 
 /// Turns the `account/rateLimits/read` result into what the status bar shows.
-pub fn parse_limits(result: &Value, observed_at: u32) -> PlanUsage {
+pub fn parse_limits(result: &Value, observed_at: UnixSecs) -> PlanUsage {
     let limits = &result["rateLimits"];
     if limits.is_null() {
         return PlanUsage::unavailable(
@@ -128,7 +129,8 @@ fn window_of(value: &Value) -> Option<PlanWindow> {
         .and_then(|minutes| u32::try_from(minutes).ok());
     let resets_at = value["resetsAt"]
         .as_u64()
-        .and_then(|seconds| u32::try_from(seconds).ok());
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .map(UnixSecs::new);
     Some(PlanWindow {
         kind: WindowKind::of_minutes(minutes),
         minutes,
@@ -157,7 +159,10 @@ mod tests {
     }"#;
 
     fn parsed(text: &str) -> PlanUsage {
-        parse_limits(&serde_json::from_str(text).expect("json"), 100)
+        parse_limits(
+            &serde_json::from_str(text).expect("json"),
+            UnixSecs::new(100),
+        )
     }
 
     #[test]
@@ -172,7 +177,7 @@ mod tests {
                 kind: WindowKind::Monthly,
                 minutes: Some(43_200),
                 used_percent: 0,
-                resets_at: Some(1_795_073_731),
+                resets_at: Some(UnixSecs::new(1_795_073_731)),
             }]
         );
     }

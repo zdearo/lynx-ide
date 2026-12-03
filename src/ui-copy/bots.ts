@@ -43,9 +43,10 @@ export const botsCopy = {
       ended: "Ended",
       status: {
         working: "Working",
-        needs_you: "Needs you",
+        needsYou: "Needs you",
         done: "Done",
         idle: "Idle",
+        unknown: "Unknown",
       },
       open: (task: string) => `Open ${task} in Projects`,
       commands: {

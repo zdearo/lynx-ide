@@ -35,9 +35,9 @@ A Equipe é ligada ao backend (`src-tauri/src/team/`) e é a própria orquestra�
 - O objetivo da run deixou de existir. O orquestrador do topo não tem tarefa.
 - Uma worktree pode ter várias árvores (várias raízes orquestradoras). Elas ficam lado a lado no mapa, cada uma no seu bloco, sem se misturar.
 - Pares e ligações de orquestração ficam dentro da worktree. Um bot entra uma vez em cada worktree.
-- Um agente aberto pela aba de terminal vira um membro solto da equipe da worktree dele (sem orquestrador, sem tarefa). Um agente adicionado pelo Team abre a CLI na worktree selecionada.
-- O status do cartão vem da sessão: trabalhando, pediu atenção, terminou (ou o processo acabou) ou ocioso.
-- Fechar a sessão pela aba ou pelo Team tira o agente da equipe.
+- Um agente aberto pela aba de terminal ganha um membro solto na equipe da worktree dele (sem orquestrador, sem tarefa), criado pelo backend junto com a sessão. Um agente adicionado pelo Team cria o membro antes e abre a CLI com ele.
+- O status do cartão vem da sessão ou do worker, lido na hora de desenhar: trabalhando, pediu atenção, terminou (ou o processo acabou) ou ocioso.
+- Fechar a sessão pela aba tira o membro dela da equipe. Dispensar pelo Team fecha a sessão.
 - Ao reabrir o app, ou se a sessão se perder, o cartão fica. "Resume" reabre o agente com a mesma conversa e liga a sessão nova ao membro; sem conversa para retomar, "Start again" abre uma CLI nova.
 
 ### Bots
@@ -68,7 +68,7 @@ A Equipe é ligada ao backend (`src-tauri/src/team/`) e é a própria orquestra�
   - Builder: orquestrador, com a tarefa "login form". Login-tests sob ele, com a tarefa "login tests" e uma sessão encerrada para o "Resume".
   - Researcher e Tester: filhos do Lead, com tarefa.
   - Reviewer: sem orquestrador, sem tarefa, na linha do Builder, em par com ele.
-  - A sessão do Claude do mock é adotada como membro solto.
+  - A sessão do Claude do mock tem um membro solto, criado pelo backend.
 - Worktree docs/readme: um bot orquestrador e o Writer, com a tarefa "setup chapter".
 
 ### Decidido
@@ -81,7 +81,7 @@ A Equipe é ligada ao backend (`src-tauri/src/team/`) e é a própria orquestra�
 - Abrir o chat de um bot é um modal igual ao do terminal, com só o chat: a thread mais recente do bot (ou a primeira, se não houver), sem lista de threads.
 - O contraste dos cartões esmaecidos ficou em `opacity-80`, que passa no axe.
 - Run deixa de existir; a equipe é a worktree, com várias árvores lado a lado.
-- Agente aberto pela aba vira membro solto. Fechar a sessão tira o agente. Ao reabrir, "Resume".
+- Agente aberto pela aba ganha membro solto no backend. Fechar a sessão tira o membro. Ao reabrir, "Resume".
 
 ### Em aberto
 

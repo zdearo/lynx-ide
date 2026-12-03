@@ -3,7 +3,6 @@ import { useId, type ReactNode } from "react";
 
 import { relativeTime } from "@/changes/commits/commit-time";
 import { useChangesStore } from "@/changes/changes-store";
-import { useChangesRefresh } from "@/changes/use-changes-refresh";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { CaretRightIcon, XIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -61,7 +60,6 @@ export function WorkspaceOverview() {
     path ? state.byWorktree[path] : undefined,
   );
   const now = useNow();
-  useChangesRefresh(path);
   useRefreshWhileVisible(
     path,
     (target) => void usePullRequestStore.getState().refresh(target),

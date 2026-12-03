@@ -16,6 +16,7 @@ use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotDetail, BotError};
 use super::channel::{self, ChannelSettings, ChannelSummary, NewChannel};
 use super::claude_cli::{ClaudeAnswer, ClaudeCli};
+use super::conversation_key::SessionKey;
 use super::jev_decider::{Member, Question, RoomDecider, Route};
 use super::turn_note;
 
@@ -90,7 +91,7 @@ impl ChannelChat {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(speaker) = speaker {
-            self.claude.stop(&speaker, &run_label(id));
+            self.claude.stop(&run_session(&speaker, id));
         }
         true
     }
@@ -155,10 +156,11 @@ impl ChannelChat {
         text: &str,
         sink: &mut dyn ChannelSink,
     ) -> Result<(), BotError> {
-        let label = run_label(id);
         self.send_with(id, text, sink, |bot, prompt, sink| {
             self.claude
-                .ask_streaming(bot, &label, prompt, &mut |piece| sink.text(bot, piece))
+                .ask_streaming(&run_session(bot, id), prompt, &mut |piece| {
+                    sink.text(bot, piece)
+                })
         })
     }
 
@@ -353,9 +355,12 @@ impl Drop for StopRegistered<'_> {
     }
 }
 
-/// What the runs a channel starts are called, to tell them from the runs of a bot's threads.
-fn run_label(channel: &str) -> String {
-    format!("ch-{channel}")
+/// The session of a bot's turn in a channel, told apart from the turns of its threads.
+fn run_session(bot: &str, channel: &str) -> SessionKey {
+    SessionKey::Channel {
+        bot: bot.to_owned(),
+        id: channel.to_owned(),
+    }
 }
 
 /// Labels each line of a channel's conversation: the person, or the member who wrote it.

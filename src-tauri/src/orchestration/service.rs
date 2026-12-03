@@ -14,6 +14,7 @@ use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
 use crate::agents::launch_line::unattended_settings;
 use crate::bots::bot_bridge::bot_of_session;
+use crate::bots::conversation_key::SessionKey;
 use crate::config::app_config::{AgentEffort, OrchestrationConfig};
 use crate::persistence::DatabaseError;
 use crate::team::team_error::TeamError;
@@ -130,8 +131,9 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn land(&self, _from: &str, _into: &str) -> Result<String, String> {
         Err("this host cannot merge worktrees".to_owned())
     }
-    /// Starts a terminal in the worktree, with `command` typed into it. Returns the session.
-    fn start(&self, worktree: &str, command: &str) -> Result<String, String>;
+    /// Starts a terminal in the worktree for the member, with `command` typed into it. Returns the session, which
+    /// is the member's from the start.
+    fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String>;
     /// Whether the session still runs.
     fn running(&self, session: &str) -> bool;
     /// The agent status of the session, when it reports one.
@@ -274,7 +276,7 @@ pub struct WorkerRow {
     pub session_id: Option<String>,
     pub dispatch_state: DispatchState,
     pub running: bool,
-    pub agent_status: Option<String>,
+    pub agent_status: Option<AgentStatus>,
 }
 
 /// What a coordinator reads about one worker: its reports, what its terminal shows, and whether it still runs.
@@ -290,10 +292,9 @@ pub struct Reading {
 /// The state of one worker of an orchestrator's team, as the orchestrator reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerState {
-    pub member_id: String,
-    pub role: String,
-    pub harness: Option<HarnessId>,
-    pub task_state: TaskState,
+    /// The member itself: id, role, agent and task state are read from it, not copied.
+    pub member: TeamMember,
+    /// Live: whether the member's session runs. Not stored on the member.
     pub running: bool,
 }
 
@@ -799,7 +800,7 @@ impl Orchestration {
         let command = agent_command(harness, &line, &first.argument, setup.model.as_deref());
         let session = self
             .host
-            .start(&execution, &command)
+            .start(&member.id, &execution, &command)
             .map_err(OrchestrationError::Host)?;
         if let Err(error) = self
             .team
@@ -1162,7 +1163,7 @@ impl Orchestration {
             .team
             .members()?
             .into_iter()
-            .filter(|member| match bot {
+            .filter(|member| match bot.as_deref() {
                 Some(bot) => {
                     member.kind == TeamMemberKind::Bot && member.bot_id.as_deref() == Some(bot)
                 }
@@ -1549,26 +1550,17 @@ impl Orchestration {
         Ok(id)
     }
 
-    /// Forgets nothing when a bot is deleted: its members go with it in the team. Stops every worker of the bot
-    /// that still runs, first, so nothing keeps working for a bot that is gone.
-    pub fn stop_workers_of_bot(&self, bot: &str) -> Result<usize, OrchestrationError> {
-        let members = self.team.members()?;
-        let owners = bot_member_ids(&members, bot);
-        let running: Vec<String> = members
+    /// Removes a deleted bot's team subtrees, then closes every session they held, including manually
+    /// attached terminals and sessions under nested orchestrators.
+    pub fn remove_bot_members(&self, bot: &str) -> Result<usize, OrchestrationError> {
+        let removed = self.team.remove_bot(bot)?;
+        for session in removed
             .iter()
-            .filter(|member| {
-                member.dispatch_state == Some(DispatchState::Running)
-                    && member
-                        .parent_id
-                        .as_deref()
-                        .is_some_and(|parent| owners.contains(&parent))
-            })
-            .filter_map(|member| member.session_id.clone())
-            .collect();
-        for session in &running {
+            .filter_map(|member| member.session_id.as_deref())
+        {
             self.host.stop(session);
         }
-        Ok(running.len())
+        Ok(removed.len())
     }
 
     /// The workers of every member a bot has, in every worktree: the members that have started a worker.
@@ -1603,8 +1595,7 @@ impl Orchestration {
                 agent_status: member
                     .session_id
                     .as_deref()
-                    .and_then(|session| self.host.status(session))
-                    .map(agent_status_name),
+                    .and_then(|session| self.host.status(session)),
             });
         }
         Ok(rows)
@@ -1618,7 +1609,7 @@ impl Orchestration {
     /// The progress of the workers a bot's thread started. `origin` is that thread's session, so another thread of the
     /// same bot, or a channel, sees none of them. Only read: the reports stay unread for the coordinator.
     pub fn worker_progress(&self, origin: &str) -> Result<Vec<WorkerProgress>, OrchestrationError> {
-        if crate::bots::bot_bridge::parse_session(origin).is_none() {
+        if origin.parse::<SessionKey>().is_err() {
             return Err(OrchestrationError::InvalidText(
                 "only a bot's thread has workers to show".to_owned(),
             ));
@@ -2259,10 +2250,7 @@ impl Orchestration {
                         .is_some_and(|parent| parent_ids.contains(parent))
             })
             .map(|member| WorkerState {
-                member_id: member.id.clone(),
-                role: member.role.clone(),
-                harness: member.harness,
-                task_state: member.task_state.unwrap_or(TaskState::Pending),
+                member: member.clone(),
                 running: self.is_running(member),
             })
             .collect())
@@ -2381,6 +2369,7 @@ pub fn agent_status_name(status: AgentStatus) -> String {
         AgentStatus::NeedsYou => "needs_you",
         AgentStatus::Done => "done",
         AgentStatus::Idle => "idle",
+        AgentStatus::Unknown => "unknown",
     }
     .to_owned()
 }

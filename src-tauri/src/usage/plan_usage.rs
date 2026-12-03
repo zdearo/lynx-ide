@@ -1,6 +1,6 @@
 //! What the status bar shows about a plan: the windows it limits and how full each one is.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::unix_secs::UnixSecs;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -45,7 +45,7 @@ pub struct PlanWindow {
     /// Share of the window already used, rounded to a whole percent and possibly above 100 when the plan allows it.
     pub used_percent: u32,
     /// Unix seconds when the window starts over.
-    pub resets_at: Option<u32>,
+    pub resets_at: Option<UnixSecs>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -69,7 +69,7 @@ pub struct PlanUsage {
     pub reason: Option<String>,
     pub windows: Vec<PlanWindow>,
     /// Unix seconds when these numbers were read.
-    pub observed_at: u32,
+    pub observed_at: UnixSecs,
 }
 
 /// A share of a window as a whole percent. Negative or non-finite numbers are not real usage.
@@ -83,21 +83,12 @@ pub fn whole_percent(percent: f64) -> u32 {
     rounded
 }
 
-/// Unix seconds now. Saturates at `u32::MAX` rather than wrapping, which is not reachable in practice.
-pub fn now_seconds() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(u32::MAX)
-}
-
 /// Phrases a provider's CLI uses when nobody is signed in. Matching them is a best guess.
 const SIGN_IN_PHRASES: [&str; 5] = ["log in", "login", "sign in", "not logged", "authenticat"];
 
 impl PlanUsage {
     /// A read that failed: a sign-in problem when the reason says so, otherwise shown as it came.
-    pub fn from_failure(harness: HarnessId, reason: String, observed_at: u32) -> Self {
+    pub fn from_failure(harness: HarnessId, reason: String, observed_at: UnixSecs) -> Self {
         let lowered = reason.to_lowercase();
         if SIGN_IN_PHRASES
             .iter()
@@ -113,7 +104,7 @@ impl PlanUsage {
         harness: HarnessId,
         plan: Option<String>,
         windows: Vec<PlanWindow>,
-        observed_at: u32,
+        observed_at: UnixSecs,
     ) -> Self {
         Self {
             harness,
@@ -125,7 +116,7 @@ impl PlanUsage {
         }
     }
 
-    pub fn sign_in_needed(harness: HarnessId, observed_at: u32) -> Self {
+    pub fn sign_in_needed(harness: HarnessId, observed_at: UnixSecs) -> Self {
         Self {
             harness,
             plan: None,
@@ -136,7 +127,7 @@ impl PlanUsage {
         }
     }
 
-    pub fn unavailable(harness: HarnessId, reason: String, observed_at: u32) -> Self {
+    pub fn unavailable(harness: HarnessId, reason: String, observed_at: UnixSecs) -> Self {
         Self {
             harness,
             plan: None,

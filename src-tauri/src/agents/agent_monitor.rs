@@ -1,7 +1,7 @@
 //! The thread that follows one terminal session. A session starts as a plain shell and becomes an
 //! agent when a harness reports from it, or when its foreground job is one. It goes back to a shell
-//! when that agent ends. The monitor owns the title scanner and the activity rules, and tells the
-//! sink about each change.
+//! when that agent ends. The monitor owns the activity rules and tells the sink about each change.
+//! Terminal output is read only to notice a submitted command, never for status.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,17 +12,15 @@ use serde_json::Value;
 use super::activity::{AgentActivity, AgentStatus, HookEvent};
 use super::harness::{HarnessId, harness_of_job};
 use super::hook_events;
-use super::title_scanner::TitleScanner;
 use crate::terminal::TerminalError;
 use crate::terminal::terminal_events::TerminalEventSink;
 
-/// How often the monitor wakes while it has something to watch: an agent's quiet timer, or a look
-/// at the foreground.
+/// How often the monitor wakes while a look at the foreground is due.
 const TICK: Duration = Duration::from_millis(250);
 /// The shortest time between two looks at the foreground job.
 const LOOK_SPACING: Duration = Duration::from_millis(500);
-/// After a line of output the foreground is looked at for this long. A command has just been
-/// submitted, and the job it starts may take a moment to appear.
+/// A submitted command or an interrupt may change the foreground after the terminal's last output.
+/// Keep looking only during this bounded window.
 const LAUNCH_WINDOW: Duration = Duration::from_secs(3);
 
 /// What a session is right now: which agent runs in it, if any, and that agent's status.
@@ -49,6 +47,8 @@ pub trait ForegroundSource: Send + Sync {
 pub enum AgentInput {
     /// Decoded terminal output, from any session: a line of it means a command was submitted.
     Output(String),
+    /// The terminal sent Ctrl+C or Ctrl+D, so its foreground job may be about to leave.
+    JobControl,
     /// A hook report, from the harness the relay was started for.
     Hook { harness: HarnessId, payload: Value },
     /// The last conversation of a managed Codex session before queued hooks are replayed.
@@ -75,7 +75,7 @@ pub fn start(
     let (input, inbox) = mpsc::channel();
     let slot = Arc::new(Mutex::new(AgentSlot {
         harness,
-        status: AgentStatus::Idle,
+        status: AgentStatus::Unknown,
     }));
     let shared = Arc::clone(&slot);
     let session = id.to_owned();
@@ -102,6 +102,7 @@ fn run(
         };
         match received {
             Ok(AgentInput::Output(text)) => monitor.on_output(&text),
+            Ok(AgentInput::JobControl) => monitor.on_job_control(Instant::now()),
             Ok(AgentInput::Hook { harness, payload }) => monitor.on_hook(harness, &payload),
             Ok(AgentInput::RestoreResume(resume)) => {
                 monitor.sink.agent_resume(id, HarnessId::Codex, &resume);
@@ -119,7 +120,6 @@ struct Monitor<'a> {
     id: &'a str,
     slot: &'a Mutex<AgentSlot>,
     sink: &'a dyn TerminalEventSink,
-    titles: TitleScanner,
     activity: AgentActivity,
     foreground: Option<Arc<dyn ForegroundSource>>,
     /// Whether the agent's job has been seen in the foreground. Until then the foreground does not
@@ -140,7 +140,6 @@ impl<'a> Monitor<'a> {
             id,
             slot,
             sink,
-            titles: TitleScanner::default(),
             activity: AgentActivity::default(),
             foreground: None,
             seen: false,
@@ -158,28 +157,26 @@ impl<'a> Monitor<'a> {
             .harness
     }
 
-    /// Whether the monitor must wake on its own: an agent's timers run, or a look is due.
+    /// Whether the monitor must wake on its own: a look at the foreground is due or held back.
     fn wants_tick(&self) -> bool {
-        self.harness().is_some() || self.launch_until.is_some()
+        self.look_pending || self.launch_until.is_some()
     }
 
     fn on_output(&mut self, text: &str) {
         let now = Instant::now();
-        if let Some(harness) = self.harness() {
-            for title in self.titles.push(text) {
-                if let Some(next) = self.activity.on_title(harness, &title, now) {
-                    self.set_status(next);
-                }
-            }
-            if let Some(next) = self.activity.on_output(now) {
-                self.set_status(next);
-            }
+        if self.harness().is_some() {
             self.look_pending = true;
         }
         if text.contains('\n') {
             self.launch_until = Some(now + LAUNCH_WINDOW);
         }
         self.maybe_look(now);
+    }
+
+    fn on_job_control(&mut self, now: Instant) {
+        if self.harness().is_some() && self.foreground.is_some() {
+            self.launch_until = Some(now + LAUNCH_WINDOW);
+        }
     }
 
     fn on_hook(&mut self, harness: HarnessId, payload: &Value) {
@@ -228,11 +225,6 @@ impl<'a> Monitor<'a> {
     }
 
     fn on_tick(&mut self, now: Instant) {
-        if self.harness().is_some()
-            && let Some(next) = self.activity.on_tick(now)
-        {
-            self.set_status(next);
-        }
         if self.launch_until.is_some_and(|until| now >= until) {
             self.launch_until = None;
         }
@@ -304,7 +296,7 @@ impl<'a> Monitor<'a> {
         self.seen = false;
         self.write(|slot| {
             slot.harness = Some(harness);
-            slot.status = AgentStatus::Idle;
+            slot.status = AgentStatus::Unknown;
         });
     }
 
@@ -315,12 +307,11 @@ impl<'a> Monitor<'a> {
         self.launch_until = None;
         self.write(|slot| {
             slot.harness = None;
-            slot.status = AgentStatus::Idle;
+            slot.status = AgentStatus::Unknown;
         });
     }
 
     fn restart_rules(&mut self) {
-        self.titles = TitleScanner::default();
         self.activity = AgentActivity::default();
     }
 
@@ -384,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spinner_title_in_the_output_is_reported_as_working() {
+    fn an_agent_without_hooks_or_foreground_stays_unknown_whatever_it_prints() {
         let sink = Arc::new(StateSink::default());
         let link = start(
             "s1",
@@ -393,14 +384,40 @@ mod tests {
         )
         .expect("start");
         link.input
-            .send(AgentInput::Output("\x1b]2;⠋ Working\x07".to_owned()))
+            .send(AgentInput::Output("\x1b]2;⠋ Working\x07busy\n".to_owned()))
             .expect("send");
 
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(sink.changes.lock().expect("lock").is_empty());
+        assert_eq!(link.slot.lock().expect("lock").status, AgentStatus::Unknown);
+    }
+
+    #[test]
+    fn an_omp_session_goes_by_its_foreground_job() {
+        let sink = Arc::new(StateSink::default());
+        let link =
+            start("s1", None, Arc::clone(&sink) as Arc<dyn TerminalEventSink>).expect("start");
+        link.input
+            .send(AgentInput::Attach(Scripted::new(vec![
+                job(&["omp"]),
+                Some(Foreground::Shell),
+            ])))
+            .expect("send");
+        link.input
+            .send(AgentInput::Output("omp\n".to_owned()))
+            .expect("send");
+        wait_for_changes(&sink, 1);
         assert_eq!(
-            wait_for_changes(&sink, 1),
-            vec![(Some(HarnessId::Codex), Some(AgentStatus::Working))]
+            sink.changes.lock().expect("lock").clone(),
+            vec![(Some(HarnessId::Omp), Some(AgentStatus::Unknown))]
         );
-        assert_eq!(link.slot.lock().expect("lock").status, AgentStatus::Working);
+        // The job leaves the foreground on the next look: the session is a shell again.
+        std::thread::sleep(Duration::from_millis(600));
+        link.input
+            .send(AgentInput::Output("prompt\n".to_owned()))
+            .expect("send");
+        let changes = wait_for_last_change(&sink, (None, None));
+        assert_eq!(changes.last(), Some(&(None, None)), "{changes:?}");
     }
 
     #[test]
@@ -420,8 +437,9 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            wait_for_changes(&sink, 2),
+            wait_for_changes(&sink, 3),
             vec![
+                (Some(HarnessId::Claude), Some(AgentStatus::Unknown)),
                 (Some(HarnessId::Claude), Some(AgentStatus::Idle)),
                 (Some(HarnessId::Claude), Some(AgentStatus::Working)),
             ]
@@ -442,8 +460,9 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            wait_for_changes(&sink, 2),
+            wait_for_changes(&sink, 3),
             vec![
+                (Some(HarnessId::Claude), Some(AgentStatus::Unknown)),
                 (Some(HarnessId::Claude), Some(AgentStatus::Idle)),
                 (None, None),
             ]
@@ -601,7 +620,38 @@ mod tests {
 
         assert_eq!(
             wait_for_changes(&sink, 1),
-            vec![(Some(HarnessId::Claude), Some(AgentStatus::Idle))]
+            vec![(Some(HarnessId::Claude), Some(AgentStatus::Unknown))]
+        );
+    }
+
+    #[test]
+    fn after_ctrl_c_the_foreground_is_checked_again_even_without_more_output() {
+        let sink = StateSink::default();
+        let slot = Mutex::new(AgentSlot {
+            harness: None,
+            status: AgentStatus::Unknown,
+        });
+        let mut monitor = Monitor::new("s1", &slot, &sink);
+        monitor.foreground = Some(Scripted::new(vec![None, Some(Foreground::Shell)]));
+        monitor.on_foreground(job(&["claude"]));
+        assert!(!monitor.wants_tick(), "an idle terminal does not poll");
+        let now = Instant::now();
+
+        // The interrupt can echo before the OS has returned the foreground to the shell.
+        monitor.on_job_control(now);
+        monitor.on_tick(now + TICK);
+        assert_eq!(monitor.harness(), Some(HarnessId::Claude));
+        assert!(monitor.wants_tick());
+        monitor.on_tick(now + TICK + LOOK_SPACING);
+
+        assert_eq!(monitor.harness(), None);
+        assert!(!monitor.wants_tick(), "back to a quiet shell");
+        assert_eq!(
+            *sink.changes.lock().expect("lock"),
+            vec![
+                (Some(HarnessId::Claude), Some(AgentStatus::Unknown)),
+                (None, None)
+            ]
         );
     }
 
@@ -629,7 +679,6 @@ mod tests {
             .send(AgentInput::Output("prompt\n".to_owned()))
             .expect("send");
 
-        // Working shows first, because output from an agent is work; the end comes last.
         let changes = wait_for_last_change(&sink, (None, None));
         assert_eq!(changes.last(), Some(&(None, None)), "{changes:?}");
     }

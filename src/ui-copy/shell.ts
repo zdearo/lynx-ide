@@ -35,6 +35,13 @@ export const shellCopy = {
     generic: "Something went wrong",
   },
 
+  hubOff: "Agent status and CLI tools are off",
+
+  configLoadError: {
+    title: "Lynx could not read its settings",
+    retry: "Try again",
+  },
+
   quit: {
     title: "Close Lynx?",
     body: (sessions: number) =>

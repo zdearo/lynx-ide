@@ -10,6 +10,7 @@ use crate::agents::agent_monitor::AgentInput;
 use crate::agents::hook_hub::HookHub;
 
 use super::bot_access::RegisteredRepos;
+use super::conversation_key::SessionKey;
 use super::mcp_gate::{GatedServer, McpGate, TurnGuard};
 
 /// The name of the bot's MCP server. Its tools are named `mcp__lynx-bot__<tool>`, apart from the
@@ -90,24 +91,12 @@ impl Drop for SessionGuard {
     }
 }
 
-/// The prefix of a bot's session id, which the hub, the tools and the orchestration read the bot back from.
-pub const BOT_SESSION_PREFIX: &str = "bot:";
-
-/// The session id of one turn of a bot on the hub: `bot:<bot>:<label>`. The label is the id of the
-/// thread the bot answers in, or `ch-<channel>` when it answers in a channel.
-pub fn session_of(bot: &str, label: &str) -> String {
-    format!("{BOT_SESSION_PREFIX}{bot}:{label}")
-}
-
-/// The bot and the label of a session, or None when it is not a bot's.
-pub fn parse_session(session: &str) -> Option<(&str, &str)> {
-    let (bot, label) = session.strip_prefix(BOT_SESSION_PREFIX)?.split_once(':')?;
-    (!bot.is_empty() && !label.is_empty()).then_some((bot, label))
-}
-
-/// The bot a session belongs to.
-pub fn bot_of_session(session: &str) -> Option<&str> {
-    parse_session(session).map(|(bot, _)| bot)
+/// The bot a session belongs to, or None when the session is not a bot's.
+pub fn bot_of_session(session: &str) -> Option<String> {
+    session
+        .parse::<SessionKey>()
+        .ok()
+        .map(|key| key.bot().to_owned())
 }
 
 #[cfg(test)]
@@ -131,15 +120,16 @@ mod tests {
 
     #[test]
     fn a_turns_environment_names_its_session_so_the_cli_acts_as_it() {
+        let home = tempfile::tempdir().expect("temp dir");
         let bridge = BotBridge::new(
-            HookHub::start(),
+            HookHub::start(home.path()),
             PathBuf::from("/opt/lynx/lynx"),
             Arc::new(Nothing),
             Arc::new(McpGate::default()),
         );
 
         let env: std::collections::HashMap<String, String> = bridge
-            .session_env(&session_of("ada", "t1"))
+            .session_env(&SessionKey::of("ada", "t1").to_string())
             .into_iter()
             .collect();
 
@@ -148,12 +138,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_names_its_bot_and_its_label_and_nothing_else_parses() {
-        let session = session_of("ada", "ch-dev");
-        assert_eq!(parse_session(&session), Some(("ada", "ch-dev")));
-        assert_eq!(bot_of_session(&session), Some("ada"));
+    fn a_session_names_its_bot_and_nothing_else_parses() {
+        let session = SessionKey::of("ada", "ch-dev").to_string();
+        assert_eq!(bot_of_session(&session).as_deref(), Some("ada"));
         for other in ["bot:ada", "bot::t1", "bot:ada:", "ada:t1", "agent-1"] {
-            assert_eq!(parse_session(other), None, "{other}");
+            assert_eq!(bot_of_session(other), None, "{other}");
         }
     }
 }

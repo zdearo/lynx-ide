@@ -236,15 +236,16 @@ export const commands = {
 	listFolders: () => typedError<Folder[], IpcError>(__TAURI_INVOKE("list_folders")),
 	createFolder: (name: string, parentId: string | null, sourcePath: string | null) => typedError<Folder, IpcError>(__TAURI_INVOKE("create_folder", { name, parentId, sourcePath })),
 	previewLinkedFolder: (path: string) => typedError<LinkedFolderPreview, IpcError>(__TAURI_INVOKE("preview_linked_folder", { path })),
-	/**  Reads the linked folders again (all, or just `folder_id`). True when something changed. */
-	syncLinkedFolders: (folderId: string | null) => typedError<boolean, IpcError>(__TAURI_INVOKE("sync_linked_folders", { folderId })),
+	/**  Reads a linked folder's directory again, past the short cache. True when what is on disk changed. */
+	rescanLinkedFolder: (folderId: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("rescan_linked_folder", { folderId })),
 	unlinkFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("unlink_folder", { folderId })),
 	renameFolder: (folderId: string, name: string) => typedError<Folder, IpcError>(__TAURI_INVOKE("rename_folder", { folderId, name })),
 	moveFolder: (folderId: string, parentId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_folder", { folderId, parentId })),
 	deleteFolder: (folderId: string) => typedError<null, IpcError>(__TAURI_INVOKE("delete_folder", { folderId })),
 	setFolderCollapsed: (folderId: string, collapsed: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("set_folder_collapsed", { folderId, collapsed })),
 	moveRepo: (repoId: string, folderId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("move_repo", { repoId, folderId })),
-	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows })),
+	/**  Starts a terminal. With `member_id` the session is that member's; without it the team gets a member for it. */
+	createTerminal: (worktreePath: string, command: string | null, cols: number, rows: number, memberId: string | null) => typedError<TerminalInfo, IpcError>(__TAURI_INVOKE("create_terminal", { worktreePath, command, cols, rows, memberId })),
 	listTerminals: () => typedError<TerminalInfo[], IpcError>(__TAURI_INVOKE("list_terminals")),
 	ptyDaemonStatus: () => typedError<DaemonStatus, IpcError>(__TAURI_INVOKE("pty_daemon_status")),
 	/**  The memory the daemon's sessions hold, in MiB; None when the daemon is off or does not answer. */
@@ -278,7 +279,11 @@ export const commands = {
 	closeTerminal: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("close_terminal", { id })),
 	/**  Every supported agent: whether it is on this computer, and whether its hooks are in. */
 	agentCatalog: () => typedError<AgentEntry[], IpcError>(__TAURI_INVOKE("agent_catalog")),
+	/**  The presets a new terminal offers: the shell, then each agent Lynx supports. */
+	agentPresets: () => __TAURI_INVOKE<TerminalPreset[]>("agent_presets"),
 	hookStatus: (harness: HarnessId) => typedError<HookInstallStatus, IpcError>(__TAURI_INVOKE("hook_status", { harness })),
+	/**  Whether the hub listens for hooks and CLI tools, and why not when it does not. */
+	hubStatus: () => __TAURI_INVOKE<HubStatus>("hub_status"),
 	/**
 	 *  Turns an agent on: writes its hooks and adds the browser tools. The switch in the settings is
 	 *  the user's yes; nothing here runs on its own.
@@ -306,8 +311,6 @@ export const commands = {
 	writeFile: (worktreePath: string, relativePath: string, content: string, expectedHash: string | null) => typedError<FileText, IpcError>(__TAURI_INVOKE("write_file", { worktreePath, relativePath, content, expectedHash })),
 	/**  Opens the folder that holds the item in the system file manager. */
 	revealInFileManager: (worktreePath: string, relativePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("reveal_in_file_manager", { worktreePath, relativePath })),
-	/**  The files with changes in a worktree: staged, unstaged and untracked. */
-	listChanges: (worktreePath: string) => typedError<ChangedFile[], IpcError>(__TAURI_INVOKE("list_changes", { worktreePath })),
 	/**
 	 *  The two sides of one file's diff for a source: HEAD, the index, a commit or the base branch.
 	 *  `original_path` is the old path of a renamed file.
@@ -411,11 +414,23 @@ export const commands = {
 	/**  Pushes the branch if the remote lacks it, then opens the pull request. */
 	createPullRequest: (worktreePath: string, request: CreatePullRequestRequest) => typedError<CreatedPullRequest, IpcError>(__TAURI_INVOKE("create_pull_request", { worktreePath, request })),
 	/**
-	 *  Watches this worktree, and stops watching the previous one. `None` only stops. Answers whether
-	 *  it is being watched: a worktree with too many folders, or a system that refuses, is not, and
-	 *  the interface then reads it again on a timer.
+	 *  Watches this worktree, and stops watching the previous one. `None` only stops. The changed
+	 *  files are read here too and sent to the screen as they change.
 	 */
-	watchWorktree: (worktreePath: string | null) => typedError<boolean, IpcError>(__TAURI_INVOKE("watch_worktree", { worktreePath })),
+	watchWorktree: (worktreePath: string | null) => typedError<{
+	worktreePath: string,
+	/**  Grows with every change; the screen keeps the newest version it has seen. */
+	version: number,
+	files: ChangedFile[],
+	/**  HEAD moved since the last version: the branch and the commits may differ too. */
+	git: boolean,
+} | null, IpcError>(__TAURI_INVOKE("watch_worktree", { worktreePath })),
+	/**
+	 *  Reads the changes of the worktree on screen again now, after the screen changed something on
+	 *  disk. A new version goes out even when the list is the same: a diff on screen may be stale.
+	 *  A worktree that is not on screen has nothing to read for, so it is a no-op.
+	 */
+	refreshChanges: (worktreePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("refresh_changes", { worktreePath })),
 	/**
 	 *  The plan limits the settings ask for. Nothing is read while the footer's limits are off.
 	 *  `force` skips the cache: used on refresh.
@@ -441,8 +456,6 @@ export const commands = {
 	teamSetTask: (memberId: string, task: string, acceptance: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_task", { memberId, task, acceptance })),
 	/**  Removes a member. Returns the terminal session it ran in, if any, so the screen can close that terminal. */
 	teamDismissMember: (memberId: string) => typedError<string | null, IpcError>(__TAURI_INVOKE("team_dismiss_member", { memberId })),
-	/**  Attaches the terminal session to an agent, or detaches it when `session_id` is None. */
-	teamSetSession: (memberId: string, sessionId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_session", { memberId, sessionId })),
 	teamSetLinked: (a: string, b: string, linked: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_linked", { a, b, linked })),
 	/**  Sets what a member waits for. Only a member whose task has not started may change it. */
 	teamSetDependencies: (memberId: string, dependsOn: string[]) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_dependencies", { memberId, dependsOn })),
@@ -498,6 +511,7 @@ export const events = {
 	terminalTitleChanged: makeEvent<TerminalTitleChanged>("terminal-title-changed"),
 	updateStatusChanged: makeEvent<UpdateStatusChanged>("update-status-changed"),
 	worktreeChanged: makeEvent<WorktreeChanged>("worktree-changed"),
+	worktreeChangesChanged: makeEvent<WorktreeChangesChanged>("worktree-changes-changed"),
 	worktreeCreated: makeEvent<WorktreeCreated>("worktree-created"),
 };
 
@@ -535,8 +549,11 @@ export type AgentEntry = {
 	hooks: HookInstallStatus,
 };
 
-/**  What the user sees for an agent session. `Done` means it finished and nobody has looked yet. */
-export type AgentStatus = "working" | "needsYou" | "done" | "idle";
+/**
+ *  What the user sees for an agent session. `Done` means it finished and nobody has looked yet.
+ *  `Unknown` means no authoritative signal has arrived (no hook, and its job is not in the foreground).
+ */
+export type AgentStatus = "working" | "needsYou" | "done" | "idle" | "unknown";
 
 /**  What a session is running now: a harness and its status, or nothing for a plain shell. */
 export type AgentStatusChanged = {
@@ -859,7 +876,7 @@ export type ChatMessage_Deserialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -875,7 +892,7 @@ export type ChatMessage_Serialize = {
 	id: string,
 	author: Author,
 	text: string,
-	at: number,
+	at: UnixSecs,
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
@@ -903,7 +920,7 @@ export type CommitEntry = {
 	subject: string,
 	author: string,
 	/**  Seconds since 1970, as git records them. */
-	timestamp: number,
+	timestamp: UnixSecs,
 	/**
 	 *  `false` for a commit the branch's upstream does not have. Without an upstream, nothing is
 	 *  known about the remote, so every commit reads as not pushed.
@@ -940,6 +957,8 @@ export type ConfigIssue = {
 /**  What the interface sees: the effective settings plus everything it should warn about. */
 export type ConfigSnapshot = {
 	config: AppConfig,
+	/**  What each setting is when the file does not set it. The interface reads defaults from here. */
+	defaults: AppConfig,
 	issues: ConfigIssue[],
 	path: string,
 	fileExists: boolean,
@@ -1172,6 +1191,12 @@ export type HookInstallStatus = {
 	detail: string | null,
 };
 
+/**  Whether the hub listens, and the reason when it does not. */
+export type HubStatus = {
+	listening: boolean,
+	reason: string | null,
+};
+
 export type ImpactMember = {
 	role: string,
 	/**  How many members sit directly under this one. */
@@ -1363,7 +1388,7 @@ export type PlanUsage = {
 	reason: string | null,
 	windows: PlanWindow[],
 	/**  Unix seconds when these numbers were read. */
-	observedAt: number,
+	observedAt: UnixSecs,
 };
 
 export type PlanUsageState = 
@@ -1381,8 +1406,10 @@ export type PlanWindow = {
 	/**  Share of the window already used, rounded to a whole percent and possibly above 100 when the plan allows it. */
 	usedPercent: number,
 	/**  Unix seconds when the window starts over. */
-	resetsAt: number | null,
+	resetsAt: UnixSecs | null,
 };
+
+export type PresetKind = "shell" | "agent";
 
 /**  What a worker shows in the thread that started it. */
 export type ProgressState = 
@@ -1570,7 +1597,7 @@ export type RunningCommand = {
 	command: string,
 	running: boolean,
 	/**  Unix seconds. */
-	startedAt: number,
+	startedAt: UnixSecs,
 	/**  The last lines it printed. */
 	output: string,
 };
@@ -1597,8 +1624,8 @@ export type TeamLastMessage = {
 	id: string,
 	kind: string,
 	body: string,
-	/**  When the message was kept, in seconds since the Unix epoch. A u32: the contract has no 64-bit integers. */
-	createdAt: number,
+	/**  When the message was kept. */
+	createdAt: UnixSecs,
 };
 
 export type TeamMember = {
@@ -1751,8 +1778,8 @@ export type TerminalInfo = {
 	/**  The daemon froze the session to save CPU. Typing into it runs it again. */
 	hibernated: boolean,
 	exitCode: number | null,
-	/**  Unix seconds when the session started. `u32` because the contract has no 64-bit integers. */
-	startedAt: number,
+	/**  When the session started. */
+	startedAt: UnixSecs,
 	/**  The agent CLI this session runs; None for a plain shell. */
 	harness: HarnessId | null,
 	/**  The agent's status while it runs; None for a plain shell or an exited session. */
@@ -1761,6 +1788,18 @@ export type TerminalInfo = {
 	restorable: boolean,
 	/**  The name the agent keeps for its conversation, when it has one. */
 	title: string | null,
+};
+
+export type TerminalPreset = {
+	id: string,
+	label: string,
+	/**  The program typed into the shell; null for a plain shell. */
+	command: string | null,
+	/**  The flag that starts the agent without its permission prompts; null when there is none. */
+	yolo: string | null,
+	/**  The agent this preset starts; null for a plain shell. */
+	harness: HarnessId | null,
+	kind: PresetKind,
 };
 
 export type TerminalSnapshot = {
@@ -1784,8 +1823,8 @@ export type TerminalTitleChanged = {
 export type ThreadSummary = {
 	id: string,
 	title: string,
-	createdAt: number,
-	updatedAt: number,
+	createdAt: UnixSecs,
+	updatedAt: UnixSecs,
 };
 
 export type TurnChangeKind = "added" | "modified" | 
@@ -1836,6 +1875,8 @@ export type TurnState =
 "running" | 
 /**  The answer was not written. Only the person's retry runs the turn again. */
 "interrupted";
+
+export type UnixSecs = number;
 
 /**  Where an update stands. The screen shows each case in its own words. */
 export type UpdatePhase = 
@@ -1914,7 +1955,7 @@ export type WorkerRow = {
 	sessionId: string | null,
 	dispatchState: DispatchState,
 	running: boolean,
-	agentStatus: string | null,
+	agentStatus: AgentStatus | null,
 };
 
 /**  Files changed in the watched worktree. Sent once a burst of changes has settled. */
@@ -1925,6 +1966,16 @@ export type WorktreeChanged = {
 	/**  Too many folders changed to list: read everything that is open again. */
 	everything: boolean,
 	/**  Git's own state moved: the index or `HEAD` was written (a stage, a commit, a checkout). */
+	git: boolean,
+};
+
+/**  The changed files of a worktree at one version. Sent only when something changed. */
+export type WorktreeChangesChanged = {
+	worktreePath: string,
+	/**  Grows with every change; the screen keeps the newest version it has seen. */
+	version: number,
+	files: ChangedFile[],
+	/**  HEAD moved since the last version: the branch and the commits may differ too. */
 	git: boolean,
 };
 

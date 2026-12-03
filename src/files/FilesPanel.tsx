@@ -11,7 +11,6 @@ import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeMarks } from "@/changes/change-marks";
-import { useChangesRefresh } from "@/changes/use-changes-refresh";
 import { useChangesStore } from "@/changes/changes-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
@@ -117,7 +116,6 @@ export function FilesPanel({ embedded = false }: { embedded?: boolean }) {
   useEffect(() => {
     if (worktreePath) void useExplorerStore.getState().load(worktreePath, "");
   }, [worktreePath]);
-  useChangesRefresh(worktreePath);
 
   if (!selectedWorktree || !worktreePath) {
     return (

@@ -211,8 +211,5 @@ function CommandsList({
 function statusLabel(row: WorkerRow, text: typeof copy.bots.agents): string {
   if (!row.running) return text.ended;
   const status = row.agentStatus;
-  if (status !== null && status in text.status) {
-    return text.status[status as keyof typeof text.status];
-  }
-  return text.running;
+  return status === null ? text.running : text.status[status];
 }

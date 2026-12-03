@@ -14,10 +14,10 @@
 // shortcut: nothing calls this yet; the IPC command that starts a branch will, so drop this allow then.
 #![allow(dead_code)]
 
+use crate::unix_secs::UnixSecs;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -68,7 +68,7 @@ pub struct Origin {
     pub thread: String,
     /// The message the copy ends with, under the id it had in the source.
     pub message: String,
-    pub at: u32,
+    pub at: UnixSecs,
 }
 
 /// A branch request the bot remembers: which thread it made, for which source message.
@@ -164,7 +164,7 @@ pub fn branch(
     let origin = Origin {
         thread: source.to_owned(),
         message: message.to_owned(),
-        at: now(),
+        at: UnixSecs::now(),
     };
     // The origin is written last: a thread that has one is finished, and one that does not is retried.
     let written = bot_conversation::write(&target, &copied)
@@ -236,14 +236,6 @@ fn write_origin(dir: &Path, origin: &Origin) -> Result<(), BranchError> {
     let text = serde_json::to_string_pretty(origin)?;
     private_file::write(&dir.join(ORIGIN_FILE), text.as_bytes())?;
     Ok(())
-}
-
-fn now() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|elapsed| u32::try_from(elapsed.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

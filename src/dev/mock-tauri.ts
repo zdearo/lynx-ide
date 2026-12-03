@@ -47,6 +47,7 @@ import {
   TEAM_ROOT_ID,
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
@@ -433,6 +434,22 @@ let MOCK_CHANGES: MockChange[] = [
     unstagedLines: { added: 0, removed: 8 },
   },
 ];
+
+let mockChangesVersion = 0;
+
+/** The changed files as the backend sends them: a new version each time something may have changed. */
+function nextMockChanges(worktreePath: string, git = false) {
+  return {
+    worktreePath,
+    version: ++mockChangesVersion,
+    files: structuredClone(MOCK_CHANGES),
+    git,
+  };
+}
+
+function publishMockChanges(worktreePath: string, git = false): void {
+  void emit("worktree-changes-changed", nextMockChanges(worktreePath, git));
+}
 /** What HEAD holds for the files above that exist there. */
 const MOCK_ORIGINAL: Record<string, string> = {
   "README.md": "# Sample\n\nA project.\n",
@@ -540,6 +557,7 @@ export function installMockTauri(scenario: string): void {
   if (scenario === "bench") seedBenchmark(seeded);
   let configSnapshot: ConfigSnapshot = {
     config: structuredClone(DEFAULT_CONFIG),
+    defaults: structuredClone(DEFAULT_CONFIG),
     issues:
       scenario === "broken"
         ? [
@@ -1157,6 +1175,26 @@ export function installMockTauri(scenario: string): void {
   let mockPairs: TeamPair[] = full
     ? TEAM_PAIRS.map(([from, to]) => ({ from, to }))
     : [];
+  /** As the backend: a session that starts with no member gets a loose one in its worktree, named as the screen names its agent. */
+  const giveLooseMember = (session: TerminalInfo) => {
+    const preset = AGENT_PRESETS_FIXTURE.find(
+      (candidate) =>
+        candidate.harness !== null && candidate.harness === session.harness,
+    );
+    mockMembers = [
+      ...mockMembers,
+      {
+        ...freshMember(
+          crypto.randomUUID(),
+          worktreeOf(session.worktreePath),
+          preset?.label ?? "Shell",
+        ),
+        kind: "agent",
+        harness: session.harness,
+        sessionId: session.id,
+      } as MockTeamMember,
+    ];
+  };
   // The members whose branch is open: the seeded lead and docs bot, as the backend seeds a root orchestrator.
   const mockExpanded = new Set<string>(full ? [TEAM_ROOT_ID, "docs-lead"] : []);
   // Development only, for measuring the team's terminals (`?mock=full&perf=teamN`): N agents, each with a session
@@ -1257,6 +1295,18 @@ export function installMockTauri(scenario: string): void {
     question: null as string | null,
     output: [] as string[],
   });
+  // The sessions seeded before the team was built each have a member of their own, as the backend would have made.
+  if (full) {
+    for (const session of sessions) {
+      if (
+        !mockMembers.some(
+          (m) => m.kind === "agent" && m.sessionId === session.id,
+        )
+      ) {
+        giveLooseMember(session);
+      }
+    }
+  }
   const recordOf = (member: MockTeamMember): TeamMemberRecord => ({
     id: member.id,
     worktree: member.worktree,
@@ -1499,10 +1549,12 @@ export function installMockTauri(scenario: string): void {
         }
         case "watch_worktree":
           // The mock backend can always watch; the e2e sends the events itself.
-          return args.worktreePath !== null;
-        case "list_changes":
+          if (args.worktreePath === null) return null;
+          return nextMockChanges(String(args.worktreePath), true);
+        case "refresh_changes":
           await delay(60);
-          return structuredClone(MOCK_CHANGES);
+          publishMockChanges(String(args.worktreePath));
+          return null;
         case "stage_change":
           await delay(60);
           stageMockChange(String(args.relativePath));
@@ -1929,6 +1981,20 @@ export function installMockTauri(scenario: string): void {
           return teamSnapshot();
         case "team_add_member": {
           const input = args.member as NewTeamMember;
+          // As the backend: a session belongs to one member at most.
+          if (
+            input.kind === "agent" &&
+            input.sessionId &&
+            mockMembers.some(
+              (member) =>
+                member.kind === "agent" && member.sessionId === input.sessionId,
+            )
+          ) {
+            throw teamError(
+              "teamRefused",
+              "that terminal already belongs to a member of a team",
+            );
+          }
           const id = crypto.randomUUID();
           let added: MockTeamMember;
           if (input.kind === "agent") {
@@ -2060,17 +2126,6 @@ export function installMockTauri(scenario: string): void {
           member.acceptance = acceptance;
           return teamChanged();
         }
-        case "team_set_session": {
-          const member = memberNamed(String(args.memberId));
-          if (member.kind === "bot") {
-            throw teamError("teamRefused", "a bot runs no terminal session");
-          }
-          const sessionId =
-            typeof args.sessionId === "string" ? args.sessionId : null;
-          // Clearing the session keeps the worktree, so a session started later goes back there.
-          member.sessionId = sessionId;
-          return teamChanged();
-        }
         case "team_dismiss_member": {
           const id = String(args.memberId);
           const dismissed = memberNamed(id);
@@ -2082,6 +2137,13 @@ export function installMockTauri(scenario: string): void {
             other.acceptance = "";
           }
           mockMembers = mockMembers.filter((member) => member.id !== id);
+          // As the backend: the member's session closes with it.
+          if (dismissed.kind === "agent" && dismissed.sessionId) {
+            const index = sessions.findIndex(
+              (s) => s.id === dismissed.sessionId,
+            );
+            if (index >= 0) sessions.splice(index, 1);
+          }
           mockPairs = mockPairs.filter(
             (pair) => pair.from !== id && pair.to !== id,
           );
@@ -3050,7 +3112,7 @@ export function installMockTauri(scenario: string): void {
             };
           return { folders: 1, projects: 2, truncated: false };
         }
-        case "sync_linked_folders": {
+        case "rescan_linked_folder": {
           const roots = folders.filter(
             (f) =>
               f.linkedRootId === f.id &&
@@ -3277,8 +3339,12 @@ export function installMockTauri(scenario: string): void {
             found: onThisMachine.has(harness),
             hooks: hookStatusOf(harness),
           }));
+        case "agent_presets":
+          return AGENT_PRESETS_FIXTURE;
         case "hook_status":
           return hookStatusOf(String(args.harness));
+        case "hub_status":
+          return { listening: true, reason: null };
         case "install_hooks":
           hookStates[String(args.harness)] = "installed";
           browserToolsOn.add(String(args.harness));
@@ -3560,6 +3626,15 @@ export function installMockTauri(scenario: string): void {
             true,
             `${green("dev@host")} $ ${args.command ?? ""}\r\n`,
           );
+          // As the backend: the session is its member's, or a new member holds it.
+          const memberId = (args.memberId as string | null) ?? null;
+          if (memberId) {
+            const member = memberNamed(memberId);
+            if (member.kind === "agent") member.sessionId = id;
+          } else {
+            giveLooseMember(sessions.find((s) => s.id === id) as TerminalInfo);
+          }
+          teamChanged();
           return structuredClone(sessions.find((s) => s.id === id));
         }
         case "terminal_attach": {
@@ -3604,6 +3679,12 @@ export function installMockTauri(scenario: string): void {
             sessions.findIndex((s) => s.id === args.id),
             1,
           );
+          // As the backend: closing a session by the person dismisses the member it belonged to.
+          mockMembers = mockMembers.filter(
+            (member) =>
+              !(member.kind === "agent" && member.sessionId === args.id),
+          );
+          teamChanged();
           return null;
         default:
           return null;
@@ -3715,6 +3796,7 @@ export function installMockTauri(scenario: string): void {
           everything: false,
           git: false,
         });
+        publishMockChanges(worktreePath);
       },
       /** Changes a file as if another program had written it. */
       touchFile(worktreePath: string, relative: string, content: string) {

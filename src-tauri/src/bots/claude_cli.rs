@@ -17,11 +17,10 @@ use specta::Type;
 
 use crate::agents::hook_install::gate_command;
 use crate::agents::skill_file;
-use crate::agents::tool_catalog::list_for;
 use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
-use super::bot_bridge::{BOT_SESSION_PREFIX, BotBridge, session_of};
+use super::bot_bridge::BotBridge;
 use super::bot_folder::{BotError, BotFolder};
 use super::bot_mcp;
 use super::bot_memory;
@@ -29,6 +28,7 @@ use super::bot_skills;
 use super::bot_tools;
 use super::bot_topics;
 use super::command_permissions;
+use super::conversation_key::SessionKey;
 use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected, plan_turn};
 use super::mcp_gate::{GatedServer, connection_identity};
 use super::mcp_policy::{self, Policy, Protection};
@@ -137,9 +137,9 @@ impl ClaudeCli {
 
     /// Stops the answer a bot is writing in one thread (or channel). Returns whether there was one.
     /// What it had written is kept.
-    pub fn stop(&self, bot: &str, label: &str) -> bool {
+    pub fn stop(&self, session: &SessionKey) -> bool {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.get(&session_of(bot, label)).is_some_and(|flag| {
+        running.get(&session.to_string()).is_some_and(|flag| {
             flag.store(true, Ordering::SeqCst);
             true
         })
@@ -262,7 +262,7 @@ impl ClaudeCli {
     /// One question, one answer. Never fails: a problem comes back as the text. Only the tests ask this way.
     #[cfg(test)]
     pub fn ask(&self, bot: &str, message: &str) -> ClaudeAnswer {
-        self.ask_streaming(bot, "test", message, &mut |_| {})
+        self.ask_streaming(&SessionKey::of(bot, "test"), message, &mut |_| {})
     }
 
     /// One question to the CLI in `dir`, with `instructions`, for the channel router. Never fails.
@@ -285,26 +285,24 @@ impl ClaudeCli {
     /// Like `ask`, but `on_text` gets each piece of the reply as the CLI writes it.
     pub fn ask_streaming(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        let plan = self.plan_of(bot);
-        self.ask_planned(bot, label, message, &plan, on_text)
+        let plan = self.plan_of(session.bot());
+        self.ask_planned(session, message, &plan, on_text)
     }
 
     /// Runs a turn under `plan`, the plan written down before the turn starts. The engine runs that plan and no
     /// other: a grant that changed since then does not widen it.
     pub fn ask_planned(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        self.run(bot, label, message, plan, on_text)
+        self.run(session, message, plan, on_text)
             .unwrap_or_else(|error| ClaudeAnswer {
                 ok: false,
                 text: error.to_string(),
@@ -314,12 +312,12 @@ impl ClaudeCli {
 
     fn run(
         &self,
-        bot: &str,
-        label: &str,
+        session: &SessionKey,
         message: &str,
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ClaudeAnswer, ClaudeCliError> {
+        let bot = session.bot();
         let folder = BotFolder::open(&self.bots_dir, bot)?;
         let settings = folder.settings()?;
         if settings.provider != "claude" {
@@ -334,7 +332,8 @@ impl ClaudeCli {
         }
         let instructions = folder.instructions()?;
         // The session lives for the whole run: the bot's tool calls reach the app only while it does.
-        let session = session_of(bot, label);
+        let label = session.label();
+        let session = session.to_string();
         let _session = self
             .bridge
             .get()
@@ -350,7 +349,7 @@ impl ClaudeCli {
         };
         let reach = Reach {
             cancel: Arc::clone(&cancel),
-            label: label.to_owned(),
+            label,
             ..self.reach_of(
                 &session,
                 bot,
@@ -416,7 +415,7 @@ impl ClaudeCli {
                 &skill_file::render(
                     cli,
                     skill_file::BOT_PURPOSE,
-                    &list_for(Some(BOT_SESSION_PREFIX)),
+                    &bot_tools::definitions(),
                     &bot_instructions(),
                 ),
             )?;

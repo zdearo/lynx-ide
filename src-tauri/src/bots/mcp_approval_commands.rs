@@ -11,10 +11,10 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::bot_bridge::{parse_session, session_of};
 use super::bot_folder;
 use super::bot_mcp;
 use super::bot_thread;
+use super::conversation_key::{ConversationKey, SessionKey};
 use super::mcp_confidential::{ConfidentialError, ConfidentialSources};
 use super::mcp_gate::{DecideError, Decision, McpGate, connection_identity, fingerprint};
 use super::mcp_policy::{Protection, RuleError};
@@ -28,11 +28,14 @@ pub enum Conversation<'a> {
 }
 
 impl Conversation<'_> {
-    /// The label the bot's turns in this conversation carry, as the bot's session names them.
-    fn label(self) -> String {
+    /// The session of the bot's turns in this conversation.
+    fn session(self, bot: &str) -> SessionKey {
         match self {
-            Self::Thread(thread) => thread.to_owned(),
-            Self::Channel(channel) => format!("ch-{channel}"),
+            Self::Thread(thread) => SessionKey::thread(bot, thread),
+            Self::Channel(id) => SessionKey::Channel {
+                bot: bot.to_owned(),
+                id: id.to_owned(),
+            },
         }
     }
 }
@@ -151,7 +154,7 @@ pub fn pending_approvals(
     now: Instant,
 ) -> Result<Vec<PendingView>, CommandError> {
     check_conversation(bots_dir, bot, conversation)?;
-    let session = session_of(bot, &conversation.label());
+    let session = conversation.session(bot).to_string();
     Ok(gate
         .pending_for(&session, now)
         .into_iter()
@@ -179,7 +182,7 @@ pub fn answer_approval(
     now: Instant,
 ) -> Result<(), CommandError> {
     check_conversation(bots_dir, bot, conversation)?;
-    gate.answer(&session_of(bot, &conversation.label()), id, decision, now)?;
+    gate.answer(&conversation.session(bot).to_string(), id, decision, now)?;
     Ok(())
 }
 
@@ -239,18 +242,18 @@ impl From<ApprovalDecision> for Decision {
 
 /// The bot and the conversation a hub session belongs to, or None when the session is not a bot's.
 pub fn conversation_of_session(session: &str) -> Option<(String, ConversationRef)> {
-    let (bot, label) = parse_session(session)?;
-    let conversation = match label.strip_prefix("ch-") {
-        Some(channel) => ConversationRef {
+    let session: SessionKey = session.parse().ok()?;
+    let conversation = match session.conversation() {
+        ConversationKey::Channel { id } => ConversationRef {
             kind: ConversationKind::Channel,
-            id: channel.to_owned(),
+            id,
         },
-        None => ConversationRef {
+        ConversationKey::Thread { thread, .. } => ConversationRef {
             kind: ConversationKind::Thread,
-            id: label.to_owned(),
+            id: thread,
         },
     };
-    Some((bot.to_owned(), conversation))
+    Some((session.bot().to_owned(), conversation))
 }
 
 /// The requests the screen of a conversation shows. A channel shows none for a bot that holds a confidential
@@ -510,10 +513,10 @@ mod tests {
     fn the_person_sees_the_exact_request_and_answers_it_in_its_own_conversation() {
         let fixture = fixture();
         let now = Instant::now();
-        let _turn = open_turn(&fixture, &session_of("ada", &fixture.t1));
+        let _turn = open_turn(&fixture, &SessionKey::of("ada", &fixture.t1).to_string());
         hold_send(
             &fixture,
-            &session_of("ada", &fixture.t1),
+            &SessionKey::of("ada", &fixture.t1).to_string(),
             json!({ "to": "ana@example.com", "body": "oi" }),
         );
 
@@ -591,10 +594,10 @@ mod tests {
     fn a_channel_has_its_own_scope_apart_from_the_threads_of_the_same_bot() {
         let fixture = fixture();
         let now = Instant::now();
-        let _turn = open_turn(&fixture, &session_of("ada", "ch-dev"));
+        let _turn = open_turn(&fixture, &SessionKey::of("ada", "ch-dev").to_string());
         hold_send(
             &fixture,
-            &session_of("ada", "ch-dev"),
+            &SessionKey::of("ada", "ch-dev").to_string(),
             json!({ "to": "ana" }),
         );
 
@@ -648,7 +651,7 @@ mod tests {
     fn an_approved_request_runs_once_and_a_rejected_one_stays_denied() {
         let fixture = fixture();
         let now = Instant::now();
-        let session = session_of("ada", &fixture.t1);
+        let session = SessionKey::of("ada", &fixture.t1).to_string();
         let _turn = open_turn(&fixture, &session);
         hold_send(&fixture, &session, json!({ "to": "ana" }));
         let id = pending_approvals(

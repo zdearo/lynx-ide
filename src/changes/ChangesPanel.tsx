@@ -15,7 +15,6 @@ import { CommitArea } from "@/changes/commits/CommitArea";
 import { CommitList } from "@/changes/commits/CommitList";
 import { useChangesViewStore } from "@/changes/changes-view-store";
 import { stageFile, stageFiles, unstageFile } from "@/changes/change-actions";
-import { useChangesRefresh } from "@/changes/use-changes-refresh";
 import { useRemoteFetch } from "@/changes/use-remote-fetch";
 import { refreshWorktreeGit } from "@/changes/refresh-worktree-git";
 import { useChangesStore } from "@/changes/changes-store";
@@ -70,7 +69,6 @@ export function ChangesPanel({
   const collapsed = useCollapsedChangeSections((state) => state.collapsed);
   const toggleSection = useCollapsedChangeSections((state) => state.toggle);
 
-  useChangesRefresh(worktreePath);
   useRemoteFetch(worktreePath);
 
   if (!selected || !worktreePath) {

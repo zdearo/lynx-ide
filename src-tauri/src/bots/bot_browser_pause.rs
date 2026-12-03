@@ -11,6 +11,7 @@
     expect(dead_code, reason = "the pause is not wired into the bots' router yet")
 )]
 
+use crate::unix_secs::UnixSecs;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -98,8 +99,8 @@ pub struct Checkpoint {
     /// Whether the bot read the page since the person gave the tab back.
     pub read_since_return: bool,
     /// Seconds since the epoch, as the bots' files keep them.
-    pub created: u32,
-    pub updated: u32,
+    pub created: UnixSecs,
+    pub updated: UnixSecs,
 }
 
 /// What the browser says about the tab now.
@@ -191,7 +192,7 @@ pub fn pause(
     page: u32,
     session: &str,
     host: &str,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Checkpoint, PauseError> {
     if !valid_id(id) {
         return Err(PauseError::InvalidId);
@@ -220,7 +221,7 @@ pub fn may_use(owner: &TabOwner, binding: Option<&str>, origin: &Origin) -> bool
 }
 
 /// Brings the checkpoint up to date with what the browser says. Sticky stages stay until the person acts.
-pub fn assess(checkpoint: &Checkpoint, observed: &Observation, now: u32) -> Checkpoint {
+pub fn assess(checkpoint: &Checkpoint, observed: &Observation, now: UnixSecs) -> Checkpoint {
     let mut next = checkpoint.clone();
     let sticky = matches!(
         checkpoint.stage,
@@ -258,7 +259,7 @@ pub fn assess(checkpoint: &Checkpoint, observed: &Observation, now: u32) -> Chec
 }
 
 /// Records that the bot read the page. It counts only once the person gave the tab back.
-pub fn record_read(checkpoint: &Checkpoint, now: u32) -> Checkpoint {
+pub fn record_read(checkpoint: &Checkpoint, now: UnixSecs) -> Checkpoint {
     let mut next = checkpoint.clone();
     if next.stage == Stage::Returned && !next.read_since_return {
         next.read_since_return = true;
@@ -277,7 +278,7 @@ pub fn may_send(checkpoint: &Checkpoint, action: &str) -> bool {
 pub fn record_action(
     checkpoint: &Checkpoint,
     action: &str,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<Checkpoint, PauseError> {
     if !valid_id(action) {
         return Err(PauseError::InvalidId);
@@ -298,7 +299,7 @@ pub fn record_action(
 pub fn resume(
     checkpoint: &Checkpoint,
     action: PersonAction,
-    now: u32,
+    now: UnixSecs,
 ) -> Result<(Checkpoint, Resumption), PauseError> {
     match (checkpoint.stage, action) {
         (Stage::Resumed, _) => Ok((checkpoint.clone(), Resumption::AlreadyResumed)),
@@ -376,7 +377,15 @@ mod tests {
     }
 
     fn paused() -> Checkpoint {
-        pause(origin(), "pause-1", 7, SESSION, "example.com", 10).unwrap()
+        pause(
+            origin(),
+            "pause-1",
+            7,
+            SESSION,
+            "example.com",
+            UnixSecs::new(10),
+        )
+        .unwrap()
     }
 
     fn observed(control: Control) -> Observation {
@@ -389,8 +398,8 @@ mod tests {
     }
 
     fn returned_and_read() -> Checkpoint {
-        let back = assess(&paused(), &observed(Control::Agent), 20);
-        record_read(&back, 21)
+        let back = assess(&paused(), &observed(Control::Agent), UnixSecs::new(20));
+        record_read(&back, UnixSecs::new(21))
     }
 
     #[test]
@@ -435,23 +444,31 @@ mod tests {
 
     #[test]
     fn the_pause_keeps_the_host_and_no_path_query_or_fragment() {
-        let checkpoint = pause(origin(), "pause-1", 7, SESSION, "example.com", 10).unwrap();
+        let checkpoint = pause(
+            origin(),
+            "pause-1",
+            7,
+            SESSION,
+            "example.com",
+            UnixSecs::new(10),
+        )
+        .unwrap();
         let json = serde_json::to_string(&checkpoint).unwrap();
         assert!(json.contains("example.com"));
         for hidden in ["token", "/private", "?q="] {
             assert!(!json.contains(hidden), "{hidden} leaked: {json}");
         }
         assert_eq!(
-            pause(origin(), "Not An Id", 7, SESSION, "x", 1),
+            pause(origin(), "Not An Id", 7, SESSION, "x", UnixSecs::new(1)),
             Err(PauseError::InvalidId)
         );
     }
 
     #[test]
     fn the_person_holding_the_tab_keeps_the_bot_waiting_and_only_a_hand_back_returns_it() {
-        let still = assess(&paused(), &observed(Control::Person), 11);
+        let still = assess(&paused(), &observed(Control::Person), UnixSecs::new(11));
         assert_eq!(still.stage, Stage::Paused);
-        let back = assess(&still, &observed(Control::Agent), 12);
+        let back = assess(&still, &observed(Control::Agent), UnixSecs::new(12));
         assert_eq!(back.stage, Stage::Returned);
         assert!(!back.read_since_return);
     }
@@ -460,18 +477,18 @@ mod tests {
     fn resuming_needs_the_person_a_hand_back_and_a_fresh_read() {
         let held = paused();
         assert_eq!(
-            resume(&held, PersonAction::Resume, 30).unwrap_err(),
+            resume(&held, PersonAction::Resume, UnixSecs::new(30)).unwrap_err(),
             PauseError::StillHeldByPerson
         );
 
-        let back = assess(&held, &observed(Control::Agent), 20);
+        let back = assess(&held, &observed(Control::Agent), UnixSecs::new(20));
         assert_eq!(
-            resume(&back, PersonAction::Resume, 30).unwrap_err(),
+            resume(&back, PersonAction::Resume, UnixSecs::new(30)).unwrap_err(),
             PauseError::ReadFirst
         );
 
-        let read = record_read(&back, 21);
-        let (resumed, outcome) = resume(&read, PersonAction::Resume, 30).unwrap();
+        let read = record_read(&back, UnixSecs::new(21));
+        let (resumed, outcome) = resume(&read, PersonAction::Resume, UnixSecs::new(30)).unwrap();
         assert_eq!(resumed.stage, Stage::Resumed);
         assert_eq!(
             outcome,
@@ -483,8 +500,13 @@ mod tests {
 
     #[test]
     fn a_resumed_pause_resumes_nothing_twice() {
-        let (resumed, _) = resume(&returned_and_read(), PersonAction::Resume, 30).unwrap();
-        let (again, outcome) = resume(&resumed, PersonAction::Resume, 31).unwrap();
+        let (resumed, _) = resume(
+            &returned_and_read(),
+            PersonAction::Resume,
+            UnixSecs::new(30),
+        )
+        .unwrap();
+        let (again, outcome) = resume(&resumed, PersonAction::Resume, UnixSecs::new(31)).unwrap();
         assert_eq!(outcome, Resumption::AlreadyResumed);
         assert_eq!(again, resumed, "nothing changes on a second resume");
     }
@@ -493,14 +515,14 @@ mod tests {
     fn an_action_the_bot_sent_is_never_sent_again_and_is_reported_as_maybe_done() {
         let mut checkpoint = paused();
         assert!(may_send(&checkpoint, "send-invoice-1"));
-        checkpoint = record_action(&checkpoint, "send-invoice-1", 15).unwrap();
+        checkpoint = record_action(&checkpoint, "send-invoice-1", UnixSecs::new(15)).unwrap();
         assert!(
             !may_send(&checkpoint, "send-invoice-1"),
             "a sent action is not sent again"
         );
-        checkpoint = assess(&checkpoint, &observed(Control::Agent), 20);
-        let read = record_read(&checkpoint, 21);
-        let (_, outcome) = resume(&read, PersonAction::Resume, 30).unwrap();
+        checkpoint = assess(&checkpoint, &observed(Control::Agent), UnixSecs::new(20));
+        let read = record_read(&checkpoint, UnixSecs::new(21));
+        let (_, outcome) = resume(&read, PersonAction::Resume, UnixSecs::new(30)).unwrap();
         assert_eq!(
             outcome,
             Resumption::Continue {
@@ -518,11 +540,11 @@ mod tests {
                 page_open: false,
                 ..observed(Control::Agent)
             },
-            20,
+            UnixSecs::new(20),
         );
         assert_eq!(closed.stage, Stage::TabClosed);
         assert_eq!(
-            resume(&closed, PersonAction::Resume, 21).unwrap_err(),
+            resume(&closed, PersonAction::Resume, UnixSecs::new(21)).unwrap_err(),
             PauseError::TabGone
         );
 
@@ -532,14 +554,14 @@ mod tests {
                 session: "run-2".to_owned(),
                 ..observed(Control::Agent)
             },
-            20,
+            UnixSecs::new(20),
         );
         assert_eq!(
             restarted.stage,
             Stage::Restarted,
             "a new run does not reuse the old page id"
         );
-        let moved = assess(&restarted, &observed(Control::Agent), 21);
+        let moved = assess(&restarted, &observed(Control::Agent), UnixSecs::new(21));
         assert_eq!(
             moved.stage,
             Stage::Restarted,
@@ -555,7 +577,7 @@ mod tests {
                 page_open: false,
                 ..observed(Control::Agent)
             },
-            20,
+            UnixSecs::new(20),
         );
         let (rebound, outcome) = resume(
             &closed,
@@ -563,18 +585,18 @@ mod tests {
                 page: 9,
                 session: "run-2".to_owned(),
             },
-            21,
+            UnixSecs::new(21),
         )
         .unwrap();
         assert_eq!(outcome, Resumption::Rebound);
         assert_eq!(rebound.page, 9);
         assert_eq!(
-            resume(&rebound, PersonAction::Resume, 22).unwrap_err(),
+            resume(&rebound, PersonAction::Resume, UnixSecs::new(22)).unwrap_err(),
             PauseError::ReadFirst,
             "the new tab must be read first"
         );
-        let read = record_read(&rebound, 23);
-        assert!(resume(&read, PersonAction::Resume, 24).is_ok());
+        let read = record_read(&rebound, UnixSecs::new(23));
+        assert!(resume(&read, PersonAction::Resume, UnixSecs::new(24)).is_ok());
     }
 
     #[test]
@@ -585,24 +607,24 @@ mod tests {
                 still_agent_tab: false,
                 ..observed(Control::Agent)
             },
-            20,
+            UnixSecs::new(20),
         );
         assert_eq!(lost.stage, Stage::ControlLost);
         assert_eq!(
-            resume(&lost, PersonAction::Resume, 21).unwrap_err(),
+            resume(&lost, PersonAction::Resume, UnixSecs::new(21)).unwrap_err(),
             PauseError::ControlLost
         );
     }
 
     #[test]
     fn a_discarded_pause_is_final() {
-        let (discarded, _) = match resume(&paused(), PersonAction::Discard, 20) {
+        let (discarded, _) = match resume(&paused(), PersonAction::Discard, UnixSecs::new(20)) {
             Ok(done) => done,
             Err(error) => panic!("discarding is always allowed: {error}"),
         };
         assert_eq!(discarded.stage, Stage::Discarded);
         assert_eq!(
-            resume(&discarded, PersonAction::Resume, 21).unwrap_err(),
+            resume(&discarded, PersonAction::Resume, UnixSecs::new(21)).unwrap_err(),
             PauseError::Discarded
         );
     }
@@ -610,11 +632,24 @@ mod tests {
     #[test]
     fn a_thread_keeps_one_open_pause_and_asking_again_returns_it() {
         let open = paused();
-        let again = pause(origin(), "pause-2", 8, SESSION, "other.example", 40).unwrap();
+        let again = pause(
+            origin(),
+            "pause-2",
+            8,
+            SESSION,
+            "other.example",
+            UnixSecs::new(40),
+        )
+        .unwrap();
         assert_eq!(keep_or_open(Some(open.clone()), again.clone()), open);
         assert_eq!(keep_or_open(None, again.clone()), again);
 
-        let (resumed, _) = resume(&returned_and_read(), PersonAction::Resume, 30).unwrap();
+        let (resumed, _) = resume(
+            &returned_and_read(),
+            PersonAction::Resume,
+            UnixSecs::new(30),
+        )
+        .unwrap();
         assert!(is_final(resumed.stage));
         assert_eq!(
             keep_or_open(Some(resumed), again.clone()),
@@ -628,7 +663,7 @@ mod tests {
     fn the_bot_cannot_keep_more_than_the_limit_of_actions() {
         let mut checkpoint = paused();
         for n in 0..(MAX_ACTIONS + 5) {
-            checkpoint = record_action(&checkpoint, &format!("a-{n}"), 15).unwrap();
+            checkpoint = record_action(&checkpoint, &format!("a-{n}"), UnixSecs::new(15)).unwrap();
         }
         assert_eq!(checkpoint.actions.len(), MAX_ACTIONS);
         assert_eq!(checkpoint.actions.first().map(String::as_str), Some("a-5"));

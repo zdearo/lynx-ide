@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use specta::Type;
 
 use crate::agents::harness::{HarnessId, harness_name, harness_named};
@@ -357,407 +357,453 @@ pub fn expand_home(raw: &str, home: &Path) -> PathBuf {
     }
 }
 
-impl AppConfig {
-    /// Trims text and turns blank text into "unset", so an emptied field means default.
-    pub fn normalized(mut self) -> Self {
-        for field in [
-            &mut self.terminal.font_family,
-            &mut self.terminal.shell,
-            &mut self.worktrees.directory,
-        ] {
-            if let Some(text) = field.as_deref().map(str::trim) {
-                *field = (!text.is_empty()).then(|| text.to_owned());
-            }
-        }
-        for arguments in self.agents.launch_arguments.values_mut() {
-            *arguments = arguments.trim().to_owned();
-        }
-        for site in &mut self.browser.allowed_sites {
-            *site = site.trim().to_owned();
-        }
-        self.browser.allowed_sites.retain(|site| !site.is_empty());
-        let instructions = &mut self.git.commit_message_instructions;
-        if let Some(text) = instructions.as_deref().map(str::trim) {
-            *instructions = (!text.is_empty()).then(|| text.to_owned());
-        }
-        self
+/// One setting of the file. Reading, checking and writing all go through this table, so a setting is
+/// described once. Its default is the one in `Default`, never repeated here.
+pub(super) struct Setting {
+    /// Dotted path in the file. It is also the key an issue names.
+    pub key: &'static str,
+    pub kind: Kind,
+}
+
+/// What a value of a setting must look like. Null means unset, so it is never a problem.
+pub(super) enum Kind {
+    /// Text, trimmed; blank means unset. The rule says what else the text may hold.
+    Text(Option<TextRule>),
+    Flag,
+    /// A whole number from `min` to `max`.
+    Whole {
+        min: u64,
+        max: u64,
+    },
+    /// One of the names the type deserializes from, with the words an issue uses for it.
+    Named(fn(&Value) -> bool, &'static str),
+    /// Plans Lynx reads, without repeats.
+    Plans,
+    /// Sites: trimmed names, blank ones dropped.
+    Sites,
+    /// Launch arguments by agent name. Each entry is checked on its own; unknown names are not read.
+    Arguments,
+}
+
+/// A rule on trimmed text: the problem with it, or `None` when it is fine.
+type TextRule = fn(&str, &Path) -> Option<String>;
+
+const USAGE_WARN_RANGE: (u64, u64) = (1, 99);
+const USAGE_CRITICAL_RANGE: (u64, u64) = (2, 100);
+
+const fn text(key: &'static str, rule: Option<TextRule>) -> Setting {
+    Setting {
+        key,
+        kind: Kind::Text(rule),
     }
+}
 
-    pub fn validate(&self, home: &Path) -> Vec<ConfigIssue> {
-        let mut issues = Vec::new();
-        let terminal = &self.terminal;
-
-        if let Some(family) = &terminal.font_family
-            && family
-                .chars()
-                .any(|c| c.is_control() || matches!(c, ';' | '{' | '}'))
-        {
-            issues.push(ConfigIssue::new(
-                "terminal.fontFamily",
-                "use a comma-separated list of font names, like in CSS",
-            ));
-        }
-        if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&terminal.font_size) {
-            issues.push(ConfigIssue::new(
-                "terminal.fontSize",
-                format!("must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE}"),
-            ));
-        }
-        if let Some(shell) = &terminal.shell
-            && shell.chars().any(char::is_control)
-        {
-            issues.push(ConfigIssue::new(
-                "terminal.shell",
-                "must be a single program path or name",
-            ));
-        }
-        if terminal.scrollback > MAX_SCROLLBACK {
-            issues.push(ConfigIssue::new(
-                "terminal.scrollback",
-                format!("must be at most {MAX_SCROLLBACK}"),
-            ));
-        }
-        if let Some(directory) = &self.worktrees.directory
-            && !expand_home(directory, home).is_absolute()
-        {
-            issues.push(ConfigIssue::new(
-                "worktrees.directory",
-                "must be an absolute path, or start with ~",
-            ));
-        }
-        for (harness, arguments) in &self.agents.launch_arguments {
-            let key = format!("agents.launchArguments.{}", harness_name(*harness));
-            if arguments.chars().any(char::is_control) {
-                issues.push(ConfigIssue::new(&key, "must be one line of arguments"));
-            } else if arguments.chars().count() > MAX_LAUNCH_ARGUMENTS_CHARS {
-                issues.push(ConfigIssue::new(
-                    &key,
-                    format!("must be at most {MAX_LAUNCH_ARGUMENTS_CHARS} characters"),
-                ));
-            }
-        }
-        let sites = &self.browser.allowed_sites;
-        if sites.len() > MAX_ALLOWED_SITES {
-            issues.push(ConfigIssue::new(
-                "browser.allowedSites",
-                format!("must list at most {MAX_ALLOWED_SITES} sites"),
-            ));
-        } else if let Some(site) = sites.iter().find(|site| !looks_like_site(site)) {
-            issues.push(ConfigIssue::new(
-                "browser.allowedSites",
-                format!("{site} is not a site name; use names like example.com"),
-            ));
-        }
-        let usage = &self.usage;
-        if usage
-            .providers
-            .iter()
-            .any(|harness| !USAGE_PROVIDERS.contains(harness))
-        {
-            issues.push(ConfigIssue::new(
-                "usage.providers",
-                "must list plan names such as claude and codex",
-            ));
-        }
-        // A pair that contradicts itself is reset as a pair: resetting one alone would never fix it.
-        if !(1..=99).contains(&usage.warn_at) {
-            issues.push(ConfigIssue::new("usage.warnAt", "must be between 1 and 99"));
-        } else if !(2..=100).contains(&usage.critical_at) {
-            issues.push(ConfigIssue::new(
-                "usage.criticalAt",
-                "must be between 2 and 100",
-            ));
-        } else if usage.warn_at >= usage.critical_at {
-            issues.push(ConfigIssue::new(
-                "usage.thresholds",
-                "getting close must be lower than almost used up",
-            ));
-        }
-        if let Some(text) = &self.git.commit_message_instructions {
-            if text.chars().any(|c| c.is_control() && c != '\n') {
-                issues.push(ConfigIssue::new(
-                    "git.commitMessageInstructions",
-                    "must be plain text; line breaks are allowed",
-                ));
-            } else if text.chars().count() > MAX_COMMIT_INSTRUCTIONS_CHARS {
-                issues.push(ConfigIssue::new(
-                    "git.commitMessageInstructions",
-                    format!("must be at most {MAX_COMMIT_INSTRUCTIONS_CHARS} characters"),
-                ));
-            }
-        }
-        issues
+const fn flag(key: &'static str) -> Setting {
+    Setting {
+        key,
+        kind: Kind::Flag,
     }
+}
 
-    /// Puts one field back to its default, by the key an issue names.
-    fn reset(&mut self, key: &str) {
-        let defaults = AppConfig::default();
-        match key {
-            "terminal.fontFamily" => self.terminal.font_family = defaults.terminal.font_family,
-            "terminal.fontSize" => self.terminal.font_size = defaults.terminal.font_size,
-            "terminal.shell" => self.terminal.shell = defaults.terminal.shell,
-            "terminal.scrollback" => self.terminal.scrollback = defaults.terminal.scrollback,
-            "terminal.colorScheme" => self.terminal.color_scheme = defaults.terminal.color_scheme,
-            "terminal.textColorScheme" => {
-                self.terminal.text_color_scheme = defaults.terminal.text_color_scheme;
+const fn whole(key: &'static str, range: (u64, u64)) -> Setting {
+    Setting {
+        key,
+        kind: Kind::Whole {
+            min: range.0,
+            max: range.1,
+        },
+    }
+}
+
+const fn named<T: DeserializeOwned>(key: &'static str, expected: &'static str) -> Setting {
+    Setting {
+        key,
+        kind: Kind::Named(is_named::<T>, expected),
+    }
+}
+
+fn is_named<T: DeserializeOwned>(value: &Value) -> bool {
+    T::deserialize(value).is_ok()
+}
+
+/// Every setting in the order the file is read. An issue for a bad value names its key.
+pub(super) const SETTINGS: &[Setting] = &[
+    text("terminal.fontFamily", Some(font_family_rule)),
+    text("terminal.shell", Some(shell_rule)),
+    whole(
+        "terminal.fontSize",
+        (MIN_FONT_SIZE as u64, MAX_FONT_SIZE as u64),
+    ),
+    whole("terminal.scrollback", (0, MAX_SCROLLBACK as u64)),
+    flag("terminal.copyOnSelect"),
+    flag("terminal.ptyDaemon"),
+    named::<BellStyle>("terminal.bell", "must be none or visual"),
+    flag("terminal.macOptionIsMeta"),
+    flag("terminal.closeOnExit"),
+    flag("terminal.confirmClose"),
+    named::<ColorScheme>("terminal.colorScheme", COLOUR_SCHEME_WORDS),
+    named::<ColorScheme>("terminal.textColorScheme", COLOUR_SCHEME_WORDS),
+    text("worktrees.directory", Some(directory_rule)),
+    named::<LaunchMode>("agents.launchMode", "must be manual or yolo"),
+    Setting {
+        key: "agents.launchArguments",
+        kind: Kind::Arguments,
+    },
+    flag("notifications.onDone"),
+    flag("notifications.onNeedsYou"),
+    flag("notifications.onUpdate"),
+    flag("updates.checkAutomatically"),
+    flag("bots.chatgpt.enabled"),
+    flag("bots.decider.enabled"),
+    flag("bots.memory.capture"),
+    named::<AgentBrowserAccess>("browser.agentAccess", "must be off, readOnly or full"),
+    Setting {
+        key: "browser.allowedSites",
+        kind: Kind::Sites,
+    },
+    flag("usage.visible"),
+    Setting {
+        key: "usage.providers",
+        kind: Kind::Plans,
+    },
+    flag("usage.showNames"),
+    named::<UsageDisplay>("usage.display", "must be used or remaining"),
+    named::<UsageLayout>("usage.layout", "must be compact or detailed"),
+    whole("usage.warnAt", USAGE_WARN_RANGE),
+    whole("usage.criticalAt", USAGE_CRITICAL_RANGE),
+    named::<CommitMessageAgent>(
+        "git.commitMessageAgent",
+        "must be auto, claude, codex or opencode",
+    ),
+    named::<CommitMessageStyle>(
+        "git.commitMessageStyle",
+        "must be conventional, plain or custom",
+    ),
+    text("git.commitMessageInstructions", Some(instructions_rule)),
+    flag("orchestration.enabled"),
+    flag("orchestration.releaseFinishedWorkers"),
+];
+
+const COLOUR_SCHEME_WORDS: &str = "must be one of the colour schemes the settings offer";
+
+fn font_family_rule(text: &str, _: &Path) -> Option<String> {
+    text.chars()
+        .any(|c| c.is_control() || matches!(c, ';' | '{' | '}'))
+        .then(|| "use a comma-separated list of font names, like in CSS".to_owned())
+}
+
+fn shell_rule(text: &str, _: &Path) -> Option<String> {
+    text.chars()
+        .any(char::is_control)
+        .then(|| "must be a single program path or name".to_owned())
+}
+
+fn directory_rule(text: &str, home: &Path) -> Option<String> {
+    (!expand_home(text, home).is_absolute())
+        .then(|| "must be an absolute path, or start with ~".to_owned())
+}
+
+fn instructions_rule(text: &str, _: &Path) -> Option<String> {
+    if text.chars().any(|c| c.is_control() && c != '\n') {
+        Some("must be plain text; line breaks are allowed".to_owned())
+    } else if text.chars().count() > MAX_COMMIT_INSTRUCTIONS_CHARS {
+        Some(format!(
+            "must be at most {MAX_COMMIT_INSTRUCTIONS_CHARS} characters"
+        ))
+    } else {
+        None
+    }
+}
+
+/// One agent's launch arguments: one line, and not too long.
+fn argument_problem(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => {
+            let text = text.trim();
+            if text.chars().any(char::is_control) {
+                Some("must be one line of arguments".to_owned())
+            } else if text.chars().count() > MAX_LAUNCH_ARGUMENTS_CHARS {
+                Some(format!(
+                    "must be at most {MAX_LAUNCH_ARGUMENTS_CHARS} characters"
+                ))
+            } else {
+                None
             }
-            "terminal.copyOnSelect" => {
-                self.terminal.copy_on_select = defaults.terminal.copy_on_select
+        }
+        _ => Some("must be text".to_owned()),
+    }
+}
+
+/// Puts a value in the form it is stored and compared in: text trimmed, blank text unset, site and
+/// plan lists tidied. Anything else is left as it is for `problem` to judge.
+fn tidy(setting: &Setting, value: Value) -> Value {
+    match (&setting.kind, value) {
+        (Kind::Text(_), Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Value::Null
+            } else {
+                Value::String(trimmed.to_owned())
             }
-            "terminal.ptyDaemon" => self.terminal.pty_daemon = defaults.terminal.pty_daemon,
-            "terminal.bell" => self.terminal.bell = defaults.terminal.bell,
-            "terminal.macOptionIsMeta" => {
-                self.terminal.mac_option_is_meta = defaults.terminal.mac_option_is_meta;
-            }
-            "terminal.closeOnExit" => self.terminal.close_on_exit = defaults.terminal.close_on_exit,
-            "terminal.confirmClose" => {
-                self.terminal.confirm_close = defaults.terminal.confirm_close
-            }
-            "worktrees.directory" => self.worktrees.directory = defaults.worktrees.directory,
-            "agents.launchMode" => self.agents.launch_mode = defaults.agents.launch_mode,
-            "notifications.onDone" => self.notifications.on_done = defaults.notifications.on_done,
-            "notifications.onNeedsYou" => {
-                self.notifications.on_needs_you = defaults.notifications.on_needs_you;
-            }
-            "notifications.onUpdate" => {
-                self.notifications.on_update = defaults.notifications.on_update;
-            }
-            "updates.checkAutomatically" => {
-                self.updates.check_automatically = defaults.updates.check_automatically;
-            }
-            "bots.chatgpt.enabled" => self.bots.chatgpt.enabled = defaults.bots.chatgpt.enabled,
-            "bots.decider.enabled" => self.bots.decider.enabled = defaults.bots.decider.enabled,
-            "bots.memory.capture" => self.bots.memory.capture = defaults.bots.memory.capture,
-            "browser.agentAccess" => self.browser.agent_access = defaults.browser.agent_access,
-            "browser.allowedSites" => self.browser.allowed_sites = defaults.browser.allowed_sites,
-            "usage.visible" => self.usage.visible = defaults.usage.visible,
-            "usage.providers" => self.usage.providers = defaults.usage.providers,
-            "usage.showNames" => self.usage.show_names = defaults.usage.show_names,
-            "usage.display" => self.usage.display = defaults.usage.display,
-            "usage.layout" => self.usage.layout = defaults.usage.layout,
-            "usage.warnAt" => self.usage.warn_at = defaults.usage.warn_at,
-            "usage.criticalAt" => self.usage.critical_at = defaults.usage.critical_at,
-            "usage.thresholds" => {
-                self.usage.warn_at = defaults.usage.warn_at;
-                self.usage.critical_at = defaults.usage.critical_at;
-            }
-            "git.commitMessageAgent" => {
-                self.git.commit_message_agent = defaults.git.commit_message_agent;
-            }
-            "git.commitMessageStyle" => {
-                self.git.commit_message_style = defaults.git.commit_message_style;
-            }
-            "git.commitMessageInstructions" => {
-                self.git.commit_message_instructions = defaults.git.commit_message_instructions;
-            }
-            "orchestration.enabled" => self.orchestration.enabled = defaults.orchestration.enabled,
-            "orchestration.releaseFinishedWorkers" => {
-                self.orchestration.release_finished_workers =
-                    defaults.orchestration.release_finished_workers;
-            }
-            key => {
-                if let Some(harness) = key
-                    .strip_prefix("agents.launchArguments.")
-                    .and_then(harness_named)
-                {
-                    self.agents.launch_arguments.remove(&harness);
+        }
+        (Kind::Sites, Value::Array(items)) => Value::Array(
+            items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Value::String(site) => {
+                        let trimmed = site.trim();
+                        (!trimmed.is_empty()).then(|| Value::String(trimmed.to_owned()))
+                    }
+                    other => Some(other),
+                })
+                .collect(),
+        ),
+        (Kind::Plans, Value::Array(items)) => {
+            let mut unique: Vec<Value> = Vec::new();
+            for item in items {
+                if !unique.contains(&item) {
+                    unique.push(item);
                 }
             }
+            Value::Array(unique)
         }
+        (_, value) => value,
+    }
+}
+
+/// The problem with a tidied value of a setting, or `None` when it is fine. Null is always fine.
+fn problem(kind: &Kind, value: &Value, home: &Path) -> Option<String> {
+    if value.is_null() {
+        return None;
+    }
+    match kind {
+        Kind::Text(rule) => match value.as_str() {
+            Some(text) => rule.and_then(|rule| rule(text, home)),
+            None => Some("must be text".to_owned()),
+        },
+        Kind::Flag => (!value.is_boolean()).then(|| "must be true or false".to_owned()),
+        Kind::Whole { min, max } => {
+            let in_range = value.as_u64().is_some_and(|n| (*min..=*max).contains(&n));
+            (!in_range).then(|| format!("must be a whole number between {min} and {max}"))
+        }
+        Kind::Named(valid, words) => (!valid(value)).then(|| (*words).to_owned()),
+        Kind::Plans => {
+            let plans_ok = value.as_array().is_some_and(|items| {
+                items.iter().all(|item| {
+                    HarnessId::deserialize(item).is_ok_and(|id| USAGE_PROVIDERS.contains(&id))
+                })
+            });
+            (!plans_ok).then(|| "must list plan names such as claude and codex".to_owned())
+        }
+        Kind::Sites => sites_problem(value),
+        // Checked entry by entry, see `read_arguments` and `check_config`.
+        Kind::Arguments => None,
+    }
+}
+
+fn sites_problem(value: &Value) -> Option<String> {
+    let Some(items) = value.as_array() else {
+        return Some("must be a list of site names".to_owned());
+    };
+    if items.iter().any(|item| !item.is_string()) {
+        return Some("must be a list of site names".to_owned());
+    }
+    if items.len() > MAX_ALLOWED_SITES {
+        return Some(format!("must list at most {MAX_ALLOWED_SITES} sites"));
+    }
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|site| !looks_like_site(site))
+        .map(|site| format!("{site} is not a site name; use names like example.com"))
+}
+
+/// Usage levels must not contradict each other. Each one is checked alone first, so this only
+/// speaks when both are in range.
+fn levels_issue(json: &Value) -> Option<ConfigIssue> {
+    let warn = json.pointer("/usage/warnAt")?.as_u64()?;
+    let critical = json.pointer("/usage/criticalAt")?.as_u64()?;
+    let both_in_range = (USAGE_WARN_RANGE.0..=USAGE_WARN_RANGE.1).contains(&warn)
+        && (USAGE_CRITICAL_RANGE.0..=USAGE_CRITICAL_RANGE.1).contains(&critical);
+    (both_in_range && warn >= critical).then(|| {
+        ConfigIssue::new(
+            "usage.thresholds",
+            "getting close must be lower than almost used up",
+        )
+    })
+}
+
+/// `/terminal/fontSize` for `terminal.fontSize`.
+pub(super) fn pointer(key: &str) -> String {
+    format!("/{}", key.replace('.', "/"))
+}
+
+fn set_at(json: &mut Value, key: &str, value: Value) {
+    if let Some(slot) = json.pointer_mut(&pointer(key)) {
+        *slot = value;
+    }
+}
+
+/// The raw value at a setting's path, or `None` when it is absent or null. A section on the way
+/// that is not an object is reported once, under its own name.
+fn raw_at<'a>(
+    root: &'a Map<String, Value>,
+    key: &str,
+    reported: &mut HashSet<String>,
+    issues: &mut Vec<ConfigIssue>,
+) -> Option<&'a Value> {
+    let mut object = root;
+    let mut parts = key.split('.').peekable();
+    let mut section = String::new();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return match object.get(part) {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value),
+            };
+        }
+        if !section.is_empty() {
+            section.push('.');
+        }
+        section.push_str(part);
+        match object.get(part) {
+            None => return None,
+            Some(Value::Object(map)) => object = map,
+            Some(_) => {
+                if reported.insert(section.clone()) {
+                    issues.push(ConfigIssue::new(&section, "must be an object"));
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
+
+/// Reads each agent's arguments into `config`. Names Lynx does not know are skipped; an entry with a
+/// problem is reported and left at its default.
+fn read_arguments(raw: &Value, key: &str, config: &mut Value, issues: &mut Vec<ConfigIssue>) {
+    let Value::Object(by_agent) = raw else {
+        issues.push(ConfigIssue::new(
+            key,
+            "must be an object, with an agent name for each entry",
+        ));
+        return;
+    };
+    let Some(arguments) = config
+        .pointer_mut(&pointer(key))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for (name, value) in by_agent {
+        let Some(harness) = harness_named(name) else {
+            continue;
+        };
+        if let Some(message) = argument_problem(value) {
+            issues.push(ConfigIssue::new(&format!("{key}.{name}"), message));
+        } else if let Value::String(text) = value {
+            arguments.insert(harness_name(harness).to_owned(), json!(text.trim()));
+        }
+    }
+}
+
+/// Checks a whole config as JSON, tidying it in place. The issues are for a save to refuse.
+fn check_config(json: &mut Value, home: &Path) -> Vec<ConfigIssue> {
+    let mut issues = Vec::new();
+    for setting in SETTINGS {
+        if let Kind::Arguments = setting.kind {
+            continue;
+        }
+        let Some(slot) = json.pointer_mut(&pointer(setting.key)) else {
+            continue;
+        };
+        let value = tidy(setting, slot.take());
+        if let Some(message) = problem(&setting.kind, &value, home) {
+            issues.push(ConfigIssue::new(setting.key, message));
+        }
+        *slot = value;
+    }
+    if let Some(Value::Object(by_agent)) = json.pointer_mut("/agents/launchArguments") {
+        for (name, value) in by_agent.iter_mut() {
+            if let Value::String(text) = value {
+                *text = text.trim().to_owned();
+            }
+            if let Some(message) = argument_problem(value) {
+                issues.push(ConfigIssue::new(
+                    &format!("agents.launchArguments.{name}"),
+                    message,
+                ));
+            }
+        }
+    }
+    issues
+}
+
+/// The defaults as JSON, with the names the file uses.
+pub fn default_json() -> Result<Value, serde_json::Error> {
+    serde_json::to_value(AppConfig::default())
+}
+
+impl AppConfig {
+    /// The config as the file stores it (tidied), and what is wrong with it. A save is refused when
+    /// the issues are not empty.
+    pub fn prepare(&self, home: &Path) -> Result<(Value, Vec<ConfigIssue>), serde_json::Error> {
+        let mut json = serde_json::to_value(self)?;
+        let mut issues = check_config(&mut json, home);
+        issues.extend(levels_issue(&json));
+        Ok((json, issues))
     }
 }
 
 /// Reads the config leniently: a bad field is reported and replaced by its default
 /// instead of failing the whole file. Unknown keys are ignored here (and kept on write).
 pub fn parse_config(value: &Value, home: &Path) -> (AppConfig, Vec<ConfigIssue>) {
-    let mut issues = Vec::new();
-    let mut config = AppConfig::default();
-
     let Some(root) = value.as_object() else {
-        issues.push(ConfigIssue::new("", "the top level must be a JSON object"));
-        return (config, issues);
+        return (
+            AppConfig::default(),
+            vec![ConfigIssue::new("", "the top level must be a JSON object")],
+        );
     };
-
-    if let Some(terminal) = section(root, "terminal", &mut issues) {
-        config.terminal.font_family =
-            optional_text(terminal, "fontFamily", "terminal", &mut issues);
-        config.terminal.shell = optional_text(terminal, "shell", "terminal", &mut issues);
-        if let Some(size) = number(terminal, "fontSize", "terminal", &mut issues) {
-            config.terminal.font_size = u8::try_from(size).unwrap_or(u8::MAX);
-        }
-        if let Some(lines) = number(terminal, "scrollback", "terminal", &mut issues) {
-            config.terminal.scrollback = u32::try_from(lines).unwrap_or(u32::MAX);
-        }
-        if let Some(value) = flag(terminal, "copyOnSelect", "terminal", &mut issues) {
-            config.terminal.copy_on_select = value;
-        }
-        if let Some(value) = flag(terminal, "ptyDaemon", "terminal", &mut issues) {
-            config.terminal.pty_daemon = value;
-        }
-        if let Some(bell) = bell_style(terminal, &mut issues) {
-            config.terminal.bell = bell;
-        }
-        if let Some(value) = flag(terminal, "macOptionIsMeta", "terminal", &mut issues) {
-            config.terminal.mac_option_is_meta = value;
-        }
-        if let Some(value) = flag(terminal, "closeOnExit", "terminal", &mut issues) {
-            config.terminal.close_on_exit = value;
-        }
-        if let Some(value) = flag(terminal, "confirmClose", "terminal", &mut issues) {
-            config.terminal.confirm_close = value;
-        }
-        if let Some(scheme) = color_scheme(terminal, "colorScheme", &mut issues) {
-            config.terminal.color_scheme = scheme;
-        }
-        if let Some(scheme) = color_scheme(terminal, "textColorScheme", &mut issues) {
-            config.terminal.text_color_scheme = Some(scheme);
-        }
-    }
-    if let Some(worktrees) = section(root, "worktrees", &mut issues) {
-        config.worktrees.directory =
-            optional_text(worktrees, "directory", "worktrees", &mut issues);
-    }
-    if let Some(agents) = section(root, "agents", &mut issues) {
-        config.agents.launch_mode = launch_mode(agents, &mut issues).unwrap_or_default();
-        config.agents.launch_arguments = launch_arguments(agents, &mut issues);
-    }
-    if let Some(notifications) = section(root, "notifications", &mut issues) {
-        if let Some(value) = flag(notifications, "onDone", "notifications", &mut issues) {
-            config.notifications.on_done = value;
-        }
-        if let Some(value) = flag(notifications, "onNeedsYou", "notifications", &mut issues) {
-            config.notifications.on_needs_you = value;
-        }
-        if let Some(value) = flag(notifications, "onUpdate", "notifications", &mut issues) {
-            config.notifications.on_update = value;
-        }
-    }
-    if let Some(updates) = section(root, "updates", &mut issues)
-        && let Some(value) = flag(updates, "checkAutomatically", "updates", &mut issues)
-    {
-        config.updates.check_automatically = value;
-    }
-    if let Some(bots) = section(root, "bots", &mut issues) {
-        if let Some(chatgpt) = section(bots, "chatgpt", &mut issues)
-            && let Some(value) = flag(chatgpt, "enabled", "bots.chatgpt", &mut issues)
-        {
-            config.bots.chatgpt.enabled = value;
-        }
-        if let Some(decider) = section(bots, "decider", &mut issues)
-            && let Some(value) = flag(decider, "enabled", "bots.decider", &mut issues)
-        {
-            config.bots.decider.enabled = value;
-        }
-        if let Some(memory) = section(bots, "memory", &mut issues)
-            && let Some(value) = flag(memory, "capture", "bots.memory", &mut issues)
-        {
-            config.bots.memory.capture = value;
-        }
-    }
-    if let Some(browser) = section(root, "browser", &mut issues) {
-        config.browser.agent_access =
-            agent_browser_access(browser, &mut issues).unwrap_or_default();
-        config.browser.allowed_sites = allowed_sites(browser, &mut issues);
-    }
-    if let Some(usage) = section(root, "usage", &mut issues) {
-        if let Some(value) = flag(usage, "visible", "usage", &mut issues) {
-            config.usage.visible = value;
-        }
-        if let Some(providers) = usage_providers(usage, &mut issues) {
-            config.usage.providers = providers;
-        }
-        if let Some(value) = flag(usage, "showNames", "usage", &mut issues) {
-            config.usage.show_names = value;
-        }
-        if let Some(display) = choice(usage, "display", "usage", "used or remaining", &mut issues) {
-            config.usage.display = display;
-        }
-        if let Some(layout) = choice(usage, "layout", "usage", "compact or detailed", &mut issues) {
-            config.usage.layout = layout;
-        }
-        if let Some(warn) = number(usage, "warnAt", "usage", &mut issues) {
-            config.usage.warn_at = u8::try_from(warn).unwrap_or(u8::MAX);
-        }
-        if let Some(critical) = number(usage, "criticalAt", "usage", &mut issues) {
-            config.usage.critical_at = u8::try_from(critical).unwrap_or(u8::MAX);
-        }
-    }
-    if let Some(git) = section(root, "git", &mut issues) {
-        config.git.commit_message_agent =
-            commit_message_agent(git, &mut issues).unwrap_or_default();
-        config.git.commit_message_style =
-            commit_message_style(git, &mut issues).unwrap_or_default();
-        config.git.commit_message_instructions =
-            optional_text(git, "commitMessageInstructions", "git", &mut issues);
-    }
-    if let Some(orchestration) = section(root, "orchestration", &mut issues) {
-        if let Some(value) = flag(orchestration, "enabled", "orchestration", &mut issues) {
-            config.orchestration.enabled = value;
-        }
-        if let Some(value) = flag(
-            orchestration,
-            "releaseFinishedWorkers",
-            "orchestration",
-            &mut issues,
-        ) {
-            config.orchestration.release_finished_workers = value;
-        }
-    }
-
-    finish(config.normalized(), issues, home)
-}
-
-fn launch_mode(agents: &Map<String, Value>, issues: &mut Vec<ConfigIssue>) -> Option<LaunchMode> {
-    match optional_text(agents, "launchMode", "agents", issues)?.as_str() {
-        "manual" => Some(LaunchMode::Manual),
-        "yolo" => Some(LaunchMode::Yolo),
-        _ => {
-            issues.push(ConfigIssue::new(
-                "agents.launchMode",
-                "must be manual or yolo",
-            ));
-            None
-        }
-    }
-}
-
-fn agent_browser_access(
-    browser: &Map<String, Value>,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<AgentBrowserAccess> {
-    match optional_text(browser, "agentAccess", "browser", issues)?.as_str() {
-        "off" => Some(AgentBrowserAccess::Off),
-        "readOnly" => Some(AgentBrowserAccess::ReadOnly),
-        "full" => Some(AgentBrowserAccess::Full),
-        _ => {
-            issues.push(ConfigIssue::new(
-                "browser.agentAccess",
-                "must be off, readOnly or full",
-            ));
-            None
-        }
-    }
-}
-
-fn allowed_sites(browser: &Map<String, Value>, issues: &mut Vec<ConfigIssue>) -> Vec<String> {
-    let Some(value) = browser.get("allowedSites") else {
-        return Vec::new();
+    let mut issues = Vec::new();
+    let Ok(mut json) = default_json() else {
+        issues.push(ConfigIssue::new("", "could not read the defaults"));
+        return (AppConfig::default(), issues);
     };
-    let sites = value.as_array().and_then(|list| {
-        list.iter()
-            .map(|site| site.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-    });
-    match sites {
-        Some(sites) => sites,
-        None => {
-            if !value.is_null() {
-                issues.push(ConfigIssue::new(
-                    "browser.allowedSites",
-                    "must be a list of site names",
-                ));
-            }
-            Vec::new()
+    let mut reported = HashSet::new();
+    for setting in SETTINGS {
+        let Some(raw) = raw_at(root, setting.key, &mut reported, &mut issues) else {
+            continue;
+        };
+        if let Kind::Arguments = setting.kind {
+            read_arguments(raw, setting.key, &mut json, &mut issues);
+            continue;
+        }
+        let value = tidy(setting, raw.clone());
+        match problem(&setting.kind, &value, home) {
+            Some(message) => issues.push(ConfigIssue::new(setting.key, message)),
+            None if !value.is_null() => set_at(&mut json, setting.key, value),
+            None => {}
+        }
+    }
+    if let Some(issue) = levels_issue(&json) {
+        set_at(&mut json, "usage.warnAt", json!(DEFAULT_USAGE_WARN_AT));
+        set_at(
+            &mut json,
+            "usage.criticalAt",
+            json!(DEFAULT_USAGE_CRITICAL_AT),
+        );
+        issues.push(issue);
+    }
+    match serde_json::from_value(json) {
+        Ok(config) => (config, issues),
+        Err(error) => {
+            issues.push(ConfigIssue::new(
+                "",
+                format!("could not read the config: {error}"),
+            ));
+            (AppConfig::default(), issues)
         }
     }
 }
@@ -774,258 +820,67 @@ fn looks_like_site(site: &str) -> bool {
         && !name.ends_with(['.', '-'])
 }
 
-fn commit_message_agent(
-    git: &Map<String, Value>,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<CommitMessageAgent> {
-    match optional_text(git, "commitMessageAgent", "git", issues)?.as_str() {
-        "auto" => Some(CommitMessageAgent::Auto),
-        "claude" => Some(CommitMessageAgent::Claude),
-        "codex" => Some(CommitMessageAgent::Codex),
-        "opencode" => Some(CommitMessageAgent::Opencode),
-        _ => {
-            issues.push(ConfigIssue::new(
-                "git.commitMessageAgent",
-                "must be auto, claude, codex or opencode",
-            ));
-            None
-        }
-    }
+/// Nests a value under its dotted key, the way the file holds it.
+#[cfg(test)]
+pub(crate) fn file_with(key: &str, value: Value) -> Value {
+    key.split('.')
+        .rev()
+        .fold(value, |inner, part| json!({ part: inner }))
 }
 
-fn commit_message_style(
-    git: &Map<String, Value>,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<CommitMessageStyle> {
-    match optional_text(git, "commitMessageStyle", "git", issues)?.as_str() {
-        "conventional" => Some(CommitMessageStyle::Conventional),
-        "plain" => Some(CommitMessageStyle::Plain),
-        "custom" => Some(CommitMessageStyle::Custom),
-        _ => {
-            issues.push(ConfigIssue::new(
-                "git.commitMessageStyle",
-                "must be conventional, plain or custom",
-            ));
-            None
-        }
-    }
-}
-
-/// Reads each agent's arguments. Names Lynx does not know are left in the file and not read here.
-fn launch_arguments(
-    agents: &Map<String, Value>,
-    issues: &mut Vec<ConfigIssue>,
-) -> BTreeMap<HarnessId, String> {
-    let mut arguments = BTreeMap::new();
-    let Some(value) = agents.get("launchArguments") else {
-        return arguments;
-    };
-    let Value::Object(by_agent) = value else {
-        if !value.is_null() {
-            issues.push(ConfigIssue::new(
-                "agents.launchArguments",
-                "must be an object, with an agent name for each entry",
-            ));
-        }
-        return arguments;
-    };
-    for (name, value) in by_agent {
-        let Some(harness) = harness_named(name) else {
-            continue;
-        };
-        match value {
-            Value::String(text) => {
-                arguments.insert(harness, text.clone());
-            }
-            Value::Null => {}
-            _ => issues.push(ConfigIssue::new(
-                &format!("agents.launchArguments.{name}"),
-                "must be text",
-            )),
-        }
-    }
-    arguments
-}
-
-/// Resets invalid fields one at a time until the config validates.
-/// A text setting that must be one of the names its enum serializes to.
-fn choice<T: DeserializeOwned>(
-    object: &Map<String, Value>,
-    key: &str,
-    section: &str,
-    expected: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<T> {
-    let text = optional_text(object, key, section, issues)?;
-    match serde_json::from_value(Value::String(text)) {
-        Ok(value) => Some(value),
-        Err(_) => {
-            issues.push(ConfigIssue::new(
-                &format!("{section}.{key}"),
-                format!("must be {expected}"),
-            ));
-            None
-        }
-    }
-}
-
-/// The plans to show: a list of plan names, each one Lynx reads, without repeats.
-fn usage_providers(
-    usage: &Map<String, Value>,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<Vec<HarnessId>> {
-    let items = match usage.get("providers")? {
-        Value::Array(items) => items,
-        Value::Null => return None,
-        _ => {
-            issues.push(ConfigIssue::new(
-                "usage.providers",
-                "must be a list of plan names",
-            ));
-            return None;
-        }
-    };
-    let mut providers: Vec<HarnessId> = Vec::new();
-    for item in items {
-        match serde_json::from_value::<HarnessId>(item.clone()) {
-            Ok(harness) if !providers.contains(&harness) => providers.push(harness),
-            Ok(_) => {}
-            Err(_) => {
-                issues.push(ConfigIssue::new(
-                    "usage.providers",
-                    "must list plan names such as claude and codex",
-                ));
-                return None;
-            }
-        }
-    }
-    Some(providers)
-}
-
-fn finish(
-    mut config: AppConfig,
-    mut issues: Vec<ConfigIssue>,
-    home: &Path,
-) -> (AppConfig, Vec<ConfigIssue>) {
-    loop {
-        let remaining = config.validate(home);
-        let Some(issue) = remaining.into_iter().next() else {
-            return (config, issues);
-        };
-        config.reset(&issue.key);
-        issues.push(issue);
-    }
-}
-
-fn section<'a>(
-    root: &'a Map<String, Value>,
-    name: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<&'a Map<String, Value>> {
-    match root.get(name)? {
-        Value::Object(map) => Some(map),
-        _ => {
-            issues.push(ConfigIssue::new(name, "must be an object"));
-            None
-        }
-    }
-}
-
-fn optional_text(
-    object: &Map<String, Value>,
-    key: &str,
-    section: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<String> {
-    match object.get(key)? {
-        Value::String(text) => Some(text.clone()),
-        Value::Null => None,
-        _ => {
-            issues.push(ConfigIssue::new(
-                &format!("{section}.{key}"),
-                "must be text",
-            ));
-            None
-        }
-    }
-}
-
-fn flag(
-    object: &Map<String, Value>,
-    key: &str,
-    section: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<bool> {
-    match object.get(key)? {
-        Value::Bool(value) => Some(*value),
-        Value::Null => None,
-        _ => {
-            issues.push(ConfigIssue::new(
-                &format!("{section}.{key}"),
-                "must be true or false",
-            ));
-            None
-        }
-    }
-}
-
-fn color_scheme(
-    object: &Map<String, Value>,
-    key: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<ColorScheme> {
-    let text = optional_text(object, key, "terminal", issues)?;
-    // Same names as the serialized form, so the file and the interface agree.
-    match serde_json::from_value(Value::String(text)) {
-        Ok(scheme) => Some(scheme),
-        Err(_) => {
-            issues.push(ConfigIssue::new(
-                &format!("terminal.{key}"),
-                "must be one of the colour schemes the settings offer",
-            ));
-            None
-        }
-    }
-}
-
-fn bell_style(object: &Map<String, Value>, issues: &mut Vec<ConfigIssue>) -> Option<BellStyle> {
-    match optional_text(object, "bell", "terminal", issues)?.as_str() {
-        "none" => Some(BellStyle::None),
-        "visual" => Some(BellStyle::Visual),
-        _ => {
-            issues.push(ConfigIssue::new("terminal.bell", "must be none or visual"));
-            None
-        }
-    }
-}
-
-fn number(
-    object: &Map<String, Value>,
-    key: &str,
-    section: &str,
-    issues: &mut Vec<ConfigIssue>,
-) -> Option<u64> {
-    match object.get(key)? {
-        Value::Number(number) => match number.as_u64() {
-            Some(value) => Some(value),
-            None => {
-                issues.push(ConfigIssue::new(
-                    &format!("{section}.{key}"),
-                    "must be a whole number, zero or more",
-                ));
-                None
-            }
-        },
-        Value::Null => None,
-        _ => {
-            issues.push(ConfigIssue::new(
-                &format!("{section}.{key}"),
-                "must be a number",
-            ));
-            None
-        }
-    }
-}
+/// A valid, non-default value and an invalid one for every setting, as JSON. The tests read each
+/// setting through them, so a setting added to `SETTINGS` needs its line here.
+#[cfg(test)]
+pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
+    ("terminal.fontFamily", r#""Fira Code""#, r#""Fira;Code""#),
+    ("terminal.shell", r#""/bin/fish""#, r#""/bin/\u0007fish""#),
+    ("terminal.fontSize", "16", "99"),
+    ("terminal.scrollback", "1000", "999999999"),
+    ("terminal.copyOnSelect", "true", "1"),
+    ("terminal.ptyDaemon", "true", r#""yes""#),
+    ("terminal.bell", r#""none""#, r#""sound""#),
+    ("terminal.macOptionIsMeta", "true", "0"),
+    ("terminal.closeOnExit", "true", r#""yes""#),
+    ("terminal.confirmClose", "true", "[]"),
+    ("terminal.colorScheme", r#""nord""#, r#""neon""#),
+    ("terminal.textColorScheme", r#""dracula""#, r#""red""#),
+    ("worktrees.directory", r#""~/trees""#, r#""relative/path""#),
+    ("agents.launchMode", r#""yolo""#, r#""fast""#),
+    (
+        "agents.launchArguments",
+        r#"{"claude":"--model opus"}"#,
+        r#"{"claude":7}"#,
+    ),
+    ("notifications.onDone", "false", r#""no""#),
+    ("notifications.onNeedsYou", "false", "2"),
+    ("notifications.onUpdate", "false", r#""no""#),
+    ("updates.checkAutomatically", "false", r#""no""#),
+    ("bots.chatgpt.enabled", "true", r#""yes""#),
+    ("bots.decider.enabled", "true", "1"),
+    ("bots.memory.capture", "false", "1"),
+    ("browser.agentAccess", r#""readOnly""#, r#""sometimes""#),
+    (
+        "browser.allowedSites",
+        r#"["example.com"]"#,
+        r#""example.com""#,
+    ),
+    ("usage.visible", "false", r#""no""#),
+    ("usage.providers", r#"["codex"]"#, r#"["cursor"]"#),
+    ("usage.showNames", "false", "1"),
+    ("usage.display", r#""remaining""#, r#""half""#),
+    ("usage.layout", r#""detailed""#, r#""huge""#),
+    ("usage.warnAt", "60", "150"),
+    ("usage.criticalAt", "85", "1"),
+    ("git.commitMessageAgent", r#""codex""#, r#""gemini""#),
+    ("git.commitMessageStyle", r#""custom""#, r#""emoji""#),
+    (
+        "git.commitMessageInstructions",
+        r#""Write in Portuguese.""#,
+        r#""bell\u0007here""#,
+    ),
+    ("orchestration.enabled", "true", r#""yes""#),
+    ("orchestration.releaseFinishedWorkers", "true", "2"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1046,6 +901,24 @@ mod tests {
 
     fn keys(issues: &[ConfigIssue]) -> Vec<&str> {
         issues.iter().map(|issue| issue.key.as_str()).collect()
+    }
+
+    fn validate(config: &AppConfig) -> Vec<ConfigIssue> {
+        match config.prepare(Path::new(HOME)) {
+            Ok((_, issues)) => issues,
+            Err(error) => vec![ConfigIssue::new("", error.to_string())],
+        }
+    }
+
+    fn example(text: &str) -> Value {
+        serde_json::from_str(text).expect("example")
+    }
+
+    fn field(config: &AppConfig, key: &str) -> Option<Value> {
+        serde_json::to_value(config)
+            .expect("json")
+            .pointer(&pointer(key))
+            .cloned()
     }
 
     #[test]
@@ -1155,10 +1028,7 @@ mod tests {
             },
             ..AppConfig::default()
         };
-        assert_eq!(
-            keys(&config.validate(Path::new(HOME))),
-            ["terminal.fontFamily"]
-        );
+        assert_eq!(keys(&validate(&config)), ["terminal.fontFamily"]);
     }
 
     #[test]
@@ -1175,7 +1045,7 @@ mod tests {
                 },
                 ..AppConfig::default()
             };
-            assert!(config.validate(Path::new(HOME)).is_empty(), "{ok}");
+            assert!(validate(&config).is_empty(), "{ok}");
         }
     }
 
@@ -1661,5 +1531,62 @@ mod tests {
         }));
         assert!(issues.is_empty());
         assert_eq!(config.orchestration, OrchestrationConfig::default());
+    }
+
+    #[test]
+    fn every_setting_is_a_field_of_the_default_config() {
+        let defaults = default_json().expect("defaults");
+        for setting in SETTINGS {
+            if !matches!(setting.kind, Kind::Arguments) {
+                assert!(
+                    defaults.pointer(&pointer(setting.key)).is_some(),
+                    "{}",
+                    setting.key
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_has_an_example_and_every_example_is_a_setting() {
+        let settings: Vec<&str> = SETTINGS.iter().map(|setting| setting.key).collect();
+        let examples: Vec<&str> = EXAMPLES.iter().map(|(key, _, _)| *key).collect();
+        assert_eq!(settings, examples);
+    }
+
+    #[test]
+    fn every_setting_reads_its_valid_example_and_defaults_an_invalid_one() {
+        let (default, _) = parse(json!({}));
+        for &(key, valid, invalid) in EXAMPLES {
+            let (config, issues) = parse(file_with(key, example(valid)));
+            assert!(issues.is_empty(), "{key}: {issues:?}");
+            assert_eq!(field(&config, key), Some(example(valid)), "{key}");
+
+            let (config, issues) = parse(file_with(key, example(invalid)));
+            assert!(
+                issues
+                    .iter()
+                    .any(|issue| issue.key == key || issue.key.starts_with(&format!("{key}."))),
+                "{key}: {issues:?}"
+            );
+            assert_eq!(field(&config, key), field(&default, key), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_setting_is_checked_before_it_is_saved() {
+        for &(key, valid, invalid) in EXAMPLES {
+            let mut json = default_json().expect("defaults");
+            set_at(&mut json, key, example(valid));
+            assert!(check_config(&mut json, Path::new(HOME)).is_empty(), "{key}");
+
+            set_at(&mut json, key, example(invalid));
+            assert!(
+                check_config(&mut json, Path::new(HOME))
+                    .iter()
+                    .any(|issue| issue.key.starts_with(key)),
+                "{key}"
+            );
+        }
     }
 }

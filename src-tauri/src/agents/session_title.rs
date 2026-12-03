@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use super::codex_app_server;
@@ -38,13 +37,9 @@ pub fn watch_title(
     }
     match harness {
         HarnessId::Claude => watch_claude(resume_id, on_title),
-        HarnessId::Codex => watch_codex(
-            home_of("CODEX_HOME", ".codex").as_deref(),
-            resume_id.to_owned(),
-            codex_endpoint,
-            on_title,
-        )
-        .map(Some),
+        HarnessId::Codex => codex_endpoint
+            .map(|endpoint| watch_codex(resume_id.to_owned(), endpoint, on_title))
+            .transpose(),
         HarnessId::Opencode | HarnessId::Omp => Ok(None),
     }
 }
@@ -70,42 +65,25 @@ fn watch_claude(
     Ok(Some(watch))
 }
 
-/// Codex keeps each thread's name in the `threads` table of its state database. The file name carries
-/// the schema version (5 in Codex 0.172): a Codex that moves the table to a new file stops the titles here.
+/// A managed Codex session streams titles from its App Server. A restored terminal can start watching
+/// before the wrapper publishes its endpoint, so the file is waited for.
 fn watch_codex(
-    home: Option<&Path>,
     thread: String,
-    endpoint: Option<PathBuf>,
-    mut on_title: impl FnMut(String) + Send + 'static,
+    endpoint: PathBuf,
+    on_title: impl FnMut(String) + Send + 'static,
 ) -> notify::Result<TitleWatch> {
-    const POLL_INTERVAL: Duration = Duration::from_secs(1);
+    const ENDPOINT_POLL: Duration = Duration::from_secs(1);
 
-    let database = home.map(|home| home.join("state_5.sqlite"));
     watch_reader("codex-title-reader", move |stopped| {
-        let mut last = None;
-        loop {
-            // A restored terminal can start watching before the wrapper publishes its endpoint.
-            if let Some(path) = endpoint
-                .as_ref()
-                .filter(|path| codex_app_server::title_endpoint_exists(path))
-            {
-                codex_app_server::follow_title(path, &thread, &stopped, on_title);
-                return;
-            }
-            // The WAL can change before SQLite makes a committed title visible to readers.
-            if let Some(title) = database.as_ref().and_then(|path| codex_name(path, &thread))
-                && last.as_ref() != Some(&title)
-            {
-                last = Some(title.clone());
-                on_title(title);
-            }
+        while !codex_app_server::title_endpoint_exists(&endpoint) {
             if !matches!(
-                stopped.recv_timeout(POLL_INTERVAL),
+                stopped.recv_timeout(ENDPOINT_POLL),
                 Err(mpsc::RecvTimeoutError::Timeout)
             ) {
                 return;
             }
         }
+        codex_app_server::follow_title(&endpoint, &thread, &stopped, on_title);
     })
 }
 
@@ -121,30 +99,6 @@ fn watch_reader(
     Ok(TitleWatch {
         _handle: WatchHandle::Reader { _stop: stop },
     })
-}
-
-/// The name Codex shows for a thread: the one the user gave with `/rename`, else the automatic title.
-/// Opened read-only, so Lynx never takes a write lock on Codex's database.
-fn codex_name(database: &Path, thread: &str) -> Option<String> {
-    let connection = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    let (name, title) = connection
-        .query_row(
-            "SELECT name, title FROM threads WHERE id = ?1",
-            [thread],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                ))
-            },
-        )
-        .optional()
-        .ok()??;
-    clean(name).or_else(|| clean(title))
 }
 
 /// Watches `dir` for changes to the files `wanted` picks, and reports the title `read` finds in each
@@ -363,78 +317,34 @@ mod tests {
     }
 
     #[test]
-    fn codex_name_prefers_the_user_name_and_reads_beside_an_open_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state_5.sqlite");
-        let writer = Connection::open(&path).unwrap();
-        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-        writer
-            .execute_batch(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT);
-                 INSERT INTO threads VALUES ('a', 'Meu nome', 'automatico');
-                 INSERT INTO threads VALUES ('b', NULL, 'automatico');
-                 INSERT INTO threads VALUES ('c', '  ', 'so automatico');",
-            )
-            .unwrap();
-        // The writer stays open, as Codex keeps it while it runs, so the -wal and -shm files exist.
-        assert_eq!(codex_name(&path, "a").as_deref(), Some("Meu nome"));
-        assert_eq!(codex_name(&path, "b").as_deref(), Some("automatico"));
-        assert_eq!(codex_name(&path, "c").as_deref(), Some("so automatico"));
-        assert_eq!(codex_name(&path, "missing"), None);
-        drop(writer);
-        // Once the writer is gone and the log folded in, a read-only open still finds the name.
-        assert_eq!(codex_name(&path, "a").as_deref(), Some("Meu nome"));
+    fn only_claude_and_a_managed_codex_session_have_a_title_source() {
+        let name = |harness, endpoint| {
+            watch_title(harness, "abc", endpoint, |_| {})
+                .unwrap()
+                .is_some()
+        };
+        assert!(!name(HarnessId::Codex, None), "no App Server, no title");
+        assert!(!name(HarnessId::Opencode, None));
+        assert!(!name(HarnessId::Omp, None));
+        assert!(name(
+            HarnessId::Codex,
+            Some(PathBuf::from("/nonexistent/endpoint.json"))
+        ));
     }
 
     #[test]
-    fn a_rename_in_the_codex_database_is_reported_while_watched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state_5.sqlite");
-        let writer = Connection::open(&path).unwrap();
-        writer.pragma_update(None, "journal_mode", "WAL").unwrap();
-        writer
-            .execute_batch(
-                "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT);
-                 INSERT INTO threads VALUES ('a', NULL, 'automatico');",
-            )
-            .unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let _watch = watch_codex(Some(dir.path()), "a".to_owned(), None, move |title| {
-            let _ = sender.send(title);
-        })
-        .unwrap();
-        let wait = std::time::Duration::from_secs(10);
-        assert_eq!(receiver.recv_timeout(wait).unwrap(), "automatico");
-        writer
-            .execute("UPDATE threads SET name = 'Meu nome' WHERE id = 'a'", [])
-            .unwrap();
-        assert_eq!(receiver.recv_timeout(wait).unwrap(), "Meu nome");
-    }
-    #[test]
-    fn a_watcher_can_switch_to_an_endpoint_published_after_startup() {
+    fn a_codex_watcher_connects_to_an_endpoint_published_after_startup() {
         use std::net::{Ipv4Addr, TcpListener};
         use tungstenite::Message;
 
         let dir = tempfile::tempdir().unwrap();
         let endpoint = dir.path().join("endpoint.json");
-        let db = Connection::open(dir.path().join("state_5.sqlite")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT);
-             INSERT INTO threads VALUES ('a', NULL, 'SQLite');",
-        )
-        .unwrap();
         let (send, titles) = mpsc::channel();
-        let _watch = watch_codex(
-            Some(dir.path()),
-            "a".to_owned(),
-            Some(endpoint.clone()),
-            move |title| {
-                let _ = send.send(title);
-            },
-        )
+        let _watch = watch_codex("a".to_owned(), endpoint.clone(), move |title| {
+            let _ = send.send(title);
+        })
         .unwrap();
         let wait = Duration::from_secs(5);
-        assert_eq!(titles.recv_timeout(wait).unwrap(), "SQLite");
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -458,6 +368,9 @@ mod tests {
                 Err(error) => panic!("could not accept the watcher: {error}"),
             }
         };
+        // Winsock's accepted stream inherits the listener's non-blocking mode. The
+        // fixture uses a blocking WebSocket with a timeout, even though accept is polled.
+        stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(wait)).unwrap();
         let mut socket = tungstenite::accept(stream).unwrap();
         socket.read().unwrap();

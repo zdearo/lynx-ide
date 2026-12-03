@@ -4,7 +4,7 @@ import type { Folder } from "@/bindings";
 export const isLinkedRoot = (folder: Folder): boolean =>
   folder.linkedRootId === folder.id;
 
-/** A folder made by a linked folder's scan; it cannot be deleted on its own. */
+/** A folder projected from disk; only the linked root and ordinary folders can be organized directly. */
 export const isMirrored = (folder: Folder): boolean =>
   folder.linkedRootId !== null && folder.linkedRootId !== folder.id;
 

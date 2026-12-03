@@ -20,9 +20,11 @@ interface TerminalState {
   focusRequest: { id: string; nonce: number } | null;
 
   load: () => Promise<void>;
+  /** Starts a terminal. With `memberId` it is that member's session; without it the team gets a member for it. */
   create: (
     worktreePath: string,
     command: string | null,
+    memberId?: string,
   ) => Promise<TerminalInfo>;
   close: (id: string) => Promise<void>;
   /** The backend closed a session on its own: its tab goes as on a close, without asking the backend again. */
@@ -52,14 +54,6 @@ interface TerminalState {
 
 // The title events are listened to once, when the sessions first load.
 let listeningTitles = false;
-
-/** Sessions the backend closed on its own. The team keeps their members, so a worker's card can show how it ended. */
-const closedByBackend = new Set<string>();
-
-/** Whether the backend closed this session on its own, rather than the person closing it. */
-export function isClosedByBackend(id: string): boolean {
-  return closedByBackend.has(id);
-}
 
 /** The list and the active tabs without one session. When it was the active tab, the tab next to it takes over. */
 function withoutSession(
@@ -108,13 +102,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ sessions: await unwrap(commands.listTerminals()) });
   },
 
-  async create(worktreePath, command) {
+  async create(worktreePath, command, memberId) {
     const session = await unwrap(
       commands.createTerminal(
         worktreePath,
         command,
         INITIAL_COLS,
         INITIAL_ROWS,
+        memberId ?? null,
       ),
     );
     set((state) => ({
@@ -141,7 +136,6 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
   dropClosed(id) {
     if (!get().sessions.some((s) => s.id === id)) return;
-    closedByBackend.add(id);
     set((state) => withoutSession(state, id));
   },
 

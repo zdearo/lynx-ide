@@ -40,8 +40,6 @@ interface TerminalViewProps {
   focused?: boolean;
   /** Whether the terminal is on the team's screen now. Coming back asks for its GPU renderer again, so it counts as seen. */
   inView?: boolean;
-  /** The screen is fitted, but the process keeps its size until this is released (a card moving to its size). */
-  resizeHeld?: boolean;
   /** A node is being dragged to a new size: the screen follows it, and the process gets the size a few times meanwhile. */
   resizeLive?: boolean;
   onExit?: (exitCode: number | null) => void;
@@ -55,10 +53,6 @@ interface Mounted {
   terminal: Terminal;
   /** Fits the screen to its box and tells the process the size, even when it did not change. */
   refit: () => void;
-  /** Keeps the process's size while held; releasing sends the screen's latest size. */
-  holdResize: (held: boolean) => void;
-  /** The card this terminal sits in has finished its size transition: the process gets the size it landed on. */
-  landed: () => void;
   /** While a node is dragged, the screen follows every frame and the process gets the size at most every LIVE_RESIZE_MS. */
   setLiveResize: (live: boolean) => void;
   /** WebGL is attached only while this terminal is the visible one. */
@@ -127,15 +121,6 @@ function mountTerminal(
     if (!disposed && shown) fitIfVisible();
   });
 
-  // The process holds its size while the map marks the card as moving.
-  let holding = false;
-  const cardMoving = () =>
-    (container.closest("[data-owner]")?.getAnimations() ?? []).some(
-      (animation) =>
-        "transitionProperty" in animation &&
-        (animation.transitionProperty === "width" ||
-          animation.transitionProperty === "height"),
-    );
   // Nothing is fitted or sent before the session's snapshot is applied: mounting sends no size.
   let sized = false;
   // While a node is dragged the process gets the size at most every LIVE_RESIZE_MS, and the last one when the drag ends.
@@ -156,8 +141,6 @@ function mountTerminal(
   const fitIfVisible = (attaching = false) => {
     if (!sized) return;
     if (container.clientWidth > 0 && container.clientHeight > 0) {
-      // Even a local shrink can discard rows from the alternate screen. Wait for the card to land.
-      if (!live && cardMoving()) return;
       if (attaching && !sentToProcess) sendSize.forget();
       fit.fit();
       sendScreenSize();
@@ -255,14 +238,6 @@ function mountTerminal(
   const mounted: Mounted = {
     terminal,
     refit: fitIfVisible,
-    holdResize: (next) => {
-      // Only a change of the hold matters: a view placed with no hold on it does not refit here.
-      if (next === holding) return;
-      holding = next;
-      sendSize.hold(next);
-      if (!next) fitIfVisible();
-    },
-    landed: fitIfVisible,
     setLiveResize: (next) => {
       if (next === live) return;
       live = next;
@@ -322,7 +297,6 @@ function TerminalViewBase({
   active,
   focused = true,
   inView = true,
-  resizeHeld = false,
   resizeLive = false,
   onExit,
   className,
@@ -335,7 +309,6 @@ function TerminalViewBase({
   const settings = useTerminalConfig();
   const focusRequest = useTerminalStore((state) => state.focusRequest);
   const settingsRef = useRef(settings);
-  const heldRef = useRef(resizeHeld);
   const liveRef = useRef(resizeLive);
   // The view as the holder of its session's element: a view that unmounts lets go of it under this name.
   const holderRef = useRef<object>({});
@@ -396,7 +369,6 @@ function TerminalViewBase({
       mountedRef.current = mounted;
       mounted.webgl.setVisible(visibleRef.current);
       mounted.setShown(shownRef.current);
-      mounted.holdResize(heldRef.current);
       mounted.setLiveResize(liveRef.current);
       if (focusedRef.current) focusIfVisible();
     };
@@ -439,29 +411,6 @@ function TerminalViewBase({
     const mounted = mountedRef.current;
     if (mounted) requestGpu(mounted);
   }, [inView, requestGpu]);
-
-  // A card moving to its size: the PTY keeps its size until it lands, then the screen's size is sent once.
-  useEffect(() => {
-    heldRef.current = resizeHeld;
-    const mounted = mountedRef.current;
-    if (!mounted) return;
-    mounted.holdResize(resizeHeld);
-  }, [resizeHeld]);
-
-  // A card's size transition ends (or is cut short): the terminal in it takes the size it has now.
-  useEffect(() => {
-    const owner = containerRef.current?.closest("[data-owner]");
-    if (!owner) return;
-    const landed = (event: Event) => {
-      if (event.target === owner) mountedRef.current?.landed();
-    };
-    owner.addEventListener("transitionend", landed);
-    owner.addEventListener("transitioncancel", landed);
-    return () => {
-      owner.removeEventListener("transitionend", landed);
-      owner.removeEventListener("transitioncancel", landed);
-    };
-  }, []);
 
   useEffect(() => {
     liveRef.current = resizeLive;

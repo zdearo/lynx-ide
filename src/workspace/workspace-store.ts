@@ -1,5 +1,7 @@
 import { create } from "zustand";
 
+import { isMirrored } from "@/workspace/projects/linked-folders";
+
 import {
   commands,
   type Folder,
@@ -59,8 +61,8 @@ interface WorkspaceState {
   deleteFolder: (folderId: string) => Promise<void>;
   /** The folder and what it made stay, as ordinary folders and projects. */
   unlinkFolder: (folderId: string) => Promise<void>;
-  /** Reads linked directories again (all, or one). True when the sidebar changed. */
-  syncLinkedFolders: (folderId?: string | null) => Promise<boolean>;
+  /** Reads a linked folder's directory again, past the short cache. True when the sidebar changed. */
+  rescanLinkedFolder: (folderId: string) => Promise<boolean>;
   setFolderCollapsed: (folderId: string, collapsed: boolean) => Promise<void>;
   moveRepo: (repoId: string, folderId: string | null) => Promise<void>;
   refreshWorktrees: (repoId: string) => Promise<void>;
@@ -103,10 +105,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   /** Keeps the selection pointing at a worktree that still exists. */
   const reconcileSelection = () => {
     const { worktrees, repos, selectedWorktreePath } = get();
-    const all = Object.values(worktrees).flat();
     if (
       selectedWorktreePath &&
-      all.some((w) => w.path === selectedWorktreePath)
+      repos.some((repo) =>
+        worktrees[repo.id]?.some(
+          (worktree) => worktree.path === selectedWorktreePath,
+        ),
+      )
     )
       return;
     const firstMain = repos
@@ -150,7 +155,38 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         unwrap(commands.listRepos()),
         unwrap(commands.listFolders()),
       ]);
-      set({ repos, folders });
+      const ids = new Set(repos.map((repo) => repo.id));
+      const removed = Object.keys(get().worktrees).filter((id) => !ids.has(id));
+      const selected = get().selectedWorktreePath;
+      const selectedWasRemoved = removed.some((id) =>
+        get().worktrees[id].some((worktree) => worktree.path === selected),
+      );
+      set((state) => {
+        const collapsed = new Map(
+          state.folders
+            .filter(isMirrored)
+            .map((folder) => [folder.id, folder.collapsed]),
+        );
+        return {
+          repos,
+          // A projected folder has no row in SQLite, but the sidebar still remembers its fold until the app closes.
+          folders: folders.map((folder) => {
+            const local = isMirrored(folder)
+              ? collapsed.get(folder.id)
+              : undefined;
+            return local === undefined || local === folder.collapsed
+              ? folder
+              : { ...folder, collapsed: local };
+          }),
+          worktrees: removed.length
+            ? Object.fromEntries(
+                Object.entries(state.worktrees).filter(([id]) => ids.has(id)),
+              )
+            : state.worktrees,
+        };
+      });
+      // An already-visible repo may stop appearing in a linked folder while this app is open.
+      if (selectedWasRemoved) reconcileSelection();
     },
 
     async createFolder(name, parentId, sourcePath = null) {
@@ -186,9 +222,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       await get().refreshStructure();
     },
 
-    async syncLinkedFolders(folderId = null) {
-      const changed = await unwrap(commands.syncLinkedFolders(folderId));
-      if (!changed) return false;
+    async rescanLinkedFolder(folderId) {
+      const changed = await unwrap(commands.rescanLinkedFolder(folderId));
+      // Other backend operations can refresh the disk cache without updating the sidebar.
       await get().refreshStructure();
       // Only repos the sidebar has not read yet; the rest are already known.
       const unread = get().repos.filter(
@@ -198,16 +234,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         get().refreshWorktrees(repo.id),
       );
       reconcileSelection();
-      return true;
+      return changed;
     },
 
     /** Optimistic: the sidebar toggles at once and is re-read if the backend refuses. */
     async setFolderCollapsed(folderId, collapsed) {
+      const folder = get().folders.find(({ id }) => id === folderId);
       set((state) => ({
         folders: state.folders.map((f) =>
           f.id === folderId ? { ...f, collapsed } : f,
         ),
       }));
+      if (folder && isMirrored(folder)) return;
       try {
         await unwrap(commands.setFolderCollapsed(folderId, collapsed));
       } catch (error) {
@@ -231,7 +269,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         const lists = batch;
         batch = {};
         count = 0;
-        set((state) => ({ worktrees: { ...state.worktrees, ...lists } }));
+        set((state) => ({
+          worktrees: {
+            ...state.worktrees,
+            ...Object.fromEntries(
+              state.repos
+                .filter((repo) => repo.id in lists)
+                .map((repo) => [repo.id, lists[repo.id]]),
+            ),
+          },
+        }));
       };
       await forEachBounded(
         visibleFirst(repos, folders),
@@ -249,8 +296,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     async refreshWorktrees(repoId) {
       const list = await readWorktrees(repoId);
-      if (list)
+      if (list && get().repos.some((repo) => repo.id === repoId)) {
         set((state) => ({ worktrees: { ...state.worktrees, [repoId]: list } }));
+      }
     },
 
     async addRepo(path) {

@@ -8,9 +8,11 @@ use crate::process::blocking_task::run_blocking;
 
 use super::agent_catalog::{AgentEntry, catalog};
 use super::harness::HarnessId;
+use super::hook_hub::{HookHub, HubStatus};
 use super::hook_install::HookInstallStatus;
 use super::hook_targets::HookTargets;
 use super::launch_line::launch_line;
+use super::terminal_presets::{TerminalPreset, presets};
 
 /// Every supported agent: whether it is on this computer, and whether its hooks are in.
 #[tauri::command]
@@ -18,6 +20,13 @@ use super::launch_line::launch_line;
 pub async fn agent_catalog(targets: State<'_, HookTargets>) -> Result<Vec<AgentEntry>, IpcError> {
     let targets = targets.inner().clone();
     run_blocking(move || Ok(catalog(&targets))).await
+}
+
+/// Whether the hub listens for hooks and CLI tools, and why not when it does not.
+#[tauri::command]
+#[specta::specta]
+pub fn hub_status(hub: State<'_, HookHub>) -> HubStatus {
+    hub.status()
 }
 
 #[tauri::command]
@@ -61,6 +70,13 @@ pub async fn write_agent_prompt(prompt: String) -> Result<String, IpcError> {
         Ok(path.to_string_lossy().into_owned())
     })
     .await
+}
+
+/// The presets a new terminal offers: the shell, then each agent Lynx supports.
+#[tauri::command]
+#[specta::specta]
+pub fn agent_presets() -> Vec<TerminalPreset> {
+    presets()
 }
 
 /// The line that starts an agent, with the launch mode and the arguments Settings hold now.

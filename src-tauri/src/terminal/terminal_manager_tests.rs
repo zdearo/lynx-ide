@@ -1,9 +1,9 @@
 //! Runs real shells on a PTY, so these are Unix-only.
 
+use crate::unix_secs::UnixSecs;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
 #[cfg(not(target_os = "linux"))]
 use std::process::Command;
@@ -12,14 +12,17 @@ use std::time::{Duration, Instant};
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
-use crate::agents::hook_hub::{HookHub, PORT_ENV, TOKEN_ENV};
+use crate::agents::hook_hub::HookHub;
+use crate::agents::hub_address::address_in;
+use crate::agents::hub_link::Stream;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::config::app_config::LaunchMode;
 use crate::persistence::{AppDatabase, TerminalSessionRecord};
 
+use super::session_members::Owner;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_manager::{TerminalManager, relaunch_line};
-use super::terminal_test_support::{RecordingSink, WAIT, output_of, path_of};
+use super::terminal_test_support::{AcceptingTeam, RecordingSink, WAIT, output_of, path_of};
 use super::{Shell, TerminalError};
 
 fn setup() -> (TerminalManager, Arc<RecordingSink>, tempfile::TempDir) {
@@ -37,6 +40,7 @@ fn setup() -> (TerminalManager, Arc<RecordingSink>, tempfile::TempDir) {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     (manager, sink, tempfile::tempdir().expect("temp dir"))
 }
 
@@ -87,7 +91,13 @@ fn a_command_is_typed_into_the_shell_and_its_output_is_streamed() {
     let (manager, sink, dir) = setup();
 
     let info = manager
-        .create(&path_of(&dir), Some("echo agent-$((20+22))"), 80, 24)
+        .create(
+            &path_of(&dir),
+            Some("echo agent-$((20+22))"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     // The typed command echoes `$((20+22))`; only the result contains `agent-42`.
@@ -116,7 +126,7 @@ fn a_managed_codex_uses_the_wrapper_and_lists_the_requested_command() {
 
     let command = "codex --model fixture";
     let info = manager
-        .create(&path_of(&dir), Some(command), 80, 24)
+        .create(&path_of(&dir), Some(command), 80, 24, Owner::Loose)
         .expect("create");
     sink.wait_for_text(&info.id, "wrapper-fixture");
     assert_eq!(info.command.as_deref(), Some(command));
@@ -128,7 +138,9 @@ fn the_shell_starts_in_the_requested_directory() {
     let (manager, sink, dir) = setup();
     let cwd = path_of(&dir);
 
-    let info = manager.create(&cwd, Some("pwd"), 80, 24).expect("create");
+    let info = manager
+        .create(&cwd, Some("pwd"), 80, 24, Owner::Loose)
+        .expect("create");
 
     sink.wait_for_text(&info.id, &format!("{cwd}\r\n"));
 }
@@ -137,7 +149,7 @@ fn the_shell_starts_in_the_requested_directory() {
 fn the_snapshot_carries_the_size_the_session_runs_at_and_a_resize_changes_it() {
     let (manager, _sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), None, 100, 30)
+        .create(&path_of(&dir), None, 100, 30, Owner::Loose)
         .expect("create");
     let snapshot = manager.snapshot(&info.id).expect("snapshot");
     assert_eq!((snapshot.cols, snapshot.rows), (100, 30));
@@ -151,7 +163,7 @@ fn the_snapshot_carries_the_size_the_session_runs_at_and_a_resize_changes_it() {
 fn input_reaches_the_running_shell() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
 
     manager
@@ -165,7 +177,7 @@ fn input_reaches_the_running_shell() {
 fn resizing_changes_the_size_the_program_sees() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), Some("stty size"), 100, 30)
+        .create(&path_of(&dir), Some("stty size"), 100, 30, Owner::Loose)
         .expect("create");
     sink.wait_for_text(&info.id, "30 100");
 
@@ -180,7 +192,13 @@ fn exit_reports_the_status_and_the_session_stays_readable() {
     let (manager, sink, dir) = setup();
 
     let info = manager
-        .create(&path_of(&dir), Some("echo last-words; exit 7"), 80, 24)
+        .create(
+            &path_of(&dir),
+            Some("echo last-words; exit 7"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     assert_eq!(sink.wait_for_exit(&info.id), Some(7));
@@ -206,7 +224,13 @@ fn exit_reports_the_status_and_the_session_stays_readable() {
 fn the_exit_is_announced_after_all_output_and_the_snapshot_matches_the_events() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), Some("echo one; echo two; exit 0"), 80, 24)
+        .create(
+            &path_of(&dir),
+            Some("echo one; echo two; exit 0"),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
 
     sink.wait_for_exit(&info.id);
@@ -230,7 +254,7 @@ fn closing_kills_the_foreground_program_not_just_the_shell() {
     let pid_file = dir.path().join("pid");
     let command = format!("sh -c 'echo $$ > {}; exec sleep 300'", pid_file.display());
     let info = manager
-        .create(&path_of(&dir), Some(&command), 80, 24)
+        .create(&path_of(&dir), Some(&command), 80, 24, Owner::Loose)
         .expect("create");
     let pid = read_pid(&pid_file);
     assert!(is_running(&pid));
@@ -251,7 +275,7 @@ fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
         pid_file.display()
     );
     let info = manager
-        .create(&path_of(&dir), Some(&command), 80, 24)
+        .create(&path_of(&dir), Some(&command), 80, 24, Owner::Loose)
         .expect("create");
     let pid = read_pid(&pid_file);
 
@@ -264,7 +288,7 @@ fn a_program_that_ignores_hangup_is_killed_after_the_grace_period() {
 fn a_session_the_backend_closes_leaves_the_list_and_the_screen_is_told() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), Some("sleep 300"), 80, 24)
+        .create(&path_of(&dir), Some("sleep 300"), 80, 24, Owner::Loose)
         .expect("create");
 
     manager.close_and_announce(&info.id).expect("close");
@@ -280,7 +304,7 @@ fn a_session_the_backend_closes_leaves_the_list_and_the_screen_is_told() {
 fn a_shell_the_person_closes_is_not_announced_as_closed_by_the_backend() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
 
     manager.close(&info.id).expect("close");
@@ -297,7 +321,7 @@ fn close_all_stops_every_session() {
     for file in &pid_files {
         let command = format!("sh -c 'echo $$ > {}; exec sleep 300'", file.display());
         manager
-            .create(&cwd, Some(&command), 80, 24)
+            .create(&cwd, Some(&command), 80, 24, Owner::Loose)
             .expect("create");
     }
     let pids: Vec<_> = pid_files.iter().map(|file| read_pid(file)).collect();
@@ -316,15 +340,15 @@ fn bad_requests_are_rejected_without_creating_a_session() {
     let cwd = path_of(&dir);
 
     assert!(matches!(
-        manager.create("/definitely/not/here", None, 80, 24),
+        manager.create("/definitely/not/here", None, 80, 24, Owner::Loose),
         Err(TerminalError::InvalidWorkingDirectory(_))
     ));
     assert!(matches!(
-        manager.create(&cwd, None, 0, 24),
+        manager.create(&cwd, None, 0, 24, Owner::Loose),
         Err(TerminalError::InvalidSize)
     ));
     assert!(matches!(
-        manager.create(&cwd, None, 80, 0),
+        manager.create(&cwd, None, 80, 0, Owner::Loose),
         Err(TerminalError::InvalidSize)
     ));
     assert!(matches!(
@@ -351,7 +375,7 @@ fn a_blank_command_just_opens_a_shell() {
     let (manager, sink, dir) = setup();
 
     let info = manager
-        .create(&path_of(&dir), Some("   "), 80, 24)
+        .create(&path_of(&dir), Some("   "), 80, 24, Owner::Loose)
         .expect("create");
     manager
         .write(&info.id, "echo alive-$((2*3))\r")
@@ -365,7 +389,7 @@ fn a_blank_command_just_opens_a_shell() {
 fn closing_a_session_that_already_exited_signals_nothing_and_forgets_it() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), Some("exit 0"), 80, 24)
+        .create(&path_of(&dir), Some("exit 0"), 80, 24, Owner::Loose)
         .expect("create");
     sink.wait_for_exit(&info.id);
 
@@ -377,19 +401,13 @@ fn closing_a_session_that_already_exited_signals_nothing_and_forgets_it() {
 #[test]
 fn a_session_records_when_it_started_and_keeps_that_time() {
     let (manager, _sink, dir) = setup();
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as u32;
+    let before = UnixSecs::now();
 
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
 
-    let after = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
-        .as_secs() as u32;
+    let after = UnixSecs::now();
     assert!(info.started_at >= before && info.started_at <= after);
     assert_eq!(manager.list()[0].started_at, info.started_at);
 }
@@ -409,9 +427,10 @@ fn a_session_belongs_to_its_worktree_until_it_is_closed() {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     let dir = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     assert_eq!(
         owners.get(&info.id),
@@ -427,21 +446,15 @@ fn a_session_belongs_to_its_worktree_until_it_is_closed() {
 
 /// Posts a hook report the way the relay does, to the listener the session was given.
 fn post_hook(hub: &HookHub, session: &str, harness: &str, payload: &str) -> String {
-    let env = hub.session_env(session);
-    let value = |key: &str| {
-        env.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value.clone())
-            .expect("the session has hook variables")
-    };
-    let port: u16 = value(PORT_ENV).parse().expect("port");
+    let address = address_in(&hub.session_env(session));
     let body = format!(r#"{{"sessionId":"{session}","harness":"{harness}","payload":{payload}}}"#);
     let request = format!(
         "POST /agent-hook HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Lynx-Token: {}\r\nContent-Length: {}\r\n\r\n{body}",
-        value(TOKEN_ENV),
+        address.token,
         body.len()
     );
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to the listener");
+    let mut stream = Stream::connect(&address.endpoint, Duration::from_secs(2))
+        .expect("connect to the listener");
     stream.write_all(request.as_bytes()).expect("write");
     let mut answer = String::new();
     stream.read_to_string(&mut answer).expect("read");
@@ -455,7 +468,8 @@ fn a_shell_becomes_the_harness_that_reports_from_it_and_back(
     end: &str,
 ) {
     let sink = Arc::new(RecordingSink::default());
-    let hub = HookHub::start();
+    let home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(home.path());
     let shell = Arc::new(|| Shell {
         program: "/bin/sh".to_owned(),
         args: Vec::new(),
@@ -468,9 +482,10 @@ fn a_shell_becomes_the_harness_that_reports_from_it_and_back(
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     let dir = tempfile::tempdir().expect("temp dir");
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     assert_eq!(info.harness, None, "a new shell is not an agent");
     let name = harness_name(harness);
@@ -513,7 +528,8 @@ fn fake_cli(dir: &Path, name: &str) -> std::path::PathBuf {
 #[test]
 fn an_agent_typed_by_hand_in_a_shell_is_followed_until_it_exits() {
     let sink = Arc::new(RecordingSink::default());
-    let hub = HookHub::start();
+    let home = tempfile::tempdir().expect("temp dir");
+    let hub = HookHub::start(home.path());
     let shell = Arc::new(|| Shell {
         program: "/bin/sh".to_owned(),
         args: Vec::new(),
@@ -526,21 +542,28 @@ fn an_agent_typed_by_hand_in_a_shell_is_followed_until_it_exits() {
         None,
         None,
     );
+    manager.set_session_members(Arc::new(AcceptingTeam));
     let dir = tempfile::tempdir().expect("temp dir");
     let bin = fake_cli(dir.path(), "claude");
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     assert_eq!(info.harness, None, "a new shell is not an agent");
 
     manager
         .write(&info.id, &format!("PATH={}:$PATH claude\r", bin.display()))
         .expect("type the command");
-    sink.wait_for_state(&info.id, Some(HarnessId::Claude), Some(AgentStatus::Idle));
+    // The foreground process identifies Claude, but the stand-in never reports a hook.
+    sink.wait_for_state(
+        &info.id,
+        Some(HarnessId::Claude),
+        Some(AgentStatus::Unknown),
+    );
 
     // Ctrl+C stops the stand-in, and the shell is in the foreground again.
     manager.write(&info.id, "\u{3}").expect("interrupt");
     sink.wait_for_state(&info.id, None, None);
+    sink.assert_only_agent_status(&info.id, AgentStatus::Unknown);
 
     manager.close(&info.id).expect("close");
 }
@@ -574,7 +597,7 @@ fn a_shell_that_runs_opencode_becomes_an_agent_and_back_when_it_ends() {
 
 /// One run of the app over a database, built the way the app builds its manager.
 fn app_run(database: &Arc<AppDatabase>, sink: &Arc<RecordingSink>) -> TerminalManager {
-    TerminalManager::new(
+    let manager = TerminalManager::new(
         Arc::new(|| Shell {
             program: "/bin/sh".to_owned(),
             args: Vec::new(),
@@ -584,7 +607,9 @@ fn app_run(database: &Arc<AppDatabase>, sink: &Arc<RecordingSink>) -> TerminalMa
         SessionOwners::default(),
         None,
         Some(Arc::clone(database)),
-    )
+    );
+    manager.set_session_members(Arc::new(AcceptingTeam));
+    manager
 }
 
 fn database_in(dir: &tempfile::TempDir) -> Arc<AppDatabase> {
@@ -623,7 +648,7 @@ fn the_sessions_open_at_quit_wait_to_be_restored_and_a_closed_one_does_not() {
     let sink = Arc::new(RecordingSink::default());
     let manager = app_run(&database, &sink);
     let open = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     database
         .set_terminal_harness(&open.id, "claude")
@@ -632,7 +657,7 @@ fn the_sessions_open_at_quit_wait_to_be_restored_and_a_closed_one_does_not() {
         .set_terminal_resume_id(&open.id, "conv-open")
         .expect("resume id");
     let closed = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     manager.close(&closed.id).expect("close");
     sink.wait_for_exit(&closed.id);
@@ -811,7 +836,7 @@ fn a_live_session_lists_the_name_its_agent_gave_the_conversation() {
     let database = database_in(&dir);
     let manager = app_run(&database, &Arc::new(RecordingSink::default()));
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
     assert_eq!(manager.info(&info.id).expect("info").title, None);
 
@@ -886,9 +911,9 @@ fn a_restored_agent_starts_again_in_yolo_with_its_settings_arguments() {
 fn a_started_session_is_announced_once_with_its_id() {
     let (manager, sink, dir) = setup();
     let info = manager
-        .create(&path_of(&dir), None, 80, 24)
+        .create(&path_of(&dir), None, 80, 24, Owner::Loose)
         .expect("create");
-    let rejected = manager.create("/no/such/folder", None, 80, 24);
+    let rejected = manager.create("/no/such/folder", None, 80, 24, Owner::Loose);
     assert!(rejected.is_err());
 
     assert_eq!(
@@ -909,7 +934,7 @@ fn a_view_that_attaches_is_replayed_the_whole_output() {
             ),
             80,
             24,
-        )
+         Owner::Loose,)
         .expect("create");
     sink.wait_for_text(&info.id, "line 2999\r\n");
 
@@ -931,7 +956,7 @@ fn a_view_that_attaches_after_eviction_gets_the_state_the_dropped_output_set() {
             Some("printf '\\033[?2004h'; head -c 1200000 /dev/zero | tr '\\0' a; echo MARK-$((6 * 7))"),
             80,
             24,
-        )
+         Owner::Loose,)
         .expect("create");
     sink.wait_for_text(&info.id, "MARK-42\r\n");
 

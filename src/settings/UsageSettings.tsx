@@ -11,7 +11,6 @@ import {
 } from "@/settings/usage-settings";
 import type { ChoiceOption } from "@/settings/choice-field";
 import { useSettings } from "@/settings/use-settings";
-import { DEFAULT_USAGE_CONFIG } from "@/config/config-store";
 import { copy } from "@/ui-copy";
 
 const text = copy.settings.usage;
@@ -35,9 +34,10 @@ function isLayout(value: string | null): value is UsageConfig["layout"] {
 }
 
 export function UsageSettings() {
-  const { config, disabled, save } = useSettings();
-  if (!config) return null;
+  const { config, defaults, disabled, save } = useSettings();
+  if (!config || !defaults) return null;
   const usage = config.usage;
+  const defaultUsage = defaults.usage;
   const update = (patch: Partial<UsageConfig>) =>
     save({ ...config, usage: { ...usage, ...patch } });
   const warnBounds = warnAtBounds(usage.criticalAt);
@@ -93,7 +93,7 @@ export function UsageSettings() {
         label={text.display.label}
         hint={text.display.hint}
         value={usage.display}
-        defaultValue={DEFAULT_USAGE_CONFIG.display}
+        defaultValue={defaultUsage.display}
         options={DISPLAY_OPTIONS}
         disabled={disabled}
         onCommit={async (display) => {
@@ -105,7 +105,7 @@ export function UsageSettings() {
         label={text.layout.label}
         hint={text.layout.hint}
         value={usage.layout}
-        defaultValue={DEFAULT_USAGE_CONFIG.layout}
+        defaultValue={defaultUsage.layout}
         options={LAYOUT_OPTIONS}
         disabled={disabled}
         onCommit={async (layout) => {
@@ -117,7 +117,7 @@ export function UsageSettings() {
         label={text.warnAt.label}
         hint={text.warnAt.hint}
         value={usage.warnAt}
-        defaultValue={DEFAULT_USAGE_CONFIG.warnAt}
+        defaultValue={defaultUsage.warnAt}
         min={warnBounds.min}
         max={warnBounds.max}
         disabled={disabled}
@@ -128,7 +128,7 @@ export function UsageSettings() {
         label={text.criticalAt.label}
         hint={text.criticalAt.hint}
         value={usage.criticalAt}
-        defaultValue={DEFAULT_USAGE_CONFIG.criticalAt}
+        defaultValue={defaultUsage.criticalAt}
         min={criticalBounds.min}
         max={criticalBounds.max}
         disabled={disabled}

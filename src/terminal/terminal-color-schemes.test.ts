@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ColorScheme, TerminalConfig } from "@/bindings";
-import { DEFAULT_TERMINAL_CONFIG } from "@/config/config-store";
+import { TEST_CONFIG } from "@/test-support";
 import { resolveTerminalTheme } from "@/terminal/terminal-color-schemes";
 
 const THEMES: ColorScheme[] = [
@@ -22,7 +22,7 @@ const THEMES: ColorScheme[] = [
 ];
 
 function config(overrides: Partial<TerminalConfig>): TerminalConfig {
-  return { ...DEFAULT_TERMINAL_CONFIG, ...overrides };
+  return { ...TEST_CONFIG.terminal, ...overrides };
 }
 
 describe("resolveTerminalTheme", () => {

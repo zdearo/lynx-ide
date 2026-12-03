@@ -10,20 +10,27 @@ use crate::process::blocking_task::run_blocking;
 
 use super::daemon_host::DaemonStatus;
 use super::output_channels::{OutputBytes, OutputChannels};
+use super::session_members::Owner;
 use super::terminal_manager::TerminalManager;
 use super::terminal_session::{TerminalInfo, TerminalSnapshot};
 
 #[tauri::command]
 #[specta::specta]
+/// Starts a terminal. With `member_id` the session is that member's; without it the team gets a member for it.
 pub async fn create_terminal(
     manager: State<'_, TerminalManager>,
     worktree_path: String,
     command: Option<String>,
     cols: u16,
     rows: u16,
+    member_id: Option<String>,
 ) -> Result<TerminalInfo, IpcError> {
     let manager = manager.inner().clone();
-    run_blocking(move || Ok(manager.create(&worktree_path, command.as_deref(), cols, rows)?)).await
+    let owner = member_id.map_or(Owner::Loose, Owner::Member);
+    run_blocking(move || {
+        Ok(manager.create(&worktree_path, command.as_deref(), cols, rows, owner)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -114,18 +121,14 @@ pub fn terminal_attach(
 #[tauri::command]
 #[specta::specta]
 pub async fn write_terminal(
-    manager: State<'_, TerminalManager>,
     wakes: State<'_, Arc<AgentWakes>>,
     id: String,
     data: String,
 ) -> Result<(), IpcError> {
-    let manager = manager.inner().clone();
     let wakes = wakes.inner().clone();
     // Writes can block when the program is not reading, so they stay off the async runtime.
     run_blocking(move || {
-        manager.write(&id, &data)?;
-        // What the person types is theirs: a draft in the input holds back a note for this agent.
-        wakes.typed(&id, &data);
+        wakes.user_write(&id, &data)?;
         Ok(())
     })
     .await
@@ -182,6 +185,7 @@ mod tests {
     use crate::terminal::Shell;
     use crate::terminal::output_channels::OutputChannels;
     use crate::terminal::terminal_events::TerminalEventSink;
+    use crate::terminal::terminal_test_support::AcceptingTeam;
 
     use super::*;
 
@@ -224,6 +228,7 @@ mod tests {
             None,
             None,
         );
+        manager.set_session_members(Arc::new(AcceptingTeam));
         let dir = tempfile::tempdir().expect("dir");
         let info = manager
             .create(
@@ -231,6 +236,7 @@ mod tests {
                 Some("echo first-$((1+1))"),
                 80,
                 24,
+                Owner::Loose,
             )
             .expect("create");
         wait_until("the first output", || {
@@ -328,6 +334,7 @@ mod tests {
             None,
             None,
         );
+        manager.set_session_members(Arc::new(AcceptingTeam));
         let app = mock_builder()
             .manage(manager)
             .manage(Arc::clone(&channels))

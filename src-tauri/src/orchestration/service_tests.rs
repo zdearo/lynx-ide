@@ -275,7 +275,7 @@ impl WorkerHost for FakeHost {
         free_to_type(self.status(session), drafted)
     }
 
-    fn start(&self, worktree: &str, command: &str) -> Result<String, String> {
+    fn start(&self, _member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
         let mut started = self
             .started
             .lock()
@@ -1021,7 +1021,12 @@ fn nothing_works_while_orchestration_is_off() {
         ) -> String {
             String::new()
         }
-        fn start(&self, _worktree: &str, _command: &str) -> Result<String, String> {
+        fn start(
+            &self,
+            _member_id: &str,
+            _worktree: &str,
+            _command: &str,
+        ) -> Result<String, String> {
             Err("off".to_owned())
         }
         fn running(&self, _session: &str) -> bool {

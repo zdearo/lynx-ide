@@ -17,6 +17,7 @@ use crate::browser::{
     BrowserPagesChanged, BrowserStateChanged, BrowserThumbnailChanged, browser_commands as browser,
     engine_commands as engine,
 };
+use crate::changes::change_tracker::WorktreeChangesChanged;
 use crate::changes::changes_commands as changes;
 use crate::config::config_commands as config;
 use crate::config::config_events::ConfigChanged;
@@ -144,7 +145,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             workspace::list_folders,
             workspace::create_folder,
             workspace::preview_linked_folder,
-            workspace::sync_linked_folders,
+            workspace::rescan_linked_folder,
             workspace::unlink_folder,
             workspace::rename_folder,
             workspace::move_folder,
@@ -165,7 +166,9 @@ pub fn builder() -> Builder<tauri::Wry> {
             terminal::mark_agent_seen,
             terminal::close_terminal,
             agents::agent_catalog,
+            agents::agent_presets,
             agents::hook_status,
+            agents::hub_status,
             agents::install_hooks,
             agents::remove_hooks,
             agents::write_agent_prompt,
@@ -178,7 +181,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             files::read_file_image,
             files::write_file,
             files::reveal_in_file_manager,
-            changes::list_changes,
             changes::read_file_diff,
             changes::stage_change,
             changes::stage_changes,
@@ -211,6 +213,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             pull_request::draft_pull_request_text,
             pull_request::create_pull_request,
             watching::watch_worktree,
+            watching::refresh_changes,
             usage::get_plan_usage,
             updates::get_update_status,
             updates::check_for_updates,
@@ -223,7 +226,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             team::team_set_role,
             team::team_set_task,
             team::team_dismiss_member,
-            team::team_set_session,
             team::team_set_linked,
             team::team_set_dependencies,
             team::team_set_expanded,
@@ -243,6 +245,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             TerminalTitleChanged,
             ConfigChanged,
             WorktreeChanged,
+            WorktreeChangesChanged,
             WorktreeCreated,
             BrowserStateChanged,
             BrowserPagesChanged,

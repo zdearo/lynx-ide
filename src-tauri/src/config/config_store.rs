@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,12 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use specta::Type;
 
-use crate::agents::harness::{HarnessId, harness_name, supported};
+use crate::agents::harness::{harness_name, supported};
 
 use super::app_config::{
-    AppConfig, BotsConfig, BrowserConfig, ConfigIssue, DEFAULT_FONT_SIZE, DEFAULT_SCROLLBACK,
-    GitConfig, LaunchMode, NotificationsConfig, OrchestrationConfig, TerminalConfig, UpdatesConfig,
-    UsageConfig, expand_home, parse_config,
+    AppConfig, ConfigIssue, Kind, SETTINGS, default_json, expand_home, parse_config, pointer,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +28,13 @@ pub enum ConfigError {
     InvalidValues(Vec<ConfigIssue>),
 }
 
+fn serialize_error(error: serde_json::Error) -> ConfigError {
+    ConfigError::InvalidValues(vec![ConfigIssue {
+        key: String::new(),
+        message: format!("could not read the settings: {error}"),
+    }])
+}
+
 fn describe(issues: &[ConfigIssue]) -> String {
     issues
         .iter()
@@ -44,6 +48,8 @@ fn describe(issues: &[ConfigIssue]) -> String {
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSnapshot {
     pub config: AppConfig,
+    /// What each setting is when the file does not set it. The interface reads defaults from here.
+    pub defaults: AppConfig,
     pub issues: Vec<ConfigIssue>,
     pub path: String,
     pub file_exists: bool,
@@ -108,11 +114,11 @@ impl ConfigStore {
     /// Saves `config`. Only values that differ from the defaults are written, and
     /// anything else already in the file (other keys, key order) is left as it was.
     pub fn update(&self, config: AppConfig) -> Result<ConfigSnapshot, ConfigError> {
-        let config = config.normalized();
-        let issues = config.validate(&self.home);
+        let (json, issues) = config.prepare(&self.home).map_err(serialize_error)?;
         if !issues.is_empty() {
             return Err(ConfigError::InvalidValues(issues));
         }
+        let defaults = default_json().map_err(serialize_error)?;
 
         let mut root = match fs::read_to_string(&self.path) {
             // A file with only whitespace is an empty config, like on load.
@@ -129,7 +135,7 @@ impl ConfigStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
             Err(source) => return Err(self.io_error(source)),
         };
-        apply(&mut root, &config);
+        apply(&mut root, &json, &defaults);
 
         // Nothing to say and no file yet: do not create an empty one.
         if root.is_empty() && !self.path.exists() {
@@ -211,6 +217,7 @@ fn load(path: &Path, home: &Path) -> Loaded {
             return Loaded {
                 snapshot: ConfigSnapshot {
                     config: AppConfig::default(),
+                    defaults: AppConfig::default(),
                     issues,
                     path: path_text,
                     file_exists,
@@ -234,6 +241,7 @@ fn load(path: &Path, home: &Path) -> Loaded {
             let broken = !value.is_object();
             ConfigSnapshot {
                 config,
+                defaults: AppConfig::default(),
                 issues,
                 path: path_text,
                 file_exists: true,
@@ -242,6 +250,7 @@ fn load(path: &Path, home: &Path) -> Loaded {
         }
         Err(error) => ConfigSnapshot {
             config: AppConfig::default(),
+            defaults: AppConfig::default(),
             issues: vec![ConfigIssue {
                 key: String::new(),
                 message: format!("not valid JSON: {error}"),
@@ -257,356 +266,79 @@ fn load(path: &Path, home: &Path) -> Loaded {
     }
 }
 
-/// Writes `config` into `root`: a key is present exactly when it differs from the default.
-fn apply(root: &mut Map<String, Value>, config: &AppConfig) {
-    let terminal = &config.terminal;
-    put(
-        root,
-        "terminal",
-        "fontFamily",
-        terminal.font_family.as_ref().map(|v| json!(v)),
-    );
-    put(
-        root,
-        "terminal",
-        "fontSize",
-        (terminal.font_size != DEFAULT_FONT_SIZE).then(|| json!(terminal.font_size)),
-    );
-    put(
-        root,
-        "terminal",
-        "shell",
-        terminal.shell.as_ref().map(|v| json!(v)),
-    );
-    put(
-        root,
-        "terminal",
-        "scrollback",
-        (terminal.scrollback != DEFAULT_SCROLLBACK).then(|| json!(terminal.scrollback)),
-    );
-    let defaults = TerminalConfig::default();
-    put(
-        root,
-        "terminal",
-        "copyOnSelect",
-        (terminal.copy_on_select != defaults.copy_on_select)
-            .then(|| json!(terminal.copy_on_select)),
-    );
-    put(
-        root,
-        "terminal",
-        "ptyDaemon",
-        (terminal.pty_daemon != defaults.pty_daemon).then(|| json!(terminal.pty_daemon)),
-    );
-    put(
-        root,
-        "terminal",
-        "bell",
-        (terminal.bell != defaults.bell).then(|| json!(terminal.bell)),
-    );
-    put(
-        root,
-        "terminal",
-        "macOptionIsMeta",
-        (terminal.mac_option_is_meta != defaults.mac_option_is_meta)
-            .then(|| json!(terminal.mac_option_is_meta)),
-    );
-    put(
-        root,
-        "terminal",
-        "closeOnExit",
-        (terminal.close_on_exit != defaults.close_on_exit).then(|| json!(terminal.close_on_exit)),
-    );
-    put(
-        root,
-        "terminal",
-        "confirmClose",
-        (terminal.confirm_close != defaults.confirm_close).then(|| json!(terminal.confirm_close)),
-    );
-    put(
-        root,
-        "terminal",
-        "colorScheme",
-        (terminal.color_scheme != defaults.color_scheme).then(|| json!(terminal.color_scheme)),
-    );
-    put(
-        root,
-        "terminal",
-        "textColorScheme",
-        terminal.text_color_scheme.map(|scheme| json!(scheme)),
-    );
-    put(
-        root,
-        "worktrees",
-        "directory",
-        config.worktrees.directory.as_ref().map(|v| json!(v)),
-    );
-    put(
-        root,
-        "agents",
-        "launchMode",
-        (config.agents.launch_mode != LaunchMode::Manual).then(|| json!("yolo")),
-    );
-    put_launch_arguments(root, &config.agents.launch_arguments);
-    let notifications = &config.notifications;
-    let notification_defaults = NotificationsConfig::default();
-    put(
-        root,
-        "notifications",
-        "onDone",
-        (notifications.on_done != notification_defaults.on_done)
-            .then(|| json!(notifications.on_done)),
-    );
-    put(
-        root,
-        "notifications",
-        "onNeedsYou",
-        (notifications.on_needs_you != notification_defaults.on_needs_you)
-            .then(|| json!(notifications.on_needs_you)),
-    );
-    put(
-        root,
-        "notifications",
-        "onUpdate",
-        (notifications.on_update != notification_defaults.on_update)
-            .then(|| json!(notifications.on_update)),
-    );
-    let updates = &config.updates;
-    let updates_defaults = UpdatesConfig::default();
-    put(
-        root,
-        "updates",
-        "checkAutomatically",
-        (updates.check_automatically != updates_defaults.check_automatically)
-            .then(|| json!(updates.check_automatically)),
-    );
-    let defaults = BotsConfig::default();
-    put_bot_switch(
-        root,
-        "chatgpt",
-        "enabled",
-        config.bots.chatgpt.enabled,
-        defaults.chatgpt.enabled,
-    );
-    put_bot_switch(
-        root,
-        "decider",
-        "enabled",
-        config.bots.decider.enabled,
-        defaults.decider.enabled,
-    );
-    put_bot_switch(
-        root,
-        "memory",
-        "capture",
-        config.bots.memory.capture,
-        defaults.memory.capture,
-    );
-    let usage = &config.usage;
-    let usage_defaults = UsageConfig::default();
-    put(
-        root,
-        "usage",
-        "visible",
-        (usage.visible != usage_defaults.visible).then(|| json!(usage.visible)),
-    );
-    put(
-        root,
-        "usage",
-        "providers",
-        (usage.providers != usage_defaults.providers).then(|| {
-            json!(
-                usage
-                    .providers
-                    .iter()
-                    .map(|harness| harness_name(*harness))
-                    .collect::<Vec<_>>()
-            )
-        }),
-    );
-    put(
-        root,
-        "usage",
-        "showNames",
-        (usage.show_names != usage_defaults.show_names).then(|| json!(usage.show_names)),
-    );
-    put(
-        root,
-        "usage",
-        "display",
-        (usage.display != usage_defaults.display).then(|| json!(usage.display)),
-    );
-    put(
-        root,
-        "usage",
-        "layout",
-        (usage.layout != usage_defaults.layout).then(|| json!(usage.layout)),
-    );
-    put(
-        root,
-        "usage",
-        "warnAt",
-        (usage.warn_at != usage_defaults.warn_at).then(|| json!(usage.warn_at)),
-    );
-    put(
-        root,
-        "usage",
-        "criticalAt",
-        (usage.critical_at != usage_defaults.critical_at).then(|| json!(usage.critical_at)),
-    );
-    let git = &config.git;
-    let git_defaults = GitConfig::default();
-    put(
-        root,
-        "git",
-        "commitMessageAgent",
-        (git.commit_message_agent != git_defaults.commit_message_agent)
-            .then(|| json!(git.commit_message_agent)),
-    );
-    put(
-        root,
-        "git",
-        "commitMessageStyle",
-        (git.commit_message_style != git_defaults.commit_message_style)
-            .then(|| json!(git.commit_message_style)),
-    );
-    put(
-        root,
-        "git",
-        "commitMessageInstructions",
-        git.commit_message_instructions
-            .as_ref()
-            .map(|text| json!(text)),
-    );
-    let orchestration = &config.orchestration;
-    let orchestration_defaults = OrchestrationConfig::default();
-    put(
-        root,
-        "orchestration",
-        "enabled",
-        (orchestration.enabled != orchestration_defaults.enabled)
-            .then(|| json!(orchestration.enabled)),
-    );
-    put(
-        root,
-        "orchestration",
-        "releaseFinishedWorkers",
-        (orchestration.release_finished_workers != orchestration_defaults.release_finished_workers)
-            .then(|| json!(orchestration.release_finished_workers)),
-    );
-    let browser = &config.browser;
-    let browser_defaults = BrowserConfig::default();
-    put(
-        root,
-        "browser",
-        "agentAccess",
-        (browser.agent_access != browser_defaults.agent_access)
-            .then(|| json!(browser.agent_access)),
-    );
-    put(
-        root,
-        "browser",
-        "allowedSites",
-        (!browser.allowed_sites.is_empty()).then(|| json!(browser.allowed_sites)),
-    );
+/// Writes `config` (tidied, as JSON) into `root`: a setting is present exactly when it differs from
+/// its default. Other keys and the order of the file are left as they were.
+fn apply(root: &mut Map<String, Value>, config: &Value, defaults: &Value) {
+    for setting in SETTINGS {
+        if let Kind::Arguments = setting.kind {
+            continue;
+        }
+        let path = setting.key.split('.').collect::<Vec<_>>();
+        let value = config.pointer(&pointer(setting.key));
+        let stored = (value != defaults.pointer(&pointer(setting.key)))
+            .then(|| value.cloned())
+            .flatten();
+        put_path(root, &path, stored);
+    }
+    put_launch_arguments(root, config.pointer("/agents/launchArguments"));
 }
 
-/// Writes only the switch under `bots.<section>`, so other keys in those objects survive. A default
-/// leaves no trace, the same as the other sections.
-fn put_bot_switch(
-    root: &mut Map<String, Value>,
-    section: &str,
-    key: &str,
-    enabled: bool,
-    default: bool,
-) {
-    if enabled != default {
-        let bots = root.entry("bots").or_insert_with(|| json!({}));
-        if !bots.is_object() {
-            // Already reported as invalid; the section is ours to rewrite.
-            *bots = json!({});
-        }
-        let Some(bots) = bots.as_object_mut() else {
-            return;
-        };
-        let entry = bots.entry(section).or_insert_with(|| json!({}));
-        if !entry.is_object() {
-            *entry = json!({});
-        }
-        if let Some(entry) = entry.as_object_mut() {
-            entry.insert(key.to_owned(), json!(enabled));
-        }
+/// Sets the value at a path, or removes it when `value` is `None`. A section a removal leaves
+/// empty goes too.
+fn put_path(root: &mut Map<String, Value>, path: &[&str], value: Option<Value>) {
+    let Some((first, rest)) = path.split_first() else {
         return;
-    }
-    if let Some(Value::Object(bots)) = root.get_mut("bots") {
-        if let Some(Value::Object(entry)) = bots.get_mut(section) {
-            entry.shift_remove(key);
-            if entry.is_empty() {
-                bots.shift_remove(section);
+    };
+    match rest.split_first() {
+        None => match value {
+            Some(value) => {
+                root.insert((*first).to_owned(), value);
             }
-        }
-        if bots.is_empty() {
-            root.shift_remove("bots");
-        }
-    }
-}
-
-/// Writes each agent's arguments under `agents.launchArguments`. Only the names Lynx knows are
-/// rewritten, so an entry for an agent this build does not know stays as the user wrote it.
-fn put_launch_arguments(root: &mut Map<String, Value>, arguments: &BTreeMap<HarnessId, String>) {
-    let agents = root.entry("agents").or_insert_with(|| json!({}));
-    if !agents.is_object() {
-        // Already reported as invalid; the section is ours to rewrite.
-        *agents = json!({});
-    }
-    let Some(agents) = agents.as_object_mut() else {
-        return;
-    };
-    let list = agents.entry("launchArguments").or_insert_with(|| json!({}));
-    if !list.is_object() {
-        *list = json!({});
-    }
-    let Some(list) = list.as_object_mut() else {
-        return;
-    };
-    for harness in supported() {
-        list.shift_remove(harness_name(harness));
-    }
-    for (harness, text) in arguments {
-        list.insert(harness_name(*harness).to_owned(), json!(text));
-    }
-    if list.is_empty() {
-        agents.shift_remove("launchArguments");
-    }
-    if agents.is_empty() {
-        root.shift_remove("agents");
-    }
-}
-
-fn put(root: &mut Map<String, Value>, section: &str, key: &str, value: Option<Value>) {
-    match value {
-        Some(value) => {
-            let entry = root
-                .entry(section)
-                .or_insert_with(|| Value::Object(Map::new()));
-            if !entry.is_object() {
+            None => {
+                root.shift_remove(*first);
+            }
+        },
+        Some(_) => match value {
+            Some(value) => {
+                let entry = root.entry((*first).to_owned()).or_insert_with(|| json!({}));
                 // Already reported as invalid; the section is ours to rewrite.
-                *entry = Value::Object(Map::new());
+                if !entry.is_object() {
+                    *entry = json!({});
+                }
+                if let Some(child) = entry.as_object_mut() {
+                    put_path(child, rest, Some(value));
+                }
             }
-            if let Some(object) = entry.as_object_mut() {
-                object.insert(key.to_owned(), value);
+            None => {
+                let Some(Value::Object(child)) = root.get_mut(*first) else {
+                    return;
+                };
+                put_path(child, rest, None);
+                if child.is_empty() {
+                    root.shift_remove(*first);
+                }
             }
-        }
-        None => {
-            let Some(object) = root.get_mut(section).and_then(Value::as_object_mut) else {
-                return;
-            };
-            object.shift_remove(key);
-            if object.is_empty() {
-                root.shift_remove(section);
-            }
-        }
+        },
     }
+}
+
+/// Writes the launch arguments under `agents.launchArguments`. Only the names Lynx knows are
+/// rewritten, so an entry for an agent this build does not know stays as the user wrote it.
+fn put_launch_arguments(root: &mut Map<String, Value>, arguments: Option<&Value>) {
+    let mut list = root
+        .get("agents")
+        .and_then(|agents| agents.get("launchArguments"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for name in supported().map(harness_name) {
+        list.shift_remove(name);
+    }
+    for (name, text) in arguments.and_then(Value::as_object).into_iter().flatten() {
+        list.insert(name.clone(), text.clone());
+    }
+    let value = (!list.is_empty()).then(|| Value::Object(list));
+    put_path(root, &["agents", "launchArguments"], value);
 }
 
 #[cfg(test)]
@@ -615,9 +347,11 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::agents::harness::HarnessId;
     use crate::config::app_config::{
-        BellStyle, ColorScheme, CommitMessageAgent, CommitMessageStyle, OrchestrationConfig,
-        TerminalConfig, UsageDisplay, UsageLayout, WorktreesConfig,
+        BellStyle, ColorScheme, CommitMessageAgent, CommitMessageStyle, DEFAULT_FONT_SIZE,
+        EXAMPLES, LaunchMode, NotificationsConfig, OrchestrationConfig, TerminalConfig,
+        UsageConfig, UsageDisplay, UsageLayout, WorktreesConfig, file_with,
     };
 
     fn setup() -> (ConfigStore, tempfile::TempDir) {
@@ -1131,5 +865,80 @@ mod tests {
             .update(AppConfig::default())
             .expect("back to defaults");
         assert_eq!(file_json(&store), json!({}));
+    }
+
+    fn file_value(store: &ConfigStore, key: &str) -> Option<Value> {
+        file_json(store).pointer(&pointer(key)).cloned()
+    }
+
+    #[test]
+    fn every_setting_is_written_when_it_differs_from_its_default_and_removed_when_reset() {
+        for &(key, valid, _) in EXAMPLES {
+            let (store, _dir) = setup();
+            let value: Value = serde_json::from_str(valid).expect("example");
+            let (config, issues) = parse_config(&file_with(key, value.clone()), &store.home);
+            assert!(issues.is_empty(), "{key}: {issues:?}");
+
+            store.update(config).expect(key);
+            assert_eq!(file_value(&store, key), Some(value), "{key}");
+
+            store.update(AppConfig::default()).expect(key);
+            assert_eq!(file_value(&store, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn every_setting_keeps_the_keys_of_this_build_that_do_not_exist_yet() {
+        let (store, _dir) = setup();
+        fs::create_dir_all(store.path().parent().expect("parent")).expect("mkdir");
+        fs::write(
+            store.path(),
+            r#"{ "future": 1, "terminal": { "futureTerminal": true }, "bots": { "chatgpt": { "futureBot": 1 } }, "agents": { "launchArguments": { "mystery": "--x" } } }"#,
+        )
+        .expect("write");
+        store.reload_if_changed();
+
+        for &(key, valid, _) in EXAMPLES {
+            let value: Value = serde_json::from_str(valid).expect("example");
+            let (config, _) = parse_config(&file_with(key, value), &store.home);
+            store.update(config).expect(key);
+
+            let saved = file_json(&store);
+            assert_eq!(saved.pointer("/future"), Some(&json!(1)), "{key}");
+            assert_eq!(
+                saved.pointer("/terminal/futureTerminal"),
+                Some(&json!(true)),
+                "{key}"
+            );
+            assert_eq!(
+                saved.pointer("/bots/chatgpt/futureBot"),
+                Some(&json!(1)),
+                "{key}"
+            );
+            assert_eq!(
+                saved.pointer("/agents/launchArguments/mystery"),
+                Some(&json!("--x")),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_config_writes_nothing_even_next_to_keys_this_build_does_not_know() {
+        let (store, _dir) = setup();
+        fs::create_dir_all(store.path().parent().expect("parent")).expect("mkdir");
+        fs::write(
+            store.path(),
+            r#"{ "bots": { "chatgpt": { "futureBot": 1 } } }"#,
+        )
+        .expect("write");
+        store.reload_if_changed();
+
+        store.update(AppConfig::default()).expect("update");
+
+        assert_eq!(
+            file_json(&store),
+            json!({ "bots": { "chatgpt": { "futureBot": 1 } } })
+        );
     }
 }

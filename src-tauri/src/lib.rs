@@ -19,6 +19,7 @@ mod process;
 mod pull_request;
 mod team;
 mod terminal;
+mod unix_secs;
 mod updates;
 mod usage;
 mod watching;
@@ -246,14 +247,19 @@ pub fn run() {
             // The manager records each session's owner; the browser tools read it.
             let owners = browser::SessionOwners::default();
 
-            // Agents reach the browser through the same loopback listener their hooks use.
-            let hook_hub = HookHub::start();
+            // Agents reach the browser through the same listener their hooks use.
+            let hub_home = lynx_home(app.path().home_dir()?);
+            let hook_hub = HookHub::start(&hub_home);
+            app.manage(hook_hub.clone());
+            // Windows only, until named pipes: its port changes with each run, so the address goes to a file.
             // A debug build keeps to its own variables unless it has a home of its own, so a
             // `tauri dev` next to the installed app does not take the file over from it.
-            if !cfg!(debug_assertions) || std::env::var_os("LYNX_HOME").is_some() {
-                // Without the file, agents fall back to the variables they started with.
-                let _ =
-                    hook_hub.publish_address(&lynx_home(app.path().home_dir()?).join("hub.json"));
+            #[cfg(windows)]
+            {
+                if !cfg!(debug_assertions) || std::env::var_os("LYNX_HOME").is_some() {
+                    // Without the file, agents fall back to the variables they started with.
+                    let _ = hook_hub.publish_address(&hub_home.join("hub.json"));
+                }
             }
             // A bot's Claude reaches the app through the hub, started from this executable. The registered
             // repositories are what it may ask to read.
@@ -343,14 +349,12 @@ pub fn run() {
             app.manage(Arc::clone(&bot_processes));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
-            bot_processes.on_ended(Arc::new(move |bot: &str, label: &str, note: &str| {
-                waking.wake(bot, label, note);
-                bots::bot_chat::BotChat::kick(
-                    Arc::clone(&waking),
-                    bot.to_owned(),
-                    label.to_owned(),
-                );
-            }));
+            bot_processes.on_ended(Arc::new(
+                move |session: &bots::conversation_key::SessionKey, note: &str| {
+                    waking.wake(session, note);
+                    bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
+                },
+            ));
             let bot_tools = Arc::new(bots::bot_tools::BotTools::new(
                 bot_chat,
                 Arc::clone(&registered),
@@ -393,7 +397,7 @@ pub fn run() {
                 hook_hub,
                 owners,
                 Some(daemon),
-                Some(terminal_database),
+                Some(Arc::clone(&terminal_database)),
             );
             // The Windows release binary is a GUI executable, so it cannot be this foreground job.
             if cfg!(unix)
@@ -407,13 +411,29 @@ pub fn run() {
                     }
                 }
             }
+            // The team holds the sessions' members, and tells the screen when it changes them.
+            {
+                use tauri_specta::Event;
+                let screen = app.handle().clone();
+                terminals.set_session_members(Arc::new(
+                    team::team_session_members::TeamSessionMembers::new(
+                        Arc::clone(&team),
+                        Box::new(move || {
+                            let _ = team::team_events::TeamChanged {}.emit(&screen);
+                        }),
+                    ),
+                ));
+            }
             app.manage(terminals.clone());
-            app.manage(Arc::new(orchestration::agent_wake::AgentWakes::new(
+            let wakes = Arc::new(orchestration::agent_wake::AgentWakes::new(
                 terminals.clone(),
                 reports,
-            )));
+                terminal_database,
+            ));
+            app.manage(Arc::clone(&wakes));
             // Restore after both are managed: a restored session's status event reaches them from its own thread.
             terminals.restore();
+            wakes.resume_reports();
             Ok(())
         })
         .build(tauri::generate_context!())

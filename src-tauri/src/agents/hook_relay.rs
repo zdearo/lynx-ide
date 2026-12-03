@@ -1,11 +1,10 @@
 //! `lynx-ide --agent-hook <harness> [event]`: what a harness runs for each hook event. It hands the
-//! event to the running app over loopback, then prints the harness's answer, which is `{}` for most.
+//! event to the running app through the hub, then prints the harness's answer, which is `{}` for most.
 //! `lynx-ide --agent-gate <harness>` is the hook before a gated tool call: it prints the verdict, and
 //! anything but an explicit allow is a deny.
 
 use std::env;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,6 +16,7 @@ use super::harness::{HarnessId, harness_named};
 use super::hook_events::EVENT_KEY;
 use super::hook_hub::{GATE_PATH, GateVerdict, HOOK_PATH, SESSION_ENV, TOKEN_HEADER};
 use super::hub_address::{self, HubAddress};
+use super::hub_link::Stream;
 
 const FLAG: &str = "--agent-hook";
 const GATE_FLAG: &str = "--agent-gate";
@@ -124,11 +124,10 @@ fn forward(target: &Target, harness: &str, payload: &Value) -> bool {
         "payload": payload,
     })
     .to_string();
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, target.address.port));
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, TIMEOUT) else {
+    let Ok(mut stream) = Stream::connect(&target.address.endpoint, TIMEOUT) else {
         return false;
     };
-    let _ = stream.set_write_timeout(Some(TIMEOUT));
+    stream.set_write_timeout(TIMEOUT);
     let request = format!(
         "POST {HOOK_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
         token = target.address.token,
@@ -137,7 +136,7 @@ fn forward(target: &Target, harness: &str, payload: &Value) -> bool {
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }
-    let _ = stream.set_read_timeout(Some(TIMEOUT));
+    stream.set_read_timeout(TIMEOUT);
     let mut reply = [0u8; 16];
     let read = stream.read(&mut reply).unwrap_or(0);
     reply[..read].starts_with(b"HTTP/1.1 2")
@@ -160,10 +159,9 @@ fn ask_gate(target: &Target, harness: &str, payload: &Value) -> Option<GateVerdi
         "payload": payload,
     })
     .to_string();
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, target.address.port));
-    let mut stream = TcpStream::connect_timeout(&address, GATE_TIMEOUT).ok()?;
-    let _ = stream.set_write_timeout(Some(GATE_TIMEOUT));
-    let _ = stream.set_read_timeout(Some(GATE_TIMEOUT));
+    let mut stream = Stream::connect(&target.address.endpoint, GATE_TIMEOUT).ok()?;
+    stream.set_write_timeout(GATE_TIMEOUT);
+    stream.set_read_timeout(GATE_TIMEOUT);
     let request = format!(
         "POST {GATE_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {token}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
         token = target.address.token,
@@ -222,7 +220,8 @@ mod gate_relay_tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::agents::hook_hub::{GateHandler, HookHub, PORT_ENV, TOKEN_ENV};
+    use crate::agents::hook_hub::{GateHandler, HookHub};
+    use crate::agents::hub_address::address_in;
 
     /// Answers every call with the verdict it was given.
     struct Fixed(GateVerdict);
@@ -234,26 +233,18 @@ mod gate_relay_tests {
     }
 
     /// A hub with one open bot session that answers with `verdict`, and the target the relay uses there.
-    fn hub_and_target(verdict: GateVerdict) -> (HookHub, Target) {
-        let hub = HookHub::start();
+    /// The folder is returned too: the hub's socket goes with it.
+    fn hub_and_target(verdict: GateVerdict) -> (tempfile::TempDir, HookHub, Target) {
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         let (input, _inbox) = mpsc::channel();
         hub.register("bot:ada:t1", input);
         hub.set_gate_handler(Arc::new(Fixed(verdict)));
-        let env = hub.session_env("bot:ada:t1");
-        let value = |key: &str| {
-            env.iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-                .expect("the hub sets it")
-        };
         let target = Target {
             session: "bot:ada:t1".to_owned(),
-            address: HubAddress {
-                port: value(PORT_ENV).parse().expect("a port"),
-                token: value(TOKEN_ENV),
-            },
+            address: address_in(&hub.session_env("bot:ada:t1")),
         };
-        (hub, target)
+        (home, hub, target)
     }
 
     fn decision(output: &Value) -> &str {
@@ -264,7 +255,7 @@ mod gate_relay_tests {
 
     #[test]
     fn an_allow_from_the_app_is_an_allow_on_the_call() {
-        let (_hub, target) = hub_and_target(GateVerdict::allow("read-only"));
+        let (_home, _hub, target) = hub_and_target(GateVerdict::allow("read-only"));
 
         let verdict = ask_gate(
             &target,
@@ -280,7 +271,7 @@ mod gate_relay_tests {
 
     #[test]
     fn a_deny_from_the_app_stays_a_deny_with_its_reason() {
-        let (_hub, target) = hub_and_target(GateVerdict::deny("needs approval"));
+        let (_home, _hub, target) = hub_and_target(GateVerdict::deny("needs approval"));
 
         let output = gate_output(ask_gate(
             &target,
@@ -297,12 +288,12 @@ mod gate_relay_tests {
 
     #[test]
     fn no_verdict_is_a_deny_for_a_wrong_token_or_a_session_the_app_does_not_know() {
-        let (_hub, target) = hub_and_target(GateVerdict::allow("read-only"));
+        let (_home, _hub, target) = hub_and_target(GateVerdict::allow("read-only"));
         let wrong_token = Target {
             session: target.session.clone(),
             address: HubAddress {
-                port: target.address.port,
                 token: "nope".to_owned(),
+                ..target.address.clone()
             },
         };
         let stranger = Target {
@@ -347,27 +338,20 @@ mod tests {
     use super::*;
     use crate::agents::agent_monitor::AgentInput;
     use crate::agents::harness::HarnessId;
-    use crate::agents::hook_hub::{HookHub, PORT_ENV, TOKEN_ENV};
+    use crate::agents::hook_hub::HookHub;
+    use crate::agents::hub_address::address_in;
+    use crate::agents::hub_link::Endpoint;
 
     /// The relay's request must be the one the listener reads: same path, token and envelope.
     #[test]
     fn a_relayed_event_reaches_the_session_it_came_from() {
-        let hub = HookHub::start();
+        let home = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(home.path());
         let (input, inbox) = mpsc::channel();
         hub.register("s1", input);
-        let env = hub.session_env("s1");
-        let value = |key: &str| {
-            env.iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value.clone())
-                .expect("variable is set")
-        };
         let target = Target {
             session: "s1".to_owned(),
-            address: HubAddress {
-                port: value(PORT_ENV).parse().expect("port"),
-                token: value(TOKEN_ENV),
-            },
+            address: address_in(&hub.session_env("s1")),
         };
 
         assert!(forward(
@@ -385,19 +369,74 @@ mod tests {
         }
     }
 
-    /// The app restarted under a running agent: the session still has the old port and token, and
-    /// the file names the new hub.
+    /// The app restarted under a running agent. The socket is the same path and the token is the one the
+    /// folder keeps, so the session's variables still reach the new hub. A token the folder no longer
+    /// holds is refused, and the session's new variables are accepted.
+    #[cfg(unix)]
+    #[test]
+    fn an_event_reaches_the_restarted_app_through_the_same_socket_and_token() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let before = HookHub::start(home.path());
+        let (input, _inbox) = mpsc::channel();
+        before.register("s1", input);
+        let given = Target {
+            session: "s1".to_owned(),
+            address: address_in(&before.session_env("s1")),
+        };
+
+        // Restart: a new hub in the same folder, which knows the session again.
+        let after = HookHub::start(home.path());
+        let (input, inbox) = mpsc::channel();
+        after.register("s1", input);
+        assert!(forward(
+            &given,
+            "claude",
+            &json!({ "hook_event_name": "Stop" })
+        ));
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(2)),
+            Ok(AgentInput::Hook { .. })
+        ));
+
+        // The folder's token is replaced: the old token is refused, the new variables are accepted.
+        std::fs::remove_file(home.path().join(hub_address::TOKEN_FILE)).expect("remove token");
+        let rotated = HookHub::start(home.path());
+        let (input, inbox) = mpsc::channel();
+        rotated.register("s1", input);
+        assert!(!forward(
+            &given,
+            "claude",
+            &json!({ "hook_event_name": "Stop" })
+        ));
+        assert!(inbox.recv_timeout(Duration::from_millis(100)).is_err());
+        let fresh = Target {
+            session: "s1".to_owned(),
+            address: address_in(&rotated.session_env("s1")),
+        };
+        assert!(forward(
+            &fresh,
+            "claude",
+            &json!({ "hook_event_name": "Stop" })
+        ));
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(2)),
+            Ok(AgentInput::Hook { .. })
+        ));
+    }
+
+    /// Windows keeps its published address: the app restarted on a new port, and the file names it.
+    #[cfg(windows)]
     #[test]
     fn an_event_reaches_the_restarted_app_through_the_published_address() {
-        let hub = HookHub::start();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let hub = HookHub::start(dir.path());
         let (input, inbox) = mpsc::channel();
         hub.register("s1", input);
-        let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("hub.json");
         hub.publish_address(&file).expect("publish");
         let target = Target {
             session: "s1".to_owned(),
-            address: hub_address::read(&file).expect("address"),
+            address: crate::agents::hub_file::read(&file).expect("address"),
         };
 
         assert!(forward(
@@ -414,11 +453,15 @@ mod tests {
 
     #[test]
     fn a_failed_relay_is_silent() {
-        // Nothing listens on port 1, so the connection is refused and the event is dropped.
+        // Nothing listens there, so the connection is refused and the event is dropped.
+        #[cfg(unix)]
+        let endpoint = Endpoint::Socket(std::path::PathBuf::from("/nonexistent-lynx-hub/hub.sock"));
+        #[cfg(windows)]
+        let endpoint = Endpoint::Port(1);
         let target = Target {
             session: "s1".to_owned(),
             address: HubAddress {
-                port: 1,
+                endpoint,
                 token: "t".to_owned(),
             },
         };

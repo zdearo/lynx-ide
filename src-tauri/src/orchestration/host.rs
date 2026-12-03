@@ -15,8 +15,9 @@ use crate::agents::harness::HarnessId;
 use crate::agents::hook_install::HookInstallState;
 use crate::agents::hook_targets::HookTargets;
 use crate::agents::launch_line::launch_line_with_effort;
-use crate::bots::bot_bridge::{bot_of_session, parse_session};
+use crate::bots::bot_bridge::bot_of_session;
 use crate::bots::bot_chat::BotChat;
+use crate::bots::conversation_key::SessionKey;
 use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
@@ -24,6 +25,7 @@ use crate::git::git_command::git;
 use crate::team::team_events::TeamChanged;
 use crate::terminal::Shell;
 use crate::terminal::pasted_text::as_paste;
+use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_events::WorktreeCreated;
 use crate::workspace::workspace_service::WorkspaceService;
@@ -57,7 +59,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn notify(&self, session: &str) {
-        let Some((bot, label)) = parse_session(session) else {
+        let Ok(key) = session.parse::<SessionKey>() else {
             // An agent orchestrator is woken through its terminal, once it is idle.
             if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {
                 wakes.note(session);
@@ -65,9 +67,8 @@ impl WorkerHost for AppWorkers {
             return;
         };
         let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
-        let (bot, label) = (bot.to_owned(), label.to_owned());
-        chat.wake_reports(&bot, &label);
-        BotChat::kick(chat, bot, label);
+        chat.wake_reports(&key);
+        BotChat::kick(chat, key);
     }
 
     fn changed(&self) {
@@ -158,7 +159,7 @@ impl WorkerHost for AppWorkers {
         let allowed = self
             .app
             .state::<Arc<BotChat>>()
-            .worker_grants(bot)
+            .worker_grants(&bot)
             .is_ok_and(|grants| {
                 repo.is_some_and(|repo| grants.iter().any(|grant| grant.id == repo))
             });
@@ -190,9 +191,15 @@ impl WorkerHost for AppWorkers {
         land_branch(Path::new(from), Path::new(into))
     }
 
-    fn start(&self, worktree: &str, command: &str) -> Result<String, String> {
+    fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
         self.terminals()
-            .create(worktree, Some(command), 120, 32)
+            .create(
+                worktree,
+                Some(command),
+                120,
+                32,
+                Owner::Member(member_id.to_owned()),
+            )
             .map(|info| info.id)
             .map_err(|error| error.to_string())
     }

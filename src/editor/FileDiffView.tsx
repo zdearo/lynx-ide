@@ -36,8 +36,10 @@ export function FileDiffView({
   file: OpenFile;
 }) {
   const mode = useDiffModeStore((state) => state.mode);
-  // A new read of the changes means the files may have changed: look again.
-  const tick = useChangesStore((state) => state.byWorktree[worktreePath]?.tick);
+  // A new version of the changes means the files may have changed: look again.
+  const version = useChangesStore(
+    (state) => state.byWorktree[worktreePath]?.version,
+  );
   const change = useChangesStore((state) =>
     changeOf(state.byWorktree[worktreePath], file.path),
   );
@@ -103,7 +105,7 @@ export function FileDiffView({
     file.commit,
     file.diffSource,
     file.revision,
-    tick,
+    version,
     attempt,
   ]);
 

@@ -1371,6 +1371,13 @@ await session(
     );
 
     check(
+      "Git-ignored folders are hidden at first",
+      (await item(/^node_modules/).count()) === 0,
+    );
+    await panel.getByRole("button", { name: "File visibility" }).click();
+    await p.getByRole("menuitemcheckbox", { name: "Show Git-ignored" }).click();
+    await item(/node_modules.*ignored by Git/).waitFor();
+    check(
       "ignored files are announced as ignored",
       (await item(/node_modules.*ignored by Git/).count()) === 1,
     );
@@ -1434,17 +1441,40 @@ await session(
       (await p.locator('[role="treeitem"][tabindex="0"]').count()) === 1,
     );
 
+    // Record the selected terminal input; it need not currently own the visible terminal.
+    await p.evaluate(() => {
+      const original = window.__TAURI_INTERNALS__.invoke;
+      window.__filesWrites = [];
+      window.__TAURI_INTERNALS__.invoke = (command, args, ...rest) => {
+        if (command === "write_terminal") window.__filesWrites.push(args);
+        return original(command, args, ...rest);
+      };
+    });
+
     // Actions.
     await item(/^README\.md(,|$)/).hover();
     await p.getByRole("button", { name: "Actions for README.md" }).click();
-    await p.getByRole("menuitem", { name: "Send path to terminal" }).click();
+    await p.getByRole("menuitem", { name: "Send path to agent" }).click();
+    const picker = p.getByRole("combobox", {
+      name: "Select a running agent in this worktree",
+    });
+    const target = await picker
+      .locator("option")
+      .filter({ hasText: "Claude" })
+      .first()
+      .getAttribute("value");
+    await picker.selectOption(String(target));
+    await p.getByRole("button", { name: "Insert path" }).click();
     await settle(p, 400);
-    // Every session stays mounted; readTerminal reads the one on screen.
-    const typed = await readTerminal(p);
     check(
-      "Send path to terminal types the path at the prompt",
-      typed.includes("README.md"),
-      typed.slice(-120),
+      "Send path to agent inserts without submitting in the chosen session",
+      await p.evaluate(
+        (id) =>
+          window.__filesWrites.some(
+            (entry) => entry.id === id && entry.data === "README.md ",
+          ),
+        target,
+      ),
     );
     check(
       "using the terminal keeps the Files panel open",
@@ -1454,13 +1484,28 @@ await session(
     await item(/^README\.md(,|$)/).focus();
     await p.keyboard.press("End");
     await item(/^a file with spaces\.md$/).click({ button: "right" });
-    await p.getByRole("menuitem", { name: "Send path to terminal" }).click();
+    await p.getByRole("menuitem", { name: "Send path to agent" }).click();
+    const pickerWithSpaces = p.getByRole("combobox", {
+      name: "Select a running agent in this worktree",
+    });
+    const targetWithSpaces = await pickerWithSpaces
+      .locator("option")
+      .filter({ hasText: "Claude" })
+      .first()
+      .getAttribute("value");
+    await pickerWithSpaces.selectOption(String(targetWithSpaces));
+    await p.getByRole("button", { name: "Insert path" }).click();
     await settle(p, 400);
-    const typedWithSpaces = await readTerminal(p);
     check(
       "a path with spaces is quoted for the shell",
-      typedWithSpaces.includes("'a file with spaces.md'"),
-      typedWithSpaces.slice(-160),
+      await p.evaluate(
+        (id) =>
+          window.__filesWrites.some(
+            (entry) =>
+              entry.id === id && entry.data === "'a file with spaces.md' ",
+          ),
+        targetWithSpaces,
+      ),
     );
 
     await item(/^a file with spaces\.md$/).focus();
@@ -1473,6 +1518,7 @@ await session(
       (await p.evaluate(() => navigator.clipboard.readText())) === "docs",
     );
     await item(/^docs(,|$)/).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "More actions" }).hover();
     await p.getByRole("menuitem", { name: "Copy path", exact: true }).click();
     await settle(p, 300);
     check(
@@ -1483,6 +1529,7 @@ await session(
       await p.evaluate(() => navigator.clipboard.readText()),
     );
     await item(/^README\.md(,|$)/).click({ button: "right" });
+    await p.getByRole("menuitem", { name: "More actions" }).hover();
     await p.getByRole("menuitem", { name: "Open containing folder" }).click();
     await settle(p, 200);
     check(
@@ -1499,7 +1546,7 @@ await session(
     check(
       "Shift+F10 opens the actions menu for the focused row",
       (await p
-        .getByRole("menuitem", { name: "Copy path", exact: true })
+        .getByRole("menuitem", { name: "Copy relative path", exact: true })
         .count()) === 1,
     );
     await p.keyboard.press("Escape");
@@ -1544,6 +1591,41 @@ await session(
 
 await session("?mock=full", 1400, 800, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await openSidePanelSection(p, "Files");
+  const item = p.getByRole("treeitem", { name: /^README\.md(,|$)/ });
+  await item.click();
+  const editorTab = p.getByRole("tab", { name: /^README\.md/ });
+  await editorTab.waitFor();
+  const ask = async () => {
+    await item.click({ button: "right" });
+    const action = p.getByRole("menuitem", {
+      name: "Delete file",
+      exact: true,
+    });
+    await action.click();
+    await p.getByRole("alertdialog").waitFor();
+  };
+  await ask();
+  await p.getByRole("button", { name: "Cancel", exact: true }).click();
+  check(
+    "canceling a file deletion retains the explorer row and editor tab",
+    (await item.count()) === 1 && (await editorTab.count()) === 1,
+  );
+  await ask();
+  await p
+    .getByRole("button", { name: "Delete permanently", exact: true })
+    .click();
+  await item.waitFor({ state: "detached" });
+  check(
+    "confirming a file deletion removes just its row and editor tab",
+    (await item.count()) === 0 &&
+      (await editorTab.count()) === 0 &&
+      (await p.getByRole("treeitem", { name: /^src(,|$)/ }).count()) === 1,
+  );
+});
+
+await session("?mock=full", 1400, 800, async (p) => {
+  await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 400);
   await p.keyboard.press("Control+Shift+E");
   await settle(p, 500);
@@ -1553,10 +1635,13 @@ await session("?mock=full", 1400, 800, async (p) => {
   await item(/^src(,|$)/).click();
   await settle(p, 300);
   await item(/^App\.tsx(,|$)/).click();
+  await p.locator(".cm-content").waitFor();
   check(
-    "one click selects a file without opening it",
-    (await fileTabs.count()) === 0 &&
-      (await p.locator(".cm-editor").count()) === 0,
+    "one click opens an editable preview and focuses the editor",
+    (await fileTabs.getByRole("tab", { name: /App\.tsx/ }).count()) === 1 &&
+      (await p
+        .locator(".cm-content")
+        .evaluate((el) => el === document.activeElement)),
   );
   await item(/^App\.tsx(,|$)/).dblclick();
   await p.locator(".cm-editor").waitFor({ timeout: 5000 });
@@ -1607,7 +1692,7 @@ await session("?mock=full", 1400, 800, async (p) => {
     "typing again marks it unsaved",
     (await fileTabs.getByText("unsaved changes").count()) === 1,
   );
-  await p
+  await fileTabs
     .getByText("unsaved changes")
     .waitFor({ state: "detached", timeout: 4000 })
     .catch(() => {});

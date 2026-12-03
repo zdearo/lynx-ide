@@ -13,6 +13,14 @@ const EMPTY_TREE: TreeState = { directories: {}, expanded: {}, selected: null };
 
 interface ExplorerState {
   trees: Record<string, TreeState>;
+  reveal: (worktree: string, path: string) => Promise<void>;
+  reveals: Record<string, number>;
+  createRequest: {
+    worktree: string;
+    directory: string;
+    folder: boolean;
+  } | null;
+  requestCreate: (request: ExplorerState["createRequest"]) => void;
 
   /** Loads one folder. Entries already on screen stay put while it reloads. */
   load: (worktreePath: string, directory: string) => Promise<void>;
@@ -48,6 +56,32 @@ export const useExplorerStore = create<ExplorerState>((set, get) => {
 
   return {
     trees: {},
+    reveals: {},
+    createRequest: null,
+    requestCreate: (createRequest) => set({ createRequest }),
+    async reveal(worktree, path) {
+      const parents = path.split("/").slice(0, -1);
+      const all = parents.map((_, i) => parents.slice(0, i + 1).join("/"));
+      await Promise.all(
+        ["", ...all].map((directory) => get().load(worktree, directory)),
+      );
+      update(worktree, (tree) => ({
+        ...tree,
+        selected: path,
+        expanded: {
+          ...tree.expanded,
+          ...Object.fromEntries(
+            all.map((directory) => [directory, true as const]),
+          ),
+        },
+      }));
+      set((state) => ({
+        reveals: {
+          ...state.reveals,
+          [worktree]: (state.reveals[worktree] ?? 0) + 1,
+        },
+      }));
+    },
 
     async load(worktreePath, directory) {
       const previous = get().trees[worktreePath]?.directories[directory];

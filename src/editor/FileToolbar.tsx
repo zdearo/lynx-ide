@@ -7,6 +7,8 @@ import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import { useDiffModeStore, type DiffMode } from "@/editor/diff-mode";
 import {
+  editorFilePath,
+  openWorkingDiff,
   useEditorStore,
   type FileView,
   type OpenFile,
@@ -67,8 +69,9 @@ export function FileToolbar({
   worktreePath: string;
   file: OpenFile;
 }) {
+  const realPath = editorFilePath(file);
   const change = useChangesStore((state) =>
-    changeOf(state.byWorktree[worktreePath], file.path),
+    changeOf(state.byWorktree[worktreePath], realPath),
   );
   const changes = useChangesStore(
     (state) => state.byWorktree[worktreePath]?.files,
@@ -77,12 +80,16 @@ export function FileToolbar({
   const setMode = useDiffModeStore((state) => state.setMode);
   // Steps and staging follow the worktree's own changes; an old commit's diff has neither.
   const review = file.view === "diff" && !file.commit && changes !== undefined;
-  const previous = review ? adjacentChange(changes, file.path, -1) : null;
-  const next = review ? adjacentChange(changes, file.path, 1) : null;
+  const previous = review ? adjacentChange(changes, realPath, -1) : null;
+  const next = review ? adjacentChange(changes, realPath, 1) : null;
   const canStage =
     review && change !== undefined && change.unstaged !== "conflicted";
 
   function open(target: ChangedFile) {
+    if (file.reviewPath) {
+      void openWorkingDiff(worktreePath, target.path, target.originalPath);
+      return;
+    }
     void useEditorStore.getState().open(worktreePath, target.path, {
       preview: true,
       view: "diff",
@@ -104,9 +111,9 @@ export function FileToolbar({
     >
       <span
         className="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground"
-        title={file.commit?.path ?? file.path}
+        title={realPath}
       >
-        {file.commit?.path ?? file.path}
+        {realPath}
       </span>
       {file.commit && (
         <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta font-mono text-muted-foreground">
@@ -139,34 +146,49 @@ export function FileToolbar({
           ]}
         />
       )}
-      <Segment<FileView>
-        label={copy.editor.viewGroup}
-        value={file.view}
-        onChange={(view) => {
-          // Editing leaves the expanded review: the editor shows the same file, still open.
-          if (view === "edit") {
+      {file.reviewPath ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
             useRightPanelStore.getState().expandSection(null);
-          }
-          useEditorStore.getState().setView(worktreePath, file.path, view);
-        }}
-        options={[
-          {
-            id: "edit",
-            label: copy.editor.viewEdit,
-            disabled:
-              Boolean(file.commit) ||
-              file.imageUrl !== null ||
-              (file.status === "error" && file.view !== "edit"),
-          },
-          {
-            id: "diff",
-            label: copy.editor.viewDiff,
-            disabled:
-              file.imageUrl !== null ||
-              (!change && file.view !== "diff" && !file.commit),
-          },
-        ]}
-      />
+            void useEditorStore
+              .getState()
+              .open(worktreePath, realPath, { view: "edit" });
+          }}
+        >
+          {copy.files.open}
+        </Button>
+      ) : (
+        <Segment<FileView>
+          label={copy.editor.viewGroup}
+          value={file.view}
+          onChange={(view) => {
+            // Editing leaves the expanded review: the editor shows the same file, still open.
+            if (view === "edit") {
+              useRightPanelStore.getState().expandSection(null);
+            }
+            useEditorStore.getState().setView(worktreePath, file.path, view);
+          }}
+          options={[
+            {
+              id: "edit",
+              label: copy.editor.viewEdit,
+              disabled:
+                Boolean(file.commit) ||
+                file.imageUrl !== null ||
+                (file.status === "error" && file.view !== "edit"),
+            },
+            {
+              id: "diff",
+              label: copy.editor.viewDiff,
+              disabled:
+                file.imageUrl !== null ||
+                (!change && file.view !== "diff" && !file.commit),
+            },
+          ]}
+        />
+      )}
       {previous && (
         <TooltipIconButton
           label={copy.diff.previous}

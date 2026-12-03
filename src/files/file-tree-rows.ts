@@ -45,14 +45,18 @@ export function childPath(directory: string, name: string): string {
 }
 
 /** The rows to draw, top to bottom, for the folders that are open. */
-export function visibleRows(tree: TreeState): TreeRow[] {
+export function visibleRows(
+  tree: TreeState,
+  include: (entry: FileEntry) => boolean = () => true,
+): TreeRow[] {
   const rows: TreeRow[] = [];
 
   const walk = (directory: string, depth: number) => {
     const state = tree.directories[directory];
     if (!state) return;
 
-    for (const entry of state.entries) {
+    const shown = state.entries.filter(include);
+    for (const entry of shown) {
       const path = childPath(directory, entry.name);
       const isDirectory = entry.kind === "directory";
       const expanded = isDirectory && tree.expanded[path] === true;
@@ -88,7 +92,7 @@ export function visibleRows(tree: TreeState): TreeRow[] {
         text: state.error ?? "Could not read this folder",
       });
     }
-    if (state.status === "ready" && state.entries.length === 0) {
+    if (state.status === "ready" && shown.length === 0) {
       rows.push({
         type: "note",
         path: `${directory}\0empty`,
@@ -101,4 +105,55 @@ export function visibleRows(tree: TreeState): TreeRow[] {
 
   walk("", 0);
   return rows;
+}
+
+/** Make a read-only tree of matches, including the folders that lead to those matches. */
+export function resultTree(
+  paths: readonly { path: string; ignored: boolean }[],
+  collapsed: ReadonlySet<string>,
+): TreeState {
+  const entries = new Map<string, Map<string, FileEntry>>();
+  const expanded: TreeState["expanded"] = {};
+  const ensure = (path: string) => {
+    let items = entries.get(path);
+    if (!items) entries.set(path, (items = new Map()));
+    return items;
+  };
+  ensure("");
+  for (const file of paths) {
+    const parts = file.path.split("/");
+    let parent = "";
+    for (const [index, name] of parts.entries()) {
+      const folder = index < parts.length - 1;
+      const items = ensure(parent);
+      if (!items.has(name))
+        items.set(name, {
+          name,
+          kind: folder ? "directory" : "file",
+          ignored: !folder && file.ignored,
+          symlink: false,
+        });
+      parent = childPath(parent, name);
+      if (folder && !collapsed.has(parent)) expanded[parent] = true;
+    }
+  }
+  return {
+    directories: Object.fromEntries(
+      [...entries].map(([path, items]) => [
+        path,
+        {
+          status: "ready",
+          entries: [...items.values()].sort(
+            (a, b) =>
+              Number(a.kind === "file") - Number(b.kind === "file") ||
+              a.name.localeCompare(b.name),
+          ),
+          error: null,
+          truncated: false,
+        },
+      ]),
+    ),
+    expanded,
+    selected: null,
+  };
 }

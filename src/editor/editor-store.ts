@@ -17,6 +17,8 @@ export type FileView = "edit" | "diff";
 export interface OpenFile {
   /** Relative to the worktree, with `/`. */
   path: string;
+  /** The real file path of an explicitly opened working-tree diff tab. */
+  reviewPath?: string;
   name: string;
   /** A preview tab is temporary: opening another preview replaces it, and editing makes it permanent. */
   preview: boolean;
@@ -51,6 +53,7 @@ type SaveOutcome = "saved" | "conflict";
 export interface OpenOptions {
   /** Open as a temporary tab. Opening a file that is already open as permanent keeps it permanent. */
   preview?: boolean;
+  reviewPath?: string;
   view?: FileView;
   originalPath?: string | null;
   /** The originating Changes row also sets the initial comparison. */
@@ -172,6 +175,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
       }
       const entry: OpenFile = {
         path,
+        reviewPath: options.reviewPath,
         preview,
         view: options.commit
           ? "diff"
@@ -184,10 +188,12 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
           : { kind: "head" },
         changeSection: options.changeSection ?? null,
         commit: options.commit ?? null,
-        name: options.commit
-          ? `${fileName(options.commit.path)} @ ${options.commit.hash.slice(0, 7)}`
-          : fileName(path),
-        status: options.commit ? "ready" : "loading",
+        name: options.reviewPath
+          ? `${fileName(options.reviewPath)} · Diff`
+          : options.commit
+            ? `${fileName(options.commit.path)} @ ${options.commit.hash.slice(0, 7)}`
+            : fileName(path),
+        status: options.commit || options.reviewPath ? "ready" : "loading",
         imageUrl: null,
         text: "",
         hash: null,
@@ -214,7 +220,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
         };
       });
       // A file of an old commit has no text to read: only its diff is shown.
-      if (!options.commit) await load(worktreePath, path);
+      if (!options.commit && !options.reviewPath)
+        await load(worktreePath, path);
     },
 
     pin(worktreePath, path) {
@@ -319,3 +326,20 @@ useTerminalStore.subscribe((state, previous) => {
     }
   }
 });
+
+export function editorFilePath(file: OpenFile): string {
+  return file.commit?.path ?? file.reviewPath ?? file.path;
+}
+
+/** Explicit review is a second tab; it must not replace or remount a dirty editing tab. */
+export function openWorkingDiff(
+  worktreePath: string,
+  path: string,
+  originalPath: string | null = null,
+) {
+  return useEditorStore.getState().open(worktreePath, `review:${path}`, {
+    view: "diff",
+    reviewPath: path,
+    originalPath,
+  });
+}

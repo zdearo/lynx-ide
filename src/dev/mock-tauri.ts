@@ -571,6 +571,15 @@ export function installMockTauri(scenario: string): void {
     fileExists: scenario === "broken",
     fileBroken: scenario === "broken",
   };
+  const worktreeFiles = new Map<string, Record<string, MockEntry[]>>();
+  function filesFor(worktree: string) {
+    let files = worktreeFiles.get(worktree);
+    if (!files) {
+      files = structuredClone(MOCK_FILES);
+      worktreeFiles.set(worktree, files);
+    }
+    return files;
+  }
   const fileContents = new Map<string, { content: string; hash: string }>();
   let writeCounter = 0;
   // The ChatGPT sign-in in miniature: the browser step is skipped, and the answer comes a moment later.
@@ -1522,7 +1531,7 @@ export function installMockTauri(scenario: string): void {
       switch (command) {
         case "list_directory": {
           const folder = String(args.relativePath);
-          const entries = MOCK_FILES[folder];
+          const entries = filesFor(String(args.worktreePath))[folder];
           if (!entries)
             throw { kind: "pathNotFound", message: `${folder} does not exist` };
           await delay(120);
@@ -1535,6 +1544,101 @@ export function installMockTauri(scenario: string): void {
             })),
             truncated: false,
           };
+        }
+        case "search_worktree_files": {
+          const files = filesFor(String(args.worktreePath));
+          const directory = String(args.directory);
+          const query = String(args.query).trim().toLowerCase();
+          return Object.entries(files)
+            .flatMap(([parent, entries]) =>
+              entries
+                .filter((e) => e.kind === "file")
+                .map((entry) => ({
+                  path: parent ? `${parent}/${entry.name}` : entry.name,
+                  ignored: entry.ignored ?? false,
+                })),
+            )
+            .filter(
+              ({ path, ignored }) =>
+                (!directory || path.startsWith(directory + "/")) &&
+                (args.includeIgnored || !ignored) &&
+                (args.includeHidden ||
+                  !path.split("/").some((x) => x.startsWith("."))) &&
+                path.toLowerCase().includes(query),
+            )
+            .slice(0, 250);
+        }
+        case "create_worktree_path":
+        case "rename_worktree_file": {
+          const worktree = String(args.worktreePath);
+          const files = filesFor(worktree);
+          const oldPath =
+            command === "rename_worktree_file"
+              ? String(args.relativePath)
+              : null;
+          const directory =
+            oldPath === null
+              ? String(args.directory)
+              : oldPath.split("/").slice(0, -1).join("/");
+          const name = String(args.name);
+          const entries = files[directory];
+          if (
+            !entries ||
+            !name ||
+            name.includes("/") ||
+            entries.some((entry) => entry.name === name)
+          )
+            throw { kind: "invalidPath", message: "The path is not available" };
+          const path = directory ? `${directory}/${name}` : name;
+          if (oldPath !== null) {
+            const from = entries.find(
+              (item) =>
+                item.name === oldPath.split("/").at(-1) && item.kind === "file",
+            );
+            if (!from)
+              throw {
+                kind: "pathNotFound",
+                message: "The file no longer exists",
+              };
+            from.name = name;
+            const cached = fileContents.get(`${worktree}::${oldPath}`);
+            const content = cached?.content ?? MOCK_CONTENT[oldPath] ?? "";
+            fileContents.set(`${worktree}::${path}`, {
+              content,
+              hash: cached?.hash ?? `h-${content.length}`,
+            });
+          } else {
+            entries.push(args.folder ? dir(name) : file(name));
+            if (args.folder) files[path] = [];
+            else
+              fileContents.set(`${worktree}::${path}`, {
+                content: "",
+                hash: "h-0",
+              });
+          }
+          return path;
+        }
+        case "delete_worktree_file": {
+          const worktree = String(args.worktreePath);
+          const path = String(args.relativePath);
+          const parts = path.split("/");
+          const name = parts.pop();
+          const files = filesFor(worktree);
+          const folder = parts.join("/");
+          const entries = files[folder];
+          const index =
+            entries?.findIndex(
+              (entry) =>
+                entry.name === name && entry.kind === "file" && !entry.symlink,
+            ) ?? -1;
+          if (index < 0)
+            throw {
+              kind: "pathNotFound",
+              message: "The file no longer exists",
+            };
+          entries.splice(index, 1);
+          fileContents.delete(`${worktree}::${path}`);
+          return null;
         }
         case "get_plan_usage": {
           await delay(60);

@@ -1,6 +1,6 @@
 [package]
 name = "lynx-ide"
-version = "0.8.0"
+version = "0.8.1"
 license = "AGPL-3.0-only"
 description = "Agentic Development Environment: parallel coding agents in isolated git worktrees"
 edition = "2024"
@@ -87,6 +87,7 @@ tauri = { version = "2", features = ["test"] }
 
 [target."cfg(unix)".dependencies]
 nix = { version = "0.31.3", features = ["signal"] }
+rustix = { version = "1.1.5", features = ["fs"] }
 
 [target."cfg(windows)".dependencies]
 sysinfo = "0.39.6"

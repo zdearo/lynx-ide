@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import type { TeamNote } from "@/bindings";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
+import { TeamNoteRichEditor } from "@/team/TeamNoteRichEditor";
 import {
   clearTeamNoteDraft,
   newTeamNoteDraft,
@@ -59,25 +59,20 @@ export function TeamNoteEditor({
           </p>
         </div>
       )}
-      <Textarea
-        aria-label={noteCopy.label(name)}
+      <TeamNoteRichEditor
+        label={noteCopy.label(name)}
         value={text}
         readOnly={saving}
-        onChange={(event) =>
+        onChange={(value) =>
           useTeamNoteDrafts.getState().setDraft(key, {
             ...draft,
-            text: event.target.value,
+            text: value,
           })
         }
-        onKeyDown={(event) => {
-          if (event.key === "Escape") event.stopPropagation();
-          else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-            event.preventDefault();
-            if (!conflict) void save(base);
-          }
+        onSave={() => {
+          if (!conflict && text !== base) void save(base);
         }}
         autoFocus
-        className="text-nested min-h-32 max-h-96"
       />
       <div className="flex flex-wrap items-center justify-end gap-2">
         {text !== base && (
@@ -111,7 +106,7 @@ export function TeamNoteEditor({
           <Button
             type="button"
             size="sm"
-            disabled={saving}
+            disabled={saving || text === base}
             onClick={() => void save(base)}
           >
             {noteCopy.save}

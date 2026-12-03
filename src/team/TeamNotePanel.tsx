@@ -4,7 +4,7 @@ import {
   PushPinIcon,
   PushPinSlashIcon,
 } from "@phosphor-icons/react";
-import { useId, useState, type Ref } from "react";
+import { useId, useRef, useState, type Ref } from "react";
 
 import type { TeamNote, TeamNoteLink } from "@/bindings";
 import { BotMarkdown } from "@/bots/BotMarkdown";
@@ -233,6 +233,7 @@ export function TeamNotePanel({
     isNoteOnMap(state.noteMapVisibility, worktree, name),
   );
   const [confirming, setConfirming] = useState(false);
+  const editButton = useRef<HTMLButtonElement>(null);
   const back = onBack ?? (() => useTeamStore.getState().selectNote(null));
 
   return (
@@ -266,12 +267,16 @@ export function TeamNotePanel({
           {shownOnMap ? <PushPinSlashIcon /> : <PushPinIcon />}
         </TooltipIconButton>
         {!draft && (
-          <TooltipIconButton
-            label={text.edit}
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            aria-label={text.edit}
+            ref={editButton}
             onClick={() => startTeamNoteDraft(note)}
           >
-            <PencilSimpleIcon />
-          </TooltipIconButton>
+            <PencilSimpleIcon /> {text.editAction}
+          </Button>
         )}
         {showClose && (
           <TooltipIconButton
@@ -288,7 +293,12 @@ export function TeamNotePanel({
           className="border-t border-hairline px-4 py-3"
         >
           {draft ? (
-            <TeamNoteEditor note={note} />
+            <TeamNoteEditor
+              note={note}
+              onDone={() =>
+                requestAnimationFrame(() => editButton.current?.focus())
+              }
+            />
           ) : body ? (
             <div className="text-nested leading-relaxed wrap-anywhere">
               <BotMarkdown>{body}</BotMarkdown>

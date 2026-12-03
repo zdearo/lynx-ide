@@ -1,11 +1,14 @@
 import { MagnifyingGlassIcon, NoteIcon, PlusIcon } from "@phosphor-icons/react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { TeamNoteCreate } from "@/team/TeamNoteCreate";
 import { TeamNotePanel } from "@/team/TeamNotePanel";
+import { useTeamNoteCreations } from "@/team/team-note-creations";
 import { teamNoteKey, useTeamNoteDrafts } from "@/team/team-note-drafts";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
@@ -21,13 +24,22 @@ export function TeamNotesPanel({
   const allNotes = useTeamStore((state) => state.notes);
   const selectedNote = useTeamStore((state) => state.selectedNote);
   const selectNote = useTeamStore((state) => state.selectNote);
-  const startNote = useTeamStore((state) => state.startNote);
+  const creating = useTeamNoteCreations(
+    (state) => state.drafts[worktree]?.open === true,
+  );
+  const hasCreationDraft = useTeamNoteCreations((state) => {
+    const draft = state.drafts[worktree];
+    return Boolean(draft?.name || draft?.body || draft?.pinToMap);
+  });
   const drafts = useTeamNoteDrafts((state) => state.drafts);
   const [query, setQuery] = useState("");
   const detailTitle = useRef<HTMLHeadingElement>(null);
   const newNote = useRef<HTMLButtonElement>(null);
   const entries = useRef(new Map<string, HTMLButtonElement>());
   const focusAfterPick = useRef<"detail" | { noteKey: string } | null>(null);
+  const requestFocus = useCallback((target: "detail" | { noteKey: string }) => {
+    focusAfterPick.current = target;
+  }, []);
   // Only explicit navigation within this panel moves focus, not mount/resize or a pick from the Team map.
   useLayoutEffect(() => {
     const pending = focusAfterPick.current;
@@ -41,6 +53,10 @@ export function TeamNotesPanel({
     selectedNote?.worktree === worktree
       ? notes.find((note) => note.name === selectedNote.name)
       : undefined;
+  const closeCreation = () => {
+    requestFocus(selected ? "detail" : { noteKey: "" });
+    useTeamNoteCreations.getState().update(worktree, { open: false });
+  };
   const normalized = query.trim().toLowerCase();
   const filtered = notes.filter((note) =>
     [note.name, note.body].some((field) =>
@@ -61,7 +77,7 @@ export function TeamNotesPanel({
           aria-label={text.tab}
           className={cn(
             "min-h-0 min-w-0 flex-col overflow-hidden",
-            selected ? "hidden" : "flex",
+            selected || creating ? "hidden" : "flex",
             expanded &&
               "@min-[42rem]:flex @min-[42rem]:border-r @min-[42rem]:border-hairline",
           )}
@@ -75,9 +91,13 @@ export function TeamNotesPanel({
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => startNote()}
+              onClick={() =>
+                useTeamNoteCreations.getState().update(worktree, { open: true })
+              }
+              disabled={creating}
             >
-              <PlusIcon /> {text.create}
+              <PlusIcon />{" "}
+              {hasCreationDraft && !creating ? text.resumeDraft : text.create}
             </Button>
           </header>
           {notes.length > 0 && (
@@ -113,11 +133,15 @@ export function TeamNotesPanel({
                         selected?.name === note.name ? "true" : undefined
                       }
                       onClick={() => {
-                        if (selected?.name === note.name) {
+                        if (selected?.name === note.name && !creating) {
                           detailTitle.current?.focus();
                           return;
                         }
-                        focusAfterPick.current = "detail";
+                        requestFocus("detail");
+                        if (creating)
+                          useTeamNoteCreations
+                            .getState()
+                            .update(worktree, { open: false });
                         selectNote(
                           { worktree, name: note.name },
                           { revealContext: false },
@@ -162,13 +186,40 @@ export function TeamNotesPanel({
             </p>
           )}
         </section>
-        {selected ? (
+        {creating ? (
+          <section
+            aria-label={text.create}
+            className="min-h-0 min-w-0 flex-1 overflow-auto"
+          >
+            <header className="border-b border-hairline px-3 py-2.5">
+              <h2 className="text-ui font-semibold">{text.create}</h2>
+              <p className="mt-0.5 text-meta text-muted-foreground">
+                {text.newDraftHint}
+              </p>
+            </header>
+            <div className="p-3">
+              <TeamNoteCreate
+                worktree={worktree}
+                onClose={closeCreation}
+                onCreated={(name) => {
+                  if (
+                    useWorkspaceStore.getState().selectedWorktreePath !==
+                    worktree
+                  )
+                    return;
+                  requestFocus("detail");
+                  selectNote({ worktree, name }, { revealContext: false });
+                }}
+              />
+            </div>
+          </section>
+        ) : selected ? (
           <TeamNotePanel
             key={teamNoteKey(selected)}
             note={selected}
             titleRef={detailTitle}
             onBack={() => {
-              focusAfterPick.current = { noteKey: teamNoteKey(selected) };
+              requestFocus({ noteKey: teamNoteKey(selected) });
               selectNote(null);
             }}
             showClose={false}

@@ -6967,14 +6967,17 @@ await session("?mock=full", 1330, 830, async (p) => {
   const name = p.getByLabel("Note name", { exact: true });
   const text = p.getByLabel("Note text", { exact: true });
   await name.fill("Login acceptance");
+  await panel.getByRole("button", { name: "Markdown", exact: true }).click();
   await text.fill("## Checklist\n\n- Keep sessions from leaking.");
-  await p.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Close draft", exact: true }).click();
   await name.waitFor({ state: "hidden" });
-  await panel.getByRole("button", { name: "New note", exact: true }).click();
+  await panel
+    .getByRole("button", { name: "Resume draft", exact: true })
+    .click();
   check(
     "reopening New note restores the worktree's unsaved text",
     (await name.inputValue()) === "Login acceptance" &&
-      (await text.inputValue()).includes("Keep sessions"),
+      (await text.textContent()).includes("Keep sessions"),
   );
   await p.getByRole("button", { name: "Create note", exact: true }).click();
   await panel
@@ -7047,7 +7050,7 @@ await session("?mock=full", 1330, 830, async (p) => {
   await expanded.waitFor();
   check(
     "expanding notes keeps the edit and unsaved draft",
-    (await draft.inputValue()) === "Do not lose this draft.",
+    (await draft.textContent()) === "Do not lose this draft.",
   );
   await expanded
     .getByRole("button", { name: "Return Notes to context panel", exact: true })
@@ -7057,7 +7060,7 @@ await session("?mock=full", 1330, 830, async (p) => {
     .waitFor();
   check(
     "collapsing notes restores the same draft and team camera",
-    (await draft.inputValue()) === "Do not lose this draft." &&
+    (await draft.textContent()) === "Do not lose this draft." &&
       (await readMap()) === before,
   );
   await panel.getByRole("button", { name: "Save", exact: true }).click();
@@ -7079,6 +7082,76 @@ await session("?mock=full", 1330, 830, async (p) => {
   );
 });
 
+// Rich Notes author Markdown and fall back to lossless source for existing constructs.
+await session("?mock=full", 1440, 900, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  const panel = p.getByRole("complementary", { name: "Side panel" });
+  const toggle = p.getByRole("button", {
+    name: "Toggle context panel",
+    exact: true,
+  });
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+  const button = (name) => panel.getByRole("button", { name, exact: true });
+  await button("Notes").click();
+  await button("New note").click();
+  await panel.getByLabel("Note name", { exact: true }).fill("Agent checklist");
+  const body = panel.getByRole("textbox", { name: "Note text", exact: true });
+  await body.click();
+  await button("Heading").click();
+  await body.pressSequentially("Checklist");
+  await body.press("Enter");
+  await button("Checklist").click();
+  await body.pressSequentially("Keep sessions isolated");
+  await body.getByRole("checkbox").check();
+  check(
+    "Notes formats headings and interactive checklists in place",
+    (await body.getByRole("heading", { name: "Checklist" }).isVisible()) &&
+      (await body.getByRole("checkbox").isChecked()),
+  );
+  await button("Create note").click();
+  await panel.getByText("Keep sessions isolated", { exact: true }).waitFor();
+  const fixture = await p.evaluate(async () => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    const snapshot = await invoke("team_snapshot");
+    const note = snapshot.notes.find(({ name }) => name === "Agent checklist");
+    return note;
+  });
+  check(
+    "Rich Notes remain Markdown for agents",
+    /## Checklist[\s\S]*- \[x\] Keep sessions isolated/.test(fixture.body),
+    fixture.body,
+  );
+
+  const legacy =
+    '| Name | Value |\n| --- | --- |\n| x | y |\n\nUse a footnote[^1].\n\n[^1]: Preserve this.\n\n<a id="legacy"></a>\n';
+  await button("Back to notes").click();
+  await button("New note").click();
+  await panel.getByLabel("Note name", { exact: true }).fill("Legacy note");
+  await button("Markdown").click();
+  await body.fill(legacy);
+  await button("Visual editor").click();
+  await panel
+    .getByText(
+      "This Markdown has formatting the visual editor cannot preserve.",
+      { exact: false },
+    )
+    .waitFor();
+  check(
+    "Notes retain raw source when the visual format is unsupported",
+    (await body.inputValue()) === legacy,
+  );
+  await button("Create note").click();
+  await button("Edit note").click();
+  check(
+    "opening and closing an unsupported legacy note does not rewrite it",
+    (await panel
+      .getByRole("textbox", { name: "Note Legacy note", exact: true })
+      .inputValue()) === legacy && (await button("Save").isDisabled()),
+  );
+  await button("Cancel").click();
+});
+
 // Notes can be picked and moved, and their links start at the visible handle.
 await session("?mock=full", 1600, 900, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
@@ -7087,6 +7160,7 @@ await session("?mock=full", 1600, 900, async (p) => {
     .getByRole("button", { name: "New note", exact: true })
     .click();
   await p.getByLabel("Note name").fill("Review notes");
+  await p.getByRole("button", { name: "Markdown", exact: true }).click();
   await p
     .getByLabel("Note text")
     .fill(
@@ -7339,7 +7413,7 @@ await session("?mock=full", 1600, 900, async (p) => {
   await overwrite.waitFor();
   check(
     "a conflicting sidebar edit keeps the draft and shows the current note",
-    (await draft.inputValue()) === "Keep my draft." &&
+    (await draft.textContent()) === "Keep my draft." &&
       (await sidebar.getByRole("alert").textContent()).includes(
         "Changed by someone else.",
       ),

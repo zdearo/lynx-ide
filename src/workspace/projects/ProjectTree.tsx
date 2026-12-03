@@ -1,4 +1,6 @@
 import type { WorktreeInfo } from "@/bindings";
+import { Fragment } from "react";
+import { copy } from "@/ui-copy";
 import {
   type AgentCount,
   summarizeChildren,
@@ -17,6 +19,7 @@ export interface ProjectContext {
   /** Running agents per worktree path, for the summary of collapsed rows. */
   agents: ReadonlyMap<string, AgentCount>;
   selectedPath: string | null;
+  searching: boolean;
   onSelectWorktree: (path: string) => void;
 }
 
@@ -24,50 +27,58 @@ export interface ProjectContext {
 export function ProjectTree({
   nodes,
   context,
-  depth = 0,
+  grouped = false,
 }: {
   nodes: ProjectNode[];
   context: ProjectContext;
-  /** 0 at the top of the sidebar; folders at depth 0 render as group labels. */
-  depth?: number;
+  grouped?: boolean;
 }) {
+  const firstLoose = grouped
+    ? -1
+    : nodes.findIndex((node) => node.kind === "repo");
   return (
     <>
-      {nodes.map((node) =>
+      {nodes.map((node, index) =>
         node.kind === "folder" ? (
           <FolderSection
             key={`folder-${node.folder.id}`}
             folder={node.folder}
             empty={node.children.length === 0}
-            root={depth === 0}
+            searching={context.searching}
             summary={summarizeChildren(
               node.children,
               context.worktrees,
               context.agents,
             )}
           >
-            <ProjectTree
-              nodes={node.children}
-              context={context}
-              depth={depth + 1}
-            />
+            <ProjectTree nodes={node.children} context={context} grouped />
           </FolderSection>
         ) : (
-          <RepoSection
-            key={`repo-${node.repo.id}`}
-            repo={node.repo}
-            worktrees={context.worktrees[node.repo.id] ?? []}
-            pending={context.pending.filter(
-              (item) => item.repoId === node.repo.id,
+          <Fragment key={`repo-${node.repo.id}`}>
+            {index === firstLoose && firstLoose > 0 && (
+              <li className="mt-3 flex h-7 items-center px-1.5 text-meta font-medium tracking-wide text-muted-foreground uppercase">
+                {copy.workspaces.ungrouped}
+              </li>
             )}
-            collapsed={context.collapsedRepoIds[node.repo.id] ?? false}
-            summary={summarizeRepo(
-              context.worktrees[node.repo.id] ?? [],
-              context.agents,
-            )}
-            selectedPath={context.selectedPath}
-            onSelectWorktree={context.onSelectWorktree}
-          />
+            <RepoSection
+              repo={node.repo}
+              worktrees={context.worktrees[node.repo.id] ?? []}
+              pending={context.pending.filter(
+                (item) => item.repoId === node.repo.id,
+              )}
+              collapsed={
+                !context.searching &&
+                (context.collapsedRepoIds[node.repo.id] ?? false)
+              }
+              summary={summarizeRepo(
+                context.worktrees[node.repo.id] ?? [],
+                context.agents,
+              )}
+              searching={context.searching}
+              selectedPath={context.selectedPath}
+              onSelectWorktree={context.onSelectWorktree}
+            />
+          </Fragment>
         ),
       )}
     </>

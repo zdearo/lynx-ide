@@ -81,9 +81,15 @@ impl AppDatabase {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
         transaction.execute(
-            "INSERT INTO repos (id, name, path, created_at) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO repos (id, name, path, folder_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(path) DO NOTHING",
-            params![candidate.id, candidate.name, candidate.path, now_seconds()],
+            params![
+                candidate.id,
+                candidate.name,
+                candidate.path,
+                candidate.folder_id,
+                now_seconds()
+            ],
         )?;
         let repo = transaction.query_row(
             "SELECT id, name, path, folder_id FROM repos WHERE path = ?1",
@@ -257,6 +263,28 @@ impl AppDatabase {
             params![repo_id, folder_id],
         )?;
         Ok(changed > 0)
+    }
+
+    /// A manually moved discovery keeps its original ID. The old source may
+    /// not rediscover it, even if the user removes the explicit entry later.
+    pub fn place_linked_repo(
+        &self,
+        repo: &Repo,
+        root_id: &str,
+        folder_id: Option<&str>,
+    ) -> Result<(), DatabaseError> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO repos (id, name, path, folder_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![repo.id, repo.name, repo.path, folder_id, now_seconds()],
+        )?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO linked_exclusions (root_id, path) VALUES (?1, ?2)",
+            params![root_id, repo.path],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Returns whether a repo was removed. Its worktree metadata is forgotten by the caller, which

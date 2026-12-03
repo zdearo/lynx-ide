@@ -11,7 +11,16 @@ import {
 } from "@/bindings";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { forEachBounded } from "@/workspace/projects/bounded-concurrency";
+import {
+  projectScopes,
+  scopeOwningPath,
+  worktreeInScope,
+  type ScopeId,
+} from "@/workspace/projects/project-scopes";
 import { visibleFirst } from "@/workspace/projects/repo-load-order";
+
+const WORKSPACE_VIEW_KEY = "lynx-ide.workspaceView";
+const scopeKey = (id: ScopeId) => id ?? "";
 
 const SELECTED_WORKTREE_KEY = "lynx-ide.selectedWorktree";
 
@@ -43,6 +52,9 @@ interface WorkspaceState {
   worktrees: Record<string, WorktreeInfo[]>;
   collapsedRepoIds: Record<string, boolean>;
   selectedWorktreePath: string | null;
+  activeWorkspaceId: ScopeId;
+  workspaceSelections: Record<string, string>;
+  switchWorkspace: (id: ScopeId) => void;
   pending: PendingWorktree[];
   draft: WorktreeDraft | null;
 
@@ -66,8 +78,12 @@ interface WorkspaceState {
   setFolderCollapsed: (folderId: string, collapsed: boolean) => Promise<void>;
   moveRepo: (repoId: string, folderId: string | null) => Promise<void>;
   refreshWorktrees: (repoId: string) => Promise<void>;
-  addRepo: (path: string) => Promise<Repo>;
-  createProject: (parentPath: string, name: string) => Promise<Repo>;
+  addRepo: (path: string, destination?: ScopeId) => Promise<Repo>;
+  createProject: (
+    parentPath: string,
+    name: string,
+    destination?: ScopeId,
+  ) => Promise<Repo>;
   removeRepo: (repoId: string) => Promise<void>;
   selectWorktree: (path: string) => void;
   toggleRepo: (repoId: string) => void;
@@ -87,9 +103,32 @@ interface WorkspaceState {
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
-  const select = (path: string | null) => {
-    set({ selectedWorktreePath: path });
+  const saved = readWorkspaceView();
+  const index = () => projectScopes(get().folders, get().repos);
+  const commitSelection = (id: ScopeId, path: string | null) => {
+    const state = get();
+    let workspaceSelections = state.workspaceSelections;
+    if (path && workspaceSelections[scopeKey(id)] !== path) {
+      workspaceSelections = { ...workspaceSelections, [scopeKey(id)]: path };
+    }
+    if (
+      state.activeWorkspaceId !== id ||
+      state.selectedWorktreePath !== path ||
+      state.workspaceSelections !== workspaceSelections
+    ) {
+      set({
+        activeWorkspaceId: id,
+        selectedWorktreePath: path,
+        workspaceSelections,
+      });
+    }
     rememberSelection(path);
+    rememberWorkspaceView(id, workspaceSelections);
+  };
+
+  const select = (path: string) => {
+    const id = scopeOwningPath(index(), get().worktrees, path);
+    commitSelection(id === undefined ? get().activeWorkspaceId : id, path);
   };
 
   /** The worktrees of a repo, or null when its folder is gone: the sidebar then keeps what it had. */
@@ -103,21 +142,54 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   };
 
   /** Keeps the selection pointing at a worktree that still exists. */
-  const reconcileSelection = () => {
-    const { worktrees, repos, selectedWorktreePath } = get();
-    if (
-      selectedWorktreePath &&
-      repos.some((repo) =>
-        worktrees[repo.id]?.some(
-          (worktree) => worktree.path === selectedWorktreePath,
-        ),
-      )
-    )
-      return;
-    const firstMain = repos
-      .map((repo) => worktrees[repo.id]?.[0])
-      .find((worktree) => worktree !== undefined);
-    select(firstMain?.path ?? null);
+  const reconcileSelection = (firstLoad = false) => {
+    const {
+      worktrees,
+      activeWorkspaceId,
+      selectedWorktreePath,
+      workspaceSelections,
+    } = get();
+    const scopes = index();
+    const owner = selectedWorktreePath
+      ? scopeOwningPath(scopes, worktrees, selectedWorktreePath)
+      : undefined;
+    // Deep links, old saved selection and project moves should follow the same worktree.
+    const firstWithWorktree =
+      firstLoad && saved === null && !selectedWorktreePath
+        ? get().repos.find(
+            (repo) =>
+              !repo.missing &&
+              worktrees[repo.id]?.some((entry) => !entry.prunable),
+          )
+        : undefined;
+    const initialId = firstWithWorktree
+      ? scopes.byRepo.get(firstWithWorktree.id)
+      : undefined;
+    const id =
+      owner !== undefined
+        ? owner
+        : initialId !== undefined
+          ? initialId
+          : scopes.scopes.some(
+                (scope) => (scope.workspace?.id ?? null) === activeWorkspaceId,
+              )
+            ? activeWorkspaceId
+            : (scopes.scopes[0]?.workspace?.id ?? null);
+    commitSelection(
+      id,
+      worktreeInScope(
+        scopes.byId.get(id),
+        worktrees,
+        selectedWorktreePath ?? workspaceSelections[scopeKey(id)],
+      ),
+    );
+  };
+
+  const loadUnseenWorktrees = async () => {
+    const unread = get().repos.filter((repo) => !(repo.id in get().worktrees));
+    await forEachBounded(unread, WORKTREE_LOAD_LIMIT, (repo) =>
+      get().refreshWorktrees(repo.id),
+    );
   };
 
   /** Shows a repo the backend just registered, and selects its main worktree. */
@@ -130,7 +202,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     }));
     await get().refreshWorktrees(repo.id);
     const main = get().worktrees[repo.id]?.[0];
-    if (main) select(main.path);
+    if (main) {
+      select(main.path);
+      const scope = index().byId.get(get().activeWorkspaceId);
+      const group = scope?.nodes.find(
+        (node) =>
+          node.kind === "folder" &&
+          node.children.some(
+            (child) => child.kind === "repo" && child.repo.id === repo.id,
+          ),
+      );
+      if (group?.kind === "folder" && group.folder.collapsed) {
+        await get()
+          .setFolderCollapsed(group.folder.id, false)
+          .catch(() => undefined);
+      }
+    }
     return repo;
   };
 
@@ -141,6 +228,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     worktrees: {},
     collapsedRepoIds: {},
     selectedWorktreePath: readRememberedSelection(),
+    activeWorkspaceId: saved?.id ?? null,
+    workspaceSelections: saved?.paths ?? {},
+    switchWorkspace(id) {
+      const workspace = index().byId.get(id);
+      if (!workspace || id === get().activeWorkspaceId) return;
+      commitSelection(
+        id,
+        worktreeInScope(
+          workspace,
+          get().worktrees,
+          get().workspaceSelections[scopeKey(id)],
+        ),
+      );
+    },
     pending: [],
     draft: null,
 
@@ -186,18 +287,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         };
       });
       // An already-visible repo may stop appearing in a linked folder while this app is open.
-      if (selectedWasRemoved) reconcileSelection();
+      if (selectedWasRemoved || get().loaded) reconcileSelection();
     },
 
     async createFolder(name, parentId, sourcePath = null) {
       const folder = await unwrap(
         commands.createFolder(name, parentId, sourcePath),
       );
-      // A folder made inside a collapsed one would be hidden, so open its parent.
-      if (parentId && get().folders.find((f) => f.id === parentId)?.collapsed) {
-        await get().setFolderCollapsed(parentId, false);
-      }
       await get().refreshStructure();
+      if (sourcePath) await loadUnseenWorktrees();
+      if (parentId === null) get().switchWorkspace(folder.id);
+      else reconcileSelection();
       return folder;
     },
 
@@ -227,12 +327,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       // Other backend operations can refresh the disk cache without updating the sidebar.
       await get().refreshStructure();
       // Only repos the sidebar has not read yet; the rest are already known.
-      const unread = get().repos.filter(
-        (repo) => !(repo.id in get().worktrees),
-      );
-      await forEachBounded(unread, WORKTREE_LOAD_LIMIT, (repo) =>
-        get().refreshWorktrees(repo.id),
-      );
+      await loadUnseenWorktrees();
       reconcileSelection();
       return changed;
     },
@@ -291,7 +386,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         },
       );
       flush();
-      reconcileSelection();
+      reconcileSelection(!get().loaded);
     },
 
     async refreshWorktrees(repoId) {
@@ -301,13 +396,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       }
     },
 
-    async addRepo(path) {
-      return registerRepo(await unwrap(commands.addRepo(path)));
+    async addRepo(path, destination = get().activeWorkspaceId) {
+      return registerRepo(await unwrap(commands.addRepo(path, destination)));
     },
 
-    async createProject(parentPath, name) {
+    async createProject(
+      parentPath,
+      name,
+      destination = get().activeWorkspaceId,
+    ) {
       return registerRepo(
-        await unwrap(commands.createProject(parentPath, name)),
+        await unwrap(commands.createProject(parentPath, name, destination)),
       );
     },
 
@@ -406,5 +505,42 @@ function rememberSelection(path: string | null) {
     else localStorage.setItem(SELECTED_WORKTREE_KEY, path);
   } catch {
     // Not remembering is fine.
+  }
+}
+
+function readWorkspaceView(): {
+  id: ScopeId;
+  paths: Record<string, string>;
+} | null {
+  try {
+    const raw = localStorage.getItem(WORKSPACE_VIEW_KEY);
+    if (!raw) return null;
+    const saved: unknown = JSON.parse(raw);
+    if (
+      !saved ||
+      typeof saved !== "object" ||
+      !("id" in saved) ||
+      !(saved.id === null || typeof saved.id === "string") ||
+      !("paths" in saved) ||
+      !saved.paths ||
+      typeof saved.paths !== "object"
+    )
+      return null;
+    const paths = Object.fromEntries(
+      Object.entries(saved.paths).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+    return { id: saved.id, paths };
+  } catch {
+    return null;
+  }
+}
+
+function rememberWorkspaceView(id: ScopeId, paths: Record<string, string>) {
+  try {
+    localStorage.setItem(WORKSPACE_VIEW_KEY, JSON.stringify({ id, paths }));
+  } catch {
+    // Optional local convenience.
   }
 }

@@ -33,7 +33,7 @@ fn fixture(git_repo: TestRepository) -> Fixture {
     let state_dir = tempfile::tempdir().expect("state dir");
     let service = service_in(&state_dir);
     let repo = service
-        .add_repo(&git_repo.path.to_string_lossy())
+        .add_repo(&git_repo.path.to_string_lossy(), None)
         .expect("add repo");
     Fixture {
         service,
@@ -64,7 +64,7 @@ fn add_repo_registers_the_main_worktree_even_when_given_a_subdirectory() {
     let service = service_in(&state_dir);
 
     let repo = service
-        .add_repo(&subdirectory.to_string_lossy())
+        .add_repo(&subdirectory.to_string_lossy(), None)
         .expect("add repo");
 
     // Compared as paths: Git reports Windows paths with forward slashes.
@@ -80,7 +80,10 @@ fn add_repo_resolves_a_linked_worktree_to_its_main_repo() {
         .create_worktree(&fixture.repo.id, "feature", None)
         .expect("create worktree");
 
-    let again = fixture.service.add_repo(&worktree.path).expect("add again");
+    let again = fixture
+        .service
+        .add_repo(&worktree.path, None)
+        .expect("add again");
 
     assert_eq!(again, fixture.repo);
     assert_eq!(fixture.service.list_repos().expect("repos").len(), 1);
@@ -92,7 +95,7 @@ fn add_repo_rejects_a_directory_that_is_not_a_repository() {
     let service = service_in(&state_dir);
     let plain = tempfile::tempdir().expect("plain dir");
 
-    let result = service.add_repo(&plain.path().to_string_lossy());
+    let result = service.add_repo(&plain.path().to_string_lossy(), None);
 
     assert!(matches!(result, Err(AppError::NotAGitRepo(_))));
     assert!(service.list_repos().expect("repos").is_empty());
@@ -103,7 +106,7 @@ fn add_repo_rejects_a_missing_path() {
     let state_dir = tempfile::tempdir().expect("state dir");
     let service = service_in(&state_dir);
 
-    let result = service.add_repo("/definitely/not/here");
+    let result = service.add_repo("/definitely/not/here", None);
 
     assert!(matches!(result, Err(AppError::NotAGitRepo(_))));
 }
@@ -115,7 +118,7 @@ fn create_project_makes_an_empty_repo_and_registers_it() {
     let parent = tempfile::tempdir().expect("parent");
 
     let repo = service
-        .create_project(&parent.path().to_string_lossy(), "my-app")
+        .create_project(&parent.path().to_string_lossy(), "my-app", None)
         .expect("create project");
 
     assert_eq!(repo.name, "my-app");
@@ -132,7 +135,7 @@ fn create_project_registers_nothing_when_the_name_is_refused() {
     let service = service_in(&state_dir);
     let parent = tempfile::tempdir().expect("parent");
 
-    let result = service.create_project(&parent.path().to_string_lossy(), "a/b");
+    let result = service.create_project(&parent.path().to_string_lossy(), "a/b", None);
 
     assert!(matches!(result, Err(AppError::InvalidName(_))));
     assert!(service.list_repos().expect("repos").is_empty());
@@ -150,7 +153,7 @@ fn add_repo_rejects_bare_repositories() {
     let state_dir = tempfile::tempdir().expect("state dir");
     let service = service_in(&state_dir);
 
-    let result = service.add_repo(&bare.to_string_lossy());
+    let result = service.add_repo(&bare.to_string_lossy(), None);
 
     assert!(matches!(result, Err(AppError::BareRepo)));
 }
@@ -160,7 +163,7 @@ fn repos_survive_reopening_the_store() {
     let git_repo = TestRepository::new();
     let state_dir = tempfile::tempdir().expect("state dir");
     let repo = service_in(&state_dir)
-        .add_repo(&git_repo.path.to_string_lossy())
+        .add_repo(&git_repo.path.to_string_lossy(), None)
         .expect("add repo");
 
     let reopened = service_in(&state_dir);
@@ -632,7 +635,7 @@ fn remove_repo_forgets_it_but_leaves_the_disk_alone() {
     // Re-adding starts without stale metadata.
     let readded = fixture
         .service
-        .add_repo(&fixture.git_repo.path.to_string_lossy())
+        .add_repo(&fixture.git_repo.path.to_string_lossy(), None)
         .expect("re-add");
     let listed = fixture.service.list_worktrees(&readded.id).expect("list");
     assert!(listed.iter().all(|w| w.base_ref.is_none()));
@@ -666,7 +669,7 @@ fn a_configured_root_holds_worktrees_grouped_by_repository() {
     let root_path = without_verbatim_prefix(fs::canonicalize(root.path()).expect("canonical"));
     let service = service_with_root(&state_dir, Some(root_path.clone()));
     let repo = service
-        .add_repo(&git_repo.path.to_string_lossy())
+        .add_repo(&git_repo.path.to_string_lossy(), None)
         .expect("add repo");
 
     let created = service
@@ -690,7 +693,7 @@ fn worktrees_made_before_the_setting_changed_stay_where_they_are() {
     let state_dir = tempfile::tempdir().expect("state dir");
     let before = service_in(&state_dir);
     let repo = before
-        .add_repo(&git_repo.path.to_string_lossy())
+        .add_repo(&git_repo.path.to_string_lossy(), None)
         .expect("add repo");
     let old = before
         .create_worktree(&repo.id, "old", None)
@@ -808,36 +811,81 @@ fn folder_names_are_trimmed_and_blank_or_long_names_are_refused() {
 }
 
 #[test]
-fn a_folder_cannot_be_moved_into_itself_or_a_folder_inside_it() {
+fn workspaces_have_at_most_one_level_of_groups() {
     let fixture = plain_fixture();
-    let work = fixture.service.create_folder("Work", None).expect("work");
-    let client = fixture
-        .service
+    let service = &fixture.service;
+    let work = service.create_folder("Work", None).expect("work");
+    let client = service
         .create_folder("Client", Some(&work.id))
-        .expect("client");
-    let project = fixture
-        .service
-        .create_folder("Project", Some(&client.id))
-        .expect("project");
+        .expect("group");
+    let personal = service.create_folder("Personal", None).expect("workspace");
 
     assert!(matches!(
-        fixture.service.move_folder(&work.id, Some(&work.id)),
+        service.create_folder("Nested", Some(&client.id)),
+        Err(AppError::FolderDepth)
+    ));
+    assert!(matches!(
+        service.move_folder(&work.id, Some(&client.id)),
         Err(AppError::FolderCycle)
     ));
     assert!(matches!(
-        fixture.service.move_folder(&work.id, Some(&project.id)),
-        Err(AppError::FolderCycle)
+        service.move_folder(&work.id, Some(&personal.id)),
+        Err(AppError::FolderDepth)
     ));
+    assert!(matches!(
+        service.move_folder(&personal.id, Some(&client.id)),
+        Err(AppError::FolderDepth)
+    ));
+    service
+        .move_folder(&client.id, Some(&personal.id))
+        .expect("move group to workspace");
+    assert_eq!(
+        service.find_folder(&client.id).expect("group").parent_id,
+        Some(personal.id)
+    );
+}
 
-    // Moving the inner folder out to the top is fine, and then Work can go under it.
-    fixture
-        .service
-        .move_folder(&project.id, None)
-        .expect("out to the top");
-    fixture
-        .service
-        .move_folder(&work.id, Some(&project.id))
-        .expect("now allowed");
+#[test]
+fn adding_to_a_group_is_persistent_without_moving_an_existing_registration() {
+    let fixture = plain_fixture();
+    let service = &fixture.service;
+    let work = service.create_folder("Work", None).expect("workspace");
+    let group = service
+        .create_folder("Clients", Some(&work.id))
+        .expect("group");
+    let another = TestRepository::new();
+    let path = another.path.to_string_lossy();
+    let added = service
+        .add_repo(&path, Some(&group.id))
+        .expect("register in group");
+    assert_eq!(added.folder_id, Some(group.id));
+    let same = service
+        .add_repo(&path, Some(&work.id))
+        .expect("open existing");
+    assert_eq!(same.id, added.id);
+    assert_eq!(same.folder_id, added.folder_id);
+    assert_eq!(
+        service
+            .database
+            .find_repo(&added.id)
+            .unwrap()
+            .unwrap()
+            .folder_id,
+        added.folder_id
+    );
+}
+
+#[test]
+fn invalid_destination_fails_before_creating_a_project_on_disk() {
+    let fixture = plain_fixture();
+    let parent = tempfile::tempdir().expect("parent");
+    assert!(matches!(
+        fixture
+            .service
+            .create_project(&parent.path().to_string_lossy(), "sample", Some("missing")),
+        Err(AppError::FolderNotFound(_))
+    ));
+    assert!(!parent.path().join("sample").exists());
 }
 
 #[test]
@@ -892,7 +940,7 @@ fn folders_and_their_placement_survive_reopening_the_database() {
     let state_dir = tempfile::tempdir().expect("state dir");
     let service = service_in(&state_dir);
     let repo = service
-        .add_repo(&git_repo.path.to_string_lossy())
+        .add_repo(&git_repo.path.to_string_lossy(), None)
         .expect("add");
     let work = service.create_folder("Work", None).expect("work");
     service

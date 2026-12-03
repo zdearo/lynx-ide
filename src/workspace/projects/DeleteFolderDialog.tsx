@@ -21,6 +21,8 @@ export function DeleteFolderDialog() {
   const askDeleteFolder = useDialogStore((state) => state.askDeleteFolder);
   const deleteFolder = useWorkspaceStore((state) => state.deleteFolder);
 
+  const workspace = folder?.parentId === null;
+
   return (
     <AlertDialog
       open={folder !== null}
@@ -35,9 +37,13 @@ export function DeleteFolderDialog() {
               {copy.folders.deleteTitle(folder.name)}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {isLinkedRoot(folder)
-                ? copy.folders.deleteLinkedBody
-                : copy.folders.deleteBody}
+              {workspace
+                ? isLinkedRoot(folder)
+                  ? copy.workspaces.deleteLinkedBody
+                  : copy.workspaces.deleteBody
+                : isLinkedRoot(folder)
+                  ? copy.folders.deleteLinkedBody
+                  : copy.folders.deleteBody}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -52,7 +58,9 @@ export function DeleteFolderDialog() {
                 })
               }
             >
-              {copy.folders.deleteConfirm}
+              {workspace
+                ? copy.workspaces.deleteConfirm
+                : copy.folders.deleteConfirm}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

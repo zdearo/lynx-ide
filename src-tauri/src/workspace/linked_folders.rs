@@ -72,9 +72,7 @@ impl WorkspaceService {
         path: &str,
     ) -> Result<Folder, AppError> {
         let name = validate_folder_name(name)?;
-        if let Some(parent) = parent_id {
-            self.find_folder(parent)?;
-        }
+        self.validate_group_parent(parent_id)?;
         let _sync = self
             .linked_sync
             .lock()

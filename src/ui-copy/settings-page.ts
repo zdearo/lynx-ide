@@ -59,11 +59,16 @@ export const settingsPageCopy = {
     },
     system: {
       label: "System",
-      description: "Notifications and updates for this installation of Lynx.",
+      description:
+        "Manage desktop notifications for this installation of Lynx.",
     },
     advanced: {
       label: "Advanced",
       description: "Find the configuration file for this installation.",
+    },
+    updates: {
+      label: "Updates",
+      description: "Check for new versions and update this installation.",
     },
   },
   tabs: { team: "Team", permissions: "Permissions" },

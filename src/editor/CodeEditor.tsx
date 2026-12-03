@@ -25,12 +25,14 @@ import {
 } from "@/editor/editor-documents";
 import { editorHighlight, editorTheme } from "@/editor/editor-theme";
 import { copy } from "@/ui-copy";
-import { languageNameFor, loadLanguage } from "@/editor/file-language";
+import type { LanguageName } from "@/editor/file-language";
+import { useHighlightLanguage } from "@/editor/use-highlight-language";
 
 interface CodeEditorProps {
   /** Where this file's state is kept while another one is on screen. */
   documentId: string;
   path: string;
+  languageName: LanguageName | null;
   revision: number;
   /** The text to start from when the file has no kept state. */
   text: string;
@@ -49,6 +51,7 @@ const language = new Compartment();
 export function CodeEditor({
   documentId,
   path,
+  languageName,
   revision,
   text,
   onChange,
@@ -56,6 +59,7 @@ export function CodeEditor({
   onAutosave,
 }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const views = useRef<readonly EditorView[]>([]);
   // The callbacks change on every render; the view is built once and reads them from here.
   const handlers = useRef({ onChange, onSave, onAutosave });
   useEffect(() => {
@@ -132,23 +136,15 @@ export function CodeEditor({
       });
 
     const current = new EditorView({ state, parent });
+    views.current = [current];
     slot.view = current;
     slot.save = (text) => handlers.current.onAutosave(text);
     if (kept?.scroll) current.dispatch({ effects: kept.scroll });
     setLiveText(documentId, () => current.state.doc.toString());
     current.focus();
 
-    let disposed = false;
-    const name = languageNameFor(path);
-    if (name) {
-      void loadLanguage(name).then((extension) => {
-        if (!disposed)
-          current.dispatch({ effects: language.reconfigure(extension) });
-      });
-    }
-
     return () => {
-      disposed = true;
+      views.current = [];
       flush();
       slot.view = undefined;
       setLiveText(documentId, null);
@@ -162,6 +158,13 @@ export function CodeEditor({
     // The parent remounts this for a reload (new `key`), so only the file matters here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [documentId, path, revision]);
+
+  useHighlightLanguage(
+    views,
+    language,
+    languageName,
+    JSON.stringify([documentId, path, revision]),
+  );
 
   return <div ref={host} className="h-full min-h-0" data-editor={path} />;
 }

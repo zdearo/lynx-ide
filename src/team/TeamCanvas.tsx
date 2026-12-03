@@ -1443,7 +1443,9 @@ export function TeamCanvas({
           now,
           worktree,
           linkedMemberIds(store.noteLinks, worktree, note),
-        ).some((member) => member.id === connection.target)
+        ).some(
+          (member) => member.id === connection.target && !isPlainShell(member),
+        )
       ) {
         void store.linkNote(worktree, note, connection.target);
       }
@@ -1719,7 +1721,9 @@ export function TeamCanvas({
         {notes.map((note) => {
           const id = noteNodeId(note.name);
           const linked = linkedMemberIds(noteLinks, worktree, note.name);
-          const candidates = linkCandidates(members, worktree, linked);
+          const candidates = linkCandidates(members, worktree, linked).filter(
+            (member) => !isPlainShell(member),
+          );
           return (
             <div
               key={id}
@@ -1815,5 +1819,14 @@ export function TeamCanvas({
         onFocus={toggleFocus}
       />
     </div>
+  );
+}
+
+/** A standalone PTY cannot use note context. Existing links remain visible until removed. */
+function isPlainShell(member: TeamMember): boolean {
+  return (
+    member.kind === "agent" &&
+    member.harness === null &&
+    member.sessionId !== null
   );
 }

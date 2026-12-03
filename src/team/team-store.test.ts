@@ -7,6 +7,7 @@ import type { TeamStatus, WorkerState } from "@/team/team-fixtures";
 import { onTeamChanged, teamBackend } from "@/team/team-backend";
 import {
   agentNameOf,
+  isNoteOnMap,
   membersOfWorktree,
   statusOfSession,
   statusOfWorker,
@@ -1315,5 +1316,36 @@ describe("picking a note or a member", () => {
     store().select(null);
     store().selectNote(null);
     expect(store().pickSerial).toBe(before + 3);
+  });
+});
+
+describe("notes in the workspace", () => {
+  it("keeps the map preference separate for notes with the same name in different worktrees", () => {
+    expect(isNoteOnMap(store().noteMapVisibility, AUTH, "Plan")).toBe(true);
+    store().setNoteOnMap(AUTH, "Plan", false);
+    expect(isNoteOnMap(store().noteMapVisibility, AUTH, "Plan")).toBe(false);
+    expect(isNoteOnMap(store().noteMapVisibility, "/work/readme", "Plan")).toBe(
+      true,
+    );
+    store().setNoteOnMap(AUTH, "Plan", true);
+    expect(isNoteOnMap(store().noteMapVisibility, AUTH, "Plan")).toBe(true);
+  });
+
+  it("can choose a note in the open shelf without requesting a new canvas pick", () => {
+    const before = store().pickSerial;
+    const note = { worktree: AUTH, name: "Plan" };
+    store().selectNote(note, { revealContext: false });
+    expect(store().selectedNote).toEqual(note);
+    expect(store().pickSerial).toBe(before);
+    store().selectNote(note);
+    expect(store().pickSerial).toBe(before + 1);
+  });
+
+  it("distinguishes sidebar creation from explicit creation on the map", () => {
+    store().startNote({ pinToMap: true });
+    expect(store().createNoteOnMap).toBe(true);
+    store().stopNote();
+    store().startNote();
+    expect(store().createNoteOnMap).toBe(false);
   });
 });

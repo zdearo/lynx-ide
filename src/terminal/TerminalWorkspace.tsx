@@ -26,6 +26,8 @@ import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import { TeamNoteDialog } from "@/team/TeamNoteDialog";
+import { useTeamStore } from "@/team/team-store";
 import { TeamTopBar } from "@/team/TeamTopBar";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -34,6 +36,11 @@ import "@/terminal/workspace-layout.css";
 const WorkspaceContext = lazy(() =>
   import("@/right-panel/WorkspaceContext").then((m) => ({
     default: m.WorkspaceContext,
+  })),
+);
+const ExpandedNotes = lazy(() =>
+  import("@/right-panel/WorkspaceNotes").then((m) => ({
+    default: m.ExpandedNotes,
   })),
 );
 const RightSidebar = lazy(() =>
@@ -65,6 +72,7 @@ export function TerminalWorkspace({
   const browserOpen = useBrowserStore((state) => state.open);
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const expanded = useRightPanelStore((state) => state.expandedSection);
+  const creatingNote = useTeamStore((state) => state.creatingNote);
   const botsView = useNavigationStore((state) => state.activeView === "bots");
   const bot = useBotsStore(selectedBotOf);
   const channel = useBotsStore(selectedChannelOf);
@@ -122,6 +130,9 @@ export function TerminalWorkspace({
           )}
         </TeamTopBar>
       )}
+      {creatingNote && path && !botsView && (
+        <TeamNoteDialog key={path} worktree={path} />
+      )}
       <div
         data-workspace-view={editorVisible && !botsView ? "editor" : undefined}
         className="relative min-h-0 flex-1 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]"
@@ -156,6 +167,10 @@ export function TerminalWorkspace({
           <BrowserView onReturn={returnToTeam} />
         ) : expanded === "pull-request" ? (
           <PullRequestPanel embedded full />
+        ) : expanded === "notes" && path ? (
+          <Suspense fallback={null}>
+            <ExpandedNotes worktree={path} />
+          </Suspense>
         ) : expanded === "changes" ? (
           <ExpandedChanges path={path} openFile={openFile} />
         ) : editorVisible && path && openFile ? (

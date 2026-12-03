@@ -10,14 +10,13 @@ import {
   XIcon,
 } from "@/components/icons/line-icons";
 import { Button } from "@/components/ui/button";
-import { TeamNoteEditor } from "@/team/TeamNoteEditor";
+import { startTeamNoteDraft } from "@/team/team-note-drafts";
 import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
 /** A note the team shares, drawn as a card on the map. */
 export function TeamNoteNode({ note }: { note: TeamNote }) {
   const { name, body, worktree } = note;
-  const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   return (
@@ -34,44 +33,38 @@ export function TeamNoteNode({ note }: { note: TeamNote }) {
         >
           <NoteIcon />
         </TooltipIconButton>
-        {!editing && (
-          <>
-            <TooltipIconButton
-              label={copy.team.note.edit}
-              className="size-6 shrink-0"
-              onClick={() => setEditing(true)}
-            >
-              <PencilSimpleIcon />
-            </TooltipIconButton>
-            {confirming ? (
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={() =>
-                  void useTeamStore.getState().removeNote(worktree, name)
-                }
-              >
-                {copy.team.note.confirmRemove}
-              </Button>
-            ) : (
-              <TooltipIconButton
-                label={copy.team.note.remove}
-                className="size-6 shrink-0"
-                onClick={() => setConfirming(true)}
-              >
-                <XIcon />
-              </TooltipIconButton>
-            )}
-          </>
+        <TooltipIconButton
+          label={copy.team.note.edit}
+          className="size-6 shrink-0"
+          onClick={() => {
+            startTeamNoteDraft(note);
+            useTeamStore.getState().selectNote({ worktree, name });
+          }}
+        >
+          <PencilSimpleIcon />
+        </TooltipIconButton>
+        {confirming ? (
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={() =>
+              void useTeamStore.getState().removeNote(worktree, name)
+            }
+          >
+            {copy.team.note.confirmRemove}
+          </Button>
+        ) : (
+          <TooltipIconButton
+            label={copy.team.note.remove}
+            className="size-6 shrink-0"
+            onClick={() => setConfirming(true)}
+          >
+            <XIcon />
+          </TooltipIconButton>
         )}
       </header>
-
-      {editing ? (
-        <TeamNoteEditor note={note} onDone={() => setEditing(false)} />
-      ) : (
-        <NoteText body={body} />
-      )}
+      <NoteText body={body} />
     </section>
   );
 }

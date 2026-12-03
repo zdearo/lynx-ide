@@ -6814,6 +6814,136 @@ await session("?mock=full", 1280, 800, async (p) => {
   );
 });
 
+// Notes have a shelf inside the existing context panel, and an expanded view with the same draft.
+await session("?mock=full", 1330, 830, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  const map = p.getByRole("group", { name: "Team map", exact: true });
+  const panel = p.getByRole("complementary", { name: "Side panel" });
+  const toggle = p.getByRole("button", {
+    name: "Toggle context panel",
+    exact: true,
+  });
+  await map.waitFor();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click();
+  }
+  await panel.getByRole("button", { name: "Notes", exact: true }).click();
+  await panel.getByRole("button", { name: "New note", exact: true }).click();
+  const name = p.getByLabel("Note name", { exact: true });
+  const text = p.getByLabel("Note text", { exact: true });
+  await name.fill("Login acceptance");
+  await text.fill("## Checklist\n\n- Keep sessions from leaking.");
+  await p.keyboard.press("Escape");
+  await name.waitFor({ state: "hidden" });
+  await panel.getByRole("button", { name: "New note", exact: true }).click();
+  check(
+    "reopening New note restores the worktree's unsaved text",
+    (await name.inputValue()) === "Login acceptance" &&
+      (await text.inputValue()).includes("Keep sessions"),
+  );
+  await p.getByRole("button", { name: "Create note", exact: true }).click();
+  await panel
+    .getByText("Keep sessions from leaking.", { exact: true })
+    .waitFor();
+  check(
+    "the floating notes panel renders Markdown and a new sidebar note stays off the map",
+    (await panel
+      .getByText("Checklist", { exact: true })
+      .filter({ visible: true })
+      .count()) === 1 &&
+      (await p.locator('[data-owner="note:Login acceptance"]').count()) === 0,
+  );
+  await panel.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await p.getByRole("option", { name: "Builder", exact: true }).click();
+  await panel.getByRole("button", { name: "Link", exact: true }).click();
+  const unlink = panel.getByRole("button", {
+    name: "Unlink from Builder",
+    exact: true,
+  });
+  await unlink.waitFor();
+  const storedLink = await p.evaluate(async () => {
+    const { notes, noteLinks } =
+      await window.__TAURI_INTERNALS__.invoke("team_snapshot");
+    const note = notes.find(
+      (candidate) => candidate.name === "Login acceptance",
+    );
+    return noteLinks.some(
+      (link) =>
+        link.worktree === note?.worktree &&
+        link.note === note?.name &&
+        link.memberId === "builder",
+    );
+  });
+  check(
+    "linking a note from the sidebar targets the chosen team member",
+    storedLink,
+  );
+  await unlink.click();
+  await unlink.waitFor({ state: "hidden" });
+
+  const mapCard = p.locator('[data-owner="note:Login acceptance"]');
+  await panel
+    .getByRole("button", { name: "Show on Team map", exact: true })
+    .click();
+  await mapCard.waitFor({ state: "attached" });
+  await panel
+    .getByRole("button", { name: "Remove from Team map", exact: true })
+    .click();
+  await mapCard.waitFor({ state: "detached" });
+  check(
+    "a note can leave the map without being deleted",
+    await panel
+      .getByText("Keep sessions from leaking.", { exact: true })
+      .isVisible(),
+  );
+  const readMap = () =>
+    p.locator('[data-owner="lead"]').evaluate((el) => el.style.transform);
+  const before = await readMap();
+  await panel.getByRole("button", { name: "Edit note", exact: true }).click();
+  const draft = p.getByRole("textbox", {
+    name: "Note Login acceptance",
+    exact: true,
+  });
+  await draft.fill("Do not lose this draft.");
+  await panel
+    .getByRole("button", { name: "Open Notes in workspace", exact: true })
+    .click();
+  const expanded = p.locator('[aria-labelledby="expanded-team-notes-heading"]');
+  await expanded.waitFor();
+  check(
+    "expanding notes keeps the edit and unsaved draft",
+    (await draft.inputValue()) === "Do not lose this draft.",
+  );
+  await expanded
+    .getByRole("button", { name: "Return Notes to context panel", exact: true })
+    .click();
+  await panel
+    .getByRole("textbox", { name: "Note Login acceptance", exact: true })
+    .waitFor();
+  check(
+    "collapsing notes restores the same draft and team camera",
+    (await draft.inputValue()) === "Do not lose this draft." &&
+      (await readMap()) === before,
+  );
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await panel
+    .getByRole("region", { name: "Note text", exact: true })
+    .getByText("Do not lose this draft.", { exact: true })
+    .waitFor();
+  await panel
+    .getByRole("button", { name: "Back to context", exact: true })
+    .click();
+  check(
+    "notes belong to the same overview as existing workspace sections",
+    (await panel
+      .getByRole("button", { name: "Files", exact: true })
+      .isVisible()) &&
+      (await panel
+        .getByRole("button", { name: "Notes", exact: true })
+        .isVisible()),
+  );
+});
+
 // Notes can be picked and moved, and their links start at the visible handle.
 await session("?mock=full", 1600, 900, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
@@ -6930,8 +7060,8 @@ await session("?mock=full", 1600, 900, async (p) => {
   });
   await details.waitFor();
   check("clicking the note opens its details", await details.isVisible());
-  await details
-    .locator("..")
+  await p
+    .getByRole("complementary", { name: "Side panel" })
     .getByRole("button", { name: "Close context panel", exact: true })
     .click();
 
@@ -7048,10 +7178,11 @@ await session("?mock=full", 1600, 900, async (p) => {
   const updated = "Review the empty state too.";
   await card.getByText(updated, { exact: true }).waitFor();
   check(
-    "the note sidebar edits the card text and omits linked members",
-    (await sidebar.getByText(updated, { exact: true }).isVisible()) &&
-      (await sidebar.getByText("Linked members", { exact: true }).count()) ===
-        0,
+    "the note sidebar edits the same note the map shows",
+    await sidebar
+      .getByRole("region", { name: "Note text" })
+      .getByText(updated, { exact: true })
+      .isVisible(),
   );
 
   await sidebar.getByRole("button", { name: "Edit note" }).click();

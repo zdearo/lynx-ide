@@ -13,6 +13,7 @@ export const shellCopy = {
     close: "Close context panel",
     back: "Back to context",
     expand: (name: string) => `Open ${name} in workspace`,
+    collapse: (name: string) => `Return ${name} to context panel`,
     chooseCommitFile: "Choose a file from a commit to view its diff.",
     agents: "Agents",
     latestActivity: "Latest activity",

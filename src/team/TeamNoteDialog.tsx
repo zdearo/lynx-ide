@@ -12,16 +12,21 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
 const text = copy.team.note;
 
+// A dismissed dialog loses no typed text during this run. Drafts stay with their worktree.
+const drafts = new Map<string, { name: string; body: string }>();
+
 export function TeamNoteDialog({ worktree }: { worktree: string }) {
   const nameId = useId();
   const bodyId = useId();
-  const [name, setName] = useState("");
-  const [body, setBody] = useState("");
+  const [name, setName] = useState(() => drafts.get(worktree)?.name ?? "");
+  const [body, setBody] = useState(() => drafts.get(worktree)?.body ?? "");
+  const pinToMap = useTeamStore((state) => state.createNoteOnMap);
   const [saving, setSaving] = useState(false);
 
   const close = () => {
@@ -33,7 +38,24 @@ export function TeamNoteDialog({ worktree }: { worktree: string }) {
     if (saving || !name.trim()) return;
     setSaving(true);
     try {
-      await useTeamStore.getState().saveNote(worktree, name.trim(), null, body);
+      const normalized = name.trim();
+      const team = useTeamStore.getState();
+      if (
+        (await team.saveNote(worktree, normalized, null, body, {
+          pinToMap,
+        })) !== "saved"
+      )
+        return;
+      drafts.delete(worktree);
+      if (
+        !pinToMap &&
+        useWorkspaceStore.getState().selectedWorktreePath === worktree
+      ) {
+        team.selectNote(
+          { worktree, name: normalized },
+          { revealContext: false },
+        );
+      }
     } finally {
       setSaving(false);
     }
@@ -59,7 +81,11 @@ export function TeamNoteDialog({ worktree }: { worktree: string }) {
             <Input
               id={nameId}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                const name = event.target.value;
+                setName(name);
+                drafts.set(worktree, { name, body });
+              }}
               maxLength={60}
               required
               disabled={saving}
@@ -70,7 +96,11 @@ export function TeamNoteDialog({ worktree }: { worktree: string }) {
             <Textarea
               id={bodyId}
               value={body}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={(event) => {
+                const body = event.target.value;
+                setBody(body);
+                drafts.set(worktree, { name, body });
+              }}
               className="min-h-24 max-h-64"
               disabled={saving}
             />

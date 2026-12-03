@@ -41,7 +41,7 @@ export function TeamMapActions() {
         label={copy.team.note.create}
         size="default"
         className={control}
-        onClick={() => useTeamStore.getState().startNote()}
+        onClick={() => useTeamStore.getState().startNote({ pinToMap: true })}
       >
         <PencilSimpleIcon />
       </TooltipIconButton>

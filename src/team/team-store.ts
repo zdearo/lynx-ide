@@ -30,6 +30,7 @@ import type { SiblingOrder } from "@/team/team-layout";
 import type { CardSize } from "@/team/team-canvas-model";
 import { activityOf } from "@/team/team-live";
 import type { TeamPair } from "@/team/team-pairs";
+import { clearTeamNoteDraft } from "@/team/team-note-drafts";
 import type { NoteLink } from "@/team/team-note-links";
 import { agentLine, requestCloseTerminal } from "@/terminal/terminal-actions";
 import { isClosedByBackend, useTerminalStore } from "@/terminal/terminal-store";
@@ -108,6 +109,8 @@ interface TeamState {
   noteLinks: NoteLink[];
   /** Whether the new note dialog is open. */
   creatingNote: boolean;
+  createNoteOnMap: boolean;
+  noteMapVisibility: Record<string, boolean>;
   /** The members whose own members are listed under them: each member's flag from the backend's snapshot. */
   expanded: string[];
   selectedId: string | null;
@@ -148,13 +151,17 @@ interface TeamState {
   select: (id: string | null, options?: { revealContext?: boolean }) => void;
   revealMember: (id: string) => Promise<boolean>;
   /** Picks a note on the map. It replaces a member's pick, and a member's pick replaces it. */
-  selectNote: (note: { worktree: string; name: string } | null) => void;
+  selectNote: (
+    note: { worktree: string; name: string } | null,
+    options?: { revealContext?: boolean },
+  ) => void;
   /** Opens or closes a member's branch in the backend. Shows nothing until the team is read again. */
   toggle: (id: string) => Promise<void>;
   /** The changes below change the backend and show nothing until its event brings the team again. A refused one changes nothing. */
   dismiss: (id: string) => Promise<void>;
   setLinked: (from: string, to: string, linked: boolean) => Promise<void>;
-  startNote: () => void;
+  startNote: (options?: { pinToMap?: boolean }) => void;
+  setNoteOnMap: (worktree: string, name: string, shown: boolean) => void;
   stopNote: () => void;
   /**
    * Creates the note when `expected` is null. An edit only saves if the note still reads `expected`.
@@ -164,6 +171,7 @@ interface TeamState {
     name: string,
     expected: string | null,
     content: string,
+    options?: { pinToMap?: boolean },
   ) => Promise<"saved" | "conflict" | "failed">;
   removeNote: (worktree: string, name: string) => Promise<void>;
   linkNote: (worktree: string, name: string, memberId: string) => Promise<void>;
@@ -485,6 +493,46 @@ export function engineOf(
 
 // The open terminals are kept per member in this viewer's browser: a convenience, so the map comes back as it was.
 const OPEN_KEY = "lynx.team.open";
+const NOTE_MAP_KEY = "lynx.team.noteMapVisibility";
+
+function noteMapKey(worktree: string, name: string): string {
+  return JSON.stringify([worktree, name]);
+}
+
+/** Existing notes remain on their map until the user explicitly unpins them. */
+export function isNoteOnMap(
+  visibility: Record<string, boolean>,
+  worktree: string,
+  name: string,
+): boolean {
+  return visibility[noteMapKey(worktree, name)] ?? true;
+}
+
+function readNoteMapVisibility(): Record<string, boolean> {
+  try {
+    const parsed: unknown = JSON.parse(
+      localStorage.getItem(NOTE_MAP_KEY) ?? "{}",
+    );
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? Object.fromEntries(
+          Object.entries(parsed).filter(
+            (entry): entry is [string, boolean] =>
+              typeof entry[1] === "boolean",
+          ),
+        )
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function storeNoteMapVisibility(visibility: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(NOTE_MAP_KEY, JSON.stringify(visibility));
+  } catch {
+    // The map can still use the preference for this run if storage is unavailable.
+  }
+}
 
 function readOpenIds(): string[] {
   try {
@@ -653,6 +701,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   movingIds: [],
   noteLinks: [],
   creatingNote: false,
+  createNoteOnMap: false,
+  noteMapVisibility: readNoteMapVisibility(),
   addOpen: false,
   addingSession: false,
 
@@ -739,12 +789,12 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (picked?.kind === "agent" && picked.sessionId)
       useTerminalStore.getState().setActive(picked.worktree, picked.sessionId);
   },
-  selectNote: (selectedNote) =>
+  selectNote: (selectedNote, { revealContext = true } = {}) =>
     set((state) => ({
       selectedNote,
       selectedId: null,
       pickSerial:
-        selectedNote === null ? state.pickSerial : state.pickSerial + 1,
+        selectedNote && revealContext ? state.pickSerial + 1 : state.pickSerial,
     })),
   revealMember: async (id) => {
     const { members, expanded } = get();
@@ -825,9 +875,18 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   setCardSize: (id, size) =>
     set((state) => ({ cardSizes: { ...state.cardSizes, [id]: size } })),
   setSiblingOrder: (siblingOrder) => set({ siblingOrder }),
-  startNote: () => set({ creatingNote: true }),
+  startNote: ({ pinToMap = false } = {}) =>
+    set({ creatingNote: true, createNoteOnMap: pinToMap }),
+  setNoteOnMap: (worktree, name, shown) => {
+    const visibility = {
+      ...get().noteMapVisibility,
+      [noteMapKey(worktree, name)]: shown,
+    };
+    set({ noteMapVisibility: visibility });
+    storeNoteMapVisibility(visibility);
+  },
   stopNote: () => set({ creatingNote: false }),
-  saveNote: async (worktree, name, expected, content) => {
+  saveNote: async (worktree, name, expected, content, { pinToMap } = {}) => {
     const result = await change(() =>
       teamBackend.saveNote(worktree, name, expected, content),
     );
@@ -841,6 +900,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       return "conflict";
     }
     if (expected === null) {
+      if (pinToMap !== undefined) get().setNoteOnMap(worktree, name, pinToMap);
       set({ creatingNote: false });
       toast.success(copy.team.note.created(name));
     }
@@ -850,6 +910,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   removeNote: async (worktree, name) => {
     const done = await change(() => teamBackend.deleteNote(worktree, name));
     if (done === null) return;
+    clearTeamNoteDraft({ worktree, name });
+    const visibility = { ...get().noteMapVisibility };
+    delete visibility[noteMapKey(worktree, name)];
+    set({ noteMapVisibility: visibility });
+    storeNoteMapVisibility(visibility);
     toast.success(copy.team.note.removed(name));
     await get().load();
   },
@@ -947,7 +1012,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
 // The pick and an open terminal belong to the team on screen: a worktree switch leaves neither behind.
 useWorkspaceStore.subscribe((state, previous) => {
   if (state.selectedWorktreePath !== previous.selectedWorktreePath) {
-    useTeamStore.setState({ selectedId: null });
+    useTeamStore.setState({ selectedId: null, creatingNote: false });
   }
 });
 

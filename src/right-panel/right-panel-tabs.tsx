@@ -9,6 +9,7 @@ import {
   GitPullRequestIcon,
   GlobeIcon,
   InfoIcon,
+  NoteIcon,
   TerminalIcon,
   TreeViewIcon,
 } from "@phosphor-icons/react";
@@ -20,6 +21,7 @@ import type {
   RightPanelTabId,
   WorkspaceSection,
 } from "@/right-panel/right-panel-store";
+import { WorkspaceNotes } from "@/right-panel/WorkspaceNotes";
 import { copy } from "@/ui-copy";
 
 export interface RightPanelTab<T extends RightPanelTabId = RightPanelTabId> {
@@ -57,6 +59,12 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
     icon: GlobeIcon,
     panel: BrowserTabPanel,
     separatorBefore: true,
+  },
+  {
+    id: "notes",
+    label: copy.team.note.tab,
+    icon: NoteIcon,
+    panel: WorkspaceNotes,
   },
 ];
 

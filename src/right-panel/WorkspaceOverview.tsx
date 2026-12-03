@@ -29,7 +29,6 @@ import {
 } from "@/right-panel/workspace-overview";
 import type { TeamActionKind, TeamStatus } from "@/team/team-fixtures";
 import { TeamMemberPanel } from "@/team/TeamMemberPanel";
-import { TeamNotePanel } from "@/team/TeamNotePanel";
 import { TeamQueryList } from "@/team/TeamQueryList";
 import { TeamStatusIcon } from "@/team/TeamStatus";
 import { useTeamMembersOf, useTeamStore } from "@/team/team-store";
@@ -42,7 +41,7 @@ import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 const PULL_REQUEST_POLL_MS = 60_000;
 
 /**
- * The side panel with no tab open: a note picked on the map, else the sheet of the member picked there, else the
+ * The side panel with no section open: the sheet of the picked member, or the
  * worktree's overview. The rows show the changes and the pull request even when their tabs are closed, so the overview
  * reads them itself.
  */
@@ -51,8 +50,9 @@ export function WorkspaceOverview() {
   const path = selected?.worktree.path ?? null;
   const members = useTeamMembersOf(path);
   const selectedId = useTeamStore((state) => state.selectedId);
-  const selectedNote = useTeamStore((state) => state.selectedNote);
-  const notes = useTeamStore((state) => state.notes);
+  const noteCount = useTeamStore((state) =>
+    path ? state.notes.filter((note) => note.worktree === path).length : 0,
+  );
   const queries = useTeamQueries(path);
   const files = useChangesStore((state) =>
     path ? state.byWorktree[path]?.files : undefined,
@@ -70,22 +70,6 @@ export function WorkspaceOverview() {
 
   const roleOf = (memberId: string) =>
     members.find((member) => member.id === memberId)?.role ?? memberId;
-
-  const note =
-    selectedNote && selectedNote.worktree === path
-      ? notes.find(
-          (candidate) =>
-            candidate.worktree === path && candidate.name === selectedNote.name,
-        )
-      : undefined;
-  if (note) {
-    return (
-      <TeamNotePanel
-        key={JSON.stringify([note.worktree, note.name])}
-        note={note}
-      />
-    );
-  }
 
   const picked = members.find((member) => member.id === selectedId);
   if (picked) {
@@ -133,19 +117,23 @@ export function WorkspaceOverview() {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <ul className="grid grid-cols-1 gap-0.5 border-t border-hairline px-2.5 py-2">
-          {RIGHT_PANEL_TABS.map((tab) => (
-            <OverviewRow
-              key={tab.id}
-              tab={tab}
-              summary={
-                tab.id === "changes"
-                  ? changesSummary
-                  : tab.id === "pull-request"
-                    ? pullRequestSummaryOf(pullRequest)
-                    : null
-              }
-            />
-          ))}
+          {RIGHT_PANEL_TABS.filter((tab) => tab.id !== "notes" || path).map(
+            (tab) => (
+              <OverviewRow
+                key={tab.id}
+                tab={tab}
+                summary={
+                  tab.id === "changes"
+                    ? changesSummary
+                    : tab.id === "pull-request"
+                      ? pullRequestSummaryOf(pullRequest)
+                      : tab.id === "notes" && noteCount > 0
+                        ? copy.team.note.count(noteCount)
+                        : null
+                }
+              />
+            ),
+          )}
         </ul>
         {agents.length > 0 && (
           <section

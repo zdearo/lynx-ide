@@ -218,6 +218,54 @@ fn an_unmounted_directory_marks_the_linked_folder_missing_and_stores_nothing() {
 }
 
 #[test]
+fn unlink_and_delete_refuse_an_unavailable_source_without_losing_its_projects() {
+    let setup = setup();
+    let root = link(&setup);
+    let acme = repo_named(&setup, "acme");
+    let hidden = repo_named(&setup, "lynx");
+    setup.service.remove_repo(&hidden.id).expect("exclude lynx");
+    let exclusions = setup.service.database.linked_exclusions(&root.id).unwrap();
+    let off_disk = tempfile::tempdir().expect("temporary parent");
+    let parked = off_disk.path().join("offline");
+    fs::rename(&setup.code, &parked).expect("take the source offline");
+
+    assert!(
+        matches!(
+            setup.service.unlink_folder(&root.id),
+            Err(AppError::LinkedFolder(
+                LinkedFolderError::SourceUnavailable(_)
+            ))
+        ),
+        "must not unlink without reading the source"
+    );
+    assert!(
+        matches!(
+            setup.service.delete_folder(&root.id),
+            Err(AppError::LinkedFolder(
+                LinkedFolderError::SourceUnavailable(_)
+            ))
+        ),
+        "must not delete without preserving discovered projects"
+    );
+    assert_eq!(
+        setup.service.find_folder(&root.id).unwrap().source_path,
+        root.source_path
+    );
+    assert_eq!(
+        setup.service.database.linked_exclusions(&root.id).unwrap(),
+        exclusions
+    );
+
+    fs::rename(&parked, &setup.code).expect("restore the source");
+    setup
+        .service
+        .unlink_folder(&root.id)
+        .expect("unlink when reconnected");
+    assert_eq!(repo_named(&setup, "acme").id, acme.id);
+    assert!(!has_repo(&setup, "lynx"));
+}
+
+#[test]
 fn a_repo_added_by_hand_is_not_claimed_or_duplicated() {
     let setup = setup();
     let by_hand = setup

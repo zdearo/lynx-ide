@@ -30,6 +30,10 @@ pub enum LinkedFolderError {
     Managed,
     #[error("this folder is not linked to a folder on disk")]
     NotLinked,
+    #[error(
+        "the linked directory could not be read; reconnect it or restore access and try again: {0}"
+    )]
+    SourceUnavailable(String),
 }
 
 /// The last read of each linked directory. `tree` is `None` when the directory was gone.
@@ -115,7 +119,13 @@ impl WorkspaceService {
             .unwrap_or_else(PoisonError::into_inner);
         let (root, path) = self.linked_root(folder_id)?;
         let taken = self.taken_keys()?;
-        let found = self.project_root(&root, &path, &taken, true)?;
+        // Listing may legitimately show no discoveries for an offline source, but
+        // unlinking needs a fresh read before permanently dropping the link.
+        let scan = self
+            .scan_of(&path, true)
+            .filter(|scan| !scan.read_errors)
+            .ok_or_else(|| LinkedFolderError::SourceUnavailable(path_to_string(&path)))?;
+        let found = self.project_scan(&root, &scan, &taken)?;
         if !self
             .database
             .unlink_folder(folder_id, &found.folders, &found.repos)?
@@ -139,7 +149,10 @@ impl WorkspaceService {
             let Some(path) = root.source_path.as_deref() else {
                 continue;
             };
-            let found = self.project_root(root, Path::new(path), &taken, false)?;
+            let Some(scan) = self.scan_of(Path::new(path), false) else {
+                continue;
+            };
+            let found = self.project_scan(root, &scan, &taken)?;
             items.folders.extend(found.folders);
             items.repos.extend(found.repos);
         }
@@ -155,20 +168,16 @@ impl WorkspaceService {
         }
     }
 
-    fn project_root(
+    fn project_scan(
         &self,
         root: &Folder,
-        path: &Path,
+        scan: &ScanTree,
         taken: &HashSet<String>,
-        fresh: bool,
     ) -> Result<Projection, AppError> {
-        let Some(tree) = self.scan_of(path, fresh) else {
-            return Ok(Projection::default());
-        };
         let excluded = self.database.linked_exclusions(&root.id)?;
         Ok(project(&ProjectInput {
             root,
-            scan: &tree,
+            scan,
             taken,
             excluded: &excluded,
         }))

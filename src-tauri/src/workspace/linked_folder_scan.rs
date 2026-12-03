@@ -30,6 +30,8 @@ pub struct ScanTree {
     pub repos: Vec<ScannedRepo>,
     /// A limit cut the scan short, so absence from it proves nothing.
     pub truncated: bool,
+    /// Reading a directory or one of its entries failed.
+    pub read_errors: bool,
 }
 
 /// True when `path` is itself a repository (its `.git` is a folder).
@@ -54,6 +56,7 @@ pub fn scan(root: &Path) -> ScanTree {
         directories: kept,
         repos: walk.repos,
         truncated: walk.truncated,
+        read_errors: walk.read_errors,
     }
 }
 
@@ -64,6 +67,7 @@ struct Walk {
     repos: Vec<ScannedRepo>,
     visited: usize,
     truncated: bool,
+    read_errors: bool,
 }
 
 impl Walk {
@@ -76,19 +80,27 @@ impl Walk {
         self.visited += 1;
 
         let Ok(entries) = fs::read_dir(directory) else {
+            self.read_errors = true;
             return false;
         };
-        let mut children: Vec<(String, PathBuf)> = entries
-            .flatten()
-            // `file_type` does not follow symlinks: a link could loop or leave the linked folder.
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .map(|entry| {
-                (
-                    entry.file_name().to_string_lossy().into_owned(),
-                    entry.path(),
-                )
-            })
-            .collect();
+        let mut children = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                self.read_errors = true;
+                continue;
+            };
+            // file_type does not follow symlinks.
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    children.push((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        entry.path(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => self.read_errors = true,
+            }
+        }
         children.sort();
 
         let mut found = false;
@@ -265,6 +277,10 @@ mod tests {
     fn a_missing_root_yields_an_empty_tree() {
         let root = tempfile::tempdir().expect("root");
 
-        assert_eq!(scan(&root.path().join("gone")), ScanTree::default());
+        let result = scan(&root.path().join("gone"));
+        assert!(result.repos.is_empty());
+        assert!(result.directories.is_empty());
+        assert!(result.read_errors);
+        assert!(!scan(root.path()).read_errors);
     }
 }

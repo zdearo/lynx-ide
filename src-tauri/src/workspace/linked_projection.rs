@@ -145,6 +145,7 @@ mod tests {
                 })
                 .collect(),
             truncated: false,
+            read_errors: false,
         }
     }
 

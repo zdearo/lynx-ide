@@ -365,6 +365,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE folders DROP COLUMN missing;
      ALTER TABLE repos DROP COLUMN linked_root_id;
      ALTER TABLE repos DROP COLUMN missing;",
+    // Keep only whether there is unsent input in a daemon-owned terminal, never the input itself.
+    "ALTER TABLE terminal_sessions ADD COLUMN input_draft INTEGER NOT NULL DEFAULT 0;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -832,7 +834,10 @@ mod tests {
 
     #[test]
     fn duplicate_session_without_a_running_worker_keeps_the_oldest_owner() {
-        let before_session_index = MIGRATIONS.len() - 2;
+        let before_session_index = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE UNIQUE INDEX team_members_one_session"))
+            .expect("the session ownership migration");
         let mut connection = Connection::open_in_memory().expect("open");
         connection
             .pragma_update(None, "foreign_keys", true)
@@ -860,7 +865,10 @@ mod tests {
 
     #[test]
     fn linked_upgrade_keeps_shared_worktree_metadata_and_nested_link_roots() {
-        let before_linked_projection = MIGRATIONS.len() - 1;
+        let before_linked_projection = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE worktree_meta_next"))
+            .expect("the linked projection migration");
         let mut connection = Connection::open_in_memory().expect("open");
         connection
             .pragma_update(None, "foreign_keys", true)
@@ -933,9 +941,12 @@ mod tests {
 
     #[test]
     fn linked_folders_leave_the_database_and_their_worktrees_keep_their_base_ref() {
-        // The version before the last migration: a linked folder with a mirrored folder, a repo it
+        // The version before the linked projection: a linked folder with a mirrored folder, a repo it
         // found (with a worktree), a repo the user put under the mirrored folder, and a plain repo.
-        let last = MIGRATIONS.len() - 1;
+        let last = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE worktree_meta_next"))
+            .expect("the linked projection migration");
         let mut connection = Connection::open_in_memory().expect("open");
         for (index, sql) in MIGRATIONS.iter().enumerate().take(last) {
             apply(&mut connection, index as u32 + 1, sql).expect("apply");

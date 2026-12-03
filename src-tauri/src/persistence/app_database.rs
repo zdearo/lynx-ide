@@ -795,6 +795,39 @@ impl AppDatabase {
         Ok(())
     }
 
+    pub fn set_terminal_input_draft(&self, id: &str, draft: bool) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE terminal_sessions SET input_draft = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, draft],
+        )?;
+        Ok(())
+    }
+
+    pub fn terminal_input_drafts(&self) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut query = connection.prepare(
+            "SELECT id FROM terminal_sessions WHERE ended_at IS NULL AND input_draft = 1",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// The terminal coordinators whose reports survived a restart without a hand-over.
+    pub fn terminal_report_recipients(&self) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut query = connection.prepare(
+            "SELECT DISTINCT s.id FROM terminal_sessions s
+             JOIN team_members t ON t.notify_session = s.id
+             JOIN team_messages m ON m.member_id = t.id
+             WHERE s.ended_at IS NULL AND m.unread = 1
+             AND m.kind IN ('done', 'failed', 'noReport', 'needsYou')",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// The first end wins: a session that already ended keeps its time and code.
     pub fn end_terminal_session(
         &self,
@@ -802,7 +835,7 @@ impl AppDatabase {
         exit_code: Option<i32>,
     ) -> Result<(), DatabaseError> {
         self.lock().execute(
-            "UPDATE terminal_sessions SET ended_at = ?2, exit_code = ?3
+            "UPDATE terminal_sessions SET ended_at = ?2, exit_code = ?3, input_draft = 0
              WHERE id = ?1 AND ended_at IS NULL",
             params![id, now_seconds(), exit_code],
         )?;
@@ -875,7 +908,7 @@ impl AppDatabase {
     /// A restored session runs again under its id: it is open, and no longer waits to be restored.
     pub fn reopen_terminal_session(&self, id: &str) -> Result<(), DatabaseError> {
         self.lock().execute(
-            "UPDATE terminal_sessions SET ended_at = NULL, exit_code = NULL, open_at_quit = 0
+            "UPDATE terminal_sessions SET ended_at = NULL, exit_code = NULL, open_at_quit = 0, input_draft = 0
              WHERE id = ?1",
             params![id],
         )?;

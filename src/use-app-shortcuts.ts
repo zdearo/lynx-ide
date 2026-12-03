@@ -29,6 +29,26 @@ export function useAppShortcuts(
       const action = matchShortcut(event);
       if (!action) return;
       const team = useTeamStore.getState();
+      if (action === "toggleTerminalFocus") {
+        const target = event.target;
+        if (
+          event.isComposing ||
+          event.repeat ||
+          event.defaultPrevented ||
+          (target instanceof Element &&
+            (target.closest(
+              '[role="dialog"], [role="alertdialog"], [role="menu"]',
+            ) ||
+              (target.closest("input, textarea, [contenteditable='true']") &&
+                !target.closest(".xterm")))) ||
+          !team.toggleTerminalFocus?.()
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const selected = team.members.find(
         (member) =>
           member.kind === "agent" &&

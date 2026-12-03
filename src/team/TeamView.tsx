@@ -5,10 +5,10 @@ import { toast } from "sonner";
 import { useBotsStore } from "@/bots/bots-store";
 import { errorMessage } from "@/lib/error-message";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
-import { TeamNoteDialog } from "@/team/TeamNoteDialog";
 import { TeamCanvas } from "@/team/TeamCanvas";
 import { TeamMapActions } from "@/team/TeamMapControls";
 import {
+  isNoteOnMap,
   restoreOpenTerminals,
   useTeamMembersOf,
   useTeamStore,
@@ -39,10 +39,15 @@ function TeamViewBase({
   const siblingOrder = useTeamStore((state) => state.siblingOrder);
   const allNotes = useTeamStore((state) => state.notes);
   const noteLinks = useTeamStore((state) => state.noteLinks);
-  const creatingNote = useTeamStore((state) => state.creatingNote);
+  const noteMapVisibility = useTeamStore((state) => state.noteMapVisibility);
   const notes = useMemo(
-    () => allNotes.filter((note) => note.worktree === worktree),
-    [allNotes, worktree],
+    () =>
+      allNotes.filter(
+        (note) =>
+          note.worktree === worktree &&
+          isNoteOnMap(noteMapVisibility, worktree, note.name),
+      ),
+    [allNotes, noteMapVisibility, worktree],
   );
   const loadBots = useBotsStore((state) => state.load);
 
@@ -94,9 +99,6 @@ function TeamViewBase({
           ))}
       </div>
       {selected && <TeamAddDialog />}
-      {selected && creatingNote && (
-        <TeamNoteDialog key={worktree} worktree={worktree} />
-      )}
     </div>
   );
 }

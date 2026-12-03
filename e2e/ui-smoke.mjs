@@ -1775,6 +1775,47 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
   await untrackedToggle.click();
 
+  const comparison = p.getByRole("group", { name: "Compare with" });
+  const compare = (name) =>
+    comparison.getByRole("button", { name, exact: true });
+  const stagedReadme = group(/^Staged changes/).getByRole("treeitem", {
+    name: /^README\.md/,
+  });
+  const unstagedReadme = group(/^Changes/).getByRole("treeitem", {
+    name: /^README\.md/,
+  });
+  await stagedReadme.click();
+  await settle(p, 400);
+  check(
+    "the staged row selects only itself and opens the index diff",
+    (await compare("Staged").getAttribute("aria-pressed")) === "true" &&
+      (await stagedReadme.getAttribute("aria-selected")) === "true" &&
+      (await unstagedReadme.getAttribute("aria-selected")) === "false",
+  );
+  await compare("HEAD").click();
+  check(
+    "HEAD stays available without losing the originating selection",
+    (await compare("HEAD").getAttribute("aria-pressed")) === "true" &&
+      (await stagedReadme.getAttribute("aria-selected")) === "true",
+  );
+  await unstagedReadme.click();
+  await settle(p, 400);
+  check(
+    "the unstaged row switches the same file to the working-tree diff",
+    (await compare("Unstaged").getAttribute("aria-pressed")) === "true" &&
+      (await stagedReadme.getAttribute("aria-selected")) === "false" &&
+      (await unstagedReadme.getAttribute("aria-selected")) === "true" &&
+      (await fileTabs.getByRole("tab", { name: /README\.md/ }).count()) === 1,
+  );
+  const untrackedRow = row(/^setup\.md, untracked$/);
+  await untrackedRow.click();
+  await settle(p, 400);
+  check(
+    "the untracked row compares the new file against the index",
+    (await compare("Unstaged").getAttribute("aria-pressed")) === "true" &&
+      (await untrackedRow.getAttribute("aria-selected")) === "true",
+  );
+
   await row(/^App\.tsx, modified$/).click();
   await p.locator(".cm-editor").waitFor({ timeout: 5000 });
   await settle(p, 300);
@@ -2015,6 +2056,105 @@ await session("?mock=full", 1400, 860, async (p) => {
     "going back to a terminal, its screen still fills its box",
     fillsBox(await shownGaps(p)),
     JSON.stringify(await shownGaps(p)),
+  );
+});
+
+// Switching the store and sending input in the same task tests the gap before React hides the old card.
+await session("?mock=full", 1400, 860, async (p) => {
+  const auth = p.getByRole("button", { name: /^feat\/auth/ });
+  await auth.click();
+  const newTerminal = p
+    .locator("[data-terminal-worktree]:not([inert])")
+    .getByRole("button", { name: "New terminal", exact: true });
+  await newTerminal.click();
+  const terminalInput = p
+    .locator("[data-terminal-worktree]:not([inert]) .xterm-helper-textarea")
+    .last();
+  await terminalInput.waitFor({ state: "attached" });
+  await terminalInput.focus();
+  const test = await terminalInput.evaluate(async (input) => {
+    const { useWorkspaceStore } =
+      await import("/src/workspace/workspace-store.ts");
+    const { selectWorktree, selectedWorktreePath, worktrees } =
+      useWorkspaceStore.getState();
+    const target = Object.values(worktrees)
+      .flat()
+      .find((worktree) => worktree.branch === "fix/pty");
+    if (!target || !selectedWorktreePath) throw new Error("Missing worktree");
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const writes = [];
+    tauri.invoke = (command, args, ...rest) => {
+      if (command === "write_terminal") writes.push([args.id, args.data]);
+      return invoke.call(tauri, command, args, ...rest);
+    };
+    const enter = () =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          keyCode: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    const paste = (value) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", value);
+      input.dispatchEvent(
+        new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    };
+    enter();
+    const readyBefore = writes.length === 1;
+    selectWorktree(target.path);
+    const stillOnOldSurface = !input.closest("[inert]");
+    enter();
+    paste("stale paste");
+    const afterSwitch = writes.slice(1);
+    window.__terminalInputCase = { input, writes, originalId: writes[0]?.[0] };
+    return { readyBefore, stillOnOldSurface, afterSwitch };
+  });
+  check(
+    "a worktree switch blocks stale Enter and paste before the old terminal is hidden",
+    test.readyBefore && test.stillOnOldSurface && test.afterSwitch.length === 0,
+    JSON.stringify(test),
+  );
+  await p.waitForFunction(() =>
+    window.__terminalInputCase.input.closest("[inert]"),
+  );
+  await newTerminal.click();
+  await terminalInput.waitFor({ state: "attached" });
+  await terminalInput.focus();
+  const beforeTyping = await p.evaluate(
+    () => window.__terminalInputCase.writes.length,
+  );
+  await p.keyboard.type("new worktree");
+  const writes = await p.evaluate(
+    (offset) => window.__terminalInputCase.writes.slice(offset),
+    beforeTyping,
+  );
+  check(
+    "the newly visible terminal receives actual keyboard input, not the previous session",
+    writes.length > 0 &&
+      writes.map(([, text]) => text).join("") === "new worktree" &&
+      (await p.evaluate(
+        (entries) =>
+          entries.every(([id]) => id !== window.__terminalInputCase.originalId),
+        writes,
+      )),
+    JSON.stringify(writes),
+  );
+  await auth.click();
+  await p.waitForFunction(
+    () => !window.__terminalInputCase.input.closest("[inert]"),
+  );
+  check(
+    "returning to the worktree keeps the same terminal element",
+    await p.evaluate(() => window.__terminalInputCase.input.isConnected),
   );
 });
 
@@ -4018,6 +4158,37 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 });
 
+// A narrow PR must show blockers and keep immediate merge off, even though auto-merge is available.
+await session("?mock=full", 900, 560, async (p) => {
+  await p.evaluate(() => window.__lynxMock.setPullRequestMergeState("blocked"));
+  if (!(await worktreeRow(p, /^feat\/auth/).isVisible())) {
+    await p.getByRole("button", { name: "Projects", exact: true }).click();
+  }
+  await worktreeRow(p, /^feat\/auth/).click();
+  await settle(p, 400);
+  await openPullRequest(p, true);
+  const blocked = p.getByText(/Merging into main is blocked/).first();
+  await blocked.waitFor();
+  check(
+    "a known PR blocker disables immediate merge without removing auto-merge",
+    (await p
+      .getByRole("button", { name: "Merge now", exact: true })
+      .isDisabled()) &&
+      (await p.getByRole("button", { name: "Enable auto-merge" }).isEnabled()),
+  );
+  const blockerBox = await blocked.boundingBox();
+  check(
+    "a narrow PR presents the blocker above the fold",
+    !!blockerBox && blockerBox.y >= 0 && blockerBox.y < 560,
+    JSON.stringify(blockerBox),
+  );
+  await p.getByRole("button", { name: "View checks", exact: true }).click();
+  check(
+    "the blocker links straight to the failing checks",
+    await p.getByText("CI / test", { exact: true }).first().isVisible(),
+  );
+});
+
 // Actions on the pull request: auto-merge, draft state, close and reopen, and a merge that asks twice.
 await session("?mock=full", 1400, 800, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
@@ -4063,16 +4234,25 @@ await session("?mock=full", 1400, 800, async (p) => {
       (await p.getByRole("button", { name: "Reopen pull request" }).count()) ===
         1,
   );
+  await p.evaluate(() => window.__lynxMock.setPullRequestMergeState("clean"));
   await p.getByRole("button", { name: "Reopen pull request" }).click();
   await settle(p, 500);
 
-  await p.getByRole("button", { name: "Merge", exact: true }).click();
+  const mergeNow = p.getByRole("button", { name: "Merge now", exact: true });
+  await mergeNow.click();
   await settle(p, 200);
   check(
     "a merge asks for a second click and says what it merges where",
     (await p.getByRole("button", { name: "Confirm merge" }).count()) === 1 &&
       (await p.getByText(/Merges #42 into main/).count()) === 1,
   );
+  await p.getByRole("button", { name: "Cancel", exact: true }).click();
+  check(
+    "cancelling merge restores the initial action without merging",
+    (await mergeNow.isEnabled()) &&
+      (await p.getByRole("button", { name: "Confirm merge" }).count()) === 0,
+  );
+  await mergeNow.click();
   await p.getByRole("button", { name: "Confirm merge" }).click();
   await settle(p, 600);
   check(
@@ -6567,6 +6747,247 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
+// Working on a terminal must not depend on keeping every card in the viewport.
+await session("?mock=full", 1280, 800, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  await settle(p, 400);
+  await openClaudeTerminal(p);
+  const terminalCard = claudeCard(p);
+  const zoomGroup = p.getByRole("group", { name: "Canvas zoom", exact: true });
+  const mapState = () =>
+    p.evaluate(() => ({
+      zoom: document.querySelector('[aria-label="Canvas zoom"] output')
+        ?.textContent,
+      transform: document.querySelector('[data-owner="lead"]')?.style.transform,
+    }));
+  await zoomGroup
+    .getByRole("button", { name: "Zoom out", exact: true })
+    .click();
+  await settle(p, 350);
+  const before = await mapState();
+  await p
+    .getByRole("group", { name: "Team map", exact: true })
+    .getByRole("button", { name: "New note", exact: true })
+    .click();
+  await p.getByLabel("Note name").fill("Keep the current zoom");
+  await p
+    .getByLabel("Note text")
+    .fill("This note must not shrink the terminal.");
+  await p.getByRole("button", { name: "Create note", exact: true }).click();
+  await p.getByRole("heading", { name: "Keep the current zoom" }).waitFor();
+  await settle(p, 400);
+  const afterAdd = await mapState();
+  check(
+    "adding a note keeps the exact team viewport",
+    !!before.zoom &&
+      !!before.transform &&
+      JSON.stringify(before) === JSON.stringify(afterAdd),
+    JSON.stringify({ before, afterAdd }),
+  );
+
+  const terminal = terminalCard.locator(".xterm");
+  await terminal.evaluate((node) => {
+    window.__lynxTerminalBeforeFocus = node;
+  });
+  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  const focused = p.locator("[data-terminal-focus]");
+  await focused.waitFor();
+  check(
+    "focus mode makes the same terminal readable without remounting it",
+    await focused
+      .locator(".xterm")
+      .evaluate(
+        (node) =>
+          node === window.__lynxTerminalBeforeFocus &&
+          node.closest("[data-terminal-focus]").getBoundingClientRect().width >=
+            480,
+      ),
+  );
+  await p
+    .getByRole("button", { name: "Back to team map", exact: true })
+    .click();
+  await focused.waitFor({ state: "detached" });
+  await settle(p, 400);
+  const afterFocus = await mapState();
+  check(
+    "leaving terminal focus restores exactly the previous map zoom and position",
+    JSON.stringify(afterAdd) === JSON.stringify(afterFocus),
+    JSON.stringify({ afterAdd, afterFocus }),
+  );
+  await p.keyboard.press("Control+Shift+F");
+  await focused.waitFor();
+  check(
+    "the terminal can be focused from the keyboard",
+    await focused
+      .locator(".xterm")
+      .evaluate((node) => node === window.__lynxTerminalBeforeFocus),
+  );
+  await p.keyboard.press("Control+Shift+F");
+  await focused.waitFor({ state: "detached" });
+
+  const beforeTerminal = await mapState();
+  const nodeCount = await p.locator("[data-team-id]").count();
+  await p
+    .getByRole("group", { name: "Team actions", exact: true })
+    .getByRole("button", { name: "New terminal", exact: true })
+    .click();
+  await p.waitForFunction(
+    (count) => document.querySelectorAll("[data-team-id]").length > count,
+    nodeCount,
+  );
+  await settle(p, 400);
+  const afterTerminal = await mapState();
+  check(
+    "creating a terminal also preserves the team viewport",
+    JSON.stringify(beforeTerminal) === JSON.stringify(afterTerminal),
+    JSON.stringify({ beforeTerminal, afterTerminal }),
+  );
+
+  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  await focused.waitFor();
+  await focused
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .click();
+  await focused.waitFor({ state: "detached" });
+  await settle(p, 400);
+  const afterClose = await mapState();
+  check(
+    "closing the focused terminal leaves the map in its previous position",
+    JSON.stringify(afterClose) === JSON.stringify(afterTerminal),
+    JSON.stringify({ afterClose, afterTerminal }),
+  );
+});
+
+// Notes have a shelf inside the existing context panel, and an expanded view with the same draft.
+await session("?mock=full", 1330, 830, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  const map = p.getByRole("group", { name: "Team map", exact: true });
+  const panel = p.getByRole("complementary", { name: "Side panel" });
+  const toggle = p.getByRole("button", {
+    name: "Toggle context panel",
+    exact: true,
+  });
+  await map.waitFor();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click();
+  }
+  await panel.getByRole("button", { name: "Notes", exact: true }).click();
+  await panel.getByRole("button", { name: "New note", exact: true }).click();
+  const name = p.getByLabel("Note name", { exact: true });
+  const text = p.getByLabel("Note text", { exact: true });
+  await name.fill("Login acceptance");
+  await text.fill("## Checklist\n\n- Keep sessions from leaking.");
+  await p.keyboard.press("Escape");
+  await name.waitFor({ state: "hidden" });
+  await panel.getByRole("button", { name: "New note", exact: true }).click();
+  check(
+    "reopening New note restores the worktree's unsaved text",
+    (await name.inputValue()) === "Login acceptance" &&
+      (await text.inputValue()).includes("Keep sessions"),
+  );
+  await p.getByRole("button", { name: "Create note", exact: true }).click();
+  await panel
+    .getByText("Keep sessions from leaking.", { exact: true })
+    .waitFor();
+  check(
+    "the floating notes panel renders Markdown and a new sidebar note stays off the map",
+    (await panel
+      .getByText("Checklist", { exact: true })
+      .filter({ visible: true })
+      .count()) === 1 &&
+      (await p.locator('[data-owner="note:Login acceptance"]').count()) === 0,
+  );
+  await panel.getByRole("combobox", { name: "Agent", exact: true }).click();
+  await p.getByRole("option", { name: "Builder", exact: true }).click();
+  await panel.getByRole("button", { name: "Link", exact: true }).click();
+  const unlink = panel.getByRole("button", {
+    name: "Unlink from Builder",
+    exact: true,
+  });
+  await unlink.waitFor();
+  const storedLink = await p.evaluate(async () => {
+    const { notes, noteLinks } =
+      await window.__TAURI_INTERNALS__.invoke("team_snapshot");
+    const note = notes.find(
+      (candidate) => candidate.name === "Login acceptance",
+    );
+    return noteLinks.some(
+      (link) =>
+        link.worktree === note?.worktree &&
+        link.note === note?.name &&
+        link.memberId === "builder",
+    );
+  });
+  check(
+    "linking a note from the sidebar targets the chosen team member",
+    storedLink,
+  );
+  await unlink.click();
+  await unlink.waitFor({ state: "hidden" });
+
+  const mapCard = p.locator('[data-owner="note:Login acceptance"]');
+  await panel
+    .getByRole("button", { name: "Show on Team map", exact: true })
+    .click();
+  await mapCard.waitFor({ state: "attached" });
+  await panel
+    .getByRole("button", { name: "Remove from Team map", exact: true })
+    .click();
+  await mapCard.waitFor({ state: "detached" });
+  check(
+    "a note can leave the map without being deleted",
+    await panel
+      .getByText("Keep sessions from leaking.", { exact: true })
+      .isVisible(),
+  );
+  const readMap = () =>
+    p.locator('[data-owner="lead"]').evaluate((el) => el.style.transform);
+  const before = await readMap();
+  await panel.getByRole("button", { name: "Edit note", exact: true }).click();
+  const draft = p.getByRole("textbox", {
+    name: "Note Login acceptance",
+    exact: true,
+  });
+  await draft.fill("Do not lose this draft.");
+  await panel
+    .getByRole("button", { name: "Open Notes in workspace", exact: true })
+    .click();
+  const expanded = p.locator('[aria-labelledby="expanded-team-notes-heading"]');
+  await expanded.waitFor();
+  check(
+    "expanding notes keeps the edit and unsaved draft",
+    (await draft.inputValue()) === "Do not lose this draft.",
+  );
+  await expanded
+    .getByRole("button", { name: "Return Notes to context panel", exact: true })
+    .click();
+  await panel
+    .getByRole("textbox", { name: "Note Login acceptance", exact: true })
+    .waitFor();
+  check(
+    "collapsing notes restores the same draft and team camera",
+    (await draft.inputValue()) === "Do not lose this draft." &&
+      (await readMap()) === before,
+  );
+  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await panel
+    .getByRole("region", { name: "Note text", exact: true })
+    .getByText("Do not lose this draft.", { exact: true })
+    .waitFor();
+  await panel
+    .getByRole("button", { name: "Back to context", exact: true })
+    .click();
+  check(
+    "notes belong to the same overview as existing workspace sections",
+    (await panel
+      .getByRole("button", { name: "Files", exact: true })
+      .isVisible()) &&
+      (await panel
+        .getByRole("button", { name: "Notes", exact: true })
+        .isVisible()),
+  );
+});
+
 // Notes can be picked and moved, and their links start at the visible handle.
 await session("?mock=full", 1600, 900, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
@@ -6683,8 +7104,8 @@ await session("?mock=full", 1600, 900, async (p) => {
   });
   await details.waitFor();
   check("clicking the note opens its details", await details.isVisible());
-  await details
-    .locator("..")
+  await p
+    .getByRole("complementary", { name: "Side panel" })
     .getByRole("button", { name: "Close context panel", exact: true })
     .click();
 
@@ -6801,10 +7222,11 @@ await session("?mock=full", 1600, 900, async (p) => {
   const updated = "Review the empty state too.";
   await card.getByText(updated, { exact: true }).waitFor();
   check(
-    "the note sidebar edits the card text and omits linked members",
-    (await sidebar.getByText(updated, { exact: true }).isVisible()) &&
-      (await sidebar.getByText("Linked members", { exact: true }).count()) ===
-        0,
+    "the note sidebar edits the same note the map shows",
+    await sidebar
+      .getByRole("region", { name: "Note text" })
+      .getByText(updated, { exact: true })
+      .isVisible(),
   );
 
   await sidebar.getByRole("button", { name: "Edit note" }).click();

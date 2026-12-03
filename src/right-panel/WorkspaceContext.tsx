@@ -73,13 +73,19 @@ export function WorkspaceContext() {
                 <h2 className="min-w-0 flex-1 truncate text-ui font-semibold">
                   {tab?.label ?? copy.rightPanel.label}
                 </h2>
-                {(section === "changes" || section === "pull-request") && (
+                {(section === "changes" ||
+                  section === "pull-request" ||
+                  section === "notes") && (
                   <TooltipIconButton
                     label={copy.rightPanel.expand(tab?.label ?? "")}
+                    data-expand-workspace-notes={
+                      section === "notes" ? "" : undefined
+                    }
                     onClick={() => {
                       useBrowserStore.getState().setOpen(false);
                       state.expandSection(section);
-                      state.toggle(true);
+                      // Notes returns to this same open panel. Other expanded views keep their existing behavior.
+                      if (section !== "notes") state.toggle(true);
                     }}
                   >
                     <ArrowsOutIcon weight="regular" />
@@ -100,7 +106,9 @@ export function WorkspaceContext() {
               <div
                 className={cn(
                   "flex min-h-0 flex-1 flex-col",
-                  section === "changes" ? "overflow-hidden" : "overflow-y-auto",
+                  section === "changes" || section === "notes"
+                    ? "overflow-hidden"
+                    : "overflow-y-auto",
                 )}
               >
                 {section === "files" ? (
@@ -134,6 +142,6 @@ function useOpenOnPick() {
     previous.current = picks;
     const panel = useRightPanelStore.getState();
     panel.openDocked();
-    panel.selectSection(null);
+    panel.selectSection(useTeamStore.getState().selectedNote ? "notes" : null);
   }, [picks]);
 }

@@ -6,17 +6,18 @@ export type RightPanelTabId =
   | "changes"
   | "pull-request"
   | "browser"
+  | "notes"
   | "bot-details"
   | "bot-agents"
   | "bot-browser";
 
 export type WorkspaceSection = Extract<
   RightPanelTabId,
-  "files" | "changes" | "pull-request" | "browser"
+  "files" | "changes" | "pull-request" | "browser" | "notes"
 >;
 export type ExpandedSection = Extract<
   WorkspaceSection,
-  "changes" | "pull-request"
+  "changes" | "pull-request" | "notes"
 >;
 
 const DOCKED_OPEN_KEY = "lynx-ide.rightPanelOpen";
@@ -103,7 +104,8 @@ function workspaceSectionOf(tab: RightPanelTabId): WorkspaceSection | null {
   return tab === "files" ||
     tab === "changes" ||
     tab === "pull-request" ||
-    tab === "browser"
+    tab === "browser" ||
+    tab === "notes"
     ? tab
     : null;
 }

@@ -1470,6 +1470,63 @@ fn a_worker_starts_with_the_notes_linked_to_its_task_and_only_those() {
 }
 
 #[test]
+fn a_worker_can_find_the_end_of_a_linked_document_without_pasting_part_of_it() {
+    let fixture = fixture();
+    let writer = fixture.add("Writer", "Implemente os critérios do anexo", Vec::new());
+    let orchestration = &fixture.orchestration;
+    let document = format!(
+        "Prefácio.\n{}\nA confirmação precisa exigir revisão.",
+        "Ω".repeat(4_200)
+    );
+    orchestration
+        .write_note(WORKTREE, "Critérios do anexo", &document)
+        .expect("the document is saved");
+    orchestration
+        .write_note(WORKTREE, "Rascunho do revisor", "Outra tarefa")
+        .expect("the unrelated note is saved");
+    orchestration
+        .link_note(LEAD_SESSION, WORKTREE, "Critérios do anexo", &writer.id)
+        .expect("the orchestrator links the note");
+
+    orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the worker starts");
+
+    let prompt = fixture.host.prompts().remove(0);
+    assert!(prompt.contains(r#"- "Critérios do anexo""#));
+    assert!(prompt.contains("lynx_note_read by name"));
+    assert!(!prompt.contains("Prefácio."));
+    assert!(!prompt.contains("A confirmação precisa exigir revisão."));
+    assert!(!prompt.contains("Rascunho do revisor"));
+
+    let session = fixture
+        .member(&writer.id)
+        .session_id
+        .expect("the worker has a session");
+    let tree = orchestration
+        .notes_worktree(&session, None)
+        .expect("the worker belongs to the team");
+    assert_eq!(
+        orchestration
+            .note_names_linked_to_caller(&session, &tree)
+            .expect("linked notes"),
+        ["Critérios do anexo"]
+    );
+    assert_eq!(
+        orchestration
+            .read_note(&tree, "Critérios do anexo")
+            .expect("the whole document"),
+        document
+    );
+}
+
+#[test]
 fn a_task_given_again_to_a_running_worker_carries_the_notes_linked_to_it() {
     let fixture = fixture();
     let writer = fixture.add("Writer", "Escreva o guia", Vec::new());

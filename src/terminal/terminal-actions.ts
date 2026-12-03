@@ -51,7 +51,7 @@ export async function startTerminal(
     useBrowserStore.getState().setOpen(false);
     useEditorStore.getState().show(worktreePath, null);
     useRightPanelStore.getState().expandSection(null);
-    useTeamStore.getState().showSession(session.id);
+    useTeamStore.getState().showSession(session.id, { keepCamera: true });
     return true;
   } catch (error) {
     toast.error(copy.terminal.createFailed, {

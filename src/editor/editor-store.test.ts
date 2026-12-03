@@ -46,6 +46,68 @@ describe("open", () => {
     expect(useEditorStore.getState().active[wt]).toBe("a.ts");
   });
 
+  it("reuses the tab with the clicked Changes section's comparison", async () => {
+    const store = useEditorStore.getState();
+    await store.open(wt, "README.md", {
+      preview: true,
+      view: "diff",
+      changeSection: "staged",
+    });
+    expect(fileOf("README.md")).toMatchObject({
+      preview: true,
+      changeSection: "staged",
+      diffSource: { kind: "staged" },
+    });
+
+    store.setDiffSource(wt, "README.md", { kind: "head" });
+    expect(fileOf("README.md")).toMatchObject({
+      changeSection: "staged",
+      diffSource: { kind: "head" },
+    });
+
+    await store.open(wt, "README.md", {
+      view: "diff",
+      changeSection: "changes",
+    });
+    expect(fileOf("README.md")).toMatchObject({
+      preview: false,
+      changeSection: "changes",
+      diffSource: { kind: "unstaged" },
+    });
+    await store.open(wt, "README.md", {
+      preview: true,
+      view: "diff",
+      changeSection: "staged",
+    });
+    expect(fileOf("README.md")).toMatchObject({
+      preview: false,
+      changeSection: "staged",
+      diffSource: { kind: "staged" },
+    });
+    expect(api.readFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens untracked files against the index and keeps old commits separate", async () => {
+    const store = useEditorStore.getState();
+    await store.open(wt, "new.ts", {
+      view: "diff",
+      changeSection: "untracked",
+    });
+    expect(fileOf("new.ts")).toMatchObject({
+      changeSection: "untracked",
+      diffSource: { kind: "unstaged" },
+    });
+    const commit = { hash: "f00cafe", path: "new.ts" };
+    await store.open(wt, "commit:f00cafe:new.ts", { commit });
+    expect(fileOf("commit:f00cafe:new.ts")).toMatchObject({
+      commit,
+      view: "diff",
+      changeSection: null,
+      status: "ready",
+    });
+    expect(api.readFile).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the failure kind when the file cannot be read as text", async () => {
     api.readFile.mockResolvedValue(failure("binaryFile", "not text"));
     await useEditorStore.getState().open(wt, "data.bin");

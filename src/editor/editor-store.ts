@@ -1,6 +1,10 @@
 import { create } from "zustand";
 
 import { commands, type DiffSource, type IpcErrorKind } from "@/bindings";
+import {
+  diffSourceBySection,
+  type ChangeSectionId,
+} from "@/changes/change-sections";
 import { documentKey, forgetDocument } from "@/editor/editor-documents";
 import { isImagePath } from "@/editor/image-file";
 import { errorMessage } from "@/lib/error-message";
@@ -19,8 +23,10 @@ export interface OpenFile {
   view: FileView;
   /** Where a renamed file was in HEAD, for its diff. */
   originalPath: string | null;
-  /** What the diff compares: the working tree with HEAD, with the index, with the base branch. */
+  /** What the diff compares, which the toolbar can change independently of the originating row. */
   diffSource: DiffSource;
+  /** The Changes section that opened this tab, if any. */
+  changeSection: ChangeSectionId | null;
   /** Set for a file of an old commit: its real path and the commit. Such a tab only shows a diff. */
   commit: { hash: string; path: string } | null;
   status: "loading" | "ready" | "error";
@@ -47,6 +53,8 @@ export interface OpenOptions {
   preview?: boolean;
   view?: FileView;
   originalPath?: string | null;
+  /** The originating Changes row also sets the initial comparison. */
+  changeSection?: ChangeSectionId;
   /** Opens a file of an old commit, as a diff against its parent. `path` is then the tab's id. */
   commit?: { hash: string; path: string };
 }
@@ -150,6 +158,14 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
           ...(options.originalPath !== undefined
             ? { originalPath: options.originalPath }
             : {}),
+          ...(options.changeSection
+            ? {
+                changeSection: options.changeSection,
+                diffSource: diffSourceBySection[options.changeSection],
+              }
+            : options.view
+              ? { changeSection: null }
+              : {}),
         });
         get().show(worktreePath, path);
         return;
@@ -163,7 +179,10 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
             ? "edit"
             : (options.view ?? "edit"),
         originalPath: options.originalPath ?? null,
-        diffSource: { kind: "head" },
+        diffSource: options.changeSection
+          ? diffSourceBySection[options.changeSection]
+          : { kind: "head" },
+        changeSection: options.changeSection ?? null,
         commit: options.commit ?? null,
         name: options.commit
           ? `${fileName(options.commit.path)} @ ${options.commit.hash.slice(0, 7)}`

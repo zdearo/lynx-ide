@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
@@ -19,6 +19,7 @@ import {
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { usePullRequestStore } from "@/pull-request/pull-request-store";
+import { mergeAvailability } from "@/pull-request/pull-request-view";
 import { copy } from "@/ui-copy";
 
 const text = copy.pullRequest.actions;
@@ -31,14 +32,15 @@ export function PullRequestActions({
   worktreePath,
   pullRequest,
   compact = false,
+  mergeStatusId,
 }: {
   worktreePath: string;
   pullRequest: PullRequest;
   compact?: boolean;
+  mergeStatusId: string;
 }) {
   const [methods, setMethods] = useState<MergeMethod[]>([]);
   const [method, setMethod] = useState<MergeMethod | null>(null);
-  const [confirmMerge, setConfirmMerge] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,14 +73,15 @@ export function PullRequestActions({
       await unwrap(
         commands.runPullRequestAction(worktreePath, pullRequest.number, action),
       );
-      setConfirmMerge(false);
       toast.success(done);
       await Promise.all([
         usePullRequestStore.getState().refresh(worktreePath),
         refreshWorktreeGit(worktreePath),
       ]);
+      return true;
     } catch (caught) {
       setError(`${text.failed}: ${errorMessage(caught)}`);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -107,15 +110,10 @@ export function PullRequestActions({
     );
   }
 
-  const canMerge = !pullRequest.isDraft && method !== null;
-  const waiting = pullRequest.mergeState !== "clean";
+  const availability = mergeAvailability(pullRequest);
 
   return (
     <div className="space-y-2">
-      <p className="text-meta text-muted-foreground">
-        {text.mergeState[pullRequest.mergeState](pullRequest.baseBranch)}
-      </p>
-
       {pullRequest.isDraft ? (
         <Button
           size="sm"
@@ -131,9 +129,12 @@ export function PullRequestActions({
             value={method ?? ""}
             onValueChange={(value) => {
               setMethod(methods.find((name) => name === value) ?? null);
-              setConfirmMerge(false);
             }}
-            disabled={busy || methods.length === 0}
+            disabled={
+              busy ||
+              methods.length === 0 ||
+              (!availability.now && !availability.auto)
+            }
           >
             <SelectTrigger
               aria-label={text.methodLabel}
@@ -149,32 +150,36 @@ export function PullRequestActions({
               ))}
             </SelectContent>
           </Select>
-          <Button
-            size="sm"
-            className="w-full"
-            disabled={busy || !canMerge}
-            onClick={() => {
-              if (!confirmMerge) {
-                setConfirmMerge(true);
-                return;
+          {availability.now && method ? (
+            <MergeNow
+              key={JSON.stringify([
+                worktreePath,
+                pullRequest.number,
+                pullRequest.headSha,
+                pullRequest.baseBranch,
+                method,
+              ])}
+              busy={busy}
+              pullRequest={pullRequest}
+              mergeStatusId={mergeStatusId}
+              onMerge={() =>
+                run({ kind: "merge", method, auto: false }, text.merged)
               }
-              if (method) {
-                void run({ kind: "merge", method, auto: false }, text.merged);
-              }
-            }}
-          >
-            {confirmMerge ? text.confirmMerge : text.merge}
-          </Button>
+            />
+          ) : (
+            <Button
+              size="sm"
+              className="w-full"
+              disabled
+              aria-describedby={mergeStatusId}
+            >
+              {text.merge}
+            </Button>
+          )}
         </div>
       )}
 
-      {confirmMerge && (
-        <p role="status" className="text-meta break-words text-diff-modified">
-          {text.mergeWarning(pullRequest.number, pullRequest.baseBranch)}
-        </p>
-      )}
-
-      {!compact && !pullRequest.isDraft && waiting && (
+      {!compact && (availability.auto || pullRequest.autoMerge) && (
         <div>
           {pullRequest.autoMerge ? (
             <p className="text-meta text-muted-foreground">
@@ -230,6 +235,84 @@ export function PullRequestActions({
           {error}
         </p>
       )}
+    </div>
+  );
+}
+
+/** The confirmation belongs to one mergeable revision and method. A block removes it immediately. */
+function MergeNow({
+  busy,
+  pullRequest,
+  mergeStatusId,
+  onMerge,
+}: {
+  busy: boolean;
+  pullRequest: PullRequest;
+  mergeStatusId: string;
+  onMerge: () => Promise<boolean>;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const mergeButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+
+  useEffect(() => {
+    if (confirm) cancelButton.current?.focus();
+    else if (wasConfirming.current) mergeButton.current?.focus();
+    wasConfirming.current = confirm;
+  }, [confirm]);
+
+  if (!confirm) {
+    return (
+      <Button
+        ref={mergeButton}
+        size="sm"
+        className="w-full"
+        disabled={busy}
+        aria-describedby={mergeStatusId}
+        onClick={() => setConfirm(true)}
+      >
+        {text.merge}
+      </Button>
+    );
+  }
+
+  return (
+    <div
+      className="space-y-1.5"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          setConfirm(false);
+        }
+      }}
+    >
+      <p role="status" className="text-meta break-words text-diff-modified">
+        {text.mergeWarning(pullRequest.number, pullRequest.baseBranch)}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() =>
+            void onMerge().then((succeeded) => {
+              if (succeeded) setConfirm(false);
+            })
+          }
+        >
+          {text.confirmMerge}
+        </Button>
+        <Button
+          ref={cancelButton}
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={() => setConfirm(false)}
+        >
+          {text.cancelMerge}
+        </Button>
+      </div>
     </div>
   );
 }

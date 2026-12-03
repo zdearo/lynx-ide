@@ -57,6 +57,13 @@ export function ChangesPanel({
   const activePath = useEditorStore((state) =>
     worktreePath ? state.active[worktreePath] : null,
   );
+  const activeSection = useEditorStore((state) =>
+    worktreePath
+      ? state.files[worktreePath]?.find(
+          (file) => file.path === state.active[worktreePath],
+        )?.changeSection
+      : null,
+  );
   const view = useChangesViewStore((state) => state.view);
   const setView = useChangesViewStore((state) => state.setView);
   const collapsed = useCollapsedChangeSections((state) => state.collapsed);
@@ -74,6 +81,12 @@ export function ChangesPanel({
 
   const path = worktreePath;
   const sections = changeSections(changes?.files ?? []);
+  // A file opened outside this list can still have a row here. Pick at most one.
+  const selectedSection =
+    activeSection ??
+    sections.find((section) =>
+      section.entries.some((entry) => entry.file.path === activePath),
+    )?.id;
   const count = changes?.files.length ?? 0;
   // The totals add what each row shows, so the summary and the rows agree.
   const totals = sections
@@ -86,11 +99,16 @@ export function ChangesPanel({
       { added: 0, removed: 0 },
     );
 
-  function show(entry: ChangeEntry, preview: boolean) {
+  function show(
+    entry: ChangeEntry,
+    section: ChangeSectionId,
+    preview: boolean,
+  ) {
     void useEditorStore.getState().open(path, entry.file.path, {
       preview,
       view: "diff",
       originalPath: entry.file.originalPath,
+      changeSection: section,
     });
   }
 
@@ -311,7 +329,10 @@ export function ChangesPanel({
                           <ChangeRow
                             key={rowKey(entry, section.id)}
                             entry={entry}
-                            open={entry.file.path === activePath}
+                            open={
+                              entry.file.path === activePath &&
+                              section.id === selectedSection
+                            }
                             focusable={
                               sectionIndex === 0 && entry === section.entries[0]
                             }
@@ -325,8 +346,8 @@ export function ChangesPanel({
                                     })
                                 : undefined
                             }
-                            onPreview={() => show(entry, true)}
-                            onPin={() => show(entry, false)}
+                            onPreview={() => show(entry, section.id, true)}
+                            onPin={() => show(entry, section.id, false)}
                           />
                         ))}
                       </div>

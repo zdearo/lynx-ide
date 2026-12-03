@@ -1,6 +1,18 @@
-import type { ChangeKind, ChangedFile, LineCounts } from "@/bindings";
+import type {
+  ChangeKind,
+  ChangedFile,
+  DiffSource,
+  LineCounts,
+} from "@/bindings";
 
 export type ChangeSectionId = "conflicts" | "staged" | "changes" | "untracked";
+
+export const diffSourceBySection = {
+  conflicts: { kind: "head" },
+  staged: { kind: "staged" },
+  changes: { kind: "unstaged" },
+  untracked: { kind: "unstaged" },
+} as const satisfies Record<ChangeSectionId, DiffSource>;
 
 export interface ChangeEntry {
   file: ChangedFile;

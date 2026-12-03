@@ -44,3 +44,23 @@ export function hasJobLog(check: PullRequestCheck): boolean {
     check.detailsUrl ?? "",
   );
 }
+
+/**
+ * BLOCKED (including a branch behind a protected base) and CONFLICTING are
+ * definitive GitHub signals. UNSTABLE can be caused by optional checks, so
+ * keep the immediate action available and let GitHub enforce the rules.
+ */
+export function mergeAvailability(pullRequest: PullRequest): {
+  now: boolean;
+  auto: boolean;
+} {
+  if (pullRequest.state !== "open" || pullRequest.isDraft) {
+    return { now: false, auto: false };
+  }
+
+  const state = pullRequest.mergeState;
+  return {
+    now: state !== "blocked" && state !== "conflicting",
+    auto: state === "blocked" || state === "unstable",
+  };
+}

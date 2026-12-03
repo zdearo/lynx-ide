@@ -1012,6 +1012,23 @@ impl Orchestration {
         Ok(self.team.note_names(worktree)?)
     }
 
+    /// The caller's linked notes in the team, including references that did not fit in the task.
+    pub fn note_names_linked_to_caller(
+        &self,
+        caller: &str,
+        worktree: &str,
+    ) -> Result<Vec<String>, OrchestrationError> {
+        let mut names = Vec::new();
+        for member in self.caller_members(caller)? {
+            if member.worktree == worktree {
+                names.extend(self.team.linked_notes(&member.id)?);
+            }
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
     pub fn read_note(&self, worktree: &str, name: &str) -> Result<String, OrchestrationError> {
         Ok(self.team.note(worktree, name)?)
     }

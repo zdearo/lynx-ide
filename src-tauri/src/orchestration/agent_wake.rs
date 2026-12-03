@@ -3,13 +3,14 @@
 //! `Done`) and the person has no draft there; a busy coordinator gets them when its turn ends. One paste carries
 //! every report that waits, so the coordinator reads them as one message.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::agents::activity::AgentStatus;
+use crate::persistence::AppDatabase;
 use crate::terminal::TerminalError;
 use crate::terminal::pasted_text::as_paste;
 use crate::terminal::terminal_manager::TerminalManager;
@@ -72,8 +73,13 @@ impl CoordinatorGate {
     }
 
     /// Records what the person typed into a session, so a draft is known before the next hand-over.
+    #[cfg(test)]
     pub fn typed(&mut self, session: &str, data: &str) {
-        if draft_after(self.draft.contains(session), data) {
+        self.set_draft(session, draft_after(self.has_draft(session), data));
+    }
+
+    fn set_draft(&mut self, session: &str, draft: bool) {
+        if draft {
             self.draft.insert(session.to_owned());
         } else {
             self.draft.remove(session);
@@ -115,7 +121,7 @@ impl CoordinatorGate {
 pub struct ReportDelivery {
     gate: Mutex<CoordinatorGate>,
     /// Held for a whole attempt, so two attempts cannot take and paste reports for the same coordinator at once.
-    turn: Mutex<()>,
+    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     reports: Arc<dyn ReportSource>,
 }
 
@@ -123,13 +129,23 @@ impl ReportDelivery {
     pub fn new(reports: Arc<dyn ReportSource>) -> Self {
         Self {
             gate: Mutex::new(CoordinatorGate::default()),
-            turn: Mutex::new(()),
+            turns: Mutex::new(HashMap::new()),
             reports,
         }
     }
 
     fn gate(&self) -> MutexGuard<'_, CoordinatorGate> {
         self.gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, session: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.turns
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(session.to_owned())
+                .or_default(),
+        )
     }
 
     /// Reports were written for the coordinator in `session`.
@@ -141,12 +157,17 @@ impl ReportDelivery {
         self.gate().is_waiting(session)
     }
 
+    #[cfg(test)]
     pub fn typed(&self, session: &str, data: &str) {
         self.gate().typed(session, data);
     }
 
     pub fn closed(&self, session: &str) {
         self.gate().closed(session);
+        self.turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
     }
 
     pub fn has_draft(&self, session: &str) -> bool {
@@ -161,7 +182,8 @@ impl ReportDelivery {
         live: impl FnOnce() -> Live,
         type_text: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Delivery {
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = self.turn(session);
+        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
         let step = {
             let mut gate = self.gate();
             let step = gate.decide(session, live());
@@ -204,13 +226,48 @@ impl ReportDelivery {
 pub struct AgentWakes {
     terminals: TerminalManager,
     deliveries: ReportDelivery,
+    database: Arc<AppDatabase>,
 }
 
 impl AgentWakes {
-    pub fn new(terminals: TerminalManager, reports: Arc<dyn ReportSource>) -> Self {
-        Self {
+    pub fn new(
+        terminals: TerminalManager,
+        reports: Arc<dyn ReportSource>,
+        database: Arc<AppDatabase>,
+    ) -> Self {
+        let this = Self {
             terminals,
             deliveries: ReportDelivery::new(reports),
+            database,
+        };
+        match this.database.terminal_input_drafts() {
+            Ok(sessions) => this.deliveries.gate().draft.extend(sessions),
+            Err(error) => log::error!("could not restore terminal drafts: {error}"),
+        }
+        this
+    }
+
+    /// Once the daemon's sessions have been rejoined, re-arm their unread reports. An agent still
+    /// needs an authoritative ready status, and a draft still blocks delivery.
+    pub fn resume_reports(self: &Arc<Self>) {
+        let running: HashSet<_> = self
+            .terminals
+            .list()
+            .into_iter()
+            .filter(|info| info.running)
+            .map(|info| info.id)
+            .collect();
+        self.deliveries
+            .gate()
+            .draft
+            .retain(|id| running.contains(id));
+        match self.database.terminal_report_recipients() {
+            Ok(sessions) => {
+                for session in sessions.into_iter().filter(|id| running.contains(id)) {
+                    self.note(&session);
+                }
+            }
+            Err(error) => log::error!("could not restore terminal report notifications: {error}"),
         }
     }
 
@@ -220,11 +277,30 @@ impl AgentWakes {
         self.attempt_later(session);
     }
 
-    /// The person typed into a session. Only a session with reports waiting is looked at again.
-    pub fn typed(self: &Arc<Self>, session: &str, data: &str) {
-        self.deliveries.typed(session, data);
-        if self.deliveries.is_waiting(session) {
-            self.attempt_later(session);
+    /// The user's input and an automated report must never interleave. Remember a new draft before
+    /// writing into the PTY; forget it only after the write that submits or clears it succeeds.
+    pub fn user_write(self: &Arc<Self>, session: &str, data: &str) -> Result<(), TerminalError> {
+        {
+            let turn = self.deliveries.turn(session);
+            let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = self.deliveries.has_draft(session);
+            let after = draft_after(before, data);
+            if after && !before {
+                self.remember_draft(session, true);
+            }
+            self.terminals.write(session, data)?;
+            if before && !after {
+                self.remember_draft(session, false);
+            }
+        }
+        self.attempt_later(session);
+        Ok(())
+    }
+
+    fn remember_draft(&self, session: &str, draft: bool) {
+        self.deliveries.gate().set_draft(session, draft);
+        if let Err(error) = self.database.set_terminal_input_draft(session, draft) {
+            log::error!("could not save whether terminal {session} has a draft: {error}");
         }
     }
 

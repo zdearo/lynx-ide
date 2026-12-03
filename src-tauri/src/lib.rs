@@ -397,7 +397,7 @@ pub fn run() {
                 hook_hub,
                 owners,
                 Some(daemon),
-                Some(terminal_database),
+                Some(Arc::clone(&terminal_database)),
             );
             // The Windows release binary is a GUI executable, so it cannot be this foreground job.
             if cfg!(unix)
@@ -425,12 +425,15 @@ pub fn run() {
                 ));
             }
             app.manage(terminals.clone());
-            app.manage(Arc::new(orchestration::agent_wake::AgentWakes::new(
+            let wakes = Arc::new(orchestration::agent_wake::AgentWakes::new(
                 terminals.clone(),
                 reports,
-            )));
+                terminal_database,
+            ));
+            app.manage(Arc::clone(&wakes));
             // Restore after both are managed: a restored session's status event reaches them from its own thread.
             terminals.restore();
+            wakes.resume_reports();
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -121,18 +121,14 @@ pub fn terminal_attach(
 #[tauri::command]
 #[specta::specta]
 pub async fn write_terminal(
-    manager: State<'_, TerminalManager>,
     wakes: State<'_, Arc<AgentWakes>>,
     id: String,
     data: String,
 ) -> Result<(), IpcError> {
-    let manager = manager.inner().clone();
     let wakes = wakes.inner().clone();
     // Writes can block when the program is not reading, so they stay off the async runtime.
     run_blocking(move || {
-        manager.write(&id, &data)?;
-        // What the person types is theirs: a draft in the input holds back a note for this agent.
-        wakes.typed(&id, &data);
+        wakes.user_write(&id, &data)?;
         Ok(())
     })
     .await

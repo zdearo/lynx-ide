@@ -571,3 +571,254 @@ fn a_daemon_of_this_version_is_kept_when_the_app_opens() {
 
     assert!(lynx_pty_daemon::server::is_running(daemon_dir.path()));
 }
+
+mod restart_report_probe {
+    use super::*;
+    use crate::agents::activity::AgentStatus;
+    use crate::agents::harness::HarnessId;
+    use crate::agents::hook_hub::{HOOK_PATH, TOKEN_HEADER};
+    use crate::agents::hub_address::address_in;
+    use crate::agents::hub_link::Stream;
+    use crate::orchestration::agent_wake::AgentWakes;
+    use crate::orchestration::service::Orchestration;
+    use crate::orchestration::service_tests::FakeHost;
+    use crate::team::team_model::{MessageKind, NewTeamMember, TeamMessage};
+    use crate::team::team_service::TeamService;
+    use std::io::{Read, Write};
+    use std::sync::{OnceLock, Weak};
+
+    #[derive(Default)]
+    struct ProbeSink {
+        wake: OnceLock<Weak<AgentWakes>>,
+    }
+
+    impl TerminalEventSink for ProbeSink {
+        fn output(&self, _: &str, _: u32, _: String) {}
+        fn exit(&self, _: &str, _: Option<i32>) {}
+        fn agent_state(&self, id: &str, _: Option<HarnessId>, _: Option<AgentStatus>) {
+            if let Some(wake) = self.wake.get().and_then(Weak::upgrade) {
+                wake.status_changed(id);
+            }
+        }
+    }
+
+    fn boot(
+        daemon: &Path,
+        home: &Path,
+        db: &Arc<AppDatabase>,
+    ) -> (TerminalManager, Arc<AgentWakes>, Arc<TeamService>, HookHub) {
+        let sink = Arc::new(ProbeSink::default());
+        let hooks = HookHub::start(home);
+        assert!(hooks.status().listening, "hook hub starts in the guest");
+        let terminals = TerminalManager::new(
+            Arc::new(|| Shell {
+                program: "/bin/sh".into(),
+                args: vec![],
+            }),
+            Arc::clone(&sink) as Arc<dyn TerminalEventSink>,
+            hooks.clone(),
+            SessionOwners::default(),
+            Some(host(daemon.to_owned(), true)),
+            Some(Arc::clone(db)),
+        );
+        terminals.set_session_members(Arc::new(AcceptingTeam));
+        let team = Arc::new(TeamService::new(Arc::clone(db), Box::new(|_| true)));
+        let orchestration = Arc::new(Orchestration::new(
+            Arc::clone(&team),
+            Arc::new(FakeHost::default()),
+        ));
+        let wake = Arc::new(AgentWakes::new(
+            terminals.clone(),
+            orchestration,
+            Arc::clone(db),
+        ));
+        assert!(sink.wake.set(Arc::downgrade(&wake)).is_ok());
+        (terminals, wake, team, hooks)
+    }
+
+    fn hook(hub: &HookHub, session: &str, event: &str) {
+        let a = address_in(&hub.session_env(session));
+        let b = serde_json::json!({"sessionId":session,"harness":"claude","payload":{
+            "hook_event_name":event,"source":"startup","session_id":"synthetic-coordinator"
+        }})
+        .to_string();
+        let mut s = Stream::connect(&a.endpoint, Duration::from_secs(2)).expect("connect");
+        write!(s, "POST {HOOK_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{TOKEN_HEADER}: {}\r\nContent-Length: {}\r\n\r\n{b}", a.token, b.len()).expect("write");
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).expect("response");
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    }
+
+    fn wait(what: &str, predicate: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + WAIT;
+        while !predicate() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn member(
+        team: &TeamService,
+        work: &str,
+        role: &str,
+        parent: Option<String>,
+        session: Option<String>,
+    ) -> String {
+        team.add_member(NewTeamMember::Agent {
+            role: role.to_owned(),
+            harness: Some(HarnessId::Claude),
+            parent_id: parent.clone(),
+            orchestrator: parent.is_none(),
+            task: "fixture".into(),
+            acceptance: String::new(),
+            depends_on: vec![],
+            worktree: work.into(),
+            session_id: session,
+            key: None,
+            start_when_released: false,
+        })
+        .expect("team member")
+        .id
+    }
+
+    fn record(team: &TeamService, worker: &str, text: &str) {
+        team.add_message(&TeamMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            member_id: worker.to_owned(),
+            kind: MessageKind::Done,
+            body: text.to_owned(),
+            created_at: 1,
+        })
+        .expect("report written to SQLite");
+    }
+
+    fn run_probe(draft: bool, hook_while_closed: bool) {
+        let daemon = tempfile::tempdir().expect("daemon");
+        let home = tempfile::tempdir().expect("hub");
+        let (db_dir, db) = database();
+        let workspace = tempfile::tempdir().expect("worktree");
+        let work = path_of(&workspace);
+        let recorder = workspace.path().join("received");
+        let content = || std::fs::read_to_string(&recorder).unwrap_or_default();
+        let pid_file = workspace.path().join("pid");
+        start_daemon(daemon.path());
+        let (before, before_wake, team, first_hub) = boot(daemon.path(), home.path(), &db);
+        let command = "sh -c 'echo $$ > pid; stty -echo; cat >> received'";
+        let id = before
+            .create(&work, Some(command), 80, 24, Owner::Loose)
+            .expect("real daemon PTY")
+            .id;
+        let pid = read_pid(&pid_file);
+        assert_eq!(before.daemon_status().sessions, 1);
+        let lead = member(&team, &work, "Lead", None, Some(id.clone()));
+        let worker = member(&team, &work, "Writer", Some(lead), None);
+        team.start_worker(&worker, HarnessId::Claude, "writer-session", &work, &id)
+            .expect("link worker to coordinator");
+        hook(&first_hub, &id, "SessionStart");
+        wait("coordinator initially idle", || {
+            before.info(&id).unwrap().agent_status == Some(AgentStatus::Idle)
+        });
+        record(&team, &worker, "CONTROL_BASELINE_583");
+        before_wake.note(&id);
+        wait("ordinary delivery reaches the real PTY", || {
+            content().contains("CONTROL_BASELINE_583")
+        });
+        if draft {
+            before_wake
+                .user_write(&id, "UNSENT_DRAFT_733")
+                .expect("type draft");
+            assert!(db.terminal_input_drafts().unwrap().contains(&id));
+        } else {
+            hook(&first_hub, &id, "UserPromptSubmit");
+            wait("coordinator starts a new turn", || {
+                before.info(&id).unwrap().agent_status == Some(AgentStatus::Working)
+            });
+        }
+        record(&team, &worker, "REPORT_FROM_BEFORE_RESTART_119");
+        before_wake.note(&id);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!content().contains("REPORT_FROM_BEFORE_RESTART_119"));
+        before.set_keep_on_exit(true);
+        before.quit();
+        drop(before_wake);
+        drop(before);
+        drop(first_hub);
+        drop(team);
+        drop(db);
+
+        if hook_while_closed {
+            assert!(crate::agents::hook_relay::deliver_to_daemon(
+                daemon.path(),
+                &id,
+                "claude",
+                &serde_json::json!({"hook_event_name":"Stop", "session_id":"synthetic-coordinator"}),
+            ));
+        }
+
+        let db =
+            Arc::new(AppDatabase::open(&db_dir.path().join("app.db")).expect("reopen database"));
+        let (after, wake, _, hub) = boot(daemon.path(), home.path(), &db);
+        after.restore();
+        wake.resume_reports();
+        let info = after.info(&id).expect("same terminal rejoined");
+        assert!(info.running && is_running(&pid), "same process is alive");
+        assert_eq!(read_pid(&pid_file), pid);
+        assert_eq!(info.harness, Some(HarnessId::Claude));
+        if !hook_while_closed {
+            assert_eq!(info.agent_status, Some(AgentStatus::Unknown));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !content().contains("REPORT_FROM_BEFORE_RESTART_119"),
+                "Unknown is not ready"
+            );
+            hook(&hub, &id, "Stop");
+        }
+        wait("hook makes coordinator Idle", || {
+            after.info(&id).unwrap().agent_status == Some(AgentStatus::Idle)
+        });
+        if draft {
+            std::thread::sleep(Duration::from_millis(350));
+            assert!(wake.has_draft(&id));
+            assert!(
+                !content().contains("REPORT_FROM_BEFORE_RESTART_119"),
+                "restored draft still blocks delivery"
+            );
+            wake.user_write(&id, "\u{15}")
+                .expect("clear prompt with Ctrl+U");
+            assert!(db.terminal_input_drafts().unwrap().is_empty());
+        }
+        wait(
+            "pending report reaches the PTY without a new report",
+            || content().contains("REPORT_FROM_BEFORE_RESTART_119"),
+        );
+        // A later status change must not send the same report again.
+        hook(&hub, &id, "UserPromptSubmit");
+        hook(&hub, &id, "Stop");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            content().matches("REPORT_FROM_BEFORE_RESTART_119").count(),
+            1
+        );
+        assert!(
+            !content().contains("UNSENT_DRAFT_733"),
+            "draft was not submitted"
+        );
+        assert!(db.terminal_report_recipients().unwrap().is_empty());
+        after.close(&id).expect("cleanup");
+    }
+
+    #[test]
+    fn pending_report_resumes_after_a_fresh_hook_without_another_report() {
+        run_probe(false, false);
+    }
+
+    #[test]
+    fn pending_report_resumes_after_replaying_a_hook_from_while_the_app_was_closed() {
+        run_probe(false, true);
+    }
+
+    #[test]
+    fn a_draft_survives_reattach_and_holds_the_report_even_after_the_hook() {
+        run_probe(true, false);
+    }
+}

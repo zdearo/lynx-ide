@@ -20,9 +20,10 @@ pub async fn list_repos(service: State<'_, WorkspaceService>) -> Result<Vec<Repo
 pub async fn add_repo(
     service: State<'_, WorkspaceService>,
     path: String,
+    folder_id: Option<String>,
 ) -> Result<Repo, IpcError> {
     let service = service.inner().clone();
-    run_blocking(move || service.add_repo(&path)).await
+    run_blocking(move || service.add_repo(&path, folder_id.as_deref())).await
 }
 
 #[tauri::command]
@@ -31,9 +32,10 @@ pub async fn create_project(
     service: State<'_, WorkspaceService>,
     parent_path: String,
     name: String,
+    folder_id: Option<String>,
 ) -> Result<Repo, IpcError> {
     let service = service.inner().clone();
-    run_blocking(move || service.create_project(&parent_path, &name)).await
+    run_blocking(move || service.create_project(&parent_path, &name, folder_id.as_deref())).await
 }
 
 #[tauri::command]

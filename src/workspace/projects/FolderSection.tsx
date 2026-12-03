@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { FolderIcon, FolderOpenIcon, LinkIcon } from "@phosphor-icons/react";
+import { LinkIcon } from "@phosphor-icons/react";
 import { CaretRightIcon, DotsThreeIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
@@ -23,18 +23,17 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 interface FolderSectionProps {
   folder: Folder;
-  /** Top-level folders read as groups: a label with no icon, set apart from the next group. */
-  root: boolean;
+  searching: boolean;
   summary: GroupSummary;
   /** Nothing inside: say so instead of drawing an empty list. */
   empty: boolean;
   children: ReactNode;
 }
 
-/** A folder in the project tree. Its contents are indented under it. */
+/** A group header in the workspace, with projects aligned to the same gutter. */
 export function FolderSection({
   folder,
-  root,
+  searching,
   summary,
   empty,
   children,
@@ -44,6 +43,7 @@ export function FolderSection({
     (state) => state.setFolderCollapsed,
   );
   const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
+  const askAddProject = useDialogStore((state) => state.askAddProject);
   const askMove = useDialogStore((state) => state.askMove);
   const askDeleteFolder = useDialogStore((state) => state.askDeleteFolder);
   const askUnlinkFolder = useDialogStore((state) => state.askUnlinkFolder);
@@ -52,7 +52,7 @@ export function FolderSection({
   );
   const linked = isLinkedRoot(folder);
   const mirrored = isMirrored(folder);
-  const expanded = !folder.collapsed;
+  const expanded = searching || !folder.collapsed;
 
   async function toggle() {
     try {
@@ -76,7 +76,7 @@ export function FolderSection({
   }
 
   return (
-    <li data-folder-id={folder.id} className={cn(root && "mt-3 first:mt-0")}>
+    <li data-folder-id={folder.id} className="mt-3 first:mt-0">
       <div className="group/folder relative">
         <button
           type="button"
@@ -88,31 +88,16 @@ export function FolderSection({
               ? copy.folders.collapse(folder.name)
               : copy.folders.expand(folder.name)
           }
-          onClick={() => void toggle()}
+          aria-disabled={searching || undefined}
+          onClick={() => {
+            if (!searching) void toggle();
+          }}
           className={cn(
             "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui text-sidebar-foreground hover:bg-sidebar-accent/50",
           )}
         >
-          {!root &&
-            (expanded ? (
-              <FolderOpenIcon
-                aria-hidden
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-            ) : (
-              <FolderIcon
-                aria-hidden
-                className="size-3.5 shrink-0 text-muted-foreground"
-              />
-            ))}
           <span
-            className={cn(
-              "min-w-0 flex-1 truncate",
-              root &&
-                "text-meta font-medium tracking-wide text-muted-foreground uppercase",
-              !root && "text-sidebar-foreground/80",
-              folder.missing && "text-muted-foreground",
-            )}
+            className="min-w-0 flex-1 truncate text-meta font-medium tracking-wide text-muted-foreground uppercase"
             title={
               linked && folder.sourcePath
                 ? copy.folders.linkedTo(folder.sourcePath)
@@ -151,6 +136,11 @@ export function FolderSection({
                 </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem
+                  onSelect={() => askAddProject(true, folder.id)}
+                >
+                  {copy.workspaces.addToGroup}
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   onSelect={() => askFolderDialog({ mode: "rename", folder })}
                 >

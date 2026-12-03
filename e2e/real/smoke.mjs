@@ -101,17 +101,7 @@ try {
   await sleep(300);
 
   await s.run(
-    `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Collapse Work')?.focus()`,
-  );
-  await s.press("ArrowDown");
-  await sleep(150);
-  const onClientX = await s.run(
-    "return document.activeElement?.textContent ?? ''",
-  );
-  check(
-    "ArrowDown moves from a folder to the folder inside it",
-    onClientX.includes("Client X"),
-    onClientX,
+    `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Collapse Client X')?.focus()`,
   );
   await s.press("ArrowDown");
   await sleep(150);
@@ -119,7 +109,7 @@ try {
     "return document.activeElement?.getAttribute('data-project-id')",
   );
   check(
-    "and on to the repo inside that folder",
+    "ArrowDown moves from the group header to its repo",
     onRepo === repo.id,
     String(onRepo),
   );

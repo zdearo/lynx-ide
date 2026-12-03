@@ -24,28 +24,51 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 /** Adds a project: a repository already on disk, or a new empty one. */
 export function AddProjectDialog() {
   const isOpen = useDialogStore((state) => state.addProjectOpen);
+  const target = useDialogStore((state) => state.addProjectDestination);
+  const activeId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const askAddProject = useDialogStore((state) => state.askAddProject);
 
   return (
     <Dialog open={isOpen} onOpenChange={askAddProject}>
-      {isOpen && <AddProjectSteps onClose={() => askAddProject(false)} />}
+      {isOpen && (
+        <AddProjectSteps
+          destination={target === undefined ? activeId : target}
+          onClose={() => askAddProject(false)}
+        />
+      )}
     </Dialog>
   );
 }
 
 /** The chooser first; "Create new project" swaps in the form. Remounts on each open. */
-function AddProjectSteps({ onClose }: { onClose: () => void }) {
+function AddProjectSteps({
+  onClose,
+  destination,
+}: {
+  onClose: () => void;
+  destination: string | null;
+}) {
   const [creating, setCreating] = useState(false);
+  const folder = useWorkspaceStore((state) =>
+    state.folders.find(({ id }) => id === destination),
+  );
+  const destinationName = folder?.name ?? copy.workspaces.unassigned;
 
   return (
     <DialogContent className="sm:max-w-md">
       {creating ? (
-        <CreateProjectForm onBack={() => setCreating(false)} onDone={onClose} />
+        <CreateProjectForm
+          destination={destination}
+          destinationName={destinationName}
+          onBack={() => setCreating(false)}
+          onDone={onClose}
+        />
       ) : (
         <ProjectChooser
+          destinationName={destinationName}
           onBrowse={() => {
             onClose();
-            void openRepositoryFromPicker();
+            void openRepositoryFromPicker(destination);
           }}
           onCreate={() => setCreating(true)}
         />
@@ -57,7 +80,9 @@ function AddProjectSteps({ onClose }: { onClose: () => void }) {
 function ProjectChooser({
   onBrowse,
   onCreate,
+  destinationName,
 }: {
+  destinationName: string;
   onBrowse: () => void;
   onCreate: () => void;
 }) {
@@ -66,6 +91,9 @@ function ProjectChooser({
       <DialogHeader>
         <DialogTitle>{copy.addProject.title}</DialogTitle>
         <DialogDescription>{copy.addProject.description}</DialogDescription>
+        <p className="text-meta text-muted-foreground">
+          {copy.workspaces.addLocation(destinationName)}
+        </p>
       </DialogHeader>
       <div className="grid gap-2">
         <ProjectOption
@@ -116,7 +144,11 @@ function ProjectOption({
 function CreateProjectForm({
   onBack,
   onDone,
+  destination,
+  destinationName,
 }: {
+  destination: string | null;
+  destinationName: string;
   onBack: () => void;
   onDone: () => void;
 }) {
@@ -142,7 +174,7 @@ function CreateProjectForm({
     setBusy(true);
     setError(null);
     try {
-      await createProject(location, name);
+      await createProject(location, name, destination);
       onDone();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -156,6 +188,9 @@ function CreateProjectForm({
       <DialogHeader>
         <DialogTitle>{copy.addProject.create}</DialogTitle>
         <DialogDescription>{copy.addProject.createSummary}</DialogDescription>
+        <p className="text-meta text-muted-foreground">
+          {copy.workspaces.addLocation(destinationName)}
+        </p>
       </DialogHeader>
 
       <div className="grid gap-1.5">

@@ -133,7 +133,7 @@ describe("createProject", () => {
 
     await useWorkspaceStore.getState().createProject("/work", "notes");
 
-    expect(api.createProject).toHaveBeenCalledWith("/work", "notes");
+    expect(api.createProject).toHaveBeenCalledWith("/work", "notes", null);
     const state = useWorkspaceStore.getState();
     expect(state.repos).toEqual([created]);
     expect(state.selectedWorktreePath).toBe("/work/notes");
@@ -355,7 +355,7 @@ describe("folders", () => {
     expect(useWorkspaceStore.getState().folders).toEqual([work]);
   });
 
-  it("opens the parent when a folder is created inside a collapsed one", async () => {
+  it("does not toggle the workspace as if it were a group when a folder is created inside a collapsed one", async () => {
     const collapsed = { ...work, collapsed: true };
     useWorkspaceStore.setState({ folders: [collapsed] });
     api.createFolder.mockResolvedValue(
@@ -373,7 +373,7 @@ describe("folders", () => {
 
     await useWorkspaceStore.getState().createFolder("X", "work");
 
-    expect(api.setFolderCollapsed).toHaveBeenCalledWith("work", false);
+    expect(api.setFolderCollapsed).not.toHaveBeenCalled();
   });
 
   it("collapses a folder at once and re-reads the truth when the backend refuses", async () => {
@@ -612,5 +612,79 @@ describe("linked folders", () => {
 
     expect(api.listWorktrees).toHaveBeenCalledTimes(20);
     expect(peak).toBeLessThanOrEqual(6);
+  });
+});
+
+describe("workspaces", () => {
+  const folder = (id: string, parentId: string | null = null) => ({
+    id,
+    name: id,
+    parentId,
+    collapsed: false,
+    sourcePath: null,
+    linkedRootId: null,
+    missing: false,
+  });
+  const scopes = [
+    folder("WORK"),
+    folder("Client", "WORK"),
+    folder("Legacy", "Client"),
+    folder("PERSONAL"),
+    folder("IFSP"),
+  ];
+  const apiRepo = { ...repoA, folderId: "Legacy" };
+  const webRepo = { ...repoB, folderId: "PERSONAL" };
+  const feature = worktree("/work/api-worktrees/feature", {
+    branch: "feature",
+  });
+
+  it("restores old selection and remembers the last worktree per scope without reloading git", async () => {
+    api.listFolders.mockResolvedValue(ok(scopes));
+    api.listRepos.mockResolvedValue(ok([apiRepo, webRepo]));
+    listsByRepo({ a: [mainA, feature], b: [mainB] });
+    useWorkspaceStore.setState({ selectedWorktreePath: feature.path });
+    const store = useWorkspaceStore.getState();
+    await store.load();
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("WORK");
+    vi.clearAllMocks();
+    store.switchWorkspace("PERSONAL");
+    expect(useWorkspaceStore.getState().selectedWorktreePath).toBe(mainB.path);
+    store.switchWorkspace("IFSP");
+    expect(useWorkspaceStore.getState().selectedWorktreePath).toBeNull();
+    store.switchWorkspace("WORK");
+    expect(useWorkspaceStore.getState().selectedWorktreePath).toBe(
+      feature.path,
+    );
+    expect(api.listWorktrees).not.toHaveBeenCalled();
+    expect(api.listRepos).not.toHaveBeenCalled();
+  });
+
+  it("follows a moved worktree by path without clearing its cached worktrees", async () => {
+    api.listFolders.mockResolvedValue(ok(scopes));
+    api.listRepos.mockResolvedValue(ok([apiRepo, webRepo]));
+    listsByRepo({ a: [mainA, feature], b: [mainB] });
+    useWorkspaceStore.setState({ selectedWorktreePath: feature.path });
+    const store = useWorkspaceStore.getState();
+    await store.load();
+
+    api.listRepos.mockResolvedValue(
+      ok([{ ...apiRepo, folderId: "PERSONAL" }, webRepo]),
+    );
+    api.moveRepo.mockResolvedValue(ok(null));
+    await store.moveRepo("a", "PERSONAL");
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      activeWorkspaceId: "PERSONAL",
+      selectedWorktreePath: feature.path,
+      worktrees: { a: [mainA, feature] },
+    });
+  });
+
+  it("adds the project to the explicitly targeted group", async () => {
+    useWorkspaceStore.setState({ folders: scopes, activeWorkspaceId: "WORK" });
+    api.addRepo.mockResolvedValue(ok(apiRepo));
+    listsByRepo({ a: [mainA] });
+    await useWorkspaceStore.getState().addRepo(apiRepo.path, "Client");
+    expect(api.addRepo).toHaveBeenCalledWith(apiRepo.path, "Client");
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("WORK");
   });
 });

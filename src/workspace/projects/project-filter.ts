@@ -55,7 +55,9 @@ export function searchProjects(
   const walk = (list: readonly ProjectNode[]): ProjectNode[] =>
     list.flatMap((node): ProjectNode[] => {
       if (node.kind === "folder") {
-        const children = walk(node.children);
+        const children = matches(node.folder.name)
+          ? node.children
+          : walk(node.children);
         return children.length > 0 ? [{ ...node, children }] : [];
       }
       const own = worktrees[node.repo.id] ?? [];

@@ -120,15 +120,19 @@ function FolderForm({
   }
 
   const isRename = request.mode === "rename";
+  const isWorkspace = isRename
+    ? request.folder.parentId === null
+    : request.parentId === null;
+  const labels = isWorkspace ? copy.workspaces : copy.folders;
 
   return (
     <DialogContent className="sm:max-w-md">
       <form onSubmit={submit} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>
-            {isRename ? copy.folders.renameTitle : copy.folders.createTitle}
+            {isRename ? labels.renameTitle : labels.createTitle}
           </DialogTitle>
-          <DialogDescription>{copy.folders.formDescription}</DialogDescription>
+          <DialogDescription>{labels.formDescription}</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-1.5">
@@ -201,7 +205,9 @@ function FolderForm({
               ? copy.folders.save
               : sourcePath
                 ? copy.folders.createLinked
-                : copy.folders.create}
+                : isWorkspace
+                  ? copy.workspaces.createConfirm
+                  : copy.folders.create}
           </Button>
         </DialogFooter>
       </form>

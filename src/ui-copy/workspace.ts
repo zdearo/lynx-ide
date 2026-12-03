@@ -1,4 +1,30 @@
 export const workspaceCopy = {
+  workspaces: {
+    title: "Workspaces",
+    unassigned: "No workspace",
+    ungrouped: "Ungrouped",
+    switch: (name: string) => `Switch workspace: ${name}`,
+    add: "Add to workspace",
+    addToGroup: "Add project to group…",
+    attention: "An agent needs your attention",
+    awayAttention: "An agent needs your attention in another workspace",
+    create: "New workspace…",
+    createTitle: "New workspace",
+    createConfirm: "Create workspace",
+    rename: "Rename workspace…",
+    renameTitle: "Rename workspace",
+    delete: "Delete workspace…",
+    deleteConfirm: "Delete workspace",
+    deleteBody:
+      "Direct projects go to No workspace. Existing groups become separate workspaces. Nothing is removed from disk.",
+    deleteLinkedBody:
+      "This stops following the linked directory. Direct projects go to No workspace and its groups become separate workspaces. Nothing is removed from disk.",
+    formDescription: "A workspace contains projects and one level of groups.",
+    manage: "Manage current workspace",
+    destination: "Workspace",
+    group: "Group",
+    addLocation: (name: string) => `Adding to ${name}`,
+  },
   summary: {
     projects: (n: number) => (n === 1 ? "1 project" : `${n} projects`),
     worktrees: (n: number) => (n === 1 ? "1 worktree" : `${n} worktrees`),
@@ -10,33 +36,33 @@ export const workspaceCopy = {
   },
 
   folders: {
-    newFolder: "New folder",
+    newFolder: "New group…",
     rename: "Rename…",
-    moveTo: "Move to folder…",
-    delete: "Delete folder…",
-    actions: (name: string) => `Actions for folder ${name}`,
+    moveTo: "Move group…",
+    delete: "Delete group…",
+    actions: (name: string) => `Actions for group ${name}`,
     collapse: (name: string) => `Collapse ${name}`,
     expand: (name: string) => `Expand ${name}`,
-    empty: "Empty folder",
-    createTitle: "New folder",
-    renameTitle: "Rename folder",
+    empty: "Empty group",
+    createTitle: "New group",
+    renameTitle: "Rename group",
     formDescription:
-      "Folders group projects and other folders. They only change how the sidebar looks.",
+      "Groups contain projects, not other groups. Nothing on disk moves.",
     nameLabel: "Name",
     namePlaceholder: "Work",
-    create: "Create folder",
+    create: "Create group",
     save: "Save",
     cancel: "Cancel",
     deleteTitle: (name: string) => `Delete ${name}?`,
     deleteBody:
       "Its folders and projects move up one level. Nothing is removed from disk.",
-    deleteConfirm: "Delete folder",
+    deleteConfirm: "Delete group",
     failed: "Could not save the folder",
     deleteLinkedBody:
       "The folder stops following its directory on disk. Its folders and projects move up one level. Nothing is removed from disk.",
     linkLabel: "Link to a folder on disk",
     linkHint:
-      "Subfolders become folders here, and the first git repository on each path becomes a project. Nothing on disk changes.",
+      "Git repositories are discovered from this directory. The sidebar still shows only one level of groups.",
     linkChoose: "Choose folder…",
     linkChange: "Change folder…",
     linkClear: "Don't link",
@@ -63,7 +89,8 @@ export const workspaceCopy = {
 
   move: {
     title: (name: string) => `Move ${name}`,
-    description: "Choose where it goes in the sidebar.",
+    description:
+      "Choose its destination in the sidebar. Files, worktrees, and running terminals stay where they are.",
     topLevel: "Top level",
     current: "current",
     cannotMoveInside: "inside itself",
@@ -108,7 +135,7 @@ export const workspaceCopy = {
   },
 
   repo: {
-    moveToFolder: "Move to folder…",
+    moveToFolder: "Move project…",
     newWorktree: "New worktree",
     refresh: "Refresh worktrees",
     removeFromList: "Remove from list",

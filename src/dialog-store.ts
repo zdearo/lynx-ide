@@ -24,6 +24,7 @@ interface DialogState {
   quitSessions: number | null;
   unlinkFolderTarget: Folder | null;
   addProjectOpen: boolean;
+  addProjectDestination: string | null | undefined;
   /** The wizard that makes a bot, in steps. */
   botWizardOpen: boolean;
   /** Terminal session the user is asked to confirm closing. */
@@ -50,7 +51,7 @@ interface DialogState {
   askDeleteFolder: (folder: Folder | null) => void;
   askQuit: (sessions: number | null) => void;
   askUnlinkFolder: (folder: Folder | null) => void;
-  askAddProject: (open: boolean) => void;
+  askAddProject: (open: boolean, destination?: string | null) => void;
   askBotWizard: (open: boolean) => void;
   askCloseTerminal: (id: string | null) => void;
   askCloseFile: (target: { worktreePath: string; path: string } | null) => void;
@@ -70,6 +71,7 @@ export const useDialogStore = create<DialogState>((set) => ({
   quitSessions: null,
   unlinkFolderTarget: null,
   addProjectOpen: false,
+  addProjectDestination: undefined,
   botWizardOpen: false,
   closeTerminalId: null,
   closeFileTarget: null,
@@ -85,7 +87,8 @@ export const useDialogStore = create<DialogState>((set) => ({
   askDeleteFolder: (deleteFolderTarget) => set({ deleteFolderTarget }),
   askQuit: (quitSessions) => set({ quitSessions }),
   askUnlinkFolder: (unlinkFolderTarget) => set({ unlinkFolderTarget }),
-  askAddProject: (addProjectOpen) => set({ addProjectOpen }),
+  askAddProject: (addProjectOpen, addProjectDestination) =>
+    set({ addProjectOpen, addProjectDestination }),
   askBotWizard: (botWizardOpen) => set({ botWizardOpen }),
   askCloseTerminal: (closeTerminalId) => set({ closeTerminalId }),
   askCloseFile: (closeFileTarget) => set({ closeFileTarget }),

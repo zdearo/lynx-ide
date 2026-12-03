@@ -226,8 +226,8 @@ export const commands = {
 	browserEngineInstall: (force: boolean) => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_install", { force })),
 	browserEngineRemove: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_remove")),
 	listRepos: () => typedError<Repo[], IpcError>(__TAURI_INVOKE("list_repos")),
-	addRepo: (path: string) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path })),
-	createProject: (parentPath: string, name: string) => typedError<Repo, IpcError>(__TAURI_INVOKE("create_project", { parentPath, name })),
+	addRepo: (path: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path, folderId })),
+	createProject: (parentPath: string, name: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("create_project", { parentPath, name, folderId })),
 	removeRepo: (repoId: string) => typedError<null, IpcError>(__TAURI_INVOKE("remove_repo", { repoId })),
 	listWorktrees: (repoId: string) => typedError<WorktreeInfo[], IpcError>(__TAURI_INVOKE("list_worktrees", { repoId })),
 	createWorktree: (repoId: string, name: string, baseRef: string | null) => typedError<WorktreeInfo, IpcError>(__TAURI_INVOKE("create_worktree", { repoId, name, baseRef })),
@@ -1218,7 +1218,7 @@ export type IpcError = {
 	message: string,
 };
 
-export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktreeNotFound" | "invalidName" | "invalidCommit" | "commitDraft" | "ghNotInstalled" | "ghNotLoggedIn" | "ghNoRemote" | "pullRequest" | "invalidLink" | "pushUnavailable" | "changeRefused" | "invalidRepoName" | "invalidPullRequest" | "pullRequestExists" | "noDifference" | "remoteNameTaken" | "remoteAlreadyExists" | "gitHub" | "alreadyExists" | "worktreeHasChanges" | "cannotRemoveMainWorktree" | "folderNotFound" | "folderCycle" | "linkedFolder" | "git" | "storage" | "invalidConfig" | "invalidPath" | "pathNotFound" | "notADirectory" | "notAFile" | "fileTooLarge" | "binaryFile" | "fileChanged" | "fileSystem" | "brokenConfigFile" | "terminalNotFound" | "terminalNotRunning" | "terminal" | "orchestration" | "agentHooks" | "browserEngineMissing" | "browserEngineOutdated" | "browser" | "update" | "invalidBot" | 
+export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktreeNotFound" | "invalidName" | "invalidCommit" | "commitDraft" | "ghNotInstalled" | "ghNotLoggedIn" | "ghNoRemote" | "pullRequest" | "invalidLink" | "pushUnavailable" | "changeRefused" | "invalidRepoName" | "invalidPullRequest" | "pullRequestExists" | "noDifference" | "remoteNameTaken" | "remoteAlreadyExists" | "gitHub" | "alreadyExists" | "worktreeHasChanges" | "cannotRemoveMainWorktree" | "folderNotFound" | "folderCycle" | "folderDepth" | "linkedFolder" | "git" | "storage" | "invalidConfig" | "invalidPath" | "pathNotFound" | "notADirectory" | "notAFile" | "fileTooLarge" | "binaryFile" | "fileChanged" | "fileSystem" | "brokenConfigFile" | "terminalNotFound" | "terminalNotRunning" | "terminal" | "orchestration" | "agentHooks" | "browserEngineMissing" | "browserEngineOutdated" | "browser" | "update" | "invalidBot" | 
 /**  The bot is answering: the message is queued or the turn is refused until its answer is written. */
 "botBusy" | 
 /**  The answer to that message was interrupted; the person retries it on purpose. */

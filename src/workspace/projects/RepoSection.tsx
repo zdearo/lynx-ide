@@ -36,6 +36,7 @@ interface RepoSectionProps {
   worktrees: WorktreeInfo[];
   pending: PendingWorktree[];
   collapsed: boolean;
+  searching: boolean;
   selectedPath: string | null;
   onSelectWorktree: (path: string) => void;
 }
@@ -46,6 +47,7 @@ function RepoSectionView({
   worktrees,
   pending,
   collapsed,
+  searching,
   selectedPath,
   onSelectWorktree,
 }: RepoSectionProps) {
@@ -119,7 +121,10 @@ function RepoSectionView({
           }
           data-project-id={repo.id}
           aria-describedby={collapsed ? `repo-summary-${repo.id}` : undefined}
-          onClick={() => toggleRepo(repo.id)}
+          aria-disabled={searching || undefined}
+          onClick={() => {
+            if (!searching) toggleRepo(repo.id);
+          }}
           className={cn(
             "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground hover:bg-sidebar-accent/50",
           )}
@@ -169,13 +174,11 @@ function RepoSectionView({
               </TooltipIconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
-              {repo.linkedRootId === null && (
-                <DropdownMenuItem
-                  onSelect={() => askMove({ kind: "repo", repo })}
-                >
-                  {copy.repo.moveToFolder}
-                </DropdownMenuItem>
-              )}
+              <DropdownMenuItem
+                onSelect={() => askMove({ kind: "repo", repo })}
+              >
+                {copy.repo.moveToFolder}
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void refreshWorktrees(repo.id)}>
                 {copy.repo.refresh}
               </DropdownMenuItem>

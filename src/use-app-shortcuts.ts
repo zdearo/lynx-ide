@@ -28,6 +28,20 @@ export function useAppShortcuts(
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchShortcut(event);
       if (!action) return;
+      const navigation = useNavigationStore.getState();
+      if (navigation.settingsOpen) {
+        // Settings obscure the workspace but do not unmount it. Its shortcuts must not change the hidden session.
+        if (
+          action === "openSettings" &&
+          event.target instanceof Element &&
+          event.target.closest("[data-settings-page]")
+        ) {
+          navigation.closeSettings();
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const team = useTeamStore.getState();
       if (action === "toggleTerminalFocus") {
         const target = event.target;

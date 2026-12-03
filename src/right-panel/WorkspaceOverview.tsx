@@ -96,7 +96,7 @@ export function WorkspaceOverview() {
 
   return (
     <>
-      <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-3">
+      <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
         <GitBranchIcon
           aria-hidden
           className="size-4 shrink-0 text-muted-foreground"

@@ -126,8 +126,6 @@ export function FileRow({
         selected
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
           : "hover:bg-sidebar-accent/50",
-        active &&
-          "before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-full before:bg-agent",
         row.ignored ? "text-muted-foreground" : "text-sidebar-foreground",
       )}
     >

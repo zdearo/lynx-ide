@@ -281,6 +281,11 @@ const overflow = (page) =>
 
 // Under WebGL the terminal's text is drawn on a canvas, so the page cannot read it.
 // With copy-on-select on, a drag over the screen copies the buffer text instead.
+const settingsSections = (p) =>
+  p.getByRole("navigation", { name: "Settings sections" });
+const settingsSection = (p, name) =>
+  settingsSections(p).getByRole("button", { name, exact: true });
+const settingsTab = (p, name) => p.getByRole("tab", { name, exact: true });
 const setTerminalSwitch = async (p, id, on) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
@@ -290,7 +295,7 @@ const setTerminalSwitch = async (p, id, on) => {
     await toggle.click();
   }
   await settle(p, 300);
-  await p.getByRole("button", { name: "Close settings" }).click();
+  await p.getByRole("button", { name: "Back to workspace" }).click();
   await settle(p, 300);
 };
 const selectTerminalScreen = async (p) => {
@@ -616,18 +621,38 @@ await session("?mock=full", 1200, 760, async (p) => {
   const dialog = p.getByRole("dialog", { name: "Settings" });
   const box = await dialog.boundingBox();
   check(
-    "settings opens as a large centered modal with margin around it",
+    "settings occupies the entire app with no breadcrumb",
     box !== null &&
-      box.width >= 800 &&
-      box.width <= 960 &&
-      box.height >= 600 &&
-      box.height <= 704 &&
-      box.x >= 32 &&
-      box.y >= 32 &&
-      Math.abs(box.x + box.width / 2 - 600) < 2 &&
-      Math.abs(box.y + box.height / 2 - 380) < 2,
+      Math.abs(box.x) < 2 &&
+      Math.abs(box.y) < 2 &&
+      Math.abs(box.width - 1200) < 2 &&
+      Math.abs(box.height - 760) < 2 &&
+      (await dialog
+        .getByRole("navigation", { name: /Breadcrumb/i })
+        .count()) === 0,
     JSON.stringify(box),
   );
+  await p.keyboard.press("Control+k");
+  const settingsSearch = dialog.getByRole("searchbox", {
+    name: "Search settings",
+  });
+  check(
+    "the Settings search shortcut targets the only settings search box",
+    await settingsSearch.evaluate((input) => document.activeElement === input),
+  );
+  await settingsSearch.fill("pasta dos worktrees");
+  await dialog.getByRole("heading", { name: "Search results" }).waitFor();
+  await settingsSearch.press("Enter");
+  check(
+    "keyboard search navigates to and highlights the exact Worktrees field",
+    (await p
+      .locator("#worktrees-directory")
+      .evaluate((input) => document.activeElement === input)) &&
+      (await p
+        .locator("#worktrees-directory")
+        .getAttribute("data-settings-highlight")) !== null,
+  );
+  await settingsSection(p, "Terminal").click();
   const axeSettings = await p.evaluate(async (src) => {
     window.eval(src);
     const r = await window.axe.run(document, {
@@ -655,7 +680,7 @@ await session("?mock=full", 1200, 760, async (p) => {
     "Ctrl+, opens settings",
     (await p.getByRole("dialog", { name: "Settings" }).count()) === 1,
   );
-  await p.getByRole("button", { name: "Close settings" }).click();
+  await p.getByRole("button", { name: "Back to workspace" }).click();
   await settle(p, 300);
   check(
     "the close button closes settings",
@@ -684,7 +709,7 @@ await session("?mock=full", 1200, 900, async (p) => {
   await settle(p, 600);
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Agents" }).click();
+  await settingsSection(p, "Agents & Team").click();
   await settle(p, 300);
 
   await p.getByRole("switch", { name: "Use Claude Code in Lynx" }).click();
@@ -739,8 +764,10 @@ await session("?mock=full", 1200, 900, async (p) => {
   await settle(p, 300);
   // New terminal starts a shell node with the app's terminal text size.
   // The settings dialog can still be open after the agent check: the team bar is behind it until it closes.
-  if ((await p.getByRole("button", { name: "Close settings" }).count()) === 1)
-    await p.getByRole("button", { name: "Close settings" }).click();
+  if (
+    (await p.getByRole("button", { name: "Back to workspace" }).count()) === 1
+  )
+    await p.getByRole("button", { name: "Back to workspace" }).click();
   await settle(p, 300);
   await p.getByRole("button", { name: "New terminal", exact: true }).click();
   await settle(p, 600);
@@ -775,7 +802,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 600);
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Agents" }).click();
+  await settingsSection(p, "Agents & Team").click();
   await settle(p, 300);
 
   const onComputer = p.getByRole("region", { name: "On this computer" });
@@ -854,16 +881,14 @@ await session("?mock=full", 1200, 760, async (p) => {
   await openClaudeTerminal(p);
   await p.keyboard.press("Control+,");
   await settle(p, 400);
-  await p.getByRole("tab", { name: "Text", exact: true }).waitFor();
+  await settingsTab(p, "Appearance").waitFor();
 
   check(
-    "the terminal settings are split into Text, Appearance and Behavior tabs",
-    (await p.getByRole("tab", { name: "Text", exact: true }).count()) === 1 &&
-      (await p
-        .getByRole("tab", { name: "Appearance", exact: true })
-        .count()) === 1 &&
-      (await p.getByRole("tab", { name: "Behavior", exact: true }).count()) ===
-        1,
+    "terminal text and colours share the Appearance page, separate from Behavior",
+    (await settingsTab(p, "Appearance").getAttribute("aria-selected")) ===
+      "true" &&
+      (await settingsTab(p, "Behavior").count()) === 1 &&
+      (await p.locator("[data-terminal-settings-preview]").count()) === 1,
   );
 
   const size = p.locator("#terminal-font-size");
@@ -871,9 +896,9 @@ await session("?mock=full", 1200, 760, async (p) => {
   const increase = p.getByRole("button", { name: "Increase" });
   const decrease = p.getByRole("button", { name: "Decrease" });
   check(
-    "settings lists the sections and starts on Terminal",
-    (await p.getByRole("tab", { name: "Terminal", selected: true }).count()) ===
-      1 && (await p.getByRole("tab", { name: "Worktrees" }).count()) === 1,
+    "settings starts on Terminal and lists grouped sections",
+    (await settingsSection(p, "Terminal").getAttribute("aria-current")) ===
+      "page" && (await settingsSection(p, "Projects").count()) === 1,
   );
   check("the font size shows the default", (await sizeText()) === "13");
   check(
@@ -886,7 +911,11 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 500);
   check(
     "a step up saves the size and restyles the open terminal",
-    (await sizeText()) === "14" && (await termFont(p))?.size === "14px",
+    (await sizeText()) === "14" &&
+      (await termFont(p))?.size === "14px" &&
+      (await p
+        .locator("[data-terminal-settings-preview]")
+        .evaluate((el) => getComputedStyle(el).fontSize)) === "14px",
     `${await sizeText()} ${JSON.stringify(await termFont(p))}`,
   );
   const reset = p.getByRole("button", { name: "Reset to default" });
@@ -1045,7 +1074,6 @@ await session("?mock=full", 1200, 760, async (p) => {
       (await p.getByRole("alert").count()) === 0,
   );
 
-  await p.getByRole("tab", { name: "Text", exact: true }).click();
   const scrollback = p.locator("#terminal-scrollback");
   await scrollback.click();
   await p.getByRole("option", { name: /^10\D?000$/ }).click();
@@ -1086,10 +1114,11 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
 
   await p.evaluate(() => window.__lynxMock.editConfigFile({ fontSize: 13 }));
-  await p.getByRole("tab", { name: "Worktrees" }).click();
+  await settingsSection(p, "Projects").click();
+  await settingsTab(p, "Worktrees").click();
   const directory = p.locator("#worktrees-directory");
   await directory.fill("relative/path");
-  await directory.blur();
+  await p.getByRole("button", { name: "Save folder", exact: true }).click();
   await settle(p, 300);
   check(
     "a relative worktrees folder is refused",
@@ -1099,14 +1128,15 @@ await session("?mock=full", 1200, 760, async (p) => {
       .count()) === 1,
   );
   await directory.fill("~/trees");
-  await directory.blur();
+  await p.getByRole("button", { name: "Save folder", exact: true }).click();
   await settle(p, 300);
   check(
     "a home-relative worktrees folder is accepted",
     (await p.getByRole("alert").count()) === 0,
   );
-  await p.getByRole("tab", { name: "Terminal" }).click();
-  await p.getByRole("tab", { name: "Worktrees" }).click();
+  await settingsSection(p, "Terminal").click();
+  await settingsSection(p, "Projects").click();
+  await settingsTab(p, "Worktrees").click();
   check(
     "the saved folder is still there after switching sections",
     (await directory.inputValue()) === "~/trees",
@@ -1118,8 +1148,9 @@ await session("?mock=full", 1200, 760, async (p) => {
     (await directory.inputValue()) === "/home/dev/web-app",
   );
 
+  await settingsSection(p, "Advanced").click();
   check(
-    "the footer shows the config file path",
+    "Advanced shows the config file path",
     (await p.getByText("/home/dev/.lynx/config.json").count()) >= 1,
   );
   await p.getByRole("button", { name: "Open config file" }).click();
@@ -1190,7 +1221,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   await p.getByRole("tab", { name: "Behavior", exact: true }).click();
   await p.locator("#terminal-bell").click();
   await p.getByRole("option", { name: "Nothing" }).click();
-  await p.getByRole("button", { name: "Close settings" }).click();
+  await p.getByRole("button", { name: "Back to workspace" }).click();
   await settle(p, 300);
   await p.locator(".xterm-helper-textarea:visible").focus();
   await p.keyboard.press("Control+g");
@@ -1237,7 +1268,7 @@ await session("?mock=full", 1200, 760, async (p) => {
 await session("?mock=broken", 1200, 760, async (p) => {
   await p.keyboard.press("Control+,");
   // The settings code loads the first time the dialog opens, which can take longer than a fixed wait.
-  await p.getByRole("tab", { name: "Terminal", exact: true }).waitFor();
+  await settingsSection(p, "Terminal").waitFor();
   await settle(p, 400);
   check(
     "a broken config file is called out",
@@ -1374,13 +1405,69 @@ await session(
       "Git-ignored folders are hidden at first",
       (await item(/^node_modules/).count()) === 0,
     );
-    await panel.getByRole("button", { name: "File visibility" }).click();
-    await p.getByRole("menuitemcheckbox", { name: "Show Git-ignored" }).click();
+    const visibility = panel.getByRole("button", { name: "File visibility" });
+    const projectsSearch = p.locator("[data-project-search]");
+    const filesSearch = panel.getByRole("searchbox");
+    const styleOf = (locator) =>
+      locator.evaluate((el) => {
+        const css = getComputedStyle(el);
+        return [
+          css.backgroundColor,
+          css.height,
+          css.borderColor,
+          css.borderRadius,
+          css.paddingLeft,
+        ];
+      });
+    check(
+      "Files shares Projects' single search input surface",
+      JSON.stringify(await styleOf(filesSearch)) ===
+        JSON.stringify(await styleOf(projectsSearch)),
+    );
+    await visibility.click();
+    const showIgnored = p.getByRole("menuitemcheckbox", {
+      name: "Show Git-ignored",
+    });
+    const showHidden = p.getByRole("menuitemcheckbox", {
+      name: "Show hidden files",
+    });
+    const oneLineWithIcon = (locator) =>
+      locator.evaluate((el) => {
+        const label = [...el.childNodes].find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+        );
+        if (!label || !el.querySelector("svg[aria-hidden]")) return false;
+        const range = document.createRange();
+        range.selectNode(label);
+        return range.getClientRects().length === 1;
+      });
+    check(
+      "the file visibility menu has both icons and intact one-line labels",
+      (await oneLineWithIcon(showIgnored)) &&
+        (await oneLineWithIcon(showHidden)) &&
+        (await showHidden.getAttribute("aria-checked")) === "true",
+    );
+    await showIgnored.click();
     await item(/node_modules.*ignored by Git/).waitFor();
     check(
       "ignored files are announced as ignored",
       (await item(/node_modules.*ignored by Git/).count()) === 1,
     );
+    await filesSearch.fill(".env.local");
+    await item(/^\.env\.local/).waitFor();
+    await visibility.click();
+    await showHidden.click();
+    await panel.getByText("No files match.", { exact: true }).waitFor();
+    check(
+      "hiding dotfiles also removes them from active search results",
+      (await item(/^\.env\.local/).count()) === 0,
+    );
+    await visibility.click();
+    await showHidden.click();
+    await item(/^\.env\.local/).waitFor();
+    await filesSearch.press("Escape");
+    await item(/^README\.md(,|$)/).waitFor();
     await item(/^empty-folder$/).click();
     await settle(p, 400);
     check(
@@ -3244,7 +3331,8 @@ await session("?mock=full", 1200, 760, async (p) => {
 await session("?mock=full", 1200, 760, async (p) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Orchestration", exact: true }).click();
+  await settingsSection(p, "Agents & Team").click();
+  await settingsTab(p, "Team").click();
   await settle(p, 300);
 
   check(
@@ -3277,7 +3365,8 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 400);
   await p.keyboard.press("Control+,");
   await settle(p, 400);
-  await p.getByRole("tab", { name: "Git", exact: true }).click();
+  await settingsSection(p, "Projects").click();
+  await settingsTab(p, "Git").click();
   await settle(p, 300);
 
   check(
@@ -3341,7 +3430,8 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 400);
   await p.keyboard.press("Control+,");
   await settle(p, 400);
-  await p.getByRole("tab", { name: "Browser", exact: true }).click();
+  await settingsSection(p, "Browser & access").click();
+  await settingsTab(p, "Permissions").click();
   await settle(p, 300);
 
   check(
@@ -3360,6 +3450,34 @@ await session("?mock=full", 1200, 760, async (p) => {
       "Read only",
     ),
   );
+
+  const tryFullControl = async () => {
+    await p.locator("#browser-agent-access").click();
+    await p.getByRole("option", { name: "Full control", exact: true }).click();
+  };
+  const fullDialog = p.getByRole("alertdialog", {
+    name: "Allow full browser control?",
+  });
+  await tryFullControl();
+  await fullDialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  check(
+    "cancelling full control leaves access at read only",
+    ((await p.locator("#browser-agent-access").textContent()) ?? "").includes(
+      "Read only",
+    ),
+  );
+  await tryFullControl();
+  await fullDialog.getByRole("button", { name: "Allow full control" }).click();
+  await fullDialog.waitFor({ state: "hidden" });
+  check(
+    "full control is saved only after explicit confirmation",
+    ((await p.locator("#browser-agent-access").textContent()) ?? "").includes(
+      "Full control",
+    ),
+  );
+  await p.locator("#browser-agent-access").click();
+  await p.getByRole("option", { name: "Read only", exact: true }).click();
+  await settle(p, 300);
 
   const sites = p.locator("#browser-allowed-sites");
   await sites.fill("example.com\n  docs.rs  \n");
@@ -3629,7 +3747,8 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 400);
   await p.keyboard.press("Control+,");
   await settle(p, 400);
-  await p.getByRole("tab", { name: "Browser", exact: true }).click();
+  await settingsSection(p, "Browser & access").click();
+  await settingsTab(p, "Browser engine").click();
   await settle(p, 400);
 
   const group = p.getByRole("group", { name: "Browser engine" });
@@ -4549,7 +4668,7 @@ await session("?mock=full", 1400, 800, async (p) => {
   // Turn Claude Code on in Settings, then try again.
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Agents" }).click();
+  await settingsSection(p, "Agents & Team").click();
   await settle(p, 300);
   await p.getByRole("switch", { name: "Use Claude Code in Lynx" }).click();
   await settle(p, 300);
@@ -4597,7 +4716,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Agents" }).click();
+  await settingsSection(p, "Agents & Team").click();
   await settle(p, 300);
   await p.getByRole("switch", { name: "Use Claude Code in Lynx" }).click();
   await settle(p, 300);
@@ -4678,7 +4797,8 @@ await session("?mock=full", 1400, 800, async (p) => {
   await inFront(true);
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Notifications", exact: true }).click();
+  await settingsSection(p, "System").click();
+  await settingsTab(p, "Notifications").click();
   await settle(p, 300);
   const finishedSwitch = p.getByRole("switch", { name: "Agent finished" });
   check(
@@ -4766,61 +4886,40 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 });
 
-// Language mode is shared by a file's editable document and its separate Git review.
+// Path-based syntax applies to the editable document and separate Git review.
 await session("?mock=full", 1400, 800, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await openSidePanelSection(p, "Files");
   const readme = p.getByRole("treeitem", { name: /^README\.md(,|$)/ });
   await readme.click();
   const editor = p.locator('[data-editor="README.md"]');
-  const editorView = editor.locator(".cm-editor");
-  const text = editor.getByRole("textbox");
   const picker = p.getByRole("combobox", { name: "Language mode" });
-  const pick = async (label) => {
-    await picker.click();
-    await p.getByRole("option", { name: label, exact: true }).click();
-  };
   await editor.locator('.cm-editor[data-language="markdown"]').waitFor();
   check(
-    "language auto-detection is shown in the editor toolbar",
-    (await picker.innerText()).includes("Auto: Markdown"),
+    "the editor highlights automatically without a language selector",
+    (await picker.count()) === 0,
   );
-  await text.press("Control+Home");
-  await p.keyboard.insertText("SELECT id FROM users;\n");
-  const instance = await editorView.elementHandle();
-  await pick("SQL");
-  await editor.locator('.cm-editor[data-language="sql"]').waitFor();
   check(
-    "language switch preserves the editor view and text",
-    await instance.evaluate(
-      (elem) =>
-        elem.isConnected &&
-        Boolean(elem.textContent?.includes("SELECT id FROM users;")),
-    ),
-  );
-  await text.press("Control+z");
-  check(
-    "changing the language keeps editor undo history",
-    !(await text.textContent()).includes("SELECT id FROM users;"),
+    "the open file keeps current and selected states without a decorative stripe",
+    (await readme.getAttribute("aria-current")) === "true" &&
+      (await readme.getAttribute("aria-selected")) === "true" &&
+      (await readme.evaluate(
+        (row) => getComputedStyle(row, "::before").content,
+      )) === "none",
   );
   await p.getByRole("button", { name: "View diff", exact: true }).click();
   const diff = p.locator('[data-diff="README.md"]');
-  await diff.locator('.cm-editor[data-language="sql"]').first().waitFor();
-  await p.getByRole("button", { name: "Split", exact: true }).click();
-  await diff.locator('.cm-editor[data-language="sql"]').nth(1).waitFor();
-  check(
-    "the manual language reaches both split diff panes",
-    (await diff.locator('.cm-editor[data-language="sql"]').count()) === 2,
-  );
-  await pick("Plain Text");
-  await diff.locator('.cm-editor[data-language="plain"]').nth(1).waitFor();
-  await p.getByRole("button", { name: "Unified", exact: true }).click();
-  await diff.locator('.cm-editor[data-language="plain"]').first().waitFor();
-  await pick("Auto: Markdown");
   await diff.locator('.cm-editor[data-language="markdown"]').first().waitFor();
   check(
-    "automatic detection can be restored from unified diff",
-    (await diff.locator('.cm-editor[data-language="markdown"]').count()) === 1,
+    "the unified diff highlights automatically without a selector",
+    (await picker.count()) === 0,
+  );
+  await p.getByRole("button", { name: "Split", exact: true }).click();
+  await diff.locator('.cm-editor[data-language="markdown"]').nth(1).waitFor();
+  check(
+    "both split panes keep automatic syntax with no selector",
+    (await diff.locator('.cm-editor[data-language="markdown"]').count()) ===
+      2 && (await picker.count()) === 0,
   );
   await p.evaluate(() => {
     const wt = "/home/dev/lynx-ide-worktrees/feat-auth";
@@ -5035,7 +5134,7 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
   // The limits are a tab of the Agents page.
-  await p.getByRole("tab", { name: "Agents", exact: true }).click();
+  await settingsSection(p, "Agents & Team").click();
   await p.getByRole("tab", { name: "Plan limits", exact: true }).click();
   await settle(p, 300);
   const settings = p.locator('[role="dialog"]');
@@ -5137,7 +5236,8 @@ await session("?mock=full", 1400, 800, async (p) => {
 await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await settle(p, 300);
-  await p.getByRole("tab", { name: "Updates", exact: true }).click();
+  await settingsSection(p, "System").click();
+  await settingsTab(p, "Updates").click();
   await settle(p, 300);
   check(
     "the Updates page shows the installed version and a check button",
@@ -5191,7 +5291,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await p.waitForTimeout(300);
-  await p.getByRole("tab", { name: "Bots", exact: true }).click();
+  await settingsSection(p, "Bots & accounts").click();
   await p.waitForTimeout(300);
   const signIn = p.getByRole("button", {
     name: "Continue with ChatGPT",

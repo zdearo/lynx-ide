@@ -1,5 +1,7 @@
 import { WarningIcon } from "@phosphor-icons/react";
 
+import { Button } from "@/components/ui/button";
+import { openConfigFile } from "@/settings/settings-file";
 import { useConfigStore } from "@/config/config-store";
 import { copy } from "@/ui-copy";
 
@@ -16,7 +18,7 @@ export function ConfigFileNotice() {
       className="flex gap-2 rounded-lg bg-destructive/10 p-3 text-xs text-destructive"
     >
       <WarningIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-      <div className="grid gap-1">
+      <div className="min-w-0 flex-1 space-y-1">
         <p className="font-medium">
           {snapshot.fileBroken
             ? copy.settings.file.brokenTitle
@@ -33,6 +35,21 @@ export function ConfigFileNotice() {
             </li>
           ))}
         </ul>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="min-w-0 text-muted-foreground">
+            {copy.settings.file.label}:{" "}
+            <code data-selectable className="break-all">
+              {snapshot.path}
+            </code>
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => void openConfigFile()}
+          >
+            {copy.settings.file.open}
+          </Button>
+        </div>
       </div>
     </div>
   );

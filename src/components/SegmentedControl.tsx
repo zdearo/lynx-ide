@@ -55,17 +55,22 @@ export function FilterStrip<T extends string>({
   options,
   value,
   onChange,
+  className,
 }: {
   label: string;
   options: readonly SegmentOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  className?: string;
 }) {
   return (
     <div
       role="group"
       aria-label={label}
-      className="flex w-full shrink-0 gap-3 border-b border-hairline px-2"
+      className={cn(
+        "flex w-full shrink-0 gap-3 border-b border-hairline px-2",
+        className,
+      )}
     >
       {options.map((option) => (
         <button

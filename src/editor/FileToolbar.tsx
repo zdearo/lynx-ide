@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { ChangedFile, DiffSource } from "@/bindings";
 import { stageFile, unstageFile } from "@/changes/change-actions";
 import { adjacentChange } from "@/changes/change-sections";
@@ -65,9 +66,11 @@ function compareSource(kind: DiffSource["kind"]): DiffSource {
 export function FileToolbar({
   worktreePath,
   file,
+  languagePicker,
 }: {
   worktreePath: string;
   file: OpenFile;
+  languagePicker?: ReactNode;
 }) {
   const realPath = editorFilePath(file);
   const change = useChangesStore((state) =>
@@ -115,6 +118,7 @@ export function FileToolbar({
       >
         {realPath}
       </span>
+      {languagePicker}
       {file.commit && (
         <span className="shrink-0 rounded-sm bg-muted px-1.5 text-meta font-mono text-muted-foreground">
           {copy.diff.commitTab(file.commit.hash)}

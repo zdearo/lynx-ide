@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { bracketMatching } from "@codemirror/language";
@@ -6,7 +6,8 @@ import { goToNextChunk, MergeView, unifiedMergeView } from "@codemirror/merge";
 
 import type { DiffMode } from "@/editor/diff-mode";
 import { diffTheme, editorHighlight, editorTheme } from "@/editor/editor-theme";
-import { languageNameFor, loadLanguage } from "@/editor/file-language";
+import type { LanguageName } from "@/editor/file-language";
+import { useHighlightLanguage } from "@/editor/use-highlight-language";
 import { copy } from "@/ui-copy";
 
 const language = new Compartment();
@@ -33,6 +34,7 @@ function viewerExtensions(path: string): Extension[] {
 
 interface DiffEditorProps {
   path: string;
+  languageName: LanguageName | null;
   original: string;
   modified: string;
   mode: DiffMode;
@@ -41,11 +43,17 @@ interface DiffEditorProps {
 /** Read-only CodeMirror diff of two texts. Rebuilt whenever a text or the mode changes. */
 export function DiffEditor({
   path,
+  languageName,
   original,
   modified,
   mode,
 }: DiffEditorProps) {
   const host = useRef<HTMLDivElement>(null);
+  const activeViews = useRef<readonly EditorView[]>([]);
+  const viewRevision = useMemo(
+    () => ({ path, original, modified, mode }),
+    [path, original, modified, mode],
+  );
 
   useEffect(() => {
     const parent = host.current;
@@ -86,22 +94,14 @@ export function DiffEditor({
       goToNextChunk(view);
     }
 
-    let disposed = false;
-    const name = languageNameFor(path);
-    if (name) {
-      void loadLanguage(name).then((loaded) => {
-        if (disposed) return;
-        for (const view of views) {
-          view.dispatch({ effects: language.reconfigure(loaded) });
-        }
-      });
-    }
-
+    activeViews.current = views;
     return () => {
-      disposed = true;
+      activeViews.current = [];
       destroy();
     };
   }, [path, original, modified, mode]);
+
+  useHighlightLanguage(activeViews, language, languageName, viewRevision);
 
   return <div ref={host} className="h-full min-h-0" data-diff={path} />;
 }

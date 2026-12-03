@@ -145,6 +145,13 @@ Used by:
 - @codemirror/streamparser 6.0.0 (MIT)
 - @codemirror/view 6.43.14 (MIT)
 - codemirror 6.0.2 (MIT)
+- @codemirror/lang-cpp 6.0.3 (MIT)
+- @codemirror/lang-java 6.0.2 (MIT)
+- @codemirror/lang-sass 6.0.2 (MIT)
+- @codemirror/lang-sql 6.10.0 (MIT)
+- @codemirror/lang-vue 0.1.3 (MIT)
+- @codemirror/lang-xml 6.1.0 (MIT)
+- @codemirror/legacy-modes 6.5.5 (MIT)
 
 ```text
 MIT License
@@ -575,6 +582,9 @@ Used by:
 - @lezer/lr 1.4.11 (MIT)
 - @lezer/php 1.0.6 (MIT)
 - @lezer/rust 1.0.3 (MIT)
+- @lezer/lr 1.4.13 (MIT)
+- @lezer/sass 1.1.0 (MIT)
+- @lezer/xml 1.0.6 (MIT)
 
 ```text
 MIT License
@@ -636,6 +646,9 @@ Used by:
 
 - @lezer/markdown 1.8.0 (MIT)
 - @lezer/python 1.1.19 (MIT)
+- @lezer/cpp 1.1.6 (MIT)
+- @lezer/go 1.0.1 (MIT)
+- @lezer/java 1.2.1 (MIT)
 
 ```text
 MIT License
@@ -46982,4 +46995,65 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## Licence text 444
+
+Used by:
+
+- @codemirror/lang-go 6.0.1 (MIT)
+- @codemirror/lang-yaml 6.1.3 (MIT)
+
+```text
+MIT License
+
+Copyright (C) 2024 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## Licence text 445
+
+Used by:
+
+- @lezer/yaml 1.0.4 (MIT)
+
+```text
+MIT License
+
+Copyright (C) 2024 by Marijn Haverbeke <marijnh@gmail.com> and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```

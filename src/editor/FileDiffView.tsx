@@ -4,6 +4,7 @@ import { commands, type IpcErrorKind } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { changeOf, useChangesStore } from "@/changes/changes-store";
 import { useDiffModeStore } from "@/editor/diff-mode";
+import type { LanguageName } from "@/editor/file-language";
 import { DiffEditor } from "@/editor/DiffEditor";
 import { documentKey, getDocument } from "@/editor/editor-documents";
 import { editorFilePath, type OpenFile } from "@/editor/editor-store";
@@ -31,9 +32,11 @@ function failureText(state: Extract<DiffState, { status: "error" }>): string {
 export function FileDiffView({
   worktreePath,
   file,
+  languageName,
 }: {
   worktreePath: string;
   file: OpenFile;
+  languageName: LanguageName | null;
 }) {
   const realPath = editorFilePath(file);
   const mode = useDiffModeStore((state) => state.mode);
@@ -159,6 +162,7 @@ export function FileDiffView({
   return (
     <DiffEditor
       path={realPath}
+      languageName={languageName}
       original={state.original}
       modified={modifiedText}
       mode={mode}

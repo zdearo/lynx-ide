@@ -4766,6 +4766,107 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 });
 
+// Language mode is shared by a file's editable document and its separate Git review.
+await session("?mock=full", 1400, 800, async (p) => {
+  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await openSidePanelSection(p, "Files");
+  const readme = p.getByRole("treeitem", { name: /^README\.md(,|$)/ });
+  await readme.click();
+  const editor = p.locator('[data-editor="README.md"]');
+  const editorView = editor.locator(".cm-editor");
+  const text = editor.getByRole("textbox");
+  const picker = p.getByRole("combobox", { name: "Language mode" });
+  const pick = async (label) => {
+    await picker.click();
+    await p.getByRole("option", { name: label, exact: true }).click();
+  };
+  await editor.locator('.cm-editor[data-language="markdown"]').waitFor();
+  check(
+    "language auto-detection is shown in the editor toolbar",
+    (await picker.innerText()).includes("Auto: Markdown"),
+  );
+  await text.press("Control+Home");
+  await p.keyboard.insertText("SELECT id FROM users;\n");
+  const instance = await editorView.elementHandle();
+  await pick("SQL");
+  await editor.locator('.cm-editor[data-language="sql"]').waitFor();
+  check(
+    "language switch preserves the editor view and text",
+    await instance.evaluate(
+      (elem) =>
+        elem.isConnected &&
+        Boolean(elem.textContent?.includes("SELECT id FROM users;")),
+    ),
+  );
+  await text.press("Control+z");
+  check(
+    "changing the language keeps editor undo history",
+    !(await text.textContent()).includes("SELECT id FROM users;"),
+  );
+  await p.getByRole("button", { name: "View diff", exact: true }).click();
+  const diff = p.locator('[data-diff="README.md"]');
+  await diff.locator('.cm-editor[data-language="sql"]').first().waitFor();
+  await p.getByRole("button", { name: "Split", exact: true }).click();
+  await diff.locator('.cm-editor[data-language="sql"]').nth(1).waitFor();
+  check(
+    "the manual language reaches both split diff panes",
+    (await diff.locator('.cm-editor[data-language="sql"]').count()) === 2,
+  );
+  await pick("Plain Text");
+  await diff.locator('.cm-editor[data-language="plain"]').nth(1).waitFor();
+  await p.getByRole("button", { name: "Unified", exact: true }).click();
+  await diff.locator('.cm-editor[data-language="plain"]').first().waitFor();
+  await pick("Auto: Markdown");
+  await diff.locator('.cm-editor[data-language="markdown"]').first().waitFor();
+  check(
+    "automatic detection can be restored from unified diff",
+    (await diff.locator('.cm-editor[data-language="markdown"]').count()) === 1,
+  );
+  await p.evaluate(() => {
+    const wt = "/home/dev/lynx-ide-worktrees/feat-auth";
+    window.__lynxMock.agentWritesFile(wt, "", "users.blade.php");
+    window.__lynxMock.touchFile(
+      wt,
+      "users.blade.php",
+      "<ul>\n@foreach($users as $user)\n  <li>{{ $user->name }}</li>\n@endforeach\n</ul>",
+    );
+    window.__lynxMock.touchFile(
+      wt,
+      "tsconfig.json",
+      '{\n  // Editor config\n  "compilerOptions": {},\n}',
+    );
+  });
+  await p.getByRole("treeitem", { name: /^users\.blade\.php/ }).click();
+  const bladeEditor = p.locator(
+    '[data-editor="users.blade.php"] .cm-editor[data-language="blade"]',
+  );
+  await bladeEditor.waitFor();
+  check(
+    "Blade directives and HTML render as highlighted editor tokens",
+    await bladeEditor.locator(".cm-content").evaluate((el) => {
+      const spans = [...el.querySelectorAll("span[class]")].map(
+        (span) => span.textContent,
+      );
+      return spans.includes("@foreach") && spans.includes("li");
+    }),
+  );
+  await p.getByRole("treeitem", { name: /^tsconfig\.json/ }).click();
+  const jsoncEditor = p.locator(
+    '[data-editor="tsconfig.json"] .cm-editor[data-language="jsonc"]',
+  );
+  await jsoncEditor.waitFor();
+  check(
+    "TypeScript config highlights JSONC comments",
+    await jsoncEditor
+      .locator(".cm-content")
+      .evaluate((el) =>
+        [...el.querySelectorAll("span[class]")].some((span) =>
+          span.textContent?.includes("// Editor config"),
+        ),
+      ),
+  );
+});
+
 // Plan limits in the footer: one button per plan, with the fullest window, and the details in a popover.
 await session("?mock=full", 1400, 800, async (p) => {
   const footer = p.getByRole("contentinfo", { name: "Status bar" });

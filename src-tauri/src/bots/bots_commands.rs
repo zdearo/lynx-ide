@@ -348,16 +348,14 @@ pub async fn bots_delete(
     app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
     processes: State<'_, Arc<BotProcesses>>,
-    team: State<'_, Arc<TeamService>>,
     orchestration: State<'_, Arc<Orchestration>>,
     id: String,
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
     let processes = Arc::clone(processes.inner());
-    let team = Arc::clone(team.inner());
     let orchestration = Arc::clone(orchestration.inner());
     let team_changed = run_blocking(move || {
-        Ok::<_, AppError>(delete_bot(&chat, &processes, &team, &orchestration, &id)?)
+        Ok::<_, AppError>(delete_bot(&chat, &processes, &orchestration, &id)?)
     })
     .await?;
     if team_changed {
@@ -385,19 +383,14 @@ pub async fn bots_delete_impact(
 fn delete_bot(
     chat: &BotChat,
     processes: &BotProcesses,
-    team: &TeamService,
     orchestration: &Orchestration,
     id: &str,
 ) -> Result<bool, BotError> {
     chat.delete(id)?;
     // What the bot left running goes with it.
     processes.stop_all(id);
-    // The workers it started stop with it; their members leave the team with the bot. Best effort, as the
-    // team is: the bot is deleted already.
-    if let Err(error) = orchestration.stop_workers_of_bot(id) {
-        log::error!("could not stop the workers of bot {id}: {error}");
-    }
-    match team.remove_bot(id) {
+    // Every session the removed team members held stops with them. Best effort: the bot is deleted already.
+    match orchestration.remove_bot_members(id) {
         Ok(removed) => Ok(removed > 0),
         Err(error) => {
             log::error!("could not remove bot {id} from the team: {error}");
@@ -979,6 +972,7 @@ mod tests {
     use crate::agents::harness::HarnessId;
     use crate::bots::bot_processes::CommandHost;
     use crate::bots::claude_cli::ClaudeCli;
+    use crate::orchestration::service::WorkerHost;
     use crate::orchestration::service_tests::FakeHost;
     use crate::persistence::AppDatabase;
     use crate::team::team_error::TeamError;
@@ -1023,7 +1017,7 @@ mod tests {
         }
     }
 
-    /// The orchestration over `team`. Deleting a bot never starts a worker, so the host is never asked.
+    /// The orchestration over `team`, with a fake terminal host.
     fn orchestration_over(team: &Arc<TeamService>) -> Orchestration {
         Orchestration::new(Arc::clone(team), Arc::new(FakeHost::new()))
     }
@@ -1046,13 +1040,64 @@ mod tests {
         let team = team_over(&database, &dir.path().join("bots"));
         team.add_member(docs_joins()).expect("join");
 
-        assert!(
-            delete_bot(&chat, &processes, &team, &orchestration_over(&team), "docs")
-                .expect("delete")
-        );
+        assert!(delete_bot(&chat, &processes, &orchestration_over(&team), "docs").expect("delete"));
 
         assert!(!dir.path().join("bots").join("docs").exists());
         assert!(team.snapshot().expect("snapshot").members.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_bot_stops_manually_attached_live_sessions_at_each_depth() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, processes, database) = parts(&dir);
+        let team = team_over(&database, &dir.path().join("bots"));
+        let bot = team.add_member(docs_joins()).expect("join");
+        let host = Arc::new(FakeHost::new());
+        let orchestration = Orchestration::new(Arc::clone(&team), host.clone());
+        let start = |role: &str, orchestrator| {
+            let session = host
+                .start(role, &bot.worktree, "fake-terminal")
+                .expect("terminal starts");
+            let member = team
+                .add_member(NewTeamMember::Agent {
+                    role: role.to_owned(),
+                    harness: Some(HarnessId::Claude),
+                    parent_id: None,
+                    orchestrator,
+                    task: String::new(),
+                    acceptance: String::new(),
+                    depends_on: Vec::new(),
+                    worktree: bot.worktree.clone(),
+                    session_id: Some(session.clone()),
+                    key: None,
+                    start_when_released: false,
+                })
+                .expect("loose agent");
+            assert!(member.dispatch_state.is_none());
+            assert!(host.running(&session));
+            (member.id, session)
+        };
+        let (helper, helper_session) = start("Helper", true);
+        let (tester, tester_session) = start("Tester", false);
+        let (outside, outside_session) = start("Outside", false);
+        team.set_parent(&helper, Some(&bot.id))
+            .expect("link helper");
+        team.set_parent(&tester, Some(&helper))
+            .expect("link tester");
+        team.set_linked(&outside, &bot.id, true)
+            .expect("pair outside");
+
+        assert!(delete_bot(&chat, &processes, &orchestration, "docs").expect("delete"));
+
+        let mut stopped = host.stopped();
+        stopped.sort();
+        assert_eq!(stopped, [helper_session.clone(), tester_session.clone()]);
+        assert!(!host.running(&helper_session));
+        assert!(!host.running(&tester_session));
+        assert!(host.running(&outside_session));
+        let snapshot = team.snapshot().expect("snapshot");
+        assert_eq!(snapshot.members.len(), 1);
+        assert_eq!(snapshot.members[0].id, outside);
     }
 
     #[test]
@@ -1061,7 +1106,7 @@ mod tests {
         let (chat, processes, database) = parts(&dir);
         let team = team_over(&database, &dir.path().join("bots"));
         team.add_member(docs_joins()).expect("join");
-        delete_bot(&chat, &processes, &team, &orchestration_over(&team), "docs").expect("delete");
+        delete_bot(&chat, &processes, &orchestration_over(&team), "docs").expect("delete");
 
         let joined = team.add_member(docs_joins());
 
@@ -1082,8 +1127,7 @@ mod tests {
             .expect("drop");
 
         assert!(
-            !delete_bot(&chat, &processes, &team, &orchestration_over(&team), "docs")
-                .expect("delete")
+            !delete_bot(&chat, &processes, &orchestration_over(&team), "docs").expect("delete")
         );
 
         assert!(!dir.path().join("bots").join("docs").exists());
@@ -1122,7 +1166,7 @@ mod tests {
         })
         .expect("message");
 
-        delete_bot(&chat, &processes, &team, &orchestration_over(&team), "docs").expect("delete");
+        delete_bot(&chat, &processes, &orchestration_over(&team), "docs").expect("delete");
 
         assert!(team.snapshot().expect("snapshot").members.is_empty());
         assert!(

@@ -1048,11 +1048,11 @@ await session("?mock=full", 1200, 760, async (p) => {
   await p.getByRole("tab", { name: "Text", exact: true }).click();
   const scrollback = p.locator("#terminal-scrollback");
   await scrollback.click();
-  await p.getByRole("option", { name: /10[,.]000/ }).click();
+  await p.getByRole("option", { name: /^10\D?000$/ }).click();
   await settle(p, 400);
   check(
     "scrollback is picked from a list of sizes",
-    /10[,.]000/.test((await scrollback.textContent()) ?? ""),
+    /^10\D?000$/.test(((await scrollback.textContent()) ?? "").trim()),
   );
 
   await p.getByRole("tab", { name: "Behavior", exact: true }).click();
@@ -2497,15 +2497,13 @@ await session("?mock=linked", 1300, 760, async (p) => {
       .count()) >= 1,
   );
 
-  await menuOf("clients", true);
-  const mirroredMenu = await menuItems();
+  await rowOf("clients").hover();
   check(
-    "a mirrored folder cannot be deleted from its menu",
-    !mirroredMenu.includes("Delete folder…") &&
-      mirroredMenu.includes("Rename…"),
-    JSON.stringify(mirroredMenu),
+    "a mirrored folder has no actions that would edit it on disk",
+    (await tree
+      .getByRole("button", { name: "Actions for folder clients" })
+      .count()) === 0,
   );
-  await p.keyboard.press("Escape");
 
   await menuOf("Code", true);
   const rootMenu = await menuItems();

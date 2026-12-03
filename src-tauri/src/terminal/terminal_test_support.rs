@@ -143,6 +143,17 @@ impl RecordingSink {
         });
     }
 
+    pub(super) fn assert_only_agent_status(&self, id: &str, expected: AgentStatus) {
+        let events = self.events.lock().expect("lock");
+        for (session, harness, status) in &events.states {
+            if session == id
+                && let Some(harness) = harness
+            {
+                assert_eq!(*status, Some(expected), "unexpected status for {harness:?}");
+            }
+        }
+    }
+
     pub(super) fn wait_for_exit(&self, id: &str) -> Option<i32> {
         self.wait_until("the exit event", |events| {
             events.exits.iter().any(|(i, _)| i == id)

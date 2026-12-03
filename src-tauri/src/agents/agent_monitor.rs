@@ -19,8 +19,8 @@ use crate::terminal::terminal_events::TerminalEventSink;
 const TICK: Duration = Duration::from_millis(250);
 /// The shortest time between two looks at the foreground job.
 const LOOK_SPACING: Duration = Duration::from_millis(500);
-/// After a line of output the foreground is looked at for this long. A command has just been
-/// submitted, and the job it starts may take a moment to appear.
+/// A submitted command or an interrupt may change the foreground after the terminal's last output.
+/// Keep looking only during this bounded window.
 const LAUNCH_WINDOW: Duration = Duration::from_secs(3);
 
 /// What a session is right now: which agent runs in it, if any, and that agent's status.
@@ -47,6 +47,8 @@ pub trait ForegroundSource: Send + Sync {
 pub enum AgentInput {
     /// Decoded terminal output, from any session: a line of it means a command was submitted.
     Output(String),
+    /// The terminal sent Ctrl+C or Ctrl+D, so its foreground job may be about to leave.
+    JobControl,
     /// A hook report, from the harness the relay was started for.
     Hook { harness: HarnessId, payload: Value },
     /// The last conversation of a managed Codex session before queued hooks are replayed.
@@ -100,6 +102,7 @@ fn run(
         };
         match received {
             Ok(AgentInput::Output(text)) => monitor.on_output(&text),
+            Ok(AgentInput::JobControl) => monitor.on_job_control(Instant::now()),
             Ok(AgentInput::Hook { harness, payload }) => monitor.on_hook(harness, &payload),
             Ok(AgentInput::RestoreResume(resume)) => {
                 monitor.sink.agent_resume(id, HarnessId::Codex, &resume);
@@ -168,6 +171,12 @@ impl<'a> Monitor<'a> {
             self.launch_until = Some(now + LAUNCH_WINDOW);
         }
         self.maybe_look(now);
+    }
+
+    fn on_job_control(&mut self, now: Instant) {
+        if self.harness().is_some() && self.foreground.is_some() {
+            self.launch_until = Some(now + LAUNCH_WINDOW);
+        }
     }
 
     fn on_hook(&mut self, harness: HarnessId, payload: &Value) {
@@ -612,6 +621,37 @@ mod tests {
         assert_eq!(
             wait_for_changes(&sink, 1),
             vec![(Some(HarnessId::Claude), Some(AgentStatus::Unknown))]
+        );
+    }
+
+    #[test]
+    fn after_ctrl_c_the_foreground_is_checked_again_even_without_more_output() {
+        let sink = StateSink::default();
+        let slot = Mutex::new(AgentSlot {
+            harness: None,
+            status: AgentStatus::Unknown,
+        });
+        let mut monitor = Monitor::new("s1", &slot, &sink);
+        monitor.foreground = Some(Scripted::new(vec![None, Some(Foreground::Shell)]));
+        monitor.on_foreground(job(&["claude"]));
+        assert!(!monitor.wants_tick(), "an idle terminal does not poll");
+        let now = Instant::now();
+
+        // The interrupt can echo before the OS has returned the foreground to the shell.
+        monitor.on_job_control(now);
+        monitor.on_tick(now + TICK);
+        assert_eq!(monitor.harness(), Some(HarnessId::Claude));
+        assert!(monitor.wants_tick());
+        monitor.on_tick(now + TICK + LOOK_SPACING);
+
+        assert_eq!(monitor.harness(), None);
+        assert!(!monitor.wants_tick(), "back to a quiet shell");
+        assert_eq!(
+            *sink.changes.lock().expect("lock"),
+            vec![
+                (Some(HarnessId::Claude), Some(AgentStatus::Unknown)),
+                (None, None)
+            ]
         );
     }
 

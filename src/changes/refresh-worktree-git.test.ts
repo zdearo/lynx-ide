@@ -16,7 +16,10 @@ vi.mock("@/changes/commits/commits-store", () => ({
   useCommitsStore: { getState: () => ({ refresh: refreshes.commits }) },
 }));
 
-import { refreshWorktreeGit } from "@/changes/refresh-worktree-git";
+import {
+  refreshWorktreeBranch,
+  refreshWorktreeGit,
+} from "@/changes/refresh-worktree-git";
 
 function slow() {
   let finish: () => void = () => {};
@@ -35,6 +38,29 @@ describe("refreshWorktreeGit", () => {
     expect(refreshes.changes).toHaveBeenCalledWith("/a");
     expect(refreshes.sync).toHaveBeenCalledWith("/a");
     expect(refreshes.commits).toHaveBeenCalledWith("/a");
+  });
+
+  it("reads the branch and commits without asking again for files just delivered", async () => {
+    await refreshWorktreeBranch("/a");
+    expect(refreshes.changes).not.toHaveBeenCalled();
+    expect(refreshes.sync).toHaveBeenCalledWith("/a");
+    expect(refreshes.commits).toHaveBeenCalledWith("/a");
+  });
+
+  it("does not lose a full refresh requested during a branch-only read", async () => {
+    const first = slow();
+    refreshes.sync.mockReturnValueOnce(first.promise);
+    const all = [
+      refreshWorktreeBranch("/a"),
+      refreshWorktreeGit("/a"),
+      refreshWorktreeBranch("/a"),
+    ];
+    expect(refreshes.changes).not.toHaveBeenCalled();
+    first.finish();
+    await Promise.all(all);
+    expect(refreshes.changes).toHaveBeenCalledTimes(1);
+    expect(refreshes.sync).toHaveBeenCalledTimes(2);
+    expect(refreshes.commits).toHaveBeenCalledTimes(2);
   });
 
   it("turns asks made during a read into one more read, not one each", async () => {

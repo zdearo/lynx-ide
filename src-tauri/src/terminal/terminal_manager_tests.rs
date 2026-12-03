@@ -553,11 +553,17 @@ fn an_agent_typed_by_hand_in_a_shell_is_followed_until_it_exits() {
     manager
         .write(&info.id, &format!("PATH={}:$PATH claude\r", bin.display()))
         .expect("type the command");
-    sink.wait_for_state(&info.id, Some(HarnessId::Claude), Some(AgentStatus::Idle));
+    // The foreground process identifies Claude, but the stand-in never reports a hook.
+    sink.wait_for_state(
+        &info.id,
+        Some(HarnessId::Claude),
+        Some(AgentStatus::Unknown),
+    );
 
     // Ctrl+C stops the stand-in, and the shell is in the foreground again.
     manager.write(&info.id, "\u{3}").expect("interrupt");
     sink.wait_for_state(&info.id, None, None);
+    sink.assert_only_agent_status(&info.id, AgentStatus::Unknown);
 
     manager.close(&info.id).expect("close");
 }

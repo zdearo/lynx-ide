@@ -853,12 +853,17 @@ impl TeamService {
             .collect())
     }
 
-    /// Removes a bot from every worktree's team: its members, the members under them at any depth, and their
-    /// lines. Nothing refuses it, since the person already deleted the bot. Returns how many members went.
-    pub fn remove_bot(&self, bot_id: &str) -> Result<usize, TeamError> {
+    /// Removes a bot and all its descendants from every worktree's team. Returns the removed members from
+    /// the same snapshot, so their sessions can be closed without touching anyone outside the removed subtree.
+    pub fn remove_bot(&self, bot_id: &str) -> Result<Vec<TeamMember>, TeamError> {
         let _turn = self.turn();
-        let gone = bot_and_its_members(&self.database.team_members()?, bot_id);
-        self.remove_members(&gone)
+        let members = self.database.team_members()?;
+        let gone = bot_and_its_members(&members, bot_id);
+        self.remove_members(&gone)?;
+        Ok(members
+            .into_iter()
+            .filter(|member| gone.contains(&member.id))
+            .collect())
     }
 
     /// Removes every bot that `bot_exists` no longer accepts, each with the same cascade as `remove_bot`, in one

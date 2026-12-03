@@ -6,7 +6,9 @@ use std::time::Duration;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
-use crate::changes::change_tracker::{ChangeTracker, WorktreeChangesChanged, keep_reading};
+use crate::changes::change_tracker::{
+    ChangeTracker, ChangeVersions, WorktreeChangesChanged, keep_reading,
+};
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 use crate::workspace::workspace_service::WorkspaceService;
@@ -20,7 +22,10 @@ const WATCHED_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The one worktree being watched: the one on screen.
 #[derive(Clone, Default)]
-pub struct WatchState(Arc<Mutex<Option<Watching>>>);
+pub struct WatchState {
+    active: Arc<Mutex<Option<Watching>>>,
+    versions: ChangeVersions,
+}
 
 struct Watching {
     reported: String,
@@ -32,7 +37,7 @@ struct Watching {
 
 impl WatchState {
     fn tracker_of(&self, reported: &str) -> Option<Arc<ChangeTracker>> {
-        let active = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         active
             .as_ref()
             .filter(|watching| watching.reported == reported)
@@ -53,8 +58,9 @@ pub async fn watch_worktree(
     let workspace = workspace.inner().clone();
     let state = state.inner().clone();
     run_blocking(move || {
-        let mut active = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = state.active.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(reported) = worktree_path else {
+            state.versions.retire();
             *active = None;
             return Ok(None);
         };
@@ -75,13 +81,15 @@ pub async fn watch_worktree(
             Arc::new(move |change| {
                 let _ = change.emit(&changes_app);
             }),
+            state.versions.clone(),
         ));
 
         let watch_tracker = Arc::clone(&tracker);
         let watch_app = app.clone();
         let sink: ChangeSink = Arc::new(move |change| {
+            let git = change.git;
             let _ = change.emit(&watch_app);
-            if let Err(error) = watch_tracker.publish(true) {
+            if let Err(error) = watch_tracker.publish_watched_change(git) {
                 log::error!("could not read the worktree's changes: {error}");
             }
         });

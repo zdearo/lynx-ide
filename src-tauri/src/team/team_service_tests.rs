@@ -538,7 +538,7 @@ fn removing_a_bot_takes_the_members_under_it_and_their_lines_in_every_worktree()
 
     // The first worktree loses the bot, its builder and the tester under the builder; the other one loses
     // its bot and the writer under it.
-    assert_eq!(removed, 5);
+    assert_eq!(removed.len(), 5);
     let snapshot = service.snapshot().expect("snapshot");
     let left: Vec<String> = snapshot
         .members
@@ -550,7 +550,7 @@ fn removing_a_bot_takes_the_members_under_it_and_their_lines_in_every_worktree()
         snapshot.pairs.is_empty(),
         "every line to a removed member goes"
     );
-    assert_eq!(service.remove_bot("docs").expect("again"), 0);
+    assert!(service.remove_bot("docs").expect("again").is_empty());
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn removing_a_bot_leaves_the_agents_that_were_not_under_it_as_they_were() {
         .expect("link");
     let before = (get(&service, &builder.id), get(&service, &worker.id));
 
-    assert_eq!(service.remove_bot("docs").expect("remove"), 1);
+    assert_eq!(service.remove_bot("docs").expect("remove").len(), 1);
 
     assert_eq!(
         (get(&service, &builder.id), get(&service, &worker.id)),
@@ -580,7 +580,7 @@ fn removing_a_bot_that_is_not_in_the_team_changes_nothing() {
     add(&service, bot("docs", "Docs"));
     let before = service.snapshot().expect("snapshot");
 
-    assert_eq!(service.remove_bot("ninguem").expect("remove"), 0);
+    assert!(service.remove_bot("ninguem").expect("remove").is_empty());
 
     assert_eq!(service.snapshot().expect("snapshot"), before);
 }

@@ -326,6 +326,10 @@ impl TerminalSession {
         let mut pty = SessionShared::lock(&self.pty);
         pty.writer.write_all(data.as_bytes())?;
         pty.writer.flush()?;
+        drop(pty);
+        if matches!(data, "\u{3}" | "\u{4}") {
+            let _ = self.monitor.input.send(AgentInput::JobControl);
+        }
         Ok(())
     }
 

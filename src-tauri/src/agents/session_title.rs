@@ -368,6 +368,9 @@ mod tests {
                 Err(error) => panic!("could not accept the watcher: {error}"),
             }
         };
+        // Winsock's accepted stream inherits the listener's non-blocking mode. The
+        // fixture uses a blocking WebSocket with a timeout, even though accept is polled.
+        stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(wait)).unwrap();
         let mut socket = tungstenite::accept(stream).unwrap();
         socket.read().unwrap();

@@ -9,7 +9,7 @@ vi.mock("@/changes/changes-store", () => ({
   useChangesStore: { getState: () => ({ receive: spies.receive }) },
 }));
 vi.mock("@/changes/refresh-worktree-git", () => ({
-  refreshWorktreeGit: spies.refresh,
+  refreshWorktreeBranch: spies.refresh,
 }));
 
 import { applyChangesVersion } from "@/changes/apply-changes-version";

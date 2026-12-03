@@ -322,7 +322,7 @@ const MIGRATIONS: &[&str] = &[
     "WITH ranked AS (
          SELECT rowid AS member_row, ROW_NUMBER() OVER (
              PARTITION BY session_id
-             ORDER BY (dispatch_state = 'running') DESC, rowid
+             ORDER BY (dispatch_state IS 'running') DESC, rowid
          ) AS place
          FROM team_members
          WHERE session_id IS NOT NULL
@@ -335,19 +335,26 @@ const MIGRATIONS: &[&str] = &[
      CREATE UNIQUE INDEX team_members_one_session ON team_members (session_id) WHERE session_id IS NOT NULL;",
     // Linked folders stop storing what they find: the disk is read on each load. Worktree metadata is
     // keyed by the worktree path, so it no longer needs a repo row (its rows are copied before any repo
-    // row goes). Folders and repos a linked folder made are removed; the user's own rows under them move up
-    // to the linked folder. The linked folder keeps its path in `source_path`.
+    // row goes). If two repo rows recorded the same worktree, keep its latest metadata. Folders and repos
+    // a linked folder made are removed; the user's own rows under them move up to the linked folder.
+    // This includes other linked roots, which keep their paths in `source_path`.
     "CREATE TABLE worktree_meta_next (
          path       TEXT PRIMARY KEY,
          base_ref   TEXT NOT NULL,
          created_at INTEGER NOT NULL
      );
+     WITH ranked AS (
+         SELECT path, base_ref, created_at, ROW_NUMBER() OVER (
+             PARTITION BY path ORDER BY created_at DESC, rowid DESC
+         ) AS place
+         FROM worktree_meta
+     )
      INSERT INTO worktree_meta_next (path, base_ref, created_at)
-         SELECT path, base_ref, created_at FROM worktree_meta;
+         SELECT path, base_ref, created_at FROM ranked WHERE place = 1;
      DROP TABLE worktree_meta;
      ALTER TABLE worktree_meta_next RENAME TO worktree_meta;
      UPDATE folders SET parent_id = (SELECT p.linked_root_id FROM folders p WHERE p.id = folders.parent_id)
-         WHERE linked_root_id IS NULL
+         WHERE (linked_root_id IS NULL OR linked_root_id = id)
            AND parent_id IN (SELECT id FROM folders WHERE linked_root_id IS NOT NULL AND linked_root_id <> id);
      UPDATE repos SET folder_id = (SELECT f.linked_root_id FROM folders f WHERE f.id = repos.folder_id)
          WHERE linked_root_id IS NULL
@@ -821,6 +828,107 @@ mod tests {
             [],
         );
         assert!(second.is_err(), "the index refuses a second owner");
+    }
+
+    #[test]
+    fn duplicate_session_without_a_running_worker_keeps_the_oldest_owner() {
+        let before_session_index = MIGRATIONS.len() - 2;
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("enforce foreign keys");
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(before_session_index) {
+            apply(&mut connection, index as u32 + 1, sql).expect("apply");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO team_members (id, worktree, kind, role, session_id, dispatch_state)
+                     VALUES ('oldest', '/repo', 'agent', 'Oldest', 's1', NULL),
+                            ('stopped', '/repo', 'agent', 'Stopped', 's1', 'stopped');",
+            )
+            .expect("seed the previous version");
+        migrate(&mut connection).expect("migrate");
+        let kept: String = connection
+            .query_row(
+                "SELECT id FROM team_members WHERE session_id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the surviving owner");
+        assert_eq!(kept, "oldest");
+    }
+
+    #[test]
+    fn linked_upgrade_keeps_shared_worktree_metadata_and_nested_link_roots() {
+        let before_linked_projection = MIGRATIONS.len() - 1;
+        let mut connection = Connection::open_in_memory().expect("open");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("enforce foreign keys");
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(before_linked_projection) {
+            apply(&mut connection, index as u32 + 1, sql).expect("apply");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO folders (id, name, parent_id, collapsed, source_path, linked_root_id, created_at)
+                     VALUES ('root', 'Code', NULL, 0, '/code', 'root', 1),
+                            ('mirrored', 'Mirrored', 'root', 0, '/code/mirrored', 'root', 2),
+                            ('other', 'Other', 'mirrored', 1, '/other', 'other', 3);
+                 INSERT INTO repos (id, name, path, folder_id, linked_root_id, created_at)
+                     VALUES ('scan', 'Scanned', '/code/mirrored/one', 'mirrored', 'root', 1),
+                            ('saved', 'Saved', '/saved', NULL, NULL, 2),
+                            ('more', 'More', '/more', NULL, NULL, 3);
+                 INSERT INTO worktree_meta (repo_id, path, base_ref, created_at)
+                     VALUES ('scan', '/elsewhere/wt', 'old', 1),
+                            ('saved', '/elsewhere/wt', 'first', 3),
+                            ('more', '/elsewhere/wt', 'latest', 3),
+                            ('scan', '/elsewhere/unique', 'keep', 4);
+                 INSERT INTO linked_exclusions (root_id, path)
+                     VALUES ('other', '/other/excluded');",
+            )
+            .expect("seed the previous version");
+
+        migrate(&mut connection).expect("migrate");
+
+        let nested: (String, String, bool) = connection
+            .query_row(
+                "SELECT parent_id, source_path, collapsed FROM folders WHERE id = 'other'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("nested linked root survived");
+        assert_eq!(nested, ("root".to_owned(), "/other".to_owned(), true));
+
+        let chosen: (String, i64) = connection
+            .query_row(
+                "SELECT base_ref, created_at FROM worktree_meta WHERE path = '/elsewhere/wt'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("one row for the worktree");
+        assert_eq!(chosen, ("latest".to_owned(), 3));
+        let left: String = connection
+            .query_row(
+                "SELECT base_ref FROM worktree_meta WHERE path = '/elsewhere/unique'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("metadata of the scanned repo survived");
+        assert_eq!(left, "keep");
+        let exclusion: String = connection
+            .query_row(
+                "SELECT path FROM linked_exclusions WHERE root_id = 'other'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("the nested root retained its exclusion");
+        assert_eq!(exclusion, "/other/excluded");
+        let broken: u32 = connection
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .expect("validate links");
+        assert_eq!(broken, 0);
     }
 
     #[test]

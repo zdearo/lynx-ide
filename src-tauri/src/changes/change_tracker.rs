@@ -30,6 +30,41 @@ pub struct WorktreeChangesChanged {
 
 pub type ChangesSink = Arc<dyn Fn(WorktreeChangesChanged) + Send + Sync>;
 
+/// The app's version sequence, shared by every watch. A retired watch cannot issue another version.
+#[derive(Clone, Default)]
+pub struct ChangeVersions(Arc<Mutex<VersionClock>>);
+
+#[derive(Default)]
+struct VersionClock {
+    watch: u64,
+    version: u32,
+}
+
+impl ChangeVersions {
+    pub fn retire(&self) {
+        self.start();
+    }
+
+    fn start(&self) -> u64 {
+        let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        clock.watch += 1;
+        clock.watch
+    }
+
+    fn current(&self, watch: u64) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).watch == watch
+    }
+
+    fn next(&self, watch: u64) -> Option<u32> {
+        let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if clock.watch != watch {
+            return None;
+        }
+        clock.version += 1;
+        Some(clock.version)
+    }
+}
+
 #[derive(Default)]
 struct Latest {
     version: u32,
@@ -43,16 +78,26 @@ pub struct ChangeTracker {
     reported: String,
     sink: ChangesSink,
     latest: Mutex<Latest>,
+    versions: ChangeVersions,
+    watch: u64,
 }
 
 impl ChangeTracker {
     /// `reported` is the path the screen knows the worktree by; versions carry it.
-    pub fn new(root: PathBuf, reported: String, sink: ChangesSink) -> Self {
+    pub fn new(
+        root: PathBuf,
+        reported: String,
+        sink: ChangesSink,
+        versions: ChangeVersions,
+    ) -> Self {
+        let watch = versions.start();
         Self {
             root,
             reported,
             sink,
             latest: Mutex::default(),
+            versions,
+            watch,
         }
     }
 
@@ -63,14 +108,29 @@ impl ChangeTracker {
         &self,
         content_may_differ: bool,
     ) -> Result<Option<WorktreeChangesChanged>, GitError> {
+        self.read_with_git_hint(content_may_differ, false)
+    }
+
+    fn read_with_git_hint(
+        &self,
+        content_may_differ: bool,
+        git_may_differ: bool,
+    ) -> Result<Option<WorktreeChangesChanged>, GitError> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.versions.current(self.watch) {
+            return Ok(None);
+        }
         let files = list_changes(&self.root)?;
         let head = read_head(&self.root);
-        let git = latest.version == 0 || head != latest.head;
+        let git = git_may_differ || latest.version == 0 || head != latest.head;
         if latest.version > 0 && !content_may_differ && !git && files == latest.files {
             return Ok(None);
         }
-        latest.version += 1;
+        // A timer or explicit refresh can still hold the old tracker while the new watch starts.
+        let Some(version) = self.versions.next(self.watch) else {
+            return Ok(None);
+        };
+        latest.version = version;
         latest.head = head;
         latest.files = files.clone();
         Ok(Some(WorktreeChangesChanged {
@@ -83,7 +143,20 @@ impl ChangeTracker {
 
     /// Reads Git again and sends the new version, if there is one, to the screen.
     pub fn publish(&self, content_may_differ: bool) -> Result<(), GitError> {
-        if let Some(change) = self.read(content_may_differ)? {
+        self.publish_with_git_hint(content_may_differ, false)
+    }
+
+    /// A native watch saw the index or HEAD change, even if HEAD still points to the same commit.
+    pub fn publish_watched_change(&self, git_may_differ: bool) -> Result<(), GitError> {
+        self.publish_with_git_hint(true, git_may_differ)
+    }
+
+    fn publish_with_git_hint(
+        &self,
+        content_may_differ: bool,
+        git_may_differ: bool,
+    ) -> Result<(), GitError> {
+        if let Some(change) = self.read_with_git_hint(content_may_differ, git_may_differ)? {
             (self.sink)(change);
         }
         Ok(())
@@ -138,7 +211,12 @@ mod tests {
             Arc::new(move |change| seen.lock().expect("seen").push(change)) as ChangesSink
         };
         (
-            ChangeTracker::new(root.to_owned(), "/reported".to_owned(), sink),
+            ChangeTracker::new(
+                root.to_owned(),
+                "/reported".to_owned(),
+                sink,
+                ChangeVersions::default(),
+            ),
             seen,
         )
     }
@@ -229,6 +307,65 @@ mod tests {
         drop(timer);
 
         assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    #[test]
+    fn returning_to_a_worktree_keeps_versions_newer_and_retires_old_trackers() {
+        let a = TestRepository::new();
+        let b = TestRepository::new();
+        let versions = ChangeVersions::default();
+        let seen = Arc::<Mutex<Vec<WorktreeChangesChanged>>>::default();
+        let sink: ChangesSink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |change| seen.lock().expect("seen").push(change))
+        };
+        let watch = |root: &Path, reported: &str| {
+            ChangeTracker::new(
+                root.to_owned(),
+                reported.to_owned(),
+                Arc::clone(&sink),
+                versions.clone(),
+            )
+        };
+
+        let first_a = watch(&a.path, "/a");
+        first_a.publish(false).expect("A");
+        first_a.publish(true).expect("A edited");
+        let old_b = watch(&b.path, "/b");
+        old_b.publish(false).expect("B");
+        fs::write(a.path.join("new-on-a.txt"), "x\n").expect("write while away");
+        let returned_a = watch(&a.path, "/a");
+        returned_a.publish(false).expect("return to A");
+
+        first_a.publish(true).expect("late A timer");
+        old_b.publish(true).expect("late B timer");
+        versions.retire();
+        returned_a.publish(true).expect("timer after stop");
+
+        let seen = seen.lock().expect("seen");
+        let revisions: Vec<_> = seen
+            .iter()
+            .map(|change| (change.worktree_path.as_str(), change.version))
+            .collect();
+        assert_eq!(revisions, [("/a", 1), ("/a", 2), ("/b", 3), ("/a", 4)]);
+        assert_eq!(seen[3].files.len(), 1);
+        assert_eq!(seen[3].files[0].path, "new-on-a.txt");
+    }
+
+    #[test]
+    fn switching_branches_at_the_same_commit_still_reports_git() {
+        let repo = TestRepository::new();
+        let (tracker, seen) = tracker_of(&repo.path);
+        tracker.publish(false).expect("baseline");
+
+        repo.git(&["switch", "-c", "same-commit"]);
+        tracker
+            .publish_watched_change(true)
+            .expect("native HEAD change");
+
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].git);
     }
 
     #[test]

@@ -13,6 +13,7 @@ import { useDialogStore, type MoveTarget } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { isMirrored } from "@/workspace/projects/linked-folders";
 import {
   flattenFolders,
   folderAndDescendantIds,
@@ -71,11 +72,13 @@ function MoveForm({
       : new Set<string>();
   const options = [
     { id: null as string | null, label: copy.move.topLevel, depth: 0 },
-    ...flattenFolders(folders).map(({ folder, depth }) => ({
-      id: folder.id as string | null,
-      label: folder.name,
-      depth,
-    })),
+    ...flattenFolders(folders)
+      .filter(({ folder }) => !isMirrored(folder))
+      .map(({ folder, depth }) => ({
+        id: folder.id as string | null,
+        label: folder.name,
+        depth,
+      })),
   ];
   const isBlocked = (id: string | null) => id !== null && blocked.has(id);
   const unchanged = choice === currentParent;

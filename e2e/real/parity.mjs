@@ -451,11 +451,11 @@ try {
 
   await click("[role=tab]", /^Text$/);
   await clickId("terminal-scrollback");
-  await click("[role=option]", /10[,.]000/);
+  await click("[role=option]", /^10\D?000$/);
   await settle(500);
   check(
     "scrollback is picked from a list of sizes",
-    /10[,.]000/.test(await text("terminal-scrollback")),
+    /^10\D?000$/.test(await text("terminal-scrollback")),
   );
 
   await click("[role=tab]", /^Behavior$/);

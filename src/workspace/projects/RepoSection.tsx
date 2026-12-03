@@ -169,11 +169,13 @@ function RepoSectionView({
               </TooltipIconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
-              <DropdownMenuItem
-                onSelect={() => askMove({ kind: "repo", repo })}
-              >
-                {copy.repo.moveToFolder}
-              </DropdownMenuItem>
+              {repo.linkedRootId === null && (
+                <DropdownMenuItem
+                  onSelect={() => askMove({ kind: "repo", repo })}
+                >
+                  {copy.repo.moveToFolder}
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onSelect={() => void refreshWorktrees(repo.id)}>
                 {copy.repo.refresh}
               </DropdownMenuItem>

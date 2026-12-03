@@ -1533,26 +1533,17 @@ impl Orchestration {
         Ok(id)
     }
 
-    /// Forgets nothing when a bot is deleted: its members go with it in the team. Stops every worker of the bot
-    /// that still runs, first, so nothing keeps working for a bot that is gone.
-    pub fn stop_workers_of_bot(&self, bot: &str) -> Result<usize, OrchestrationError> {
-        let members = self.team.members()?;
-        let owners = bot_member_ids(&members, bot);
-        let running: Vec<String> = members
+    /// Removes a deleted bot's team subtrees, then closes every session they held, including manually
+    /// attached terminals and sessions under nested orchestrators.
+    pub fn remove_bot_members(&self, bot: &str) -> Result<usize, OrchestrationError> {
+        let removed = self.team.remove_bot(bot)?;
+        for session in removed
             .iter()
-            .filter(|member| {
-                member.dispatch_state == Some(DispatchState::Running)
-                    && member
-                        .parent_id
-                        .as_deref()
-                        .is_some_and(|parent| owners.contains(&parent))
-            })
-            .filter_map(|member| member.session_id.clone())
-            .collect();
-        for session in &running {
+            .filter_map(|member| member.session_id.as_deref())
+        {
             self.host.stop(session);
         }
-        Ok(running.len())
+        Ok(removed.len())
     }
 
     /// The workers of every member a bot has, in every worktree: the members that have started a worker.

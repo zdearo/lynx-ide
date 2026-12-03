@@ -140,49 +140,47 @@ export function FolderSection({
         </button>
 
         <div className="pointer-events-none absolute top-0.5 right-1 flex items-center gap-0.5 rounded-md bg-sidebar opacity-0 transition-opacity group-has-[:focus-visible]/folder:opacity-100 group-hover/folder:opacity-100">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <TooltipIconButton
-                label={copy.folders.actions(folder.name)}
-                className="pointer-events-auto"
-              >
-                <DotsThreeIcon />
-              </TooltipIconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
-              <DropdownMenuItem
-                onSelect={() => askFolderDialog({ mode: "rename", folder })}
-              >
-                {copy.folders.rename}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onSelect={() => askMove({ kind: "folder", folder })}
-              >
-                {copy.folders.moveTo}
-              </DropdownMenuItem>
-              {linked && (
-                <>
-                  <DropdownMenuItem onSelect={() => void rescan()}>
-                    {copy.folders.rescan}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => askUnlinkFolder(folder)}>
-                    {copy.folders.unlink}
-                  </DropdownMenuItem>
-                </>
-              )}
-              {!mirrored && (
-                <>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => askDeleteFolder(folder)}
-                  >
-                    {copy.folders.delete}
-                  </DropdownMenuItem>
-                </>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {!mirrored && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <TooltipIconButton
+                  label={copy.folders.actions(folder.name)}
+                  className="pointer-events-auto"
+                >
+                  <DotsThreeIcon />
+                </TooltipIconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-44">
+                <DropdownMenuItem
+                  onSelect={() => askFolderDialog({ mode: "rename", folder })}
+                >
+                  {copy.folders.rename}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => askMove({ kind: "folder", folder })}
+                >
+                  {copy.folders.moveTo}
+                </DropdownMenuItem>
+                {linked && (
+                  <>
+                    <DropdownMenuItem onSelect={() => void rescan()}>
+                      {copy.folders.rescan}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => askUnlinkFolder(folder)}>
+                      {copy.folders.unlink}
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => askDeleteFolder(folder)}
+                >
+                  {copy.folders.delete}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <span
             aria-hidden
             className="pointer-events-none grid size-6 place-items-center text-muted-foreground"

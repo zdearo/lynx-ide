@@ -2,11 +2,13 @@ use gpui::prelude::*;
 use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
+    rc::Rc,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const HEAD: f32 = 48.;
@@ -16,6 +18,14 @@ const DRAWER: f32 = 330.;
 const GRID_COLS: usize = 10;
 const CARD_WIDTH: f32 = 232.;
 const CARD_HEIGHT: f32 = 124.;
+const EXPANDED_WIDTH: f32 = 592.;
+const EXPANDED_HEIGHT: f32 = 300.;
+const EXPAND_SIZES: [usize; 4] = [1, 8, 24, 48];
+const EXPAND_REPS: usize = 5;
+const EXPAND_CALM: Duration = Duration::from_millis(500);
+const EXPAND_MEASURE_TAIL: Duration = Duration::from_millis(250);
+const EXPAND_HOLD: Duration = Duration::from_millis(350);
+const EXPAND_TIMEOUT: Duration = Duration::from_secs(3);
 const PITCH_X: f32 = 250.;
 const PITCH_Y: f32 = 140.;
 const CHROME: u32 = 0x171a22;
@@ -143,6 +153,11 @@ struct Terminal {
     y: f32,
     touched: bool,
     ever_seen: bool,
+    expanded: bool,
+    offset: (f32, f32),
+    inline_lines: Vec<SharedString>,
+    inline_dirty: bool,
+    inline_scroll: usize,
 }
 impl Terminal {
     fn new(id: usize) -> Self {
@@ -154,6 +169,11 @@ impl Terminal {
             y: (id / GRID_COLS) as f32 * PITCH_Y,
             touched: false,
             ever_seen: false,
+            expanded: false,
+            offset: (0., 0.),
+            inline_lines: Vec::new(),
+            inline_dirty: true,
+            inline_scroll: 0,
         }
     }
 
@@ -167,6 +187,42 @@ impl Terminal {
         };
         self.touched = true;
         self.ever_seen = true;
+        self.inline_dirty = true;
+    }
+
+    fn dimensions(&self) -> (f32, f32) {
+        if self.expanded {
+            (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+        } else {
+            (CARD_WIDTH, CARD_HEIGHT)
+        }
+    }
+
+    fn expand(&mut self, expanded: bool) {
+        self.expanded = expanded;
+        self.inline_scroll = 0;
+        self.inline_dirty = true;
+        if !expanded {
+            self.inline_lines.clear();
+        }
+    }
+
+    fn refresh_inline(&mut self) {
+        if !self.inline_dirty {
+            return;
+        }
+        self.emulator
+            .screen_mut()
+            .set_scrollback(self.inline_scroll);
+        self.inline_lines.clear();
+        self.inline_lines.extend(
+            self.emulator
+                .screen()
+                .rows(0, TERM_COLS)
+                .map(SharedString::from),
+        );
+        self.emulator.screen_mut().set_scrollback(0);
+        self.inline_dirty = false;
     }
 
     fn refresh_preview(&mut self) {
@@ -208,6 +264,57 @@ struct Trial {
     lost: u64,
 }
 
+// A marker's paint callback runs after the card paint callbacks in the scene.
+// These are application-side paint/timing samples, not presentation timestamps.
+struct Expansion {
+    stage: usize,
+    size: usize,
+    started: Instant,
+    start_epoch_ms: f64,
+    first_frame: Option<Instant>,
+    all_ready: Option<Instant>,
+    last_frame: Instant,
+    max_gap_ms: f64,
+    painted_frames: usize,
+    passed_tail: bool,
+    visible_count: usize,
+    ready_count: usize,
+    lost_before: u64,
+    rows_before: u64,
+}
+impl Expansion {
+    fn paint(&mut self, visible: usize, ready: usize) -> bool {
+        let now = Instant::now();
+        if !self.passed_tail {
+            self.max_gap_ms = self.max_gap_ms.max(ms(now - self.last_frame));
+            self.painted_frames += 1;
+            self.passed_tail = self
+                .all_ready
+                .is_some_and(|ready| now >= ready + EXPAND_MEASURE_TAIL);
+        }
+        self.last_frame = now;
+        if visible > 0 && self.first_frame.is_none() {
+            self.first_frame = Some(now);
+        }
+        if ready == self.size && self.all_ready.is_none() {
+            self.all_ready = Some(now);
+        }
+        self.visible_count = self.visible_count.max(visible);
+        self.ready_count = self.ready_count.max(ready);
+        self.all_ready.is_some()
+    }
+}
+
+struct ExpandSuite {
+    stage: usize,
+    next: Instant,
+    active: Option<Rc<RefCell<Expansion>>>,
+}
+
+fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.
+}
+
 struct Team {
     terms: Vec<Terminal>,
     focus: FocusHandle,
@@ -230,6 +337,9 @@ struct Team {
     note: Option<String>,
     note_edit: bool,
     input_echo: Option<(Instant, usize, String)>,
+    inline_focus: bool,
+    expand_suite: Option<ExpandSuite>,
+    show_expand_marker: bool,
 }
 
 impl Team {
@@ -248,28 +358,180 @@ impl Team {
         let world_w = self
             .terms
             .iter()
-            .map(|t| t.x)
+            .map(|t| t.x + t.dimensions().0)
             .fold(f32::NEG_INFINITY, f32::max)
-            + CARD_WIDTH
             - min_x;
         let world_h = self
             .terms
             .iter()
-            .map(|t| t.y)
+            .map(|t| t.y + t.dimensions().1)
             .fold(f32::NEG_INFINITY, f32::max)
-            + CARD_HEIGHT
             - min_y;
-        self.zoom = ((w - 42.) / world_w)
-            .min((h - 42.) / world_h)
-            .clamp(0.12, 1.0);
+        self.zoom = ((w - 42.) / world_w).min((h - 42.) / world_h).clamp(
+            if self.terms.iter().any(|t| t.expanded) {
+                0.04
+            } else {
+                0.12
+            },
+            1.0,
+        );
         self.pan = (
             (w - world_w * self.zoom) / 2. - min_x * self.zoom,
             (h - world_h * self.zoom) / 2. - min_y * self.zoom,
         );
     }
 
+    fn reflow(&mut self) {
+        let mut widths = [CARD_WIDTH; GRID_COLS];
+        let mut heights = vec![CARD_HEIGHT; self.terms.len().div_ceil(GRID_COLS)];
+        for (id, term) in self.terms.iter().enumerate() {
+            let (w, h) = term.dimensions();
+            let (col, row) = (id % GRID_COLS, id / GRID_COLS);
+            widths[col] = widths[col].max(w);
+            heights[row] = heights[row].max(h);
+        }
+        let mut x = [0.; GRID_COLS];
+        for col in 1..GRID_COLS {
+            x[col] = x[col - 1] + widths[col - 1] + PITCH_X - CARD_WIDTH;
+        }
+        let mut y = vec![0.; heights.len()];
+        for row in 1..heights.len() {
+            y[row] = y[row - 1] + heights[row - 1] + PITCH_Y - CARD_HEIGHT;
+        }
+        for (id, term) in self.terms.iter_mut().enumerate() {
+            term.x = x[id % GRID_COLS] + term.offset.0;
+            term.y = y[id / GRID_COLS] + term.offset.1;
+        }
+    }
+
+    fn toggle_inline(&mut self, id: usize) {
+        if self.expand_suite.is_some() {
+            return;
+        }
+        let expanded = !self.terms[id].expanded;
+        self.terms[id].expand(expanded);
+        self.selected = id;
+        self.drawer = false;
+        self.inline_focus = expanded;
+        self.note_edit = false;
+        self.reflow();
+        self.auto_fit = true;
+    }
+
+    fn set_expanded_batch(&mut self, size: usize) {
+        for (id, term) in self.terms.iter_mut().enumerate() {
+            term.offset = (0., 0.);
+            if term.expanded != (id < size) {
+                term.expand(id < size);
+            }
+        }
+        self.reflow();
+        self.auto_fit = true;
+    }
+
+    fn start_inline_suite(&mut self) {
+        if self.expand_suite.is_some() || self.trial.is_some() || self.terms.len() < 48 {
+            return;
+        }
+        self.drawer = false;
+        self.inline_focus = false;
+        self.drag = None;
+        self.note = None;
+        self.note_edit = false;
+        self.show_expand_marker = true;
+        self.set_expanded_batch(0);
+        self.expand_suite = Some(ExpandSuite {
+            stage: 0,
+            next: Instant::now() + EXPAND_CALM,
+            active: None,
+        });
+    }
+
+    fn advance_inline_suite(&mut self) -> bool {
+        let Some(mut suite) = self.expand_suite.take() else {
+            return false;
+        };
+        let now = Instant::now();
+        if let Some(active) = suite.active.take() {
+            let trial = active.borrow();
+            let done = trial.all_ready.is_some_and(|at| now >= at + EXPAND_HOLD)
+                || now >= trial.started + EXPAND_TIMEOUT;
+            if !done {
+                drop(trial);
+                suite.active = Some(active);
+                self.expand_suite = Some(suite);
+                return false;
+            }
+            println!(
+                "POC_EXPAND {}",
+                serde_json::json!({
+                    "engine": "gpui",
+                    "event_index": trial.stage + 1,
+                    "size": trial.size,
+                    "iteration": trial.stage / EXPAND_SIZES.len() + 1,
+                    "start_epoch_ms": trial.start_epoch_ms,
+                    "first_frame_ms": trial.first_frame.map(|t| ms(t-trial.started)),
+                    "all_ready_ms": trial.all_ready.map(|t| ms(t-trial.started)),
+                    "max_gap_ms": trial.max_gap_ms,
+                    "painted_frames": trial.painted_frames,
+                    "visible_count": trial.visible_count,
+                    "ready_count": trial.ready_count,
+                    "had_ready_timeout": trial.all_ready.is_none(),
+                    "lost": self.lost - trial.lost_before,
+                    "rows": self.rows - trial.rows_before,
+                    "timing_hook": "gpui_marker_scene_paint",
+                })
+            );
+            self.set_expanded_batch(0);
+            suite.stage += 1;
+            suite.next = now + EXPAND_CALM;
+            if suite.stage < EXPAND_SIZES.len() * EXPAND_REPS {
+                self.expand_suite = Some(suite);
+            } else {
+                println!(
+                    "POC_EXPAND_DONE {}",
+                    serde_json::json!({"engine":"gpui","events":suite.stage})
+                );
+            }
+            return true;
+        }
+        if now < suite.next {
+            self.expand_suite = Some(suite);
+            return false;
+        }
+        let size = EXPAND_SIZES[suite.stage % EXPAND_SIZES.len()];
+        let start_epoch_ms = ms(SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default());
+        suite.active = Some(Rc::new(RefCell::new(Expansion {
+            stage: suite.stage,
+            size,
+            started: now,
+            start_epoch_ms,
+            first_frame: None,
+            all_ready: None,
+            last_frame: now,
+            max_gap_ms: 0.,
+            painted_frames: 0,
+            passed_tail: false,
+            visible_count: 0,
+            ready_count: 0,
+            lost_before: self.lost,
+            rows_before: self.rows,
+        })));
+        println!(
+            "POC_EXPAND_START {}",
+            serde_json::json!({
+                "event_index": suite.stage + 1, "size": size, "iteration": suite.stage / EXPAND_SIZES.len() + 1, "start_epoch_ms": start_epoch_ms
+            })
+        );
+        self.set_expanded_batch(size);
+        self.expand_suite = Some(suite);
+        true
+    }
+
     fn drain(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.advance_inline_suite();
         // Poll a bounded amount in a tick to keep input processing interactive.
         for msg in self.rx.try_iter().take(8) {
             match msg {
@@ -335,6 +597,7 @@ impl Team {
         self.selected = id;
         self.scrollback = 0;
         self.drawer |= open;
+        self.inline_focus = !self.drawer && self.terms[id].expanded;
         self.note_edit = false;
         window.focus(&self.focus);
         cx.notify();
@@ -361,7 +624,7 @@ impl Team {
     }
 
     fn start_trial(&mut self) {
-        if self.trial.is_some() {
+        if self.trial.is_some() || self.expand_suite.is_some() {
             return;
         }
         let now = Instant::now();
@@ -384,10 +647,9 @@ impl Team {
         self.auto_fit = false;
         self.drag = None;
         self.input_echo = None;
-        for (id, t) in self.terms.iter_mut().enumerate() {
-            t.x = (id % GRID_COLS) as f32 * PITCH_X;
-            t.y = (id / GRID_COLS) as f32 * PITCH_Y;
-        }
+        self.inline_focus = false;
+        self.set_expanded_batch(0);
+        self.auto_fit = false;
     }
 
     fn render_trial(&mut self, window: &Window) {
@@ -451,13 +713,16 @@ impl Team {
         window.request_animation_frame();
     }
 
-    fn keyboard(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn keyboard(&mut self, e: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = e.keystroke.key.as_str();
         match key {
-            "f9" => self.start_trial(),
+            "f8" if !e.is_held => self.start_inline_suite(),
+            "f9" if !e.is_held => self.start_trial(),
             "escape" => {
                 if self.note_edit {
                     self.note_edit = false;
+                } else if self.inline_focus {
+                    self.toggle_inline(self.selected);
                 } else {
                     self.drawer = false;
                 }
@@ -474,13 +739,13 @@ impl Team {
                     }
                 }
             }
-            _ if key == "f" && !self.drawer => {
+            _ if key == "f" && !self.drawer && !self.inline_focus => {
                 self.auto_fit = true;
             }
-            _ if key == "enter" && !self.drawer => {
-                self.drawer = true;
+            _ if key == "enter" && !self.drawer && !self.inline_focus => {
+                self.toggle_inline(self.selected);
             }
-            _ if self.drawer => {
+            _ if self.drawer || self.inline_focus => {
                 let mods = &e.keystroke.modifiers;
                 let mapped = if mods.secondary() && mods.shift && key == "v" {
                     cx.read_from_clipboard().and_then(|x| x.text())
@@ -511,6 +776,9 @@ impl Team {
 impl Render for Team {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_trial(window);
+        if self.expand_suite.is_some() {
+            window.request_animation_frame();
+        }
         if self.auto_fit {
             self.fit(window);
         }
@@ -603,10 +871,10 @@ impl Render for Team {
                         "Reset".into(),
                         "reset",
                         |s, w| {
-                            for (id, t) in s.terms.iter_mut().enumerate() {
-                                t.x = (id % GRID_COLS) as f32 * PITCH_X;
-                                t.y = (id / GRID_COLS) as f32 * PITCH_Y;
+                            for t in &mut s.terms {
+                                t.offset = (0., 0.);
                             }
+                            s.reflow();
                             s.auto_fit = true;
                             s.fit(w);
                         },
@@ -618,6 +886,15 @@ impl Render for Team {
                         |s, w| {
                             s.note = Some(String::new());
                             s.note_edit = true;
+                            w.focus(&s.focus);
+                        },
+                        cx,
+                    ))
+                    .child(Self::button(
+                        "Expand".into(),
+                        "inline-expand",
+                        |s, w| {
+                            s.toggle_inline(s.selected);
                             w.focus(&s.focus);
                         },
                         cx,
@@ -695,6 +972,7 @@ impl Render for Team {
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     s.drag = Some((Drag::Pan, e.position));
+                    s.inline_focus = false;
                     w.focus(&s.focus);
                     cx.stop_propagation();
                 }),
@@ -703,6 +981,7 @@ impl Render for Team {
                 MouseButton::Middle,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     s.drag = Some((Drag::Pan, e.position));
+                    s.inline_focus = false;
                     w.focus(&s.focus);
                     cx.stop_propagation();
                 }),
@@ -726,6 +1005,8 @@ impl Render for Team {
                     Drag::Card(id) => {
                         s.terms[id].x += dx / s.zoom;
                         s.terms[id].y += dy / s.zoom;
+                        s.terms[id].offset.0 += dx / s.zoom;
+                        s.terms[id].offset.1 += dy / s.zoom;
                     }
                 }
                 s.drag = Some((kind, e.position));
@@ -752,10 +1033,8 @@ impl Render for Team {
                 };
                 let center = |i: usize| {
                     let t = &self.terms[i];
-                    (
-                        (t.x + CARD_WIDTH / 2.) * zoom + pan_x,
-                        (t.y + CARD_HEIGHT / 2.) * zoom + pan_y,
-                    )
+                    let (w, h) = t.dimensions();
+                    ((t.x + w / 2.) * zoom + pan_x, (t.y + h / 2.) * zoom + pan_y)
                 };
                 let (a, b) = (center(other), center(id));
                 if a.0.max(b.0) < 0.
@@ -789,14 +1068,84 @@ impl Render for Team {
             .size_full(),
         );
         let mut visible = 0;
+        let mut visible_expanded = 0;
+        let mut ready_expanded = 0;
         for (id, t) in self.terms.iter_mut().enumerate() {
             let (x, y) = (t.x * zoom + pan_x, t.y * zoom + pan_y);
-            let (w, h) = (CARD_WIDTH * zoom, CARD_HEIGHT * zoom);
+            let (w, h) = t.dimensions();
+            let (w, h) = (w * zoom, h * zoom);
             if x + w < 0. || y + h < 0. || x > width || y > height {
                 continue;
             }
             visible += 1;
-            t.refresh_preview();
+            let expanded = t.expanded;
+            let body = if expanded {
+                visible_expanded += 1;
+                t.refresh_inline();
+                if t.ever_seen && t.inline_lines.len() == TERM_ROWS as usize {
+                    ready_expanded += 1;
+                }
+                let line_height = px((13.4 * zoom).max(1.3));
+                div()
+                    .bg(rgb(0x10141c))
+                    .id(("inline-terminal", id))
+                    .flex_1()
+                    .w_full()
+                    .px(px(8. * zoom))
+                    .pt(px(5. * zoom))
+                    .text_size(px((11. * zoom).max(1.)))
+                    .line_height(line_height)
+                    .font_family(MONO)
+                    .text_color(rgb(GREEN))
+                    .children(t.inline_lines.iter().map(|line| {
+                        div()
+                            .h(line_height)
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(line.clone())
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                            if e.click_count >= 2 {
+                                s.toggle_inline(id);
+                                w.focus(&s.focus);
+                                cx.notify();
+                            } else {
+                                s.use_terminal(id, false, w, cx);
+                            }
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_scroll_wheel(cx.listener(move |s, e: &ScrollWheelEvent, _, cx| {
+                        let dy = f32::from(e.delta.pixel_delta(px(16.)).y);
+                        let t = &mut s.terms[id];
+                        t.inline_scroll = (t.inline_scroll as i32 + (dy / 8.).round() as i32)
+                            .clamp(0, SCROLLBACK as i32)
+                            as usize;
+                        t.inline_dirty = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                t.refresh_preview();
+                div()
+                    .px(px(8. * zoom))
+                    .py(px(5. * zoom))
+                    .text_size(px((10. * zoom).max(4.)))
+                    .line_height(px((15. * zoom).max(6.)))
+                    .font_family(MONO)
+                    .text_color(rgb(GREEN))
+                    .children(t.preview.iter().map(|line| {
+                        div()
+                            .h(px((15. * zoom).max(6.)))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(line.clone())
+                    }))
+                    .into_any_element()
+            };
             graph = graph.child(
                 div()
                     .id(("card", id))
@@ -809,12 +1158,20 @@ impl Render for Team {
                     .border_1()
                     .border_color(rgb(if self.selected == id { ACCENT } else { LINE }))
                     .overflow_hidden()
+                    .flex()
+                    .flex_col()
                     .bg(rgb(0x1a1e28))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                            s.use_terminal(id, e.click_count >= 2, w, cx);
-                            s.drag = Some((Drag::Card(id), e.position));
+                            if e.click_count >= 2 {
+                                s.toggle_inline(id);
+                                w.focus(&s.focus);
+                                cx.notify();
+                            } else {
+                                s.use_terminal(id, false, w, cx);
+                                s.drag = Some((Drag::Card(id), e.position));
+                            }
                             cx.stop_propagation();
                         }),
                     )
@@ -822,6 +1179,7 @@ impl Render for Team {
                         div()
                             .w_full()
                             .h(px(28. * zoom))
+                            .flex_shrink_0()
                             .px(px(8. * zoom))
                             .bg(rgb(0x242938))
                             .flex()
@@ -829,28 +1187,15 @@ impl Render for Team {
                             .justify_between()
                             .text_size(px((11. * zoom).max(5.)))
                             .child(format!("Agent {:03}", id + 1))
-                            .child(
-                                div()
-                                    .text_color(rgb(status_color(t.status)))
-                                    .child(t.status),
-                            ),
+                            .child(div().text_color(rgb(status_color(t.status))).child(
+                                if expanded {
+                                    format!("{} · inline", t.status)
+                                } else {
+                                    t.status.into()
+                                },
+                            )),
                     )
-                    .child(
-                        div()
-                            .px(px(8. * zoom))
-                            .py(px(5. * zoom))
-                            .text_size(px((10. * zoom).max(4.)))
-                            .line_height(px((15. * zoom).max(6.)))
-                            .font_family(MONO)
-                            .text_color(rgb(GREEN))
-                            .children(t.preview.iter().map(|line| {
-                                div()
-                                    .h(px((15. * zoom).max(6.)))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(line.clone())
-                            })),
-                    ),
+                    .child(body),
             );
         }
         if let Some(trial) = self.trial.as_mut() {
@@ -966,8 +1311,9 @@ impl Render for Team {
             );
         }
 
-        div()
+        let root = div()
             .id("lynx-team")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1002,7 +1348,30 @@ impl Render for Team {
                         "{} chunks received · {} bytes · cursor {}",
                         self.rows, self.bytes, self.seq
                     )),
+            );
+        if !self.show_expand_marker {
+            return root;
+        }
+        let active = self
+            .expand_suite
+            .as_ref()
+            .and_then(|suite| suite.active.clone());
+        root.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let green = active
+                        .as_ref()
+                        .is_some_and(|t| t.borrow_mut().paint(visible_expanded, ready_expanded));
+                    window.paint_quad(fill(bounds, rgb(if green { 0x2ed177 } else { 0x182032 })));
+                },
             )
+            .absolute()
+            .left(px(2.))
+            .top(px(2.))
+            .w(px(16.))
+            .h(px(16.)),
+        )
     }
 }
 
@@ -1095,6 +1464,9 @@ fn main() {
                         note: None,
                         note_edit: false,
                         input_echo: None,
+                        inline_focus: false,
+                        expand_suite: None,
+                        show_expand_marker: false,
                     }
                 })
             },

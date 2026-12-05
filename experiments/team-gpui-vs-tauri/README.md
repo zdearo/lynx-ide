@@ -38,3 +38,5 @@ python3 bench/summarize.py runs/results.json
 ```
 
 The rates are target chunks per second **per terminal**, with case 0 still keeping 100 processes and PTYs alive. Each emitted chunk has one or four lines. The recorded read chunk rate may differ because the OS can combine or split reads. The runner measures app process-tree CPU, peak proportional memory (PSS) and application callback intervals. Callback intervals are not directly a count of frames presented to a physical monitor. Input echo latency includes simulated PTY and polling; it is not a hardware input-to-photon measurement. Keep render backend, workload and display constant; report software rendering separately from physical GPU results.
+
+[Measured results](RESULTS.md) · [Per-run data](RESULTS.csv)

@@ -27,6 +27,7 @@ import { TerminalStreamGate } from "@/terminal/terminal-stream-gate";
 import { TerminalWriteQueue } from "@/terminal/terminal-write-queue";
 import { queueTerminalFrame } from "@/terminal/terminal-frame-queue";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
+import { terminalReveal } from "@/terminal/terminal-reveal";
 import {
   canUseTerminalSurface,
   guardTerminalInput,
@@ -59,6 +60,8 @@ interface Mounted {
   webgl: WebglRendererSlot;
   /** Whether the terminal is shown now: a terminal that is not shown does not follow the window. */
   setShown: (shown: boolean) => void;
+  /** Restyle only if the settings changed while the terminal was detached. */
+  restyle: (settings: TerminalConfig) => void;
   /** Whether the snapshot is applied; the GPU renderer waits for it, so the replay is drawn by the DOM view. */
   replayed: boolean;
   dispose: () => void;
@@ -91,6 +94,7 @@ function mountTerminal(
 ): Mounted {
   const getSettings = (): TerminalConfig => currentTerminalConfig();
   const settings = getSettings();
+  let appliedSettings = settings;
   const terminal = new Terminal({
     cursorBlink: true,
     fontFamily: terminalFontFamily(settings.fontFamily),
@@ -118,7 +122,8 @@ function mountTerminal(
   let shown = false;
   // The screen's cell is measured differently by each renderer: a renderer change refits, so the columns match it.
   const webgl = webglBudget.slotFor(terminal, terminalId, () => {
-    if (!disposed && shown) fitIfVisible();
+    lastSize = null;
+    if (!disposed && shown) requestFit(true);
   });
 
   // Nothing is fitted or sent before the session's snapshot is applied: mounting sends no size.
@@ -138,13 +143,46 @@ function mountTerminal(
   };
 
   // `attaching` is the first fit of a session: the session gets the screen's size even when it is the size it has.
-  const fitIfVisible = (attaching = false) => {
-    if (!sized) return;
-    if (container.clientWidth > 0 && container.clientHeight > 0) {
+  let lastSize: { width: number; height: number } | null = null;
+  let pendingFit: (() => void) | null = null;
+  let forceFit = false;
+  const fitIfVisible = (attaching = false, force = false) => {
+    if (!sized || !shown) return;
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (width > 0 && height > 0) {
+      if (
+        !attaching &&
+        !force &&
+        width === lastSize?.width &&
+        height === lastSize.height
+      )
+        return;
+      lastSize = { width, height };
       if (attaching && !sentToProcess) sendSize.forget();
       fit.fit();
       sendScreenSize();
     }
+  };
+
+  const requestFit = (force = false) => {
+    if (!shown || !sized || disposed) return;
+    if (live) {
+      fitIfVisible(false, force);
+      return;
+    }
+    forceFit ||= force;
+    pendingFit ??= queueTerminalFrame(() => {
+      pendingFit = null;
+      const force = forceFit;
+      forceFit = false;
+      fitIfVisible(false, force);
+    });
+  };
+  const cancelFit = () => {
+    pendingFit?.();
+    pendingFit = null;
+    forceFit = false;
   };
 
   let disposed = false;
@@ -170,7 +208,7 @@ function mountTerminal(
     .then(
       () =>
         new Promise<void>((resolve) => {
-          cancelAttach = queueTerminalFrame(resolve);
+          cancelAttach = queueTerminalFrame(resolve, "reveal");
         }),
     )
     .then(() => {
@@ -209,7 +247,7 @@ function mountTerminal(
     useTerminalStore.getState().woken(terminalId);
   });
   const observer = new ResizeObserver(() => {
-    if (shown) fitIfVisible();
+    requestFit();
   });
   observer.observe(container);
 
@@ -237,23 +275,34 @@ function mountTerminal(
 
   const mounted: Mounted = {
     terminal,
-    refit: fitIfVisible,
+    refit: () => requestFit(true),
+    restyle(next) {
+      if (appliedSettings === next) return;
+      appliedSettings = next;
+      restyleTerminal(terminal, next);
+      lastSize = null;
+      requestFit(true);
+    },
     setLiveResize: (next) => {
       if (next === live) return;
       live = next;
       if (next) return;
       if (liveTimer !== null) clearTimeout(liveTimer);
       liveTimer = null;
-      fitIfVisible();
+      requestFit(true);
     },
     webgl,
     setShown: (next) => {
+      if (shown === next) return;
       shown = next;
+      if (shown) requestFit();
+      else cancelFit();
     },
     replayed: false,
     dispose() {
       disposed = true;
       cancelAttach();
+      cancelFit();
       output.clear();
       if (liveTimer !== null) clearTimeout(liveTimer);
       observer.disconnect();
@@ -308,7 +357,6 @@ function TerminalViewBase({
   const focusedRef = useRef(focused);
   const settings = useTerminalConfig();
   const focusRequest = useTerminalStore((state) => state.focusRequest);
-  const settingsRef = useRef(settings);
   const liveRef = useRef(resizeLive);
   // The view as the holder of its session's element: a view that unmounts lets go of it under this name.
   const holderRef = useRef<object>({});
@@ -316,6 +364,7 @@ function TerminalViewBase({
   const gpuPending = useRef<() => void>(() => {});
   const visibleRef = useRef(false);
   const shownRef = useRef(false);
+  const revealRef = useRef<ReturnType<typeof terminalReveal> | null>(null);
   const focusIfVisible = useCallback(() => {
     const slot = containerRef.current;
     if (activeRef.current && slot && canUseTerminalSurface(slot)) {
@@ -326,14 +375,15 @@ function TerminalViewBase({
   // The GPU renderer starts once the replay is parsed, in a frame of its own, and only while the terminal is shown.
   const requestGpu = useCallback((mounted: Mounted) => {
     // A context the terminal already holds comes back at once: only a new one waits its turn in the frame queue.
+    if (!visibleRef.current) return;
     if (mounted.webgl.attached) {
-      if (mounted.replayed && activeRef.current) void mounted.webgl.show();
+      if (mounted.replayed && visibleRef.current) void mounted.webgl.show();
       return;
     }
     // Several requests in one commit are one: the latest replaces the one still waiting.
     gpuPending.current();
     gpuPending.current = queueTerminalFrame(() => {
-      if (mounted.replayed && activeRef.current) void mounted.webgl.show();
+      if (mounted.replayed && visibleRef.current) void mounted.webgl.show();
     });
   }, []);
 
@@ -341,20 +391,23 @@ function TerminalViewBase({
     onExitRef.current = onExit;
     activeRef.current = active;
     focusedRef.current = focused;
-    settingsRef.current = settings;
-  }, [onExit, active, focused, settings]);
+  }, [onExit, active, focused]);
 
-  // A session shown again is already made: its element goes back before the paint, in the same frame as the change.
-  // Only a new session waits for the fonts and its set-up, one per frame.
+  useLayoutEffect(() => {
+    visibleRef.current = active && inView;
+    shownRef.current = active && (inView || focused);
+    mountedRef.current?.webgl.setVisible(visibleRef.current);
+    mountedRef.current?.setShown(shownRef.current);
+  }, [active, inView, focused]);
+
+  // Reserve space with the card; only the expensive host placement is deferred. An attached
+  // terminal keeps its parser and scrollback through visibility changes and card closes.
   useLayoutEffect(() => {
     const slot = containerRef.current;
     if (!slot) return;
     const holder = holderRef.current;
-    let cancelled = false;
-    // The work of this terminal, one piece per frame; the last one queued is the one cancelled with it.
-    let cancelWork = () => {};
+    slot.setAttribute("aria-busy", "true");
     const attach = () => {
-      if (cancelled) return;
       const entry = terminalHosts.place(terminalId, holder, slot);
       entry.handlers.onExit = (code) => onExitRef.current?.(code);
       entry.handlers.onReplayed = (value) => requestGpu(value);
@@ -362,32 +415,34 @@ function TerminalViewBase({
         entry.value = mountTerminal(entry.host, terminalId, entry.handlers);
       } else {
         // Shown again: the terminal kept its screen, and only its settings may have changed meanwhile.
-        restyleTerminal(entry.value.terminal, currentTerminalConfig());
-        if (activeRef.current) requestGpu(entry.value);
+        entry.value.restyle(currentTerminalConfig());
       }
       const mounted = entry.value;
       mountedRef.current = mounted;
+      slot.removeAttribute("aria-busy");
       mounted.webgl.setVisible(visibleRef.current);
       mounted.setShown(shownRef.current);
       mounted.setLiveResize(liveRef.current);
+      if (mounted.replayed) requestGpu(mounted);
       if (focusedRef.current) focusIfVisible();
     };
-    if (terminalHosts.has(terminalId)) {
-      attach();
-    } else {
-      void terminalFontsReady().then(() => {
-        if (cancelled) return;
-        cancelWork = queueTerminalFrame(attach);
-      });
-    }
+    const reveal = terminalReveal({
+      isWarm: () => terminalHosts.has(terminalId),
+      waitForFonts: terminalFontsReady,
+      attach,
+    });
+    revealRef.current = reveal;
+    reveal.update(shownRef.current, focusedRef.current);
 
     return () => {
-      cancelled = true;
-      cancelWork();
+      reveal.dispose();
+      revealRef.current = null;
+      slot.removeAttribute("aria-busy");
       gpuPending.current();
       // Only the element is let go: the terminal stays with its session, and keeps its GPU context until the budget needs it.
       if (terminalHosts.release(terminalId, holder)) {
         mountedRef.current?.webgl.setVisible(false);
+        mountedRef.current?.setShown(false);
         // The replay and the exit may still land after this view: they reach nothing.
         const handlers = terminalHosts.entryOf(terminalId).handlers;
         handlers.onReplayed = () => {};
@@ -397,20 +452,17 @@ function TerminalViewBase({
     };
   }, [terminalId, requestGpu, focusIfVisible]);
 
-  // On a screen now: a visible terminal keeps its GPU context, and a hidden one gives it to the budget's next claim.
+  // Reprioritize pending work when the user pans or picks a different card.
   useLayoutEffect(() => {
-    visibleRef.current = active && inView;
-    mountedRef.current?.webgl.setVisible(visibleRef.current);
-    shownRef.current = active;
-    mountedRef.current?.setShown(active);
-  }, [active, inView]);
+    revealRef.current?.update(active && (inView || focused), focused);
+  }, [active, inView, focused]);
 
   // A terminal that comes back on the screen asks for its GPU renderer again: the budget then sees it as recent.
   useEffect(() => {
     if (!inView) return;
     const mounted = mountedRef.current;
     if (mounted) requestGpu(mounted);
-  }, [inView, requestGpu]);
+  }, [active, inView, requestGpu]);
 
   useEffect(() => {
     liveRef.current = resizeLive;
@@ -421,10 +473,7 @@ function TerminalViewBase({
   useEffect(() => {
     const mounted = mountedRef.current;
     if (!mounted) return;
-    const { terminal, refit } = mounted;
-    restyleTerminal(terminal, settings);
-    refit();
-    // Re-applies the whole config: every field here is cheap to set again.
+    mounted.restyle(settings);
   }, [settings, terminalId]);
 
   // Something outside (an agent row in the sidebar) wants this terminal focused.
@@ -438,7 +487,7 @@ function TerminalViewBase({
     return () => cancelAnimationFrame(frame);
   }, [focusRequest, active, terminalId, focusIfVisible]);
 
-  // Before the paint: the tab is shown in the same commit, so the first frame already has the final size.
+  // Active terminals can take focus immediately; fitting is coalesced separately.
   useLayoutEffect(() => {
     if (!active) return;
     mountedRef.current?.refit();

@@ -40,3 +40,18 @@ python3 bench/summarize.py runs/results.json
 The rates are target chunks per second **per terminal**, with case 0 still keeping 100 processes and PTYs alive. Each emitted chunk has one or four lines. The recorded read chunk rate may differ because the OS can combine or split reads. The runner measures app process-tree CPU, peak proportional memory (PSS) and application callback intervals. Callback intervals are not directly a count of frames presented to a physical monitor. Input echo latency includes simulated PTY and polling; it is not a hardware input-to-photon measurement. Keep render backend, workload and display constant; report software rendering separately from physical GPU results.
 
 [Measured results](RESULTS.md) · [Per-run data](RESULTS.csv)
+
+## Inline node expansion
+
+F8 creates groups of 1, 8, 24 and 48 terminal views inside their cards, five times each. F7 on Tauri uses the same test but mounts one xterm per frame. Both use the same 100 live simulated PTYs; neither re-creates them when opening a card. With X11 development headers installed, build the small timing probe and run the suite:
+
+```sh
+cc -O2 bench/x11-marker.c -lX11 -o lynx-x11-marker
+xvfb-run -a -s '-screen 0 1280x800x24' \
+  python3 bench/run-expand.py \
+  --gpui "$PWD/gpui/target/release/lynx-team-gpui" \
+  --tauri "$PWD/tauri/src-tauri/target/release/lynx-team-tauri-poc" \
+  --marker "$PWD/lynx-x11-marker" --staged-tauri
+```
+
+The X11 probe detects the marker when all inline views are populated; it does not measure physical display scan-out. [Expansion results](EXPANSION.md) · [Per-event data](EXPANSION.csv).

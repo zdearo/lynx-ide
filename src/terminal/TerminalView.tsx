@@ -156,8 +156,11 @@ function mountTerminal(
         !force &&
         width === lastSize?.width &&
         height === lastSize.height
-      )
+      ) {
+        // Geometry is unchanged, but the PTY may not have accepted this size yet.
+        sendScreenSize();
         return;
+      }
       lastSize = { width, height };
       if (attaching && !sentToProcess) sendSize.forget();
       fit.fit();

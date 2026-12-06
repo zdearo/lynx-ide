@@ -1708,6 +1708,7 @@ export function TeamCanvas({
                 selected={member.id === selectedId}
                 open={open}
                 canOpen={!open}
+                active={selected && !hiddenInFocus}
                 onScreen={onScreen.has(member.id)}
                 resizeLive={resizing?.id === member.id}
               />

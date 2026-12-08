@@ -10,6 +10,7 @@ use crate::agents::hook_hub::ToolHandler;
 
 use super::bot_access::{AccessRequest, AccessState, RegisteredRepos, RequestKind, find_repo};
 use super::bot_chat::{BotChat, RequestOutcome};
+use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::ChatMessage;
 use super::bot_processes::BotProcesses;
 use super::bot_thread;
@@ -20,14 +21,16 @@ use super::conversation_key::SessionKey;
 pub const PREFIX: &str = "bot_";
 pub const LIST: &str = "bot_list_workspaces";
 pub const REQUEST: &str = "bot_request";
+pub const CONFIGURE: &str = "bot_configure";
 pub const START_COMMAND: &str = "bot_start_command";
 pub const COMMANDS_STATUS: &str = "bot_commands_status";
 pub const STOP_COMMAND: &str = "bot_stop_command";
 pub const MEMORY: &str = "bot_memory_update";
 pub const MEMORY_TOPIC: &str = "bot_memory_topic";
+pub const UI_CATALOG: &str = "bot_ui_catalog";
 
 /// What a bot's skill says about its own tools: how they are called, and what a refusal means.
-pub const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. bot_request pede uma permissão à pessoa: ela aprova no chat e você retoma sozinho depois; os tipos são project (ler um projeto), workers (lançar agentes num projeto que você já lê) e commands (padrões de comando). Quando uma ferramenta recusar, o erro diz o motivo: repita à pessoa esse motivo, sem trocar por outro.";
+pub const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. bot_request pede uma permissão à pessoa: ela aprova no chat e você retoma sozinho depois; os tipos são project (ler um projeto), workers (lançar agentes num projeto que você já lê) e commands (padrões de comando). bot_configure propõe mudanças nas suas instruções, skills e MCPs ou a criação de outro bot, com aprovação no chat direto. Quando uma ferramenta recusar, o erro diz o motivo: repita à pessoa esse motivo, sem trocar por outro.";
 /// The most items one request may carry.
 const MAX_ITEMS: usize = 20;
 /// The longest reason a bot may give, in characters.
@@ -107,29 +110,57 @@ impl BotTools {
         if items.is_empty() || items.len() > MAX_ITEMS {
             return Err(format!("Informe de 1 a {MAX_ITEMS} itens em items."));
         }
-        let reason = arguments
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|reason| !reason.is_empty())
-            .ok_or("Informe o motivo com o campo reason.")?;
-        let reason: String = reason.chars().take(MAX_REASON).collect();
+        let reason = reason_of(arguments)?;
         let prepared = match kind {
             RequestKind::Project => self.project_request(bot, &items)?,
             RequestKind::Commands => self.commands_request(bot, &items)?,
             RequestKind::Workers => self.workers_request(bot, &items)?,
+            RequestKind::Configuration => return Err("Use bot_configure.".into()),
         };
         let (request, shown) = match prepared {
             Prepared::Ask(request, shown) => (request, shown),
             Prepared::Answer(text) => return Ok(text),
         };
+        self.ask(session, request, &reason, &shown)
+    }
+
+    fn configure(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        if !matches!(session, SessionKey::Thread { .. }) {
+            return Err("Propostas de configuração precisam ser feitas no chat direto.".into());
+        }
+        let reason = reason_of(arguments)?;
+        let input = arguments
+            .get("change")
+            .ok_or("Informe a mudança em change.")?;
+        let mut change: ConfigurationChange = serde_json::from_value(input.clone())
+            .map_err(|_| "Configuração inválida. Confira os campos de bot_configure e mantenha credenciais fora do pedido.")?;
+        let items = self
+            .chat
+            .prepare_configuration(session.bot(), &mut change)
+            .map_err(|error| error.to_string())?;
+        let request = AccessRequest {
+            kind: RequestKind::Configuration,
+            items,
+            configuration: Some(change),
+            ..AccessRequest::default()
+        };
+        self.ask(session, request, &reason, "alteração de configuração")
+    }
+
+    fn ask(
+        &self,
+        session: &SessionKey,
+        request: AccessRequest,
+        reason: &str,
+        shown: &str,
+    ) -> Result<String, String> {
         match self
             .chat
-            .request_access(session, request, &reason)
+            .request_access(session, request, reason)
             .map_err(|error| error.to_string())?
         {
             RequestOutcome::Asked(message, thread) => {
-                (self.announce)(&bot_thread::key_of(bot, &thread), &message);
+                (self.announce)(&bot_thread::key_of(session.bot(), &thread), &message);
                 Ok(format!(
                     "Pedi à pessoa: {shown}. Ela aprova no chat, e você retoma a tarefa depois da aprovação."
                 ))
@@ -267,6 +298,7 @@ impl BotTools {
             items: vec![repo.name.clone()],
             repo_id: Some(repo.id.clone()),
             state: AccessState::Pending,
+            configuration: None,
         };
         Ok(Prepared::Ask(request, format!("ler {}", repo.name)))
     }
@@ -303,6 +335,7 @@ impl BotTools {
             items: vec![repo.name.clone()],
             repo_id: Some(repo.id.clone()),
             state: AccessState::Pending,
+            configuration: None,
         };
         Ok(Prepared::Ask(
             request,
@@ -332,6 +365,7 @@ impl BotTools {
             items: wanted,
             repo_id: None,
             state: AccessState::Pending,
+            configuration: None,
         };
         Ok(Prepared::Ask(request, shown))
     }
@@ -346,11 +380,18 @@ impl ToolHandler for BotTools {
         let outcome = match tool {
             LIST => self.list(bot),
             REQUEST => self.request(&session, &arguments),
+            CONFIGURE => self.configure(&session, &arguments),
             START_COMMAND => self.start_command(&session, &arguments),
             COMMANDS_STATUS => Ok(self.commands_status(bot)),
             STOP_COMMAND => self.stop_command(bot, &arguments),
             MEMORY => self.memory(bot, &arguments),
             MEMORY_TOPIC => self.memory_topic(bot, &arguments),
+            UI_CATALOG => match session {
+                SessionKey::Thread { .. } => ui_catalog(&arguments),
+                SessionKey::Channel { .. } => {
+                    Err("O catálogo de UI pertence ao chat direto.".into())
+                }
+            },
             other => Err(format!("A ferramenta {other} não existe para bots.")),
         };
         match outcome {
@@ -363,6 +404,7 @@ impl ToolHandler for BotTools {
 /// The tool list a bot's MCP server offers: its own tools, and the orchestration tools of a coordinator.
 pub fn definitions() -> Vec<Value> {
     let mut all = own_definitions();
+    all.push(bot_configuration::definition());
     all.extend(coordinator_definitions());
     all
 }
@@ -407,8 +449,77 @@ fn worker_start() -> Value {
     })
 }
 
+/// The manifest comes from the same schemas the React renderer uses. Discovery never loads SDK code.
+fn ui_catalog(arguments: &Value) -> Result<String, String> {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../src/bots/generated-ui/catalog-manifest.json"
+    ))
+    .map_err(|_| "O catálogo de UI está indisponível.")?;
+    let components = manifest["components"]
+        .as_array()
+        .ok_or("O catálogo de UI está indisponível.")?;
+    let sdk = manifest["sdk"]
+        .as_array()
+        .ok_or("O catálogo de UI está indisponível.")?;
+    let query = arguments
+        .get("query")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if query.len() > 100 {
+        return Err("A busca do catálogo aceita até 100 caracteres.".into());
+    }
+    let all = query.is_empty();
+    let matches = |name: &Value| {
+        name.as_str()
+            .is_some_and(|name| name.to_ascii_lowercase().contains(&query))
+    };
+    let mut components: Vec<_> = components
+        .iter()
+        .filter(|item| {
+            all || matches(&item["name"])
+                || matches(&item["source"])
+                || matches(&item["description"])
+        })
+        .collect();
+    // A component named by the query comes before one that only mentions it.
+    components.sort_by_key(|item| !matches(&item["name"]));
+    let components: Vec<_> = components
+        .into_iter()
+        .map(|item| {
+            if all {
+                json!({ "name": item["name"], "description": item["description"] })
+            } else {
+                item.clone()
+            }
+        })
+        .collect();
+    let sdk: Vec<_> = sdk
+        .iter()
+        .filter(|item| !all && matches(&item["module"]))
+        .collect();
+    Ok(json!({
+        "format": "lynx-ui",
+        "components": components,
+        "sdkModules": sdk,
+        "sdkSearch": "Use query @ui-sdk/react para listar os módulos exportados. Um módulo com component null precisa de adaptador antes de ser usado no chat.",
+    }).to_string())
+}
+
 fn own_definitions() -> Vec<Value> {
     vec![
+        json!({
+            "name": UI_CATALOG,
+            "description": "Descobre componentes de UI disponíveis na conversa direta. Sem query lista os componentes renderizáveis; com query retorna os esquemas e módulos do UI SDK correspondentes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "maxLength": 100 },
+                },
+            },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        }),
         json!({
             "name": LIST,
             "description": "Lista os projetos registrados no Lynx, com o id de cada um e se você já pode lê-los.",
@@ -479,24 +590,58 @@ fn own_definitions() -> Vec<Value> {
     ]
 }
 
+fn reason_of(arguments: &Value) -> Result<String, String> {
+    arguments
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| reason.chars().take(MAX_REASON).collect())
+        .ok_or_else(|| "Informe o motivo com o campo reason.".into())
+}
+
 fn result(text: &str, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discovers_live_lynx_and_sdk_components_without_claiming_unmapped_modules() {
+        let report: Value = serde_json::from_str(
+            &super::ui_catalog(&serde_json::json!({ "query": "checkbox" })).expect("catalog"),
+        )
+        .expect("json");
+        assert_eq!(report["components"][0]["name"], "Checkbox");
+        assert_eq!(
+            report["components"][0]["props"]["properties"]["bind"]["type"],
+            "string"
+        );
+        assert_eq!(report["sdkModules"][0]["component"], "Checkbox");
+
+        let report: Value = serde_json::from_str(
+            &super::ui_catalog(&serde_json::json!({ "query": "image-cropper" })).expect("catalog"),
+        )
+        .expect("json");
+        assert_eq!(report["components"].as_array().unwrap().len(), 0);
+        assert!(report["sdkModules"][0]["component"].is_null());
+    }
+
     use std::path::PathBuf;
     use std::sync::Mutex;
 
     use tempfile::TempDir;
 
     use super::*;
-    use crate::bots::bot_access::{Grant, RepoRef};
+    use crate::bots::bot_access::{AccessRequest, Grant, RepoRef};
     use crate::bots::bot_conversation;
     use crate::bots::bot_folder::{self, NewBot};
+    use crate::bots::bot_mcp;
     use crate::bots::bot_processes::CommandHost;
     use crate::bots::claude_cli::ClaudeCli;
+    use crate::bots::command_permissions;
     use crate::bots::conversation_key::SessionKey;
+    use std::fs;
 
     /// Terminals that only exist in name: a command starts as `t1`, `t2`… and keeps running.
     #[derive(Default)]
@@ -906,19 +1051,439 @@ mod tests {
             .find(|turn| turn.request.is_some())
             .expect("the request is kept");
 
-        let approved = tools
+        tools
             .chat
-            .decide_request(&bot, &thread, &asked.id, AccessState::Approved)
+            .resolve_request(&bot, &thread, &asked.id, AccessState::Approved, |_| Ok(()))
             .expect("answered");
-        assert_eq!(approved.state, AccessState::Approved);
+        let history = thread_conversation(&bots.join(&bot)).expect("history");
+        assert_eq!(
+            history[0].request.as_ref().expect("request").state,
+            AccessState::Approved
+        );
         assert!(
             tools
                 .chat
-                .decide_request(&bot, &thread, &asked.id, AccessState::Denied)
+                .resolve_request(&bot, &thread, &asked.id, AccessState::Denied, |_| Ok(()))
                 .is_err()
         );
 
         let other = tools.call("s1", "claude", LIST, json!({}));
         assert_eq!(other["isError"], json!(true));
+    }
+
+    /// The newest configuration request the bot's latest thread keeps: the thread, the message and the request.
+    fn configuration_request(root: &TempDir, bot: &str) -> (String, String, AccessRequest) {
+        let bot_dir = root.path().join("bots").join(bot);
+        let thread = bot_thread::latest(&bot_dir).expect("the bot's thread");
+        let turn = thread_conversation(&bot_dir)
+            .expect("the conversation")
+            .into_iter()
+            .rev()
+            .find(|turn| turn.request.is_some())
+            .expect("the request is kept");
+        (thread, turn.id.clone(), turn.request.expect("request"))
+    }
+
+    /// Approves the request the way the Tauri command does: the stored proposal is applied under the lock.
+    fn approve(
+        tools: &BotTools,
+        root: &TempDir,
+        bot: &str,
+    ) -> Result<String, bot_folder::BotError> {
+        let bots = root.path().join("bots");
+        let (thread, message, _) = configuration_request(root, bot);
+        tools
+            .chat
+            .resolve_request(bot, &thread, &message, AccessState::Approved, |asked| {
+                asked
+                    .configuration
+                    .as_ref()
+                    .ok_or(bot_folder::BotError::UnknownRequest)?
+                    .apply(&bots, bot, &message)
+            })
+    }
+
+    /// A skill folder outside Lynx's data, the kind of folder a person picks to install.
+    fn skill_source(parent: &TempDir, folder: &str, description: &str) -> PathBuf {
+        let dir = parent.path().join(folder);
+        fs::create_dir_all(dir.join("scripts")).expect("folder");
+        fs::write(
+            dir.join("SKILL.md"),
+            format!(
+                "---\nname: {folder}\ndescription: {description}\nallowed-tools: Bash\n---\nUse com cuidado."
+            ),
+        )
+        .expect("skill");
+        fs::write(dir.join("scripts").join("check.md"), "Confira.").expect("file");
+        dir
+    }
+
+    #[test]
+    fn a_configuration_is_only_asked_for_and_changes_nothing_until_approved() {
+        let (root, tools, bot, announced) = setup(Vec::new());
+        let arguments = json!({
+            "reason": "a pessoa pediu respostas em tópicos",
+            "change": { "operation": "updateInstructions", "instructions": "Responda em tópicos." }
+        });
+
+        let (failed, asked) = call(&tools, &bot, CONFIGURE, arguments.clone());
+        assert!(!failed, "{asked}");
+        assert_eq!(announced.lock().expect("lock").len(), 1);
+        let bot_dir = root.path().join("bots").join(&bot);
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("INSTRUCTIONS.md")).expect("instructions"),
+            "Ajude."
+        );
+        let (_, _, request) = configuration_request(&root, &bot);
+        assert_eq!(request.kind, RequestKind::Configuration);
+        assert_eq!(request.state, AccessState::Pending);
+        assert_eq!(request.items, ["Responda em tópicos."]);
+
+        let (failed, again) = call(&tools, &bot, CONFIGURE, arguments);
+        assert!(!failed);
+        assert!(again.contains("já está esperando"), "{again}");
+        assert_eq!(announced.lock().expect("lock").len(), 1);
+
+        let (failed, _) = call(
+            &tools,
+            &bot,
+            REQUEST,
+            json!({ "kind": "configuration", "items": ["x"], "reason": "r" }),
+        );
+        assert!(failed, "bot_request does not carry configuration");
+    }
+
+    #[test]
+    fn an_approved_instruction_change_replaces_the_whole_text_and_only_once() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        let (failed, _) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "r", "change": { "operation": "updateInstructions", "instructions": "  Responda em tópicos.  " } }),
+        );
+        assert!(!failed);
+
+        let note = approve(&tools, &root, &bot).expect("approved");
+        assert!(
+            note.contains("Suas novas instruções foram salvas"),
+            "{note}"
+        );
+        let bot_dir = root.path().join("bots").join(&bot);
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("INSTRUCTIONS.md")).expect("instructions"),
+            "Responda em tópicos."
+        );
+        assert!(
+            approve(&tools, &root, &bot).is_err(),
+            "a request is answered once"
+        );
+    }
+
+    #[test]
+    fn a_refused_proposal_changes_nothing_and_cannot_be_approved_later() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "r", "change": { "operation": "updateInstructions", "instructions": "Outra regra." } }),
+        );
+        let (thread, message, _) = configuration_request(&root, &bot);
+        tools
+            .chat
+            .resolve_request(&bot, &thread, &message, AccessState::Denied, |asked| {
+                Ok(asked.kind == RequestKind::Configuration)
+            })
+            .expect("refused");
+
+        let bot_dir = root.path().join("bots").join(&bot);
+        assert_eq!(
+            fs::read_to_string(bot_dir.join("INSTRUCTIONS.md")).expect("instructions"),
+            "Ajude."
+        );
+        assert!(approve(&tools, &root, &bot).is_err());
+    }
+
+    #[test]
+    fn an_approved_bot_is_created_once_and_inherits_no_grants_of_the_one_that_asked() {
+        let (root, tools, bot, _announced) = setup(vec![repo("r1", "lynx")]);
+        let bots = root.path().join("bots");
+        bot_folder::grant(
+            &bots,
+            &bot,
+            Grant {
+                id: "r1".into(),
+                name: "lynx".into(),
+            },
+        )
+        .expect("granted");
+        command_permissions::allow(&bots, &bot, &["git status".to_owned()]).expect("allowed");
+
+        let (failed, asked) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "um bot para as notas", "change": { "operation": "createBot", "name": " Bia ", "instructions": "Cuide das notas." } }),
+        );
+        assert!(!failed, "{asked}");
+        assert_eq!(
+            bot_folder::list(&bots).expect("bots").len(),
+            1,
+            "nothing is created yet"
+        );
+
+        approve(&tools, &root, &bot).expect("approved");
+        let created = bot_folder::list(&bots).expect("bots");
+        assert_eq!(created.len(), 2);
+        let new = created
+            .iter()
+            .find(|item| item.name == "Bia")
+            .expect("the new bot");
+        assert!(new.id.starts_with("requested-"), "{}", new.id);
+        assert_eq!(
+            (new.color.as_str(), new.provider.as_str()),
+            ("sky", "claude")
+        );
+        let settings = bot_folder::BotFolder::existing(&bots, &new.id)
+            .expect("the folder")
+            .settings()
+            .expect("settings");
+        assert!(
+            settings.repos.is_empty()
+                && settings.commands.is_empty()
+                && settings.workers.is_empty()
+        );
+
+        let (_, message, request) = configuration_request(&root, &bot);
+        let change = request.configuration.expect("proposal");
+        change
+            .apply(&bots, &bot, &message)
+            .expect("applying the same approval again changes nothing");
+        assert_eq!(bot_folder::list(&bots).expect("bots").len(), 2);
+    }
+
+    #[test]
+    fn a_bot_cannot_be_created_with_a_name_or_instructions_that_are_empty() {
+        let (_root, tools, bot, announced) = setup(Vec::new());
+        for change in [
+            json!({ "operation": "createBot", "name": "   ", "instructions": "Ajude." }),
+            json!({ "operation": "createBot", "name": "!!!", "instructions": "Ajude." }),
+            json!({ "operation": "createBot", "name": "Bia", "instructions": "  " }),
+            json!({ "operation": "updateInstructions", "instructions": " " }),
+            json!({ "operation": "deleteBot", "id": bot }),
+        ] {
+            let (failed, text) = call(
+                &tools,
+                &bot,
+                CONFIGURE,
+                json!({ "reason": "r", "change": change }),
+            );
+            assert!(failed, "{text}");
+        }
+        assert!(
+            announced.lock().expect("lock").is_empty(),
+            "nothing is asked"
+        );
+    }
+
+    #[test]
+    fn an_mcp_proposal_refuses_credentials_and_a_name_in_use_and_never_overwrites() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        let bots = root.path().join("bots");
+        let bot_dir = bots.join(&bot);
+        bot_mcp::add(
+            &bot_dir,
+            r#"{"mcpServers":{"docs":{"type":"http","url":"https://docs.example.com/mcp"}}}"#,
+        )
+        .expect("the bot's own server");
+
+        for change in [
+            json!({ "operation": "addMcpUrl", "name": "api", "url": "https://api.example.com/mcp?token=abc" }),
+            json!({ "operation": "addMcpUrl", "name": "api", "url": "https://user:senha@api.example.com/mcp" }),
+            json!({ "operation": "addMcpUrl", "name": "api", "url": "https://api.example.com/v1/sk-abcdefghijklmnopqrstuvwx" }),
+            json!({ "operation": "addMcpUrl", "name": "lynx-bot", "url": "https://api.example.com/mcp" }),
+            json!({ "operation": "addMcpUrl", "name": "docs", "url": "https://other.example.com/mcp" }),
+            json!({ "operation": "addMcpCommand", "name": "cli", "command": "npx", "args": ["--token=abc"] }),
+            json!({ "operation": "addMcpCommand", "name": "cli", "command": "npx", "args": ["--api-key", "x"] }),
+            json!({ "operation": "addMcpCommand", "name": "cli", "command": "npx", "args": ["Bearer abc"] }),
+            json!({ "operation": "addMcpCommand", "name": "cli", "command": "bash", "args": ["-c", "$(cat x)"] }),
+        ] {
+            let (failed, text) = call(
+                &tools,
+                &bot,
+                CONFIGURE,
+                json!({ "reason": "r", "change": change }),
+            );
+            assert!(failed, "should be refused: {text}");
+        }
+
+        let (failed, text) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "o mesmo servidor", "change": { "operation": "addMcpUrl", "name": "docs", "url": "https://docs.example.com/mcp" } }),
+        );
+        assert!(!failed, "{text}");
+        approve(&tools, &root, &bot).expect("the same entry is accepted");
+
+        let (failed, text) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "um servidor novo", "change": { "operation": "addMcpCommand", "name": "notes", "command": "notes-mcp", "args": ["--read-only"] } }),
+        );
+        assert!(!failed, "{text}");
+        approve(&tools, &root, &bot).expect("approved");
+
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(bot_dir.join("mcp.json")).expect("mcp.json"))
+                .expect("json");
+        assert_eq!(
+            file["mcpServers"]["docs"]["url"],
+            "https://docs.example.com/mcp"
+        );
+        assert_eq!(file["mcpServers"]["notes"]["command"], "notes-mcp");
+        assert_eq!(file["mcpServers"]["notes"]["type"], "stdio");
+        assert_eq!(file["mcpServers"].as_object().expect("servers").len(), 2);
+    }
+
+    #[test]
+    fn a_skill_is_staged_for_the_card_and_installed_only_when_approved() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        let outside = TempDir::new().expect("outside");
+        let source = skill_source(&outside, "reviewer", "Revisa código.");
+        let skill_dir = root
+            .path()
+            .join("bots")
+            .join(&bot)
+            .join(".claude/skills/reviewer");
+
+        let (failed, text) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "uma skill de revisão", "change": { "operation": "addSkill", "path": source.to_string_lossy() } }),
+        );
+        assert!(!failed, "{text}");
+        let (_, _, request) = configuration_request(&root, &bot);
+        assert_eq!(request.items[0], "reviewer");
+        assert_eq!(request.items[2], "2 files: SKILL.md, scripts/check.md");
+        assert!(
+            !skill_dir.exists(),
+            "nothing is installed before the approval"
+        );
+
+        let note = approve(&tools, &root, &bot).expect("approved");
+        assert!(note.contains("instalada"), "{note}");
+        let installed = fs::read_to_string(skill_dir.join("SKILL.md")).expect("installed");
+        assert!(
+            installed.contains("description: \"Revisa código.\""),
+            "{installed}"
+        );
+        assert!(
+            !installed.contains("allowed-tools"),
+            "a skill grants no tools"
+        );
+        assert!(skill_dir.join("scripts/check.md").is_file());
+
+        let (_, message, request) = configuration_request(&root, &bot);
+        let bots = root.path().join("bots");
+        request
+            .configuration
+            .expect("proposal")
+            .apply(&bots, &bot, &message)
+            .expect("a second apply of the same approval changes nothing");
+        assert_eq!(
+            fs::read_to_string(skill_dir.join("SKILL.md")).expect("installed"),
+            installed
+        );
+    }
+
+    #[test]
+    fn a_skill_that_changed_after_the_request_is_not_installed() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        let outside = TempDir::new().expect("outside");
+        let source = skill_source(&outside, "reviewer", "Revisa código.");
+        call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "uma skill", "change": { "operation": "addSkill", "path": source.to_string_lossy() } }),
+        );
+        fs::write(source.join("scripts/check.md"), "Outro conteúdo.").expect("changed");
+
+        assert!(approve(&tools, &root, &bot).is_err());
+        assert!(
+            !root
+                .path()
+                .join("bots")
+                .join(&bot)
+                .join(".claude/skills/reviewer")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_skill_from_lynx_data_or_through_a_link_is_refused_before_it_is_asked() {
+        let (root, tools, bot, announced) = setup(Vec::new());
+        let inside = skill_source(&root, "from-lynx", "Dentro do Lynx.");
+        let (failed, text) = call(
+            &tools,
+            &bot,
+            CONFIGURE,
+            json!({ "reason": "r", "change": { "operation": "addSkill", "path": inside.to_string_lossy() } }),
+        );
+        assert!(failed && text.contains("Lynx's own data folder"), "{text}");
+        assert!(announced.lock().expect("lock").is_empty());
+
+        #[cfg(unix)]
+        {
+            let outside = TempDir::new().expect("outside");
+            let source = skill_source(&outside, "reviewer", "Revisa código.");
+            let link = outside.path().join("link");
+            std::os::unix::fs::symlink(&source, &link).expect("link");
+            let (failed, _) = call(
+                &tools,
+                &bot,
+                CONFIGURE,
+                json!({ "reason": "r", "change": { "operation": "addSkill", "path": link.to_string_lossy() } }),
+            );
+            assert!(failed, "a linked folder is not a skill");
+
+            std::os::unix::fs::symlink(outside.path(), source.join("scripts/escape"))
+                .expect("inner link");
+            let (failed, _) = call(
+                &tools,
+                &bot,
+                CONFIGURE,
+                json!({ "reason": "r", "change": { "operation": "addSkill", "path": source.to_string_lossy() } }),
+            );
+            assert!(failed, "a skill with a link inside is refused");
+        }
+        assert!(announced.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_configuration_is_refused_in_a_channel() {
+        let (_root, tools, bot, announced) = setup(Vec::new());
+        let channel = SessionKey::Channel {
+            bot: bot.clone(),
+            id: "c1".into(),
+        };
+        let answer = tools.call(
+            &channel.to_string(),
+            "claude",
+            CONFIGURE,
+            json!({ "reason": "r", "change": { "operation": "updateInstructions", "instructions": "Nova." } }),
+        );
+        assert_eq!(answer["isError"], json!(true));
+        assert!(
+            answer["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("chat direto")
+        );
+        assert!(announced.lock().expect("lock").is_empty());
     }
 }

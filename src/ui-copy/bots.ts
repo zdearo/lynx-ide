@@ -62,10 +62,30 @@ export const botsCopy = {
     },
     access: {
       kinds: {
+        configuration: "Wants to change bot configuration",
         project: "Wants to read this project",
         commands: "Wants to run these commands",
         workers:
           "Wants to start agents in this project. They run without asking for permission",
+      },
+      configuration: {
+        updateInstructions: "Replace its instructions",
+        addSkill: "Install a local skill",
+        addMcpUrl: "Connect to this MCP server",
+        addMcpCommand: "Run this local MCP server",
+        createBot: "Create a bot",
+        applied: "Change applied",
+        createHint:
+          "Starts as a Claude bot with its own instructions and permissions.",
+        fields: {
+          instructions: "Instructions",
+          name: "Name",
+          folder: "Folder",
+          url: "URL",
+          command: "Command",
+          arguments: "Arguments",
+          noArguments: "None",
+        },
       },
       kindFallback: "Asks for your permission",
       states: {
@@ -347,6 +367,10 @@ export const botsCopy = {
       failed: "The answer did not come",
       loadFailed: "Could not load the conversation",
       sendFailed: "Could not send the message",
+      uiCut: "This part of the answer was cut short, so it could not be shown.",
+      uiInvalid: "This part of the answer could not be shown.",
+      uiBuilding: "Building interface…",
+      thinkingSummary: "Thinking summary",
       linkFailed: "Could not open the link",
       pickBot: "Pick a bot in the list to talk to it.",
       stop: "Stop",
@@ -408,6 +432,13 @@ export const botsCopy = {
       tab: "Bot browser",
       title: (name: string) => `${name}'s browser`,
       body: "The browser the bot will have open shows up here. Letting bots use it is not built yet.",
+    },
+    // Generated UI: the bot's own interface inside a reply. The reply text is sent into the chat, so it reads as the person's words.
+    generatedUi: {
+      sending: "Sending…",
+      sent: "Sent.",
+      failed: "Could not send. Your choices are kept; try again.",
+      noAnswer: "(no answer)",
     },
   },
 } as const;

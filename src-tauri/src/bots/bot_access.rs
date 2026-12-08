@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::bot_configuration::ConfigurationChange;
+
 /// A repository registered in Lynx, as a bot may name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRef {
@@ -50,6 +52,7 @@ pub enum RequestKind {
     Commands,
     /// Start agents, which run without asking for permission, in a registered project.
     Workers,
+    Configuration,
 }
 
 /// A bot's request, as the chat shows it.
@@ -62,6 +65,8 @@ pub struct AccessRequest {
     /// The project asked for, when the kind is `project`.
     pub repo_id: Option<String>,
     pub state: AccessState,
+    /// The change a configuration request proposes; applied only when the person approves it.
+    pub configuration: Option<ConfigurationChange>,
 }
 
 impl AccessRequest {
@@ -72,7 +77,10 @@ impl AccessRequest {
             items.sort();
             items
         };
-        self.kind == other.kind && self.repo_id == other.repo_id && sorted(self) == sorted(other)
+        self.kind == other.kind
+            && self.repo_id == other.repo_id
+            && self.configuration == other.configuration
+            && sorted(self) == sorted(other)
     }
 }
 
@@ -83,6 +91,7 @@ impl Default for AccessRequest {
             items: Vec::new(),
             repo_id: None,
             state: AccessState::Pending,
+            configuration: None,
         }
     }
 }

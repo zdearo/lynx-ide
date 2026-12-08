@@ -32,10 +32,7 @@ export const commands = {
 	botsDeleteImpact: (id: string) => typedError<DeleteImpact, IpcError>(__TAURI_INVOKE("bots_delete_impact", { id })),
 	/**  The repositories a bot may read, as the person granted them. */
 	botsGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_grants", { id })),
-	/**
-	 *  Approves a bot's request to read a repository: the bot may read it from now on, and it is woken to
-	 *  go on with its task. Refused while the bot is answering; the grant then applies to its next answer.
-	 */
+	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's request to read a repository. The bot sees the refusal in the conversation. */
 	botsDenyAccess: (id: string, thread: string, messageId: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_deny_access", { id, thread, messageId })),
@@ -528,6 +525,8 @@ export type AccessRequest = {
 	/**  The project asked for, when the kind is `project`. */
 	repoId?: string | null,
 	state?: AccessState,
+	/**  The change a configuration request proposes; applied only when the person approves it. */
+	configuration?: ConfigurationChange | null,
 };
 
 /**  Where an access request stands. A request is answered once: pending becomes approved or denied. */
@@ -969,6 +968,8 @@ export type ConfigSnapshot = {
 	/**  The file exists but is not valid JSON, so settings cannot be saved over it. */
 	fileBroken: boolean,
 };
+
+export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
 export type ConversationKind = "thread" | "channel";
 
@@ -1573,7 +1574,7 @@ export type RequestKind =
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
 /**  Start agents, which run without asking for permission, in a registered project. */
-"workers";
+"workers" | "configuration";
 
 export type ReviewDecision = "approved" | "changesRequested" | "reviewRequired";
 

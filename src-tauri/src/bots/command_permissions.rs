@@ -16,6 +16,12 @@ const LAUNCHERS: [&str; 17] = [
     "exec", "xargs", "nohup", "command",
 ];
 
+/// Whether a program is a shell or a launcher, which runs whatever it is given.
+pub fn runs_anything(program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    LAUNCHERS.contains(&name.to_lowercase().as_str())
+}
+
 /// The pattern as it will be kept, or the reason it is refused.
 pub fn check(pattern: &str) -> Result<String, BotError> {
     let refused = |why: &str| BotError::InvalidCommand(format!("\"{}\" {why}", pattern.trim()));
@@ -36,8 +42,7 @@ pub fn check(pattern: &str) -> Result<String, BotError> {
     if program.contains('*') {
         return Err(refused("must start with the program, not a wildcard"));
     }
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    if LAUNCHERS.contains(&name.to_lowercase().as_str()) {
+    if runs_anything(program) {
         return Err(refused(
             "runs any command it is given, so it would allow everything",
         ));

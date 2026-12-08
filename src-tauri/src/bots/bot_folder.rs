@@ -161,6 +161,8 @@ pub enum BotError {
     ReservedSkill,
     #[error("the MCP servers are not valid: {0}")]
     InvalidMcp(String),
+    #[error("the configuration request is invalid: {0}")]
+    InvalidConfiguration(String),
     #[error("the bot has no MCP server with that name")]
     UnknownMcp,
     #[error("there is no approval waiting with that id in this conversation")]
@@ -260,8 +262,43 @@ pub fn list(bots_dir: &Path) -> Result<Vec<BotSummary>, BotError> {
 /// Makes a bot's folder and its two files. A name already taken gets the next free folder, so no
 /// existing bot is overwritten.
 pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
+    let settings = settings_for_new(&bot)?;
+    let base = slug(&settings.name);
+    fs::create_dir_all(bots_dir)?;
+    let (id, dir) = claim_folder(bots_dir, &base)?;
+    write_new(&dir, &settings, &bot.instructions)?;
+    Ok(summary(id, settings))
+}
+
+/// One approval can create one bot, even if saving the approval status has to be retried.
+pub(super) fn create_for_request(
+    bots_dir: &Path,
+    request: &str,
+    bot: NewBot,
+) -> Result<BotSummary, BotError> {
+    let request = uuid::Uuid::parse_str(request).map_err(|_| BotError::UnknownRequest)?;
+    let id = format!("requested-{}", request.simple());
+    let settings = settings_for_new(&bot)?;
+    let destination = bots_dir.join(&id);
+    if destination.exists() {
+        let folder = BotFolder::existing(bots_dir, &id)?;
+        return Ok(summary(id, folder.settings()?));
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".new-bot-")
+        .tempdir_in(bots_dir)?;
+    write_new(staging.path(), &settings, &bot.instructions)?;
+    fs::rename(staging.path(), destination)?;
+    Ok(summary(id, settings))
+}
+
+pub(super) fn validate_new(bot: &NewBot) -> Result<(), BotError> {
+    settings_for_new(bot).map(|_| ())
+}
+
+fn settings_for_new(bot: &NewBot) -> Result<BotSettings, BotError> {
     let name = bot.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > MAX_NAME {
+    if name.is_empty() || name.chars().count() > MAX_NAME || slug(&name).is_empty() {
         return Err(BotError::InvalidName);
     }
     if !COLORS.contains(&bot.color.as_str()) {
@@ -271,38 +308,29 @@ pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
         return Err(BotError::InvalidProvider);
     }
     check_instructions(&bot.instructions)?;
-    let team = team_of(bot.team)?;
-    let model = model_of(bot.model)?;
-    let base = slug(&name);
-    if base.is_empty() {
-        return Err(BotError::InvalidName);
-    }
-
-    fs::create_dir_all(bots_dir)?;
-    let (id, dir) = claim_folder(bots_dir, &base)?;
-    let instructions = if bot.instructions.trim().is_empty() {
-        format!("Você é {name}.")
-    } else {
-        bot.instructions
-    };
-    fs::write(dir.join(INSTRUCTIONS_FILE), instructions)?;
-    let settings = BotSettings {
+    let team = team_of(bot.team.clone())?;
+    let model = model_of(bot.model.clone())?;
+    Ok(BotSettings {
         name,
-        color: bot.color,
-        provider: bot.provider,
+        color: bot.color.clone(),
+        provider: bot.provider.clone(),
         model,
         team,
         repos: Vec::new(),
         commands: Vec::new(),
         workers: Vec::new(),
-    };
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+    })
+}
+
+fn write_new(dir: &Path, settings: &BotSettings, instructions: &str) -> Result<(), BotError> {
+    fs::write(dir.join(INSTRUCTIONS_FILE), instructions)?;
+    let text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     fs::write(dir.join(SETTINGS_FILE), text)?;
-    Ok(summary(id, settings))
+    Ok(())
 }
 
 /// The instructions a bot is given: something to say, and no more than the limit.
-fn check_instructions(instructions: &str) -> Result<(), BotError> {
+pub(super) fn check_instructions(instructions: &str) -> Result<(), BotError> {
     let length = instructions.trim().chars().count();
     if length == 0 || length > MAX_INSTRUCTIONS {
         return Err(BotError::InvalidInstructions);

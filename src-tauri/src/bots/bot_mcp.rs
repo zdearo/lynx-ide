@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -14,6 +15,8 @@ use specta::Type;
 use super::bot_bridge::SERVER_NAME;
 use super::bot_folder::BotError;
 use crate::private_file;
+
+static MUTATION: Mutex<()> = Mutex::new(());
 
 const FILE: &str = "mcp.json";
 const MAX_SERVERS: usize = 16;
@@ -80,6 +83,7 @@ pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
     if incoming.is_empty() {
         return Err(BotError::InvalidMcp("it has no server in it".to_owned()));
     }
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = read(bot_dir)?;
     for (name, entry) in incoming {
         check(name, entry)?;
@@ -94,8 +98,35 @@ pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
     list(bot_dir)
 }
 
+/// Checks an addition that cannot silently replace a connection the person set up.
+pub(super) fn check_addition(bot_dir: &Path, name: &str, entry: &Value) -> Result<(), BotError> {
+    check(name, entry)?;
+    let all = read(bot_dir)?;
+    if let Some(known) = all.get(name) {
+        if known != entry {
+            return Err(BotError::InvalidMcp(format!(
+                "{name}: that name is already in use"
+            )));
+        }
+    } else if all.len() >= MAX_SERVERS {
+        return Err(BotError::InvalidMcp(format!(
+            "a bot can have up to {MAX_SERVERS} servers"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn add_proposed(bot_dir: &Path, name: &str, entry: &Value) -> Result<(), BotError> {
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    check_addition(bot_dir, name, entry)?;
+    let mut all = read(bot_dir)?;
+    all.insert(name.into(), entry.clone());
+    write(bot_dir, &all)
+}
+
 /// Removes a server from the bot. Returns the bot's servers after the removal.
 pub fn remove(bot_dir: &Path, name: &str) -> Result<Vec<BotMcpServer>, BotError> {
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = read(bot_dir)?;
     if all.remove(name).is_none() {
         return Err(BotError::UnknownMcp);

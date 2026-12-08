@@ -13,8 +13,9 @@ use crate::process::blocking_task::run_blocking;
 use crate::team::team_events::TeamChanged;
 use crate::team::team_service::TeamService;
 
-use super::bot_access::{AccessState, Grant, RegisteredRepos, RequestKind};
+use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_chat::{BotChat, BotReply, Submitted};
+use super::bot_configuration;
 use super::bot_conversation::{Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{self, BotDetail, BotError, BotSetup, BotSummary, BotsRoot, NewBot};
@@ -421,8 +422,7 @@ pub async fn bots_grants(
     run_blocking(move || Ok::<_, AppError>(bot_folder::grants(&root.0, &id)?)).await
 }
 
-/// Approves a bot's request to read a repository: the bot may read it from now on, and it is woken to
-/// go on with its task. Refused while the bot is answering; the grant then applies to its next answer.
+/// Applies the stored request the person approved and wakes the bot to continue.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_approve_access(
@@ -438,51 +438,22 @@ pub async fn bots_approve_access(
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     run_blocking(move || {
-        let asked = chat.pending_request(&id, &thread, &message_id)?;
-        let note = match asked.kind {
-            RequestKind::Project => {
-                let repo_id = asked.repo_id.clone().unwrap_or_default();
-                if !repos.repos().iter().any(|repo| repo.id == repo_id) {
-                    return Err(AppError::Bot(bot_folder::BotError::UnknownRepo));
-                }
-                let name = asked.items.first().cloned().unwrap_or_default();
-                bot_folder::grant(
-                    &root.0,
-                    &id,
-                    Grant {
-                        id: repo_id,
-                        name: name.clone(),
-                    },
-                )?;
-                format!("A pessoa aprovou seu acesso a {name}. Retome a tarefa de onde parou.")
-            }
-            RequestKind::Workers => {
-                let repo_id = asked.repo_id.clone().unwrap_or_default();
-                if !repos.repos().iter().any(|repo| repo.id == repo_id) {
-                    return Err(AppError::Bot(bot_folder::BotError::UnknownRepo));
-                }
-                let name = asked.items.first().cloned().unwrap_or_default();
-                bot_folder::grant_workers(
-                    &root.0,
-                    &id,
-                    Grant {
-                        id: repo_id,
-                        name: name.clone(),
-                    },
-                )?;
-                format!(
-                    "A pessoa liberou você a lançar agentes em {name}. Eles rodam sem pedir permissão. Retome a tarefa de onde parou."
-                )
-            }
-            RequestKind::Commands => {
-                command_permissions::allow(&root.0, &id, &asked.items)?;
-                format!(
-                    "A pessoa liberou estes comandos para você: {}. Retome a tarefa de onde parou.",
-                    asked.items.join(", ")
-                )
-            }
-        };
-        chat.decide_request(&id, &thread, &message_id, AccessState::Approved)?;
+        let (note, configuration) =
+            chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
+                Ok((
+                    apply_access(&root.0, &id, &message_id, repos.as_ref(), asked)?,
+                    asked.kind == RequestKind::Configuration,
+                ))
+            })?;
+        if configuration {
+            let session = SessionKey::thread(&id, &thread);
+            chat.wake(&session, &note);
+            BotChat::kick(Arc::clone(&chat), session);
+            return Ok(BotReply {
+                ok: true,
+                text: note,
+            });
+        }
         let key = bot_thread::key_of(&id, &thread);
         let mut on_text = |piece: &str| {
             let _ = BotReplyDelta {
@@ -502,6 +473,63 @@ pub async fn bots_approve_access(
     .await
 }
 
+fn apply_access(
+    root: &Path,
+    id: &str,
+    message_id: &str,
+    repos: &dyn RegisteredRepos,
+    asked: &AccessRequest,
+) -> Result<String, BotError> {
+    Ok(match asked.kind {
+        RequestKind::Project => {
+            let repo_id = asked.repo_id.clone().unwrap_or_default();
+            if !repos.repos().iter().any(|repo| repo.id == repo_id) {
+                return Err(BotError::UnknownRepo);
+            }
+            let name = asked.items.first().cloned().unwrap_or_default();
+            bot_folder::grant(
+                root,
+                id,
+                Grant {
+                    id: repo_id,
+                    name: name.clone(),
+                },
+            )?;
+            format!("A pessoa aprovou seu acesso a {name}. Retome a tarefa de onde parou.")
+        }
+        RequestKind::Workers => {
+            let repo_id = asked.repo_id.clone().unwrap_or_default();
+            if !repos.repos().iter().any(|repo| repo.id == repo_id) {
+                return Err(BotError::UnknownRepo);
+            }
+            let name = asked.items.first().cloned().unwrap_or_default();
+            bot_folder::grant_workers(
+                root,
+                id,
+                Grant {
+                    id: repo_id,
+                    name: name.clone(),
+                },
+            )?;
+            format!(
+                "A pessoa liberou você a lançar agentes em {name}. Eles rodam sem pedir permissão. Retome a tarefa de onde parou."
+            )
+        }
+        RequestKind::Commands => {
+            command_permissions::allow(root, id, &asked.items)?;
+            format!(
+                "A pessoa liberou estes comandos para você: {}. Retome a tarefa de onde parou.",
+                asked.items.join(", ")
+            )
+        }
+        RequestKind::Configuration => asked
+            .configuration
+            .as_ref()
+            .ok_or(BotError::UnknownRequest)?
+            .apply(root, id, message_id)?,
+    })
+}
+
 /// Refuses a bot's request to read a repository. The bot sees the refusal in the conversation.
 #[tauri::command]
 #[specta::specta]
@@ -513,7 +541,15 @@ pub async fn bots_deny_access(
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
-        chat.decide_request(&id, &thread, &message_id, AccessState::Denied)?;
+        let configuration =
+            chat.resolve_request(&id, &thread, &message_id, AccessState::Denied, |asked| {
+                Ok(asked.kind == RequestKind::Configuration)
+            })?;
+        if configuration {
+            let session = SessionKey::thread(&id, &thread);
+            chat.wake(&session, bot_configuration::REFUSED);
+            BotChat::kick(Arc::clone(&chat), session);
+        }
         Ok::<_, AppError>(())
     })
     .await

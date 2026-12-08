@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChatMessage, TurnRecord } from "@/bindings";
+import type { AccessRequest, ChatMessage, TurnRecord } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   botsConversation: vi.fn(),
@@ -21,9 +21,16 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/bindings", () => ({ commands: mocks }));
 
+const streams = vi.hoisted(() => ({
+  dropStream: vi.fn(),
+  dropStreams: vi.fn(),
+}));
+vi.mock("@/bots/use-streamed-text", () => streams);
+
 import {
   botAnswering,
   botThread,
+  channelThread,
   isWriting,
   queuedOf,
   runningTurnOf,
@@ -77,8 +84,12 @@ function threadState() {
     thinking: false,
     streaming: "",
     streamingAuthor: null as string | null,
+    streamId: 0,
+    draining: {} as Record<string, number>,
+    ended: false,
     status: null,
     requests: 0,
+    deciding: {} as Record<string, true>,
   };
 }
 
@@ -229,11 +240,21 @@ describe("sending to a bot", () => {
     });
     mocks.botsConversation.mockResolvedValue(ok([]));
 
-    await useBotChatStore.getState().send(THREAD, "oi");
+    const accepted = await useBotChatStore.getState().send(THREAD, "oi");
 
     const messages = current().messages ?? [];
     expect(messages.map((message) => message.author)).toEqual(["error"]);
     expect(current().thinking).toBe(false);
+    expect(accepted).toBe(false);
+  });
+
+  it("resolves true when the backend accepts the message", async () => {
+    mocks.botsQueueSend.mockResolvedValue(
+      ok({ status: "answered", reply: { ok: true, text: "Olá" } }),
+    );
+    mocks.botsConversation.mockResolvedValue(ok([]));
+
+    expect(await useBotChatStore.getState().send(THREAD, "oi")).toBe(true);
   });
 });
 
@@ -394,6 +415,26 @@ describe("the screen follows the turns of a bot", () => {
     expect(current().thinking).toBe(true);
   });
 
+  it("keeps the kept position of a stream whose saved reply is still drawing", async () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      streaming: "Olá, como",
+      streamingAuthor: "ada",
+      streamId: 4,
+    });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá, como vai", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+    streams.dropStream.mockClear();
+
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    // The message mounts with the prefix already drawn: its position must not be forgotten.
+    expect(current().draining).toEqual({ b1: 4 });
+    expect(streams.dropStream).not.toHaveBeenCalledWith(`${THREAD}#4`);
+  });
+
   it("keeps the text being written when no reply was saved since", async () => {
     showing([saved("u1", "oi", "user")], {
       thinking: true,
@@ -486,5 +527,402 @@ describe("stopping an answer", () => {
 
     expect(mocks.channelsStop).toHaveBeenCalledWith("dev");
     expect(mocks.botsStop).not.toHaveBeenCalled();
+  });
+});
+
+describe("a saved message ends the stream of its author", () => {
+  const CHANNEL = channelThread("sala");
+
+  it("a direct chat's reply announced at once (a wake, an approval) ends its stream", () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      streaming: "Olá",
+      streamingAuthor: "ada",
+      streamId: 2,
+    });
+
+    useBotChatStore
+      .getState()
+      .added(THREAD, saved("b1", "Olá, tudo bem?", "bot"));
+
+    expect(current().streaming).toBe("");
+    expect(current().streamingAuthor).toBeNull();
+    expect(current().draining).toEqual({ b1: 2 });
+  });
+
+  it("an access request card keeps the reply being written", () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      streaming: "Vou ver",
+      streamingAuthor: "ada",
+    });
+    const card = {
+      ...saved("c1", "Posso ler a pasta?", "bot"),
+      request: {} as never,
+    };
+
+    useBotChatStore.getState().added(THREAD, card);
+
+    expect(current().streaming).toBe("Vou ver");
+    expect(current().draining).toEqual({});
+  });
+
+  it("a channel ends the stream only with the reply of the same speaker", () => {
+    useBotChatStore.setState({
+      threads: {
+        [CHANNEL]: {
+          ...threadState(),
+          messages: [],
+          thinking: true,
+          streaming: "Pois é",
+          streamingAuthor: "ana",
+          streamId: 5,
+        },
+      },
+    });
+    const channel = () => useBotChatStore.getState().threads[CHANNEL];
+
+    useBotChatStore.getState().added(CHANNEL, {
+      ...saved("x1", "outra coisa", "bot"),
+      speaker: "beto",
+    });
+    expect(channel()?.streaming).toBe("Pois é");
+
+    useBotChatStore.getState().added(CHANNEL, {
+      ...saved("x2", "Pois é, verdade.", "bot"),
+      speaker: "ana",
+    });
+    expect(channel()?.streaming).toBe("");
+    expect(channel()?.draining).toEqual({ x2: 5 });
+  });
+});
+
+describe("a reply that arrives while a turn is active is drawn", () => {
+  const CHANNEL = channelThread("sala");
+
+  it("draws a final reply that came with no piece before it", async () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      requests: 1,
+      streamId: 3,
+    });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá, tudo bem?", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    expect(current().draining).toEqual({ b1: 4 });
+    expect(current().streamId).toBe(4);
+    expect(current().streaming).toBe("");
+  });
+
+  it("does not draw history loaded when nothing is being written", async () => {
+    showing([saved("u1", "oi", "user")]);
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    expect(current().draining).toEqual({});
+  });
+
+  it("does not draw the first load of a conversation", async () => {
+    useBotChatStore.setState({ threads: { [THREAD]: threadState() } });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+
+    await useBotChatStore.getState().load(THREAD);
+
+    expect(current().draining).toEqual({});
+  });
+
+  it("a stopped reply shows at once, even while the turn was active", async () => {
+    showing([saved("u1", "oi", "user")], { thinking: true, requests: 1 });
+    mocks.botsConversation.mockResolvedValue(
+      ok([
+        saved("u1", "oi", "user"),
+        { ...saved("b1", "Olá", "bot"), stopped: true },
+      ]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    expect(current().draining).toEqual({});
+  });
+
+  it("a channel's reply announced with no piece before it is drawn", () => {
+    useBotChatStore.setState({
+      threads: {
+        [CHANNEL]: {
+          ...threadState(),
+          messages: [],
+          thinking: true,
+          streamId: 6,
+          status: { phase: "answering", author: "ana", waiting: [] },
+        },
+      },
+    });
+
+    useBotChatStore.getState().added(CHANNEL, {
+      ...saved("x3", "Pois é.", "bot"),
+      speaker: "ana",
+    });
+
+    expect(useBotChatStore.getState().threads[CHANNEL]?.draining).toEqual({
+      x3: 7,
+    });
+  });
+
+  it("drops a late piece of the reply just saved, so no second bubble repeats it", async () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      requests: 1,
+      streamId: 3,
+    });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá, tudo bem?", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    useBotChatStore.getState().delta(THREAD, "ada", " tudo bem?");
+
+    expect(current().streaming).toBe("");
+    expect(current().streamId).toBe(4);
+    expect(current().draining).toEqual({ b1: 4 });
+  });
+
+  it("a wake after a saved reply streams all of its pieces, not only the first", async () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      requests: 1,
+      streamId: 3,
+    });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá, tudo bem?", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([]));
+    await useBotChatStore.getState().turnsChanged(THREAD);
+    // The request is over: nothing writes, and the wake is not in the turns.
+    mocks.botsTurns.mockResolvedValue(ok([]));
+    useBotChatStore.setState({
+      threads: { [THREAD]: { ...current(), thinking: false, requests: 0 } },
+    });
+
+    useBotChatStore.getState().delta(THREAD, "ada", "Oi");
+    useBotChatStore.getState().delta(THREAD, "ada", ", o lembrete chegou");
+
+    expect(current().streaming).toBe("Oi, o lembrete chegou");
+    expect(current().ended).toBe(false);
+    expect(current().draining).toEqual({ b1: 4 });
+  });
+
+  it("a queued turn that starts after the saved reply streams as its own reply", async () => {
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      requests: 1,
+      streamId: 3,
+    });
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("u1", "oi", "user"), saved("b1", "Olá, tudo bem?", "bot")]),
+    );
+    mocks.botsTurns.mockResolvedValue(ok([turn("t2", "running", "segunda")]));
+    await useBotChatStore.getState().turnsChanged(THREAD);
+
+    useBotChatStore.getState().delta(THREAD, "ada", "Segunda");
+
+    expect(current().streaming).toBe("Segunda");
+    expect(current().draining).toEqual({ b1: 4 });
+  });
+});
+
+describe("deciding an access request", () => {
+  const ASK = "pedido-1";
+  const REPLY = { ok: true, text: "" };
+
+  /** A bot's request in the conversation, as the backend saves it. */
+  function asked(request: Partial<AccessRequest>): ChatMessage {
+    return {
+      ...saved(ASK, "Motivo da mudança", "bot"),
+      request: {
+        kind: "configuration",
+        items: [],
+        repoId: null,
+        state: "pending",
+        ...request,
+      } as AccessRequest,
+    };
+  }
+
+  /** The conversation as the backend reads it again after the decision: the request answered. */
+  function answeredAs(state: "approved" | "denied"): ChatMessage[] {
+    return [{ ...asked({ state }) }];
+  }
+
+  beforeEach(() => {
+    resetMocks();
+    showing([]);
+  });
+
+  it("approves a configuration change once, reads the conversation again, and writes no reply itself", async () => {
+    showing([
+      asked({
+        configuration: { operation: "updateInstructions", instructions: "x" },
+      }),
+    ]);
+    mocks.botsApproveAccess.mockResolvedValue(ok(REPLY));
+    mocks.botsConversation.mockResolvedValue(
+      ok(
+        answeredAs("approved").map((message) => ({
+          ...message,
+          request: {
+            ...message.request!,
+            configuration: {
+              operation: "updateInstructions",
+              instructions: "x",
+            },
+          },
+        })),
+      ),
+    );
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+
+    expect(mocks.botsApproveAccess).toHaveBeenCalledTimes(1);
+    expect(mocks.botsApproveAccess).toHaveBeenCalledWith("ada", "t1", ASK);
+    expect(mocks.botsDenyAccess).not.toHaveBeenCalled();
+    expect(mocks.botsConversation).toHaveBeenCalled();
+    expect(current().thinking).toBe(false);
+    expect(current().deciding).toEqual({});
+    expect(current().messages?.[0]?.request?.state).toBe("approved");
+  });
+
+  it("ignores a second decision while the first one is in flight", async () => {
+    showing([
+      asked({
+        configuration: {
+          operation: "createBot",
+          name: "Ana",
+          instructions: "x",
+        },
+      }),
+    ]);
+    let finish!: (value: unknown) => void;
+    mocks.botsApproveAccess.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+
+    const first = useBotChatStore
+      .getState()
+      .decideAccess(THREAD, "ada", ASK, true);
+    const second = useBotChatStore
+      .getState()
+      .decideAccess(THREAD, "ada", ASK, true);
+    await second;
+
+    expect(current().deciding).toEqual({ [ASK]: true });
+    expect(mocks.botsApproveAccess).toHaveBeenCalledTimes(1);
+
+    finish(ok(REPLY));
+    await first;
+    expect(current().deciding).toEqual({});
+  });
+
+  it("does not send a decision for a request already answered", async () => {
+    showing([asked({ state: "denied" })]);
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+
+    expect(mocks.botsApproveAccess).not.toHaveBeenCalled();
+    expect(mocks.botsDenyAccess).not.toHaveBeenCalled();
+  });
+
+  it("refuses a configuration change through the deny command, without approving it", async () => {
+    showing([
+      asked({
+        configuration: {
+          operation: "addMcpUrl",
+          name: "docs",
+          url: "https://a.test/mcp",
+        },
+      }),
+    ]);
+    mocks.botsDenyAccess.mockResolvedValue(ok(null));
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, false);
+
+    expect(mocks.botsDenyAccess).toHaveBeenCalledWith("ada", "t1", ASK);
+    expect(mocks.botsApproveAccess).not.toHaveBeenCalled();
+    expect(current().deciding).toEqual({});
+  });
+
+  it("a failed approval clears the decision, so the person can try again", async () => {
+    showing([
+      asked({
+        configuration: { operation: "updateInstructions", instructions: "x" },
+      }),
+    ]);
+    mocks.botsApproveAccess
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { kind: "unknownRequest", message: "sem pedido" },
+      })
+      .mockResolvedValueOnce(ok(REPLY));
+
+    await expect(
+      useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true),
+    ).rejects.toThrow("sem pedido");
+    expect(current().deciding).toEqual({});
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+    expect(mocks.botsApproveAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it("a request without the configuration field, as older history saved it, is approved as a project", async () => {
+    showing([
+      {
+        ...saved(ASK, "Quero ler o projeto", "bot"),
+        request: {
+          kind: "project",
+          items: ["lynx"],
+          repoId: "r1",
+          state: "pending",
+        } as AccessRequest,
+      },
+    ]);
+    let writingDuringCall = false;
+    mocks.botsApproveAccess.mockImplementation(async () => {
+      writingDuringCall = current().thinking;
+      return ok(REPLY);
+    });
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+
+    expect(writingDuringCall).toBe(true);
+    expect(current().thinking).toBe(false);
+  });
+
+  it("a configuration change's approval is followed by the bot's wake, which streams in the thread", async () => {
+    showing([
+      asked({
+        configuration: { operation: "updateInstructions", instructions: "x" },
+      }),
+    ]);
+    mocks.botsApproveAccess.mockResolvedValue(ok(REPLY));
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+    useBotChatStore.getState().delta(THREAD, "ada", "Pronto");
+
+    expect(current().streaming).toBe("Pronto");
+    expect(current().thinking).toBe(true);
   });
 });

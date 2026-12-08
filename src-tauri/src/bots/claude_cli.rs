@@ -48,6 +48,9 @@ const SKILL_TOOL: &str = "Skill";
 /// The tool that runs commands. A bot gets it only with patterns to run: the CLI refuses any command
 /// that does not match one, and one chained to a match.
 const BASH_TOOL: &str = "Bash";
+/// How a bot's reply draws an interface, for the person's direct chats only. Only the prompt carries it:
+/// it adds no tool and no permission. Channels and the helper turns (`ask_in`) never get it.
+const GENERATED_UI_GUIDE: &str = include_str!("../../../src/bots/generated-ui/catalog-guide.txt");
 /// Files a bot is never let read, even inside a granted repository: keys, tokens and credentials.
 const SECRET_DENIALS: [&str; 6] = [
     "Read(**/.env)",
@@ -331,6 +334,7 @@ impl ClaudeCli {
             });
         }
         let instructions = folder.instructions()?;
+        let system_prompt = system_prompt_of(folder.dir(), session, &instructions);
         // The session lives for the whole run: the bot's tool calls reach the app only while it does.
         let label = session.label();
         let session = session.to_string();
@@ -367,7 +371,7 @@ impl ClaudeCli {
             .map(|bridge| bridge.open_turn(&session, reach.gated.clone(), reach.protected));
         self.run_in(
             folder.dir(),
-            &system_prompt_of(folder.dir(), &instructions),
+            &system_prompt,
             settings.model.as_deref(),
             &reach,
             message,
@@ -514,9 +518,23 @@ fn bot_instructions() -> String {
     )
 }
 
-/// The bot's system prompt: the base, its instructions, and what it remembers.
-fn system_prompt_of(bot_dir: &Path, instructions: &str) -> String {
+/// The interface guide a turn gets: only a direct chat's, and nothing when the guide is blank.
+fn guide_for(session: &SessionKey, guide: &'static str) -> Option<&'static str> {
+    let guide = guide.trim();
+    match session {
+        SessionKey::Thread { .. } if !guide.is_empty() => Some(guide),
+        _ => None,
+    }
+}
+
+/// The bot's system prompt: the base, its instructions, the interface guide for a direct chat, and what
+/// it remembers.
+fn system_prompt_of(bot_dir: &Path, session: &SessionKey, instructions: &str) -> String {
     let prompt = base_instructions::with_base(instructions);
+    let prompt = match guide_for(session, GENERATED_UI_GUIDE) {
+        Some(guide) => format!("{prompt}\n\n{guide}"),
+        None => prompt,
+    };
     [
         bot_memory::prompt_section(bot_dir),
         bot_topics::index_section(bot_dir),
@@ -828,19 +846,74 @@ mod tests {
         );
     }
 
+    const THREAD: &str = "0123456789abcdef0123456789abcdef";
+
     #[test]
     fn what_the_bot_remembers_follows_its_instructions_in_the_prompt() {
         let dir = tempfile::tempdir().expect("temp dir");
+        let channel = SessionKey::of("ada", "ch-dev");
         assert_eq!(
-            system_prompt_of(dir.path(), "Ajude."),
+            system_prompt_of(dir.path(), &channel, "Ajude."),
             base_instructions::with_base("Ajude."),
-            "no memory, nothing added"
+            "no memory and no guide in a channel, nothing added"
         );
 
         bot_memory::add(dir.path(), "gosta de café", "2026-10-26").expect("added");
-        let prompt = system_prompt_of(dir.path(), "Ajude.");
+        let prompt = system_prompt_of(dir.path(), &channel, "Ajude.");
         let (instructions, memory) = (prompt.find("Ajude."), prompt.find("gosta de café"));
         assert!(instructions < memory && memory.is_some(), "{prompt}");
+    }
+
+    /// The real guide must be in place: a placeholder (empty file) or a guide without the reply fence
+    /// fails here, so a direct chat never ships without the interface.
+    #[test]
+    fn a_direct_chat_prompt_carries_the_real_guide_after_the_instructions_and_before_memory() {
+        let guide = GENERATED_UI_GUIDE.trim();
+        assert!(
+            !guide.is_empty(),
+            "the interface guide is still an empty placeholder"
+        );
+        assert!(
+            guide.contains("```lynx-ui"),
+            "the guide has no lynx-ui fence"
+        );
+        assert!(
+            guide.contains("lynx-progress"),
+            "the guide has no public progress summary instructions"
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        bot_memory::add(dir.path(), "gosta de café", "2026-10-26").expect("added");
+        let thread = SessionKey::thread("ada", THREAD);
+        let head = format!("{}\n\n{guide}", base_instructions::with_base("Ajude."));
+
+        let prompt = system_prompt_of(dir.path(), &thread, "Ajude.");
+        assert!(prompt.starts_with(&head), "{prompt}");
+        assert!(prompt[head.len()..].contains("gosta de café"), "{prompt}");
+    }
+
+    #[test]
+    fn only_a_direct_chat_gets_the_guide_and_a_blank_guide_adds_nothing() {
+        let thread = SessionKey::thread("ada", THREAD);
+        let channel = SessionKey::of("ada", "ch-dev");
+        assert_eq!(guide_for(&thread, "  Guia  \n"), Some("Guia"));
+        assert_eq!(guide_for(&thread, " \n"), None);
+        assert_eq!(guide_for(&channel, "Guia"), None);
+    }
+
+    /// The guide only describes what the reply may draw. A `bot_*` or `lynx_*` name in it must be one a bot
+    /// has: `bot_tools::names` includes the orchestration tools a coordinator gets, and not `lynx_report`.
+    #[test]
+    fn the_guide_names_no_tool_the_bot_does_not_have() {
+        let names = bot_tools::names();
+        for word in GENERATED_UI_GUIDE.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if (word.starts_with("lynx_") || word.starts_with("bot_")) && !word.ends_with('_') {
+                assert!(
+                    names.iter().any(|name| name == word),
+                    "{word} is not a tool of a bot"
+                );
+            }
+        }
     }
 
     #[test]

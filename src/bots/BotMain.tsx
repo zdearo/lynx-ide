@@ -1,7 +1,6 @@
+import { lazy, Suspense } from "react";
 import type { BotSummary, ChannelSummary } from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
-import { BotChat } from "@/bots/BotChat";
-import { ChannelChat } from "@/bots/ChannelChat";
 import {
   selectedBotOf,
   selectedChannelOf,
@@ -11,6 +10,16 @@ import { ChatsIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
+
+// Chat brings the generative renderer and its controls; load it when a conversation opens.
+const BotChat = lazy(() =>
+  import("@/bots/BotChat").then(({ BotChat }) => ({ default: BotChat })),
+);
+const ChannelChat = lazy(() =>
+  import("@/bots/ChannelChat").then(({ ChannelChat }) => ({
+    default: ChannelChat,
+  })),
+);
 
 /** The bar above the conversation: the two panel toggles, and the bot or channel it belongs to. */
 export function BotTopBar({
@@ -82,7 +91,9 @@ export function BotArea() {
   if (channel) {
     return (
       <div className="absolute inset-0 bg-background">
-        <ChannelChat key={channel.id} channel={channel} bots={bots ?? []} />
+        <Suspense fallback={null}>
+          <ChannelChat key={channel.id} channel={channel} bots={bots ?? []} />
+        </Suspense>
       </div>
     );
   }
@@ -95,7 +106,9 @@ export function BotArea() {
   }
   return (
     <div className="absolute inset-0 bg-background">
-      <BotChat key={bot.id} bot={bot} />
+      <Suspense fallback={null}>
+        <BotChat key={bot.id} bot={bot} />
+      </Suspense>
     </div>
   );
 }

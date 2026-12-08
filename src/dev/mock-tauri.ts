@@ -38,6 +38,7 @@ import type {
   TerminalInfo,
   TurnRecord,
   UpdateStatus,
+  WorkerRow,
   WorktreeInfo,
 } from "@/bindings";
 import {
@@ -655,6 +656,7 @@ export function installMockTauri(scenario: string): void {
   let mockJevKey = false;
   const mockCommands = new Map<string, string[]>();
   const mockWorkerGrants = new Map<string, { id: string; name: string }[]>();
+  const mockBotWorkers = new Map<string, WorkerRow[]>();
   const mockRunning = new Map<string, RunningCommand[]>();
   const mockSkills = new Map<string, { name: string; description: string }[]>();
   const mockMcp = new Map<
@@ -2374,12 +2376,19 @@ export function installMockTauri(scenario: string): void {
           teamChanged();
           return null;
         }
-        // Sample answers for the screens: a channel's workers in each state, one kept change list, and one question per
-        // state. A thread's workers are none in the mock; its real progress comes from the team.
-        case "team_worker_progress":
-          return String(args.origin).includes(":ch-")
+        // Sample answers for channels, or workers started by a direct conversation in a test.
+        case "team_worker_progress": {
+          const [, bot, thread] = String(args.origin).split(":");
+          return thread?.startsWith("ch-")
             ? structuredClone(DEMO_PROGRESS)
-            : [];
+            : (mockBotWorkers.get(bot ?? "") ?? []).map(
+                ({ memberId, role, running }) => ({
+                  memberId,
+                  role,
+                  state: running ? "running" : "done",
+                }),
+              );
+        }
         case "team_turn_changes":
           return String(args.messageId) === DEMO_REPORT_ID
             ? structuredClone(DEMO_CHANGES)
@@ -2542,7 +2551,7 @@ export function installMockTauri(scenario: string): void {
         case "bots_delete_impact":
           return { members: [], runningWorkers: 0, runs: 0 };
         case "bots_workers":
-          return [];
+          return structuredClone(mockBotWorkers.get(String(args.id)) ?? []);
         case "bots_grants":
           return structuredClone(mockGrants.get(String(args.id)) ?? []);
         case "bots_approve_access": {
@@ -3917,6 +3926,11 @@ export function installMockTauri(scenario: string): void {
         }
       },
       resizes: () => terminalResizes,
+      /** Simulate a bot starting workers while its chat is open. */
+      setBotWorkers: (bot: string, rows: WorkerRow[]) => {
+        mockBotWorkers.set(bot, structuredClone(rows));
+        teamChanged();
+      },
       /** The team's pairs and each member's orchestrator, as the e2e checks a line it drew or removed. */
       teamLines: () => {
         const { members, pairs } = useTeamStore.getState();

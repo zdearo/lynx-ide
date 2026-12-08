@@ -3,10 +3,7 @@ import { toast } from "sonner";
 
 import type { BotSummary } from "@/bindings";
 import { botThread, useBotChatStore } from "@/bots/bot-chat-store";
-import { BotWorkerProgress } from "@/bots/BotWorkerProgress";
-import { threadOrigin } from "@/bots/bot-origin";
 import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
-import { useWorkerProgress } from "@/bots/use-worker-progress";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
 import { ThreadSidebar } from "@/bots/ThreadSidebar";
@@ -16,8 +13,8 @@ import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
 
 /**
- * The conversation with one bot across the main area: the thread picked in the list. The Bots view
- * turns on full-width replies; embedded uses keep the default prose measure unless they ask for it.
+ * The conversation with one bot across the main area: the thread picked in the list.
+ * Its workers are shown in the Agents side panel, not above the conversation.
  */
 export function BotChat({
   bot,
@@ -34,9 +31,6 @@ export function BotChat({
   const docked = useMediaQuery(THREADS_DOCKED_QUERY);
   const thread = useBotsStore((state) => shownThreadOf(state, bot.id));
   const key = thread ? botThread(bot.id, thread) : null;
-  // The workers this thread's turns started: their session is `bot:<bot>:<thread>`, the same one the team keeps.
-  const origin = thread ? threadOrigin(bot.id, thread) : null;
-  const progress = useWorkerProgress(origin ? [origin] : []);
   // Whether the bot is writing here. When it stops, the list is read again: the first message of a
   // thread has just given it its title, and the thread is now the most recently active.
   const writing = useBotChatStore((state) =>
@@ -67,7 +61,6 @@ export function BotChat({
         />
       )}
       <div className="h-full min-w-0 flex-1">
-        <BotWorkerProgress rows={progress} />
         <Conversation
           key={key}
           thread={key}

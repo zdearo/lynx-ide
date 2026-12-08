@@ -146,6 +146,7 @@ function BotChatBody({ member }: { member: TeamBot }) {
           empty={text.empty(bot.name)}
           loadFailed={text.loadFailed}
           botOf={() => bot}
+          wideReplies
         />
       )}
     </div>

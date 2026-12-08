@@ -6186,6 +6186,71 @@ for (const width of [760, 1600]) {
   });
 }
 
+// Starting workers must not push a direct chat's composer below the bottom of the window.
+await session("?mock=full", 1360, 600, async (p) => {
+  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.waitFor();
+  await settle(p, 300);
+  const composerBottom = () =>
+    composer.evaluate((el) => el.getBoundingClientRect().bottom);
+  const before = await composerBottom();
+  const tasks = [
+    "Implement chat layout",
+    "Review Markdown wrapping",
+    "Test canvas resize",
+    "Verify keyboard focus",
+    "Review sidebar",
+    "Check frontend build",
+  ];
+  await p.evaluate((names) => {
+    window.__lynxMock.setBotWorkers(
+      "lead",
+      names.map((task, i) => ({
+        memberId: `chat-worker-${i}`,
+        role: task,
+        task,
+        taskState: "running",
+        harness: "codex",
+        worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
+        sessionId: `chat-worker-session-${i}`,
+        dispatchState: "running",
+        running: true,
+        agentStatus: null,
+      })),
+    );
+  }, tasks);
+  await settle(p, 300);
+  const after = await composerBottom();
+  const inline = p.getByRole("region", { name: "Workers", exact: true });
+  check(
+    "direct bot workers do not appear above the chat or move its composer",
+    (await inline.count()) === 0 &&
+      Math.abs(before - after) < 2 &&
+      after <= 600,
+    JSON.stringify({ before, after, inline: await inline.count() }),
+  );
+
+  await p.getByRole("button", { name: "Agents", exact: true }).click();
+  const workerList = p
+    .getByRole("complementary", { name: "Side panel" })
+    .getByRole("list", { name: "Agents", exact: true });
+  await workerList.getByText(tasks[0], { exact: true }).waitFor();
+  check(
+    "the same workers remain available in the Agents sidebar",
+    (await workerList.getByRole("listitem").count()) === tasks.length &&
+      (await inline.count()) === 0 &&
+      (await composerBottom()) <= 600,
+  );
+});
+
 // The team is a prototype of a coordinator's run, so only the mock offers it. The map draws the team's cards on a
 // canvas, a member's panel opens over it, and a member's terminal opens in its own card in terminal mode.
 const teamNodes = (p) =>
@@ -6196,6 +6261,67 @@ const teamEdges = async (p) =>
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
+
+// The same bot chat, when embedded in Team, must grow and shrink with the card rather than stop at the prose cap.
+await session("?mock=full", 1480, 860, async (p) => {
+  await switchWorkspace(p, "Work");
+  await worktreeRow(p, /^docs\/readme/).click();
+  const bot = p.locator('[data-team-id="docs-lead"]');
+  await bot.press("Enter");
+  const composer = bot.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.fill("Como o time está organizando a revisão do guia?");
+  await composer.press("Enter");
+  const log = bot.getByRole("log");
+  const streaming = log.locator('article[aria-busy="true"] .leading-relaxed');
+  await streaming.waitFor({ timeout: 12000 });
+  const markdownBox = (markdown) =>
+    markdown.evaluate((el) => ({
+      width: el.clientWidth,
+      available: el.parentElement.clientWidth,
+      maxWidth: getComputedStyle(el).maxWidth,
+    }));
+  const fillsColumn = (box) =>
+    box.maxWidth === "none" && Math.abs(box.width - box.available) < 2;
+  const whileWriting = await markdownBox(streaming);
+  check(
+    "streaming bot Markdown fills the Team card's message column",
+    fillsColumn(whileWriting),
+    JSON.stringify(whileWriting),
+  );
+  const reply = log
+    .locator("article:not([aria-busy]) .leading-relaxed")
+    .filter({ hasText: "Revisar o PR" });
+  await reply.waitFor({ timeout: 12000 });
+  await settle(p, 400);
+  await untilAnimationsEnd(p);
+  const normal = await markdownBox(reply);
+  const edge = p.locator('[data-owner="docs-lead"] [data-resize="right"]');
+  const dragEdge = async (dx) => {
+    const box = await edge.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 4;
+    await p.mouse.move(x, y);
+    await p.mouse.down();
+    await p.mouse.move(x + dx, y, { steps: 8 });
+    await p.mouse.up();
+    await settle(p, 400);
+    await untilAnimationsEnd(p);
+    return markdownBox(reply);
+  };
+  const wide = await dragEdge(300);
+  const narrow = await dragEdge(-180);
+  check(
+    "saved bot Markdown follows the Team card through real resize drags",
+    [normal, wide, narrow].every(fillsColumn) &&
+      wide.width > normal.width + 100 &&
+      narrow.width < wide.width - 80,
+    JSON.stringify({ normal, wide, narrow }),
+  );
+});
+
 // A card's corner, from its transform, in model units: the zoom is taken out, so differences are card widths and rows.
 const cardAt = (p, id) =>
   p.evaluate((id) => {
@@ -7027,8 +7153,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 
   // A bot's chat, and an agent with no session, are drawn in the card: no terminal is mounted for either.
-  await p.getByRole("button", { name: /^docs\/readme/ }).click();
-  await settle(p, 300);
+  await switchWorkspace(p, "Work");
   await worktreeRow(p, /^docs\/readme/).click();
   // The team of the other worktree stays mounted, hidden, so the first card may be that one: wait for a shown card.
   await p.locator("[data-team-id]:visible").first().waitFor({ timeout: 15000 });
@@ -7050,7 +7175,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   const docsIds = [
     ...new Set(
       await p
-        .locator("[data-team-id]")
+        .locator("[data-team-id]:visible")
         .evaluateAll((els) => els.map((el) => el.getAttribute("data-team-id"))),
     ),
   ].filter((id) => id !== "docs-lead");

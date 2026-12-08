@@ -68,8 +68,8 @@ interface ConversationProps {
   /** Cards for decisions the person still owes the bot, shown just above the box. */
   approvals?: ReactNode;
   /**
-   * Let bot replies use the full message column. Only the Bots view's own chat turns this on; channels
-   * and chats embedded in Team cards keep the default prose measure.
+   * Let direct bot replies use the full message column, including in resizable Team cards.
+   * Channels keep the default prose measure.
    */
   wideReplies?: boolean;
 }

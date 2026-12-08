@@ -4,17 +4,19 @@ import { classHighlighter, highlightTree } from "@lezer/highlight";
 import { describe, expect, it } from "vitest";
 
 import {
-  LANGUAGE_OPTIONS,
   languageNameFor,
   loadLanguage,
-  resolveLanguage,
   type LanguageName,
 } from "@/editor/file-language";
-import { useEditorLanguageModes } from "@/editor/editor-language-modes";
 
 const files = [
   ["src/App.tsx", "tsx"],
   ["lib/util.MJS", "javascript"],
+  ["lib/core.mts", "typescript"],
+  ["src/Widget.jsx", "jsx"],
+  ["src/page.htm", "html"],
+  ["src/base.css", "css"],
+  ["bin/setup.py", "python"],
   ["README.md", "markdown"],
   ["src-tauri/src/lib.rs", "rust"],
   ["app/Http/UserController.PHP", "php"],
@@ -86,31 +88,16 @@ async function tokens(name: LanguageName, text: string) {
   return highlighted;
 }
 
-describe("language modes", () => {
+describe("automatic language detection", () => {
   it.each(files)("detects %s as %s", (file, expected) => {
     expect(languageNameFor(file)).toBe(expected);
   });
-  it("overrides auto-detection without changing any other worktree's choice", () => {
-    const { setMode } = useEditorLanguageModes.getState();
-    setMode("/work/one", "app.ts", "plain");
-    setMode("/work/two", "app.ts", "ruby");
-    const modes = useEditorLanguageModes.getState().modes;
-    expect(
-      resolveLanguage("app.ts", modes["/work/one\u0000app.ts"]),
-    ).toBeNull();
-    expect(resolveLanguage("app.ts", modes["/work/two\u0000app.ts"])).toBe(
-      "ruby",
+  it("loads all 31 detected languages and reuses a parser load", async () => {
+    const detected = new Set(
+      files.flatMap(([file]) => languageNameFor(file) ?? []),
     );
-    setMode("/work/one", "app.ts", "auto");
-    expect(
-      useEditorLanguageModes.getState().modes["/work/one\u0000app.ts"],
-    ).toBeUndefined();
-    expect(resolveLanguage("app.ts", "auto")).toBe("typescript");
-    setMode("/work/two", "app.ts", "auto");
-  });
-  it("can load every option and shares a parser load", async () => {
-    expect(LANGUAGE_OPTIONS).toHaveLength(31);
-    await Promise.all(LANGUAGE_OPTIONS.map(({ id }) => loadLanguage(id)));
+    expect(detected.size).toBe(31);
+    await Promise.all([...detected].map(loadLanguage));
     expect(loadLanguage("yaml")).toBe(loadLanguage("yaml"));
   });
   it.each(Object.entries(examples))(

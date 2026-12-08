@@ -54,7 +54,16 @@ impl WorkspaceService {
         Ok(repos)
     }
 
-    pub fn add_repo(&self, path: &str) -> Result<Repo, AppError> {
+    pub fn add_repo(&self, path: &str, folder_id: Option<&str>) -> Result<Repo, AppError> {
+        let _sync = self
+            .linked_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.validate_project_destination(folder_id)?;
+        self.register_repo(path, folder_id)
+    }
+
+    fn register_repo(&self, path: &str, folder_id: Option<&str>) -> Result<Repo, AppError> {
         let given = Path::new(path);
         if !given.is_dir() {
             return Err(AppError::NotAGitRepo(path.to_owned()));
@@ -89,7 +98,7 @@ impl WorkspaceService {
             id: uuid::Uuid::new_v4().to_string(),
             name: directory_name(&main.path),
             path: path_to_string(&main.path),
-            folder_id: None,
+            folder_id: folder_id.map(str::to_owned),
             linked_root_id: None,
             missing: false,
         };
@@ -97,9 +106,32 @@ impl WorkspaceService {
     }
 
     /// Creates an empty repository in `parent` and registers it like any other repo.
-    pub fn create_project(&self, parent: &str, name: &str) -> Result<Repo, AppError> {
+    pub fn create_project(
+        &self,
+        parent: &str,
+        name: &str,
+        folder_id: Option<&str>,
+    ) -> Result<Repo, AppError> {
+        let _sync = self
+            .linked_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.validate_project_destination(folder_id)?;
         let created = create_empty_project(Path::new(parent), name)?;
-        self.add_repo(&path_to_string(&created))
+        let repo = self.register_repo(&path_to_string(&created), folder_id)?;
+        // A fresh scan can discover the just-created repo before registration.
+        // The explicit destination still wins, unlike Add on an existing repo.
+        if let Some(root_id) = &repo.linked_root_id
+            && repo.folder_id.as_deref() != folder_id
+        {
+            self.database.place_linked_repo(&repo, root_id, folder_id)?;
+            return Ok(Repo {
+                folder_id: folder_id.map(str::to_owned),
+                linked_root_id: None,
+                ..repo
+            });
+        }
+        Ok(repo)
     }
 
     /// Forgets the repo; nothing on disk is touched. A repo a linked folder shows is kept out of that
@@ -307,11 +339,18 @@ impl WorkspaceService {
         Ok(folders)
     }
 
+    pub(super) fn validate_group_parent(&self, parent_id: Option<&str>) -> Result<(), AppError> {
+        if let Some(id) = parent_id
+            && self.find_folder(id)?.parent_id.is_some()
+        {
+            return Err(AppError::FolderDepth);
+        }
+        Ok(())
+    }
+
     pub fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<Folder, AppError> {
         let name = validate_folder_name(name)?;
-        if let Some(parent) = parent_id {
-            self.find_folder(parent)?;
-        }
+        self.validate_group_parent(parent_id)?;
         let folder = Folder {
             id: uuid::Uuid::new_v4().to_string(),
             name,
@@ -334,14 +373,15 @@ impl WorkspaceService {
 
     /// Refuses a move that would put a folder inside itself or one of its folders.
     pub fn move_folder(&self, folder_id: &str, parent_id: Option<&str>) -> Result<(), AppError> {
-        self.find_folder(folder_id)?;
-        if let Some(parent) = parent_id {
-            self.find_folder(parent)?;
-        }
+        let folder = self.find_folder(folder_id)?;
         let folders = self.database.list_folders()?;
         if would_create_cycle(&folders, folder_id, parent_id) {
             return Err(AppError::FolderCycle);
         }
+        if parent_id.is_some() && folder.parent_id.is_none() {
+            return Err(AppError::FolderDepth);
+        }
+        self.validate_group_parent(parent_id)?;
         self.database.move_folder(folder_id, parent_id)?;
         Ok(())
     }
@@ -375,12 +415,30 @@ impl WorkspaceService {
         Err(AppError::FolderNotFound(folder_id.to_owned()))
     }
 
-    pub fn move_repo(&self, repo_id: &str, folder_id: Option<&str>) -> Result<(), AppError> {
-        self.stored_repo(repo_id)?;
-        if let Some(folder) = folder_id {
-            self.find_folder(folder)?;
+    fn validate_project_destination(&self, folder_id: Option<&str>) -> Result<(), AppError> {
+        if let Some(id) = folder_id {
+            let folder = self.find_folder(id)?;
+            if let Some(parent) = folder.parent_id.as_deref()
+                && self.find_folder(parent)?.parent_id.is_some()
+            {
+                return Err(AppError::FolderDepth);
+            }
         }
-        self.database.move_repo(repo_id, folder_id)?;
+        Ok(())
+    }
+
+    pub fn move_repo(&self, repo_id: &str, folder_id: Option<&str>) -> Result<(), AppError> {
+        let _sync = self
+            .linked_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let repo = self.find_repo(repo_id)?;
+        self.validate_project_destination(folder_id)?;
+        if let Some(root_id) = repo.linked_root_id.as_deref() {
+            self.database.place_linked_repo(&repo, root_id, folder_id)?;
+        } else if !self.database.move_repo(repo_id, folder_id)? {
+            return Err(AppError::RepoNotFound(repo_id.to_owned()));
+        }
         Ok(())
     }
 
@@ -410,15 +468,6 @@ impl WorkspaceService {
             .into_iter()
             .find(|repo| repo.id == repo_id)
             .ok_or_else(|| AppError::RepoNotFound(repo_id.to_owned()))
-    }
-
-    /// A repo that can be changed. One a linked folder shows is refused: it has no row to change.
-    fn stored_repo(&self, repo_id: &str) -> Result<Repo, AppError> {
-        if let Some(repo) = self.database.find_repo(repo_id)? {
-            return Ok(repo);
-        }
-        self.find_repo(repo_id)?;
-        Err(LinkedFolderError::Managed.into())
     }
 }
 

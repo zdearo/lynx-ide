@@ -39,6 +39,8 @@ pub enum AppError {
     FolderNotFound(String),
     #[error("a folder cannot be moved into itself or into one of its own folders")]
     FolderCycle,
+    #[error("workspaces can contain only one level of groups")]
+    FolderDepth,
     #[error("location not found: {0}")]
     LocationNotFound(String),
     #[error("location is not a folder: {0}")]
@@ -131,6 +133,7 @@ pub enum IpcErrorKind {
     CannotRemoveMainWorktree,
     FolderNotFound,
     FolderCycle,
+    FolderDepth,
     LinkedFolder,
     Git,
     Storage,
@@ -215,6 +218,7 @@ impl From<AppError> for IpcError {
             AppError::CannotRemoveMainWorktree => IpcErrorKind::CannotRemoveMainWorktree,
             AppError::FolderNotFound(_) => IpcErrorKind::FolderNotFound,
             AppError::FolderCycle => IpcErrorKind::FolderCycle,
+            AppError::FolderDepth => IpcErrorKind::FolderDepth,
             AppError::LinkedFolder(_) => IpcErrorKind::LinkedFolder,
             AppError::LocationNotFound(_) => IpcErrorKind::PathNotFound,
             AppError::LocationNotADirectory(_) => IpcErrorKind::NotADirectory,

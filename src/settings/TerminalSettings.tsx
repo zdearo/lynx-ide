@@ -1,6 +1,10 @@
 import type { AppConfig, ColorScheme } from "@/bindings";
-import { PaletteIcon, SlidersIcon, TextAaIcon } from "@phosphor-icons/react";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CaretRightIcon } from "@phosphor-icons/react";
+import { toast } from "sonner";
+
+import { Button } from "@/components/ui/button";
+import { friendlyConfigError } from "@/config/config-store";
+import { errorMessage } from "@/lib/error-message";
 import { isMacPlatform } from "@/platform-shortcuts";
 import type { ChoiceOption } from "@/settings/choice-field";
 import {
@@ -8,13 +12,12 @@ import {
   StepperSetting,
   SwitchSetting,
 } from "@/settings/SettingFields";
-import { PalettePreview } from "@/settings/PalettePreview";
+import { SettingsFieldGroup } from "@/settings/SettingsFieldGroup";
+import { TerminalSettingsPreview } from "@/settings/TerminalSettingsPreview";
+import { updateSettings } from "@/settings/update-settings";
 import { useInstalledShells } from "@/settings/use-installed-shells";
 import { useSettings } from "@/settings/use-settings";
-import {
-  isColourScheme,
-  resolveTerminalTheme,
-} from "@/terminal/terminal-color-schemes";
+import { isColourScheme } from "@/terminal/terminal-color-schemes";
 import { copy } from "@/ui-copy";
 
 const MIN_FONT_SIZE = 8;
@@ -53,118 +56,184 @@ const THEMES: ChoiceOption[] = Object.entries(THEME_NAMES).map(
   ([value, label]) => ({ value, label }),
 );
 
-export function TerminalSettings() {
-  const { config, defaults, disabled, save } = useSettings();
+type TerminalPatch = Partial<AppConfig["terminal"]>;
+
+export function TerminalSettings({ tab }: { tab: "appearance" | "behavior" }) {
+  const { config, defaults, disabled } = useSettings();
   const shells = useInstalledShells();
   if (!config || !defaults) return null;
+  const text = copy.settings.terminal;
   const terminal = config.terminal;
   const defaultTerminal = defaults.terminal;
-  const update = (patch: Partial<AppConfig["terminal"]>) =>
-    save({ ...config, terminal: { ...terminal, ...patch } });
+
+  async function update(patch: TerminalPatch) {
+    const keys = Object.keys(patch) as (keyof TerminalPatch)[];
+    let previous: TerminalPatch = {};
+    await updateSettings((latest) => {
+      previous = Object.fromEntries(
+        keys.map((key) => [key, latest.terminal[key]]),
+      );
+      return { ...latest, terminal: { ...latest.terminal, ...patch } };
+    });
+
+    toast.success(text.saved, {
+      id: "terminal-settings-change",
+      toasterId: "settings",
+      action: {
+        label: text.undo,
+        onClick: () => {
+          let undone = false;
+          void updateSettings((latest) => {
+            if (!keys.every((key) => latest.terminal[key] === patch[key]))
+              return latest;
+            undone = true;
+            return { ...latest, terminal: { ...latest.terminal, ...previous } };
+          }).then(
+            () =>
+              undone
+                ? toast.success(text.undone, { toasterId: "settings" })
+                : toast.info(text.undoUnavailable, { toasterId: "settings" }),
+            (error: unknown) =>
+              toast.error(friendlyConfigError(errorMessage(error)), {
+                toasterId: "settings",
+              }),
+          );
+        },
+      },
+    });
+  }
+
   const shellOptions: ChoiceOption[] = [
-    { value: null, label: copy.settings.terminal.shell.login },
+    { value: null, label: text.shell.login },
     ...shells.map((path) => ({ value: path, label: path })),
   ];
-  const theme = resolveTerminalTheme(terminal);
+
+  if (tab === "appearance") {
+    return (
+      <div className="@container/appearance">
+        <div className="grid items-start gap-6 @min-3xl/appearance:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+          <div className="grid min-w-0 gap-5">
+            <SettingsFieldGroup title={text.groups.text}>
+              <ChoiceSetting
+                inline
+                id="terminal-font-family"
+                label={copy.settings.terminal.fontFamily.label}
+                hint={copy.settings.terminal.fontFamily.hint}
+                value={terminal.fontFamily}
+                defaultValue={defaultTerminal.fontFamily}
+                options={FONT_PRESETS}
+                custom={{
+                  label: copy.settings.terminal.fontFamily.custom,
+                  placeholder: copy.settings.terminal.fontFamily.placeholder,
+                }}
+                disabled={disabled}
+                onCommit={(fontFamily) => update({ fontFamily })}
+              />
+              <StepperSetting
+                inline
+                id="terminal-font-size"
+                label={copy.settings.terminal.fontSize.label}
+                hint={copy.settings.terminal.fontSize.hint}
+                value={terminal.fontSize}
+                defaultValue={defaultTerminal.fontSize}
+                min={MIN_FONT_SIZE}
+                max={MAX_FONT_SIZE}
+                disabled={disabled}
+                onCommit={(fontSize) => update({ fontSize })}
+              />
+            </SettingsFieldGroup>
+            <SettingsFieldGroup title={text.groups.colors}>
+              <ChoiceSetting
+                inline
+                id="terminal-color-scheme"
+                label={copy.settings.terminal.colorScheme.label}
+                hint={copy.settings.terminal.colorScheme.hint}
+                value={terminal.colorScheme}
+                defaultValue={defaultTerminal.colorScheme}
+                options={THEMES}
+                disabled={disabled}
+                onCommit={async (value) => {
+                  if (value !== null && isColourScheme(value)) {
+                    await update({ colorScheme: value });
+                  }
+                }}
+              />
+              <ChoiceSetting
+                inline
+                id="terminal-text-colours"
+                label={copy.settings.terminal.textColours.label}
+                hint={copy.settings.terminal.textColours.hint}
+                value={terminal.textColorScheme}
+                defaultValue={defaultTerminal.textColorScheme}
+                options={[
+                  {
+                    value: null,
+                    label: copy.settings.terminal.textColours.sameAsTheme,
+                  },
+                  ...THEMES,
+                ]}
+                disabled={disabled}
+                onCommit={(value) =>
+                  update({
+                    textColorScheme:
+                      value !== null && isColourScheme(value) ? value : null,
+                  })
+                }
+              />
+            </SettingsFieldGroup>
+            <details className="group/reset rounded-lg border border-hairline bg-sidebar">
+              <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-3 text-ui font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                <CaretRightIcon
+                  aria-hidden
+                  className="size-3.5 shrink-0 text-muted-foreground group-open/reset:rotate-90"
+                />
+                {text.restore.title}
+              </summary>
+              <div className="grid justify-items-start gap-2 px-3.5 pb-3">
+                <p className="text-nested text-muted-foreground">
+                  {text.restore.hint}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={
+                    disabled ||
+                    (terminal.fontFamily === defaultTerminal.fontFamily &&
+                      terminal.fontSize === defaultTerminal.fontSize &&
+                      terminal.colorScheme === defaultTerminal.colorScheme &&
+                      terminal.textColorScheme ===
+                        defaultTerminal.textColorScheme)
+                  }
+                  onClick={() => {
+                    void update({
+                      fontFamily: defaultTerminal.fontFamily,
+                      fontSize: defaultTerminal.fontSize,
+                      colorScheme: defaultTerminal.colorScheme,
+                      textColorScheme: defaultTerminal.textColorScheme,
+                    }).catch((error: unknown) =>
+                      toast.error(friendlyConfigError(errorMessage(error)), {
+                        toasterId: "settings",
+                      }),
+                    );
+                  }}
+                >
+                  {text.restore.action}
+                </Button>
+              </div>
+            </details>
+          </div>
+          <TerminalSettingsPreview terminal={terminal} />
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <Tabs defaultValue="text" className="gap-6">
-      <TabsList variant="line" aria-label={copy.settings.terminal.tabs.label}>
-        <TabsTrigger value="text">
-          <TextAaIcon aria-hidden className="size-3.5" />
-          {copy.settings.terminal.tabs.text}
-        </TabsTrigger>
-        <TabsTrigger value="appearance">
-          <PaletteIcon aria-hidden className="size-3.5" />
-          {copy.settings.terminal.tabs.appearance}
-        </TabsTrigger>
-        <TabsTrigger value="behavior">
-          <SlidersIcon aria-hidden className="size-3.5" />
-          {copy.settings.terminal.tabs.behavior}
-        </TabsTrigger>
-      </TabsList>
-
-      <TabsContent value="text" className="grid gap-5">
+    <div className="grid gap-5">
+      <SettingsFieldGroup title={text.groups.newTerminals}>
         <ChoiceSetting
-          id="terminal-font-family"
-          label={copy.settings.terminal.fontFamily.label}
-          hint={copy.settings.terminal.fontFamily.hint}
-          value={terminal.fontFamily}
-          defaultValue={defaultTerminal.fontFamily}
-          options={FONT_PRESETS}
-          custom={{
-            label: copy.settings.terminal.fontFamily.custom,
-            placeholder: copy.settings.terminal.fontFamily.placeholder,
-          }}
-          disabled={disabled}
-          onCommit={(fontFamily) => update({ fontFamily })}
-        />
-        <StepperSetting
-          id="terminal-font-size"
-          label={copy.settings.terminal.fontSize.label}
-          hint={copy.settings.terminal.fontSize.hint}
-          value={terminal.fontSize}
-          defaultValue={defaultTerminal.fontSize}
-          min={MIN_FONT_SIZE}
-          max={MAX_FONT_SIZE}
-          disabled={disabled}
-          onCommit={(fontSize) => update({ fontSize })}
-        />
-        <ChoiceSetting
-          id="terminal-scrollback"
-          label={copy.settings.terminal.scrollback.label}
-          hint={copy.settings.terminal.scrollback.hint}
-          value={String(terminal.scrollback)}
-          defaultValue={String(defaultTerminal.scrollback)}
-          options={SCROLLBACK_OPTIONS}
-          disabled={disabled}
-          onCommit={async (lines) => {
-            if (lines) await update({ scrollback: Number(lines) });
-          }}
-        />
-      </TabsContent>
-
-      <TabsContent value="appearance" className="grid gap-5">
-        <ChoiceSetting
-          id="terminal-color-scheme"
-          label={copy.settings.terminal.colorScheme.label}
-          hint={copy.settings.terminal.colorScheme.hint}
-          value={terminal.colorScheme}
-          defaultValue={defaultTerminal.colorScheme}
-          options={THEMES}
-          disabled={disabled}
-          onCommit={async (value) => {
-            if (value !== null && isColourScheme(value)) {
-              await update({ colorScheme: value });
-            }
-          }}
-        />
-        <ChoiceSetting
-          id="terminal-text-colours"
-          label={copy.settings.terminal.textColours.label}
-          hint={copy.settings.terminal.textColours.hint}
-          value={terminal.textColorScheme}
-          defaultValue={defaultTerminal.textColorScheme}
-          options={[
-            {
-              value: null,
-              label: copy.settings.terminal.textColours.sameAsTheme,
-            },
-            ...THEMES,
-          ]}
-          disabled={disabled}
-          onCommit={(value) =>
-            update({
-              textColorScheme:
-                value !== null && isColourScheme(value) ? value : null,
-            })
-          }
-        />
-        <PalettePreview theme={theme} />
-      </TabsContent>
-
-      <TabsContent value="behavior" className="grid gap-5">
-        <ChoiceSetting
+          inline
           id="terminal-shell"
           label={copy.settings.terminal.shell.label}
           hint={copy.settings.terminal.shell.hint}
@@ -178,13 +247,18 @@ export function TerminalSettings() {
           disabled={disabled}
           onCommit={(shell) => update({ shell })}
         />
-        <SwitchSetting
-          id="terminal-copy-on-select"
-          label={copy.settings.terminal.copyOnSelect.label}
-          hint={copy.settings.terminal.copyOnSelect.hint}
-          checked={terminal.copyOnSelect}
+        <ChoiceSetting
+          inline
+          id="terminal-scrollback"
+          label={copy.settings.terminal.scrollback.label}
+          hint={copy.settings.terminal.scrollback.hint}
+          value={String(terminal.scrollback)}
+          defaultValue={String(defaultTerminal.scrollback)}
+          options={SCROLLBACK_OPTIONS}
           disabled={disabled}
-          onCommit={(copyOnSelect) => update({ copyOnSelect })}
+          onCommit={async (lines) => {
+            if (lines) await update({ scrollback: Number(lines) });
+          }}
         />
         <SwitchSetting
           id="terminal-pty-daemon"
@@ -194,7 +268,18 @@ export function TerminalSettings() {
           disabled={disabled}
           onCommit={(ptyDaemon) => update({ ptyDaemon })}
         />
+      </SettingsFieldGroup>
+      <SettingsFieldGroup title={text.groups.interaction}>
+        <SwitchSetting
+          id="terminal-copy-on-select"
+          label={copy.settings.terminal.copyOnSelect.label}
+          hint={copy.settings.terminal.copyOnSelect.hint}
+          checked={terminal.copyOnSelect}
+          disabled={disabled}
+          onCommit={(copyOnSelect) => update({ copyOnSelect })}
+        />
         <ChoiceSetting
+          inline
           id="terminal-bell"
           label={copy.settings.terminal.bell.label}
           hint={copy.settings.terminal.bell.hint}
@@ -232,7 +317,7 @@ export function TerminalSettings() {
           disabled={disabled}
           onCommit={(confirmClose) => update({ confirmClose })}
         />
-      </TabsContent>
-    </Tabs>
+      </SettingsFieldGroup>
+    </div>
   );
 }

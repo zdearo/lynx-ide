@@ -67,49 +67,40 @@ const loaders = {
 } satisfies Record<string, () => Promise<Extension>>;
 
 export type LanguageName = keyof typeof loaders;
-export type LanguageMode = LanguageName | "auto" | "plain";
 
-const languages = {
-  bash: ["Shell / Bash", "bash sh zsh"],
-  blade: ["Blade", ""],
-  c: ["C", "c h"],
-  cpp: ["C++", "cpp cc cxx c++ hpp hh hxx h++"],
-  csharp: ["C#", "cs csx"],
-  css: ["CSS", "css"],
-  dockerfile: ["Dockerfile", "dockerfile"],
-  dotenv: ["Dotenv", "env"],
-  go: ["Go", "go"],
-  html: ["HTML", "html htm xhtml"],
-  java: ["Java", "java"],
-  javascript: ["JavaScript", "js mjs cjs"],
-  json: ["JSON", "json"],
-  jsonc: ["JSON with Comments", "jsonc code-workspace"],
-  jsx: ["JSX", "jsx"],
-  kotlin: ["Kotlin", "kt kts"],
-  lua: ["Lua", "lua"],
-  makefile: ["Makefile", "mk"],
-  markdown: ["Markdown", "md markdown"],
-  php: ["PHP", "php"],
-  python: ["Python", "py pyi pyw"],
-  ruby: ["Ruby", "rb rake gemspec"],
-  rust: ["Rust", "rs"],
-  scss: ["SCSS", "scss"],
-  sql: ["SQL", "sql"],
-  toml: ["TOML", "toml"],
-  tsx: ["TSX", "tsx"],
-  typescript: ["TypeScript", "ts mts cts"],
-  vue: ["Vue", "vue"],
-  xml: ["XML", "xml svg xsd xsl xslt"],
-  yaml: ["YAML", "yaml yml"],
-} satisfies Record<LanguageName, [string, string]>;
-
-export const LANGUAGE_OPTIONS = (Object.keys(languages) as LanguageName[])
-  .map((id) => ({ id, label: languages[id][0] }))
-  .sort((a, b) => a.label.localeCompare(b.label, "en"));
-
-export function languageLabel(name: LanguageName): string {
-  return languages[name][0];
-}
+const extensions = {
+  bash: "bash sh zsh",
+  blade: "",
+  c: "c h",
+  cpp: "cpp cc cxx c++ hpp hh hxx h++",
+  csharp: "cs csx",
+  css: "css",
+  dockerfile: "dockerfile",
+  dotenv: "env",
+  go: "go",
+  html: "html htm xhtml",
+  java: "java",
+  javascript: "js mjs cjs",
+  json: "json",
+  jsonc: "jsonc code-workspace",
+  jsx: "jsx",
+  kotlin: "kt kts",
+  lua: "lua",
+  makefile: "mk",
+  markdown: "md markdown",
+  php: "php",
+  python: "py pyi pyw",
+  ruby: "rb rake gemspec",
+  rust: "rs",
+  scss: "scss",
+  sql: "sql",
+  toml: "toml",
+  tsx: "tsx",
+  typescript: "ts mts cts",
+  vue: "vue",
+  xml: "xml svg xsd xsl xslt",
+  yaml: "yaml yml",
+} satisfies Record<LanguageName, string>;
 
 const BY_NAME = new Map<string, LanguageName>([
   ["dockerfile", "dockerfile"],
@@ -132,8 +123,8 @@ const BY_NAME = new Map<string, LanguageName>([
 ]);
 
 const BY_EXTENSION = new Map<string, LanguageName>();
-for (const { id } of LANGUAGE_OPTIONS)
-  for (const ext of languages[id][1].split(" ").filter(Boolean))
+for (const id of Object.keys(extensions) as LanguageName[])
+  for (const ext of extensions[id].split(" ").filter(Boolean))
     BY_EXTENSION.set(ext, id);
 
 export function languageNameFor(path: string): LanguageName | null {
@@ -148,17 +139,6 @@ export function languageNameFor(path: string): LanguageName | null {
     return "jsonc";
   const dot = name.lastIndexOf(".");
   return dot <= 0 ? null : (BY_EXTENSION.get(name.slice(dot + 1)) ?? null);
-}
-
-export function resolveLanguage(
-  path: string,
-  mode: LanguageMode,
-): LanguageName | null {
-  return mode === "auto"
-    ? languageNameFor(path)
-    : mode === "plain"
-      ? null
-      : mode;
 }
 
 const loaded = new Map<LanguageName, Promise<Extension>>();

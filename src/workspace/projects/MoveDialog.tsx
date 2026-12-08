@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -9,28 +9,17 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { useDialogStore, type MoveTarget } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
-import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 import { isMirrored } from "@/workspace/projects/linked-folders";
-import {
-  flattenFolders,
-  folderAndDescendantIds,
-} from "@/workspace/projects/project-tree";
+import { projectScopes } from "@/workspace/projects/project-scopes";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-const TOP = "top";
-
-function targetName(target: MoveTarget): string {
-  return target.kind === "repo" ? target.repo.name : target.folder.name;
-}
-
-/** Picks where a repo or folder goes: the top level or any folder. A folder cannot go inside itself. */
 export function MoveDialog() {
   const target = useDialogStore((state) => state.moveTarget);
   const askMove = useDialogStore((state) => state.askMove);
-
   return (
     <Dialog
       open={target !== null}
@@ -40,7 +29,7 @@ export function MoveDialog() {
     >
       {target && (
         <MoveForm
-          key={targetName(target)}
+          key={target.kind === "repo" ? target.repo.id : target.folder.id}
           target={target}
           onDone={() => askMove(null)}
         />
@@ -57,41 +46,50 @@ function MoveForm({
   onDone: () => void;
 }) {
   const folders = useWorkspaceStore((state) => state.folders);
-  const moveRepo = useWorkspaceStore((state) => state.moveRepo);
-  const moveFolder = useWorkspaceStore((state) => state.moveFolder);
-
+  const repos = useWorkspaceStore((state) => state.repos);
+  const scopes = useMemo(() => projectScopes(folders, repos), [folders, repos]);
   const currentParent =
     target.kind === "repo" ? target.repo.folderId : target.folder.parentId;
-  const [choice, setChoice] = useState<string | null>(currentParent);
+  const currentWorkspace =
+    target.kind === "repo"
+      ? (scopes.byRepo.get(target.repo.id) ?? "")
+      : (target.folder.parentId ?? "");
+  const [workspace, setWorkspace] = useState(currentWorkspace);
+  const scope = scopes.byId.get(workspace || null);
+  const groups =
+    scope?.nodes.flatMap((node) =>
+      node.kind === "folder" && !isMirrored(node.folder) ? [node.folder] : [],
+    ) ?? [];
+  const [group, setGroup] = useState(
+    target.kind === "repo" && currentParent !== currentWorkspace
+      ? (currentParent ?? "")
+      : "",
+  );
+  const sourceOnly =
+    group !== "" && !groups.some(({ id }) => id === group)
+      ? folders.find(({ id }) => id === group)
+      : undefined;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const blocked =
-    target.kind === "folder"
-      ? folderAndDescendantIds(folders, target.folder.id)
-      : new Set<string>();
-  const options = [
-    { id: null as string | null, label: copy.move.topLevel, depth: 0 },
-    ...flattenFolders(folders)
-      .filter(({ folder }) => !isMirrored(folder))
-      .map(({ folder, depth }) => ({
-        id: folder.id as string | null,
-        label: folder.name,
-        depth,
-      })),
-  ];
-  const isBlocked = (id: string | null) => id !== null && blocked.has(id);
-  const unchanged = choice === currentParent;
-  const name = targetName(target);
+  const destination =
+    (target.kind === "repo" ? group || workspace : workspace) || null;
+  const name = target.kind === "repo" ? target.repo.name : target.folder.name;
+  const valid =
+    scope !== undefined &&
+    (target.kind === "repo" || Boolean(workspace)) &&
+    (!group || groups.some(({ id }) => id === group));
+  const unchanged = destination === currentParent;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (unchanged || busy) return;
+    if (unchanged || !valid || busy) return;
     setBusy(true);
     setError(null);
     try {
-      if (target.kind === "repo") await moveRepo(target.repo.id, choice);
-      else await moveFolder(target.folder.id, choice);
+      const state = useWorkspaceStore.getState();
+      if (target.kind === "repo")
+        await state.moveRepo(target.repo.id, destination);
+      else await state.moveFolder(target.folder.id, destination);
       onDone();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -100,21 +98,8 @@ function MoveForm({
     }
   }
 
-  // Radio group: the arrow keys move the choice and skip places the folder cannot go.
-  function moveWithArrows(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const enabled = options.filter((option) => !isBlocked(option.id));
-    const index = enabled.findIndex((option) => option.id === choice);
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    const next = enabled[(index + step + enabled.length) % enabled.length];
-    if (!next) return;
-    event.preventDefault();
-    setChoice(next.id);
-    event.currentTarget
-      .querySelector<HTMLElement>(`[data-option="${next.id ?? TOP}"]`)
-      ?.focus();
-  }
-
+  const selectStyle =
+    "h-8 w-full rounded-md border border-input bg-background px-2 text-ui";
   return (
     <DialogContent className="sm:max-w-md">
       <form onSubmit={submit} className="grid gap-4">
@@ -122,62 +107,65 @@ function MoveForm({
           <DialogTitle>{copy.move.title(name)}</DialogTitle>
           <DialogDescription>{copy.move.description}</DialogDescription>
         </DialogHeader>
-
-        <div
-          role="radiogroup"
-          aria-label={copy.move.title(name)}
-          onKeyDown={moveWithArrows}
-          className="grid max-h-72 gap-0.5 overflow-y-auto"
-        >
-          {options.map((option) => {
-            const checked = choice === option.id;
-            const disabled = isBlocked(option.id);
-            return (
-              <button
-                key={option.id ?? TOP}
-                type="button"
-                role="radio"
-                data-option={option.id ?? TOP}
-                aria-checked={checked}
-                disabled={disabled}
-                tabIndex={checked ? 0 : -1}
-                onClick={() => setChoice(option.id)}
-                style={{ paddingLeft: 8 + option.depth * 12 }}
-                className={cn(
-                  "flex h-7 items-center gap-2 rounded-md pr-2 text-left text-ui",
-                  checked
-                    ? "bg-sidebar-accent text-foreground"
-                    : "text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground",
-                  disabled && "opacity-40",
-                )}
-              >
-                <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                {option.id === currentParent && (
-                  <span className="shrink-0 text-meta text-muted-foreground">
-                    {copy.move.current}
-                  </span>
-                )}
-                {disabled && (
-                  <span className="shrink-0 text-meta text-muted-foreground">
-                    {copy.move.cannotMoveInside}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        <div className="grid gap-1.5">
+          <Label htmlFor="move-workspace">{copy.workspaces.destination}</Label>
+          <select
+            id="move-workspace"
+            className={selectStyle}
+            value={workspace}
+            onChange={(event) => {
+              setWorkspace(event.target.value);
+              setGroup("");
+            }}
+          >
+            {scopes.scopes.map(
+              ({ workspace }) =>
+                workspace && (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name}
+                  </option>
+                ),
+            )}
+            {target.kind === "repo" && (
+              <option value="">{copy.workspaces.unassigned}</option>
+            )}
+          </select>
         </div>
-
+        {target.kind === "repo" &&
+          workspace &&
+          (groups.length > 0 || sourceOnly) && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="move-group">{copy.workspaces.group}</Label>
+              <select
+                id="move-group"
+                className={selectStyle}
+                value={group}
+                onChange={(event) => setGroup(event.target.value)}
+              >
+                <option value="">{copy.workspaces.ungrouped}</option>
+                {sourceOnly && (
+                  <option value={sourceOnly.id} disabled>
+                    {sourceOnly.name}
+                  </option>
+                )}
+                {groups.map(({ id, name }) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         {error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-meta text-destructive">
             {error}
           </p>
         )}
-
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={onDone}>
             {copy.folders.cancel}
           </Button>
-          <Button type="submit" disabled={unchanged || busy}>
+          <Button type="submit" disabled={unchanged || !valid || busy}>
             {copy.move.confirm}
           </Button>
         </DialogFooter>

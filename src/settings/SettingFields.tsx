@@ -24,6 +24,7 @@ import {
   type ChoiceOption,
 } from "@/settings/choice-field";
 import { copy } from "@/ui-copy";
+import { cn } from "@/lib/utils";
 
 /** Holds the reason the last save was refused, so the field can say it under itself. */
 function useSaveError() {
@@ -62,6 +63,7 @@ function Note({
 }
 
 interface SettingFrameProps {
+  inline?: boolean;
   id: string;
   label: string;
   hint: string;
@@ -73,6 +75,7 @@ interface SettingFrameProps {
 }
 
 function SettingFrame({
+  inline,
   id,
   label,
   hint,
@@ -82,21 +85,38 @@ function SettingFrame({
   disabled,
   children,
 }: SettingFrameProps) {
+  const reset = canReset && !disabled && (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      className="text-muted-foreground"
+      onClick={onReset}
+    >
+      {copy.settings.reset}
+    </Button>
+  );
+  if (inline) {
+    return (
+      <div className="@container/setting">
+        <div className="grid gap-3 @min-sm/setting:grid-cols-[minmax(0,1fr)_minmax(0,11rem)] @min-sm/setting:items-center">
+          <div className="grid min-w-0 gap-1">
+            <Label htmlFor={id}>{label}</Label>
+            <Note id={`${id}-note`} hint={hint} error={error} />
+          </div>
+          <div className="grid min-w-0 gap-1.5 @min-sm/setting:justify-items-end">
+            {children}
+            {reset}
+          </div>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="grid gap-1.5">
       <div className="flex h-5 items-center justify-between">
         <Label htmlFor={id}>{label}</Label>
-        {canReset && !disabled && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground"
-            onClick={onReset}
-          >
-            {copy.settings.reset}
-          </Button>
-        )}
+        {reset}
       </div>
       {children}
       <Note id={`${id}-note`} hint={hint} error={error} />
@@ -236,6 +256,7 @@ export function TextAreaSetting({
 }
 
 interface ChoiceSettingProps {
+  inline?: boolean;
   id: string;
   label: string;
   hint: string;
@@ -251,6 +272,7 @@ interface ChoiceSettingProps {
 
 /** A select that saves on each pick. With `custom`, picking the last entry opens a text box. */
 export function ChoiceSetting({
+  inline,
   id,
   label,
   hint,
@@ -291,6 +313,7 @@ export function ChoiceSetting({
 
   return (
     <SettingFrame
+      inline={inline}
       id={id}
       label={label}
       hint={hint}
@@ -309,7 +332,12 @@ export function ChoiceSetting({
       >
         <SelectTrigger
           id={id}
-          className="w-full"
+          className={cn(
+            "w-full",
+            inline &&
+              "min-w-0 max-w-full bg-background dark:bg-background *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate",
+          )}
+          title={value ?? undefined}
           aria-invalid={error !== null}
           aria-describedby={`${id}-note`}
         >
@@ -349,6 +377,7 @@ export function ChoiceSetting({
 }
 
 interface StepperSettingProps {
+  inline?: boolean;
   id: string;
   label: string;
   hint: string;
@@ -362,6 +391,7 @@ interface StepperSettingProps {
 
 /** A number changed one step at a time, so it never holds a value that was not offered. */
 export function StepperSetting({
+  inline,
   id,
   label,
   hint,
@@ -385,6 +415,7 @@ export function StepperSetting({
 
   return (
     <SettingFrame
+      inline={inline}
       id={id}
       label={label}
       hint={hint}
@@ -393,8 +424,14 @@ export function StepperSetting({
       onReset={() => void save(defaultValue)}
       disabled={disabled}
     >
-      <div className="flex items-center gap-2">
+      <div
+        className={cn(
+          "flex w-fit items-center",
+          inline ? "rounded-md border border-hairline bg-background" : "gap-2",
+        )}
+      >
         <TooltipIconButton
+          className={cn(inline && "size-7")}
           label={copy.settings.decrease}
           disabled={locked || value <= min}
           onClick={() => void save(value - 1)}
@@ -409,6 +446,7 @@ export function StepperSetting({
           {value}
         </output>
         <TooltipIconButton
+          className={cn(inline && "size-7")}
           label={copy.settings.increase}
           disabled={locked || value >= max}
           onClick={() => void save(value + 1)}

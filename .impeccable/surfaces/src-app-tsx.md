@@ -17,7 +17,7 @@ Developer running 4-8 coding agents in parallel. Opens a repo, sees worktrees gr
 
 ## Chosen direction
 
-The Orca family at full craft, taken through the standing exit (category standard) at the user's request. Craft bar: Orca, Linear, Raycast. No deliberate departures yet. Do not copy Orca's icons, marks or exact layout.
+A compact, terminal-first window with familiar desktop conventions, dense and responsive worktree lists, legible agent state and keyboard-first actions.
 
 ## Direction contract
 
@@ -25,9 +25,9 @@ THESIS: A quiet dark workspace where the terminal is the product and the chrome 
 OWN-WORLD: Neutral near-black surfaces from the existing shadcn tokens, 1px hairline dividers, small dense UI type (12-13px) with tabular numerals, one green for live state and one warm accent reserved for agent glyphs. Icons from one library (Lucide), one stroke weight.
 STORY: The user sees at a glance which repos and worktrees exist and which have a running terminal, and reaches a running agent in a new worktree in three actions: open repo, new worktree, new terminal.
 FIRST VIEWPORT: Left sidebar ~260px: header with "Open repository", a search field and the All | Active filter, then folders as group labels and folder rows and repo rows flush left in the same column, each repo holding single-line worktree rows (state dot, branch, a small star right after the name on the main one, and a button that switches the worktree between its terminals and its team). Right: tab bar with terminal tabs and a "+" menu, terminal filling the rest; empty worktree shows a centered agent launcher.
-FORM: Category standard (Orca family), chosen by the user over the rolled directions; roll key fe5e494c.
+FORM: Use familiar desktop workspace conventions and let the terminal dominate the window.
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 
 ## Unresolved
 
-Deviations from Orca (right panel default, stronger needs-you state, leaner sidebar, quieter status bar) are deferred by the user.
+Default right-panel visibility, stronger emphasis for agents needing attention, a leaner sidebar and a quieter status bar are deferred.

@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 use crate::error::AppError;
 use crate::git::git_command::git;
+use crate::git::test_repository::commit_file_in;
 use crate::persistence::AppDatabase;
 
 use super::linked_folders::LinkedFolderError;
@@ -217,11 +218,59 @@ fn an_unmounted_directory_marks_the_linked_folder_missing_and_stores_nothing() {
 }
 
 #[test]
+fn unlink_and_delete_refuse_an_unavailable_source_without_losing_its_projects() {
+    let setup = setup();
+    let root = link(&setup);
+    let acme = repo_named(&setup, "acme");
+    let hidden = repo_named(&setup, "lynx");
+    setup.service.remove_repo(&hidden.id).expect("exclude lynx");
+    let exclusions = setup.service.database.linked_exclusions(&root.id).unwrap();
+    let off_disk = tempfile::tempdir().expect("temporary parent");
+    let parked = off_disk.path().join("offline");
+    fs::rename(&setup.code, &parked).expect("take the source offline");
+
+    assert!(
+        matches!(
+            setup.service.unlink_folder(&root.id),
+            Err(AppError::LinkedFolder(
+                LinkedFolderError::SourceUnavailable(_)
+            ))
+        ),
+        "must not unlink without reading the source"
+    );
+    assert!(
+        matches!(
+            setup.service.delete_folder(&root.id),
+            Err(AppError::LinkedFolder(
+                LinkedFolderError::SourceUnavailable(_)
+            ))
+        ),
+        "must not delete without preserving discovered projects"
+    );
+    assert_eq!(
+        setup.service.find_folder(&root.id).unwrap().source_path,
+        root.source_path
+    );
+    assert_eq!(
+        setup.service.database.linked_exclusions(&root.id).unwrap(),
+        exclusions
+    );
+
+    fs::rename(&parked, &setup.code).expect("restore the source");
+    setup
+        .service
+        .unlink_folder(&root.id)
+        .expect("unlink when reconnected");
+    assert_eq!(repo_named(&setup, "acme").id, acme.id);
+    assert!(!has_repo(&setup, "lynx"));
+}
+
+#[test]
 fn a_repo_added_by_hand_is_not_claimed_or_duplicated() {
     let setup = setup();
     let by_hand = setup
         .service
-        .add_repo(&setup.code.join("lynx").to_string_lossy())
+        .add_repo(&setup.code.join("lynx").to_string_lossy(), None)
         .expect("add by hand");
 
     link(&setup);
@@ -242,7 +291,7 @@ fn adding_a_linked_repo_by_hand_returns_the_one_that_exists() {
 
     let added = setup
         .service
-        .add_repo(&setup.code.join("clients/acme").to_string_lossy())
+        .add_repo(&setup.code.join("clients/acme").to_string_lossy(), None)
         .expect("add");
 
     assert_eq!(added.id, found.id);
@@ -287,20 +336,22 @@ fn a_linked_worktree_beside_its_repo_is_not_a_second_project() {
 }
 
 #[test]
-fn a_linked_repo_cannot_be_moved_and_its_folder_cannot_be_renamed() {
+fn a_linked_project_moves_without_losing_its_identity_or_rediscovering_it() {
     let setup = setup();
-    link(&setup);
+    let root = link(&setup);
     let personal = setup
         .service
         .create_folder("Personal", None)
-        .expect("folder");
+        .expect("workspace");
     let acme = repo_named(&setup, "acme");
     let clients = folder_named(&setup, "clients");
+    commit_file_in(Path::new(&acme.path), "README.md", "acme", "initial");
+    let worktree = setup
+        .service
+        .create_worktree(&acme.id, "feature", None)
+        .expect("worktree");
+    let before = setup.service.database.worktree_meta().expect("metadata");
 
-    assert!(matches!(
-        setup.service.move_repo(&acme.id, Some(&personal.id)),
-        Err(AppError::LinkedFolder(LinkedFolderError::Managed))
-    ));
     assert!(matches!(
         setup.service.rename_folder(&clients.id, "Customers"),
         Err(AppError::LinkedFolder(LinkedFolderError::Managed))
@@ -309,7 +360,79 @@ fn a_linked_repo_cannot_be_moved_and_its_folder_cannot_be_renamed() {
         setup.service.create_folder("Inside", Some(&clients.id)),
         Err(AppError::LinkedFolder(LinkedFolderError::Managed))
     ));
-    assert_eq!(repo_named(&setup, "acme").folder_id, Some(clients.id));
+    setup
+        .service
+        .move_repo(&acme.id, Some(&personal.id))
+        .expect("move");
+    setup
+        .service
+        .rescan_linked_folder(&root.id)
+        .expect("rescan");
+    let moved = repo_named(&setup, "acme");
+    assert_eq!(moved.id, acme.id);
+    assert_eq!(moved.path, acme.path);
+    assert_eq!(moved.folder_id, Some(personal.id));
+    assert_eq!(moved.linked_root_id, None);
+    assert_eq!(
+        setup
+            .service
+            .database
+            .worktree_meta()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        setup
+            .service
+            .list_worktrees(&acme.id)
+            .unwrap()
+            .iter()
+            .any(|entry| entry.path == worktree.path)
+    );
+    assert_eq!(
+        setup
+            .service
+            .list_repos()
+            .unwrap()
+            .iter()
+            .filter(|r| r.path == acme.path)
+            .count(),
+        1
+    );
+
+    setup
+        .service
+        .remove_repo(&acme.id)
+        .expect("remove explicit registration");
+    setup
+        .service
+        .rescan_linked_folder(&root.id)
+        .expect("rescan again");
+    assert!(!has_repo(&setup, "acme"));
+    assert!(Path::new(&worktree.path).is_dir());
+}
+
+#[test]
+fn creating_a_repo_under_a_linked_root_still_honors_the_explicit_workspace() {
+    let setup = setup();
+    link(&setup);
+    let personal = setup
+        .service
+        .create_folder("Personal", None)
+        .expect("workspace");
+    let repo = setup
+        .service
+        .create_project(
+            &setup.code.to_string_lossy(),
+            "fresh-project",
+            Some(&personal.id),
+        )
+        .expect("create project");
+    assert_eq!(repo_named(&setup, "fresh-project").id, repo.id);
+    assert_eq!(repo.folder_id.as_deref(), Some(personal.id.as_str()));
+    assert_eq!(repo.linked_root_id, None);
 }
 
 #[test]

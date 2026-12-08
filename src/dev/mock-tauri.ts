@@ -786,12 +786,32 @@ export function installMockTauri(scenario: string): void {
   };
   const worktrees: Record<string, WorktreeInfo[]> = { ...seeded.worktrees };
 
-  const addMockRepo = (path: string): Repo => {
+  const invalidDepth = {
+    kind: "folderDepth",
+    message: "workspaces can contain only one level of groups",
+  };
+  const validateGroupParent = (id: string | null) => {
+    if (id && findFolder(id).parentId) throw invalidDepth;
+  };
+  const validateProjectDestination = (id: string | null) => {
+    if (!id) return;
+    const folder = findFolder(id);
+    if (folder.linkedRootId && folder.linkedRootId !== folder.id)
+      throw {
+        kind: "linkedFolder",
+        message: "this group comes from a linked directory",
+      };
+    validateGroupParent(folder.parentId);
+  };
+  let nextRepoId = repos.length;
+  const addMockRepo = (path: string, folderId: string | null = null): Repo => {
+    const existing = repos.find((repo) => repo.path === path);
+    if (existing) return existing;
     const repo: Repo = {
-      id: `r${repos.length + 1}`,
+      id: `r${++nextRepoId}`,
       name: path.split("/").at(-1) ?? path,
       path,
-      folderId: null,
+      folderId,
       linkedRootId: null,
       missing: false,
     };
@@ -3241,7 +3261,7 @@ export function installMockTauri(scenario: string): void {
               message: "invalid name: the folder name is empty",
             };
           const parentId = (args.parentId as string | null) ?? null;
-          if (parentId) findFolder(parentId);
+          validateGroupParent(parentId);
           const folder: Folder = {
             id: `f${++nextFolderId}`,
             name,
@@ -3321,6 +3341,8 @@ export function installMockTauri(scenario: string): void {
                 "a folder cannot be moved into itself or into one of its own folders",
             };
           }
+          validateGroupParent(parentId);
+          if (parentId && !folder.parentId) throw invalidDepth;
           folder.parentId = parentId;
           return null;
         }
@@ -3363,8 +3385,9 @@ export function installMockTauri(scenario: string): void {
               message: `repository not found: ${String(args.repoId)}`,
             };
           const folderId = (args.folderId as string | null) ?? null;
-          if (folderId) findFolder(folderId);
+          validateProjectDestination(folderId);
           repo.folderId = folderId;
+          repo.linkedRootId = null;
           return null;
         }
         case "list_repos":
@@ -3385,8 +3408,11 @@ export function installMockTauri(scenario: string): void {
           };
         case "plugin:dialog|open":
           return "/home/dev/web-app";
-        case "add_repo":
-          return addMockRepo(String(args.path));
+        case "add_repo": {
+          const folderId = (args.folderId as string | null) ?? null;
+          validateProjectDestination(folderId);
+          return structuredClone(addMockRepo(String(args.path), folderId));
+        }
         case "create_project": {
           const name = String(args.name).trim();
           if (!name || /[/\\:*?"<>|]/.test(name))
@@ -3394,7 +3420,11 @@ export function installMockTauri(scenario: string): void {
               kind: "invalidName",
               message: `invalid name: ${name || "the project name is empty"}`,
             };
-          return addMockRepo(`${String(args.parentPath)}/${name}`);
+          const folderId = (args.folderId as string | null) ?? null;
+          validateProjectDestination(folderId);
+          return structuredClone(
+            addMockRepo(`${String(args.parentPath)}/${name}`, folderId),
+          );
         }
         case "remove_repo":
           repos.splice(

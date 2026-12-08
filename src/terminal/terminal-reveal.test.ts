@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { queueTerminalFrame } from "@/terminal/terminal-frame-queue";
+import { createTerminalViewport } from "@/terminal/terminal-viewport";
 import { terminalReveal } from "@/terminal/terminal-reveal";
 
 describe("terminal reveal tickets", () => {
@@ -82,6 +83,39 @@ describe("terminal reveal tickets", () => {
     await Promise.resolve();
     tick();
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it("can reveal the picked terminal during movement, but cancels an unseen one", async () => {
+    const viewport = createTerminalViewport();
+    const passive = vi.fn();
+    const picked = vi.fn();
+    const fallback = vi.fn();
+    const create = (attach: () => void, settled: () => boolean) =>
+      terminalReveal({
+        isWarm: () => false,
+        waitForFonts: () => Promise.resolve(),
+        attach,
+        viewportSettled: settled,
+      });
+
+    viewport.update({ x: 0, y: 0, zoom: 1 });
+    viewport.update({ x: 50, y: 0, zoom: 1 });
+    const offscreen = create(passive, viewport.settled);
+    offscreen.update(true, false);
+    const selected = create(picked, viewport.settled);
+    selected.update(true, false);
+    create(fallback, () => true).update(true, false);
+    await Promise.resolve();
+    offscreen.update(false, false);
+    selected.update(true, true);
+
+    tick();
+    tick();
+    expect(picked).toHaveBeenCalledOnce();
+    expect(fallback).toHaveBeenCalledOnce();
+    viewport.reset();
+    tick();
+    expect(passive).not.toHaveBeenCalled();
   });
 
   it("does not let a cancelled batch or background work delay fresh input", async () => {

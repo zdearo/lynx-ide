@@ -26,6 +26,9 @@ export interface Hosted<T, H> {
   handlers: {
     onExit: (exitCode: number | null) => void;
     onReplayed: (value: T) => void;
+    canPrepare: () => boolean;
+    hasInputPriority: () => boolean;
+    canUseGpu: () => boolean;
   };
 }
 
@@ -42,7 +45,13 @@ export class TerminalHosts<T extends { dispose(): void }, H extends HostNode> {
         host: this.createHost(),
         value: null,
         holder: null,
-        handlers: { onExit: () => {}, onReplayed: () => {} },
+        handlers: {
+          onExit: () => {},
+          onReplayed: () => {},
+          canPrepare: () => true,
+          hasInputPriority: () => false,
+          canUseGpu: () => false,
+        },
       };
       this.hosted.set(id, entry);
     }

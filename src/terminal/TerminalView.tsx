@@ -1,4 +1,11 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -24,8 +31,15 @@ import { useTerminalStore } from "@/terminal/terminal-store";
 import { terminalExitHub } from "@/terminal/terminal-event-hub";
 import { attachTerminalOutput } from "@/terminal/terminal-output-stream";
 import { TerminalStreamGate } from "@/terminal/terminal-stream-gate";
-import { TerminalWriteQueue } from "@/terminal/terminal-write-queue";
-import { queueTerminalFrame } from "@/terminal/terminal-frame-queue";
+import {
+  nextTerminalWriteFrame,
+  TerminalWriteQueue,
+} from "@/terminal/terminal-write-queue";
+import {
+  queueTerminalFrame,
+  wakeTerminalFrames,
+} from "@/terminal/terminal-frame-queue";
+import { TerminalViewport } from "@/terminal/terminal-viewport";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
 import { terminalReveal } from "@/terminal/terminal-reveal";
 import {
@@ -58,6 +72,8 @@ interface Mounted {
   setLiveResize: (live: boolean) => void;
   /** WebGL is attached only while this terminal is the visible one. */
   webgl: WebglRendererSlot;
+  canUseGpu: () => boolean;
+  syncSurface: () => boolean;
   /** Whether the terminal is shown now: a terminal that is not shown does not follow the window. */
   setShown: (shown: boolean) => void;
   /** Restyle only if the settings changed while the terminal was detached. */
@@ -91,6 +107,7 @@ function mountTerminal(
   container: HTMLDivElement,
   terminalId: string,
   handlers: Hosted<Mounted, HTMLDivElement>["handlers"],
+  inTeam: boolean,
 ): Mounted {
   const getSettings = (): TerminalConfig => currentTerminalConfig();
   const settings = getSettings();
@@ -128,6 +145,16 @@ function mountTerminal(
 
   // Nothing is fitted or sent before the session's snapshot is applied: mounting sends no size.
   let sized = false;
+  let replayPending = true;
+  // xterm pauses painting a hidden surface. Parse a passive card's history without drawing every intermediate screen.
+  // An explicit pick shows it immediately so the terminal can take focus and show incoming input.
+  const syncSurface = () => {
+    const hidden = inTeam && replayPending && !handlers.hasInputPriority();
+    const changed = container.hidden !== hidden;
+    if (changed) container.hidden = hidden;
+    return changed && !hidden;
+  };
+  syncSurface();
   // While a node is dragged the process gets the size at most every LIVE_RESIZE_MS, and the last one when the drag ends.
   let live = false;
   let liveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,13 +173,14 @@ function mountTerminal(
   let lastSize: { width: number; height: number } | null = null;
   let pendingFit: (() => void) | null = null;
   let forceFit = false;
-  const fitIfVisible = (attaching = false, force = false) => {
+  let firstFit = true;
+  const fitIfVisible = (force = false) => {
     if (!sized || !shown) return;
     const width = container.clientWidth;
     const height = container.clientHeight;
     if (width > 0 && height > 0) {
       if (
-        !attaching &&
+        !firstFit &&
         !force &&
         width === lastSize?.width &&
         height === lastSize.height
@@ -162,7 +190,8 @@ function mountTerminal(
         return;
       }
       lastSize = { width, height };
-      if (attaching && !sentToProcess) sendSize.forget();
+      if (firstFit && !sentToProcess) sendSize.forget();
+      firstFit = false;
       fit.fit();
       sendScreenSize();
     }
@@ -171,16 +200,25 @@ function mountTerminal(
   const requestFit = (force = false) => {
     if (!shown || !sized || disposed) return;
     if (live) {
-      fitIfVisible(false, force);
+      fitIfVisible(force);
       return;
     }
     forceFit ||= force;
-    pendingFit ??= queueTerminalFrame(() => {
-      pendingFit = null;
-      const force = forceFit;
-      forceFit = false;
-      fitIfVisible(false, force);
-    });
+    pendingFit ??= queueTerminalFrame(
+      () => {
+        pendingFit = null;
+        const force = forceFit;
+        forceFit = false;
+        fitIfVisible(force);
+      },
+      () =>
+        handlers.hasInputPriority()
+          ? "input"
+          : firstFit
+            ? "reveal"
+            : "background",
+      () => handlers.canPrepare(),
+    );
   };
   const cancelFit = () => {
     pendingFit?.();
@@ -191,8 +229,15 @@ function mountTerminal(
   let disposed = false;
 
   // Everything written to the terminal goes through this queue, in order: the replay, the live output, the exit line.
-  const output = new TerminalWriteQueue((data, done) =>
-    terminal.write(data, done),
+  const output = new TerminalWriteQueue(
+    (data, done) => terminal.write(data, done),
+    nextTerminalWriteFrame,
+    inTeam
+      ? (run) =>
+          queueTerminalFrame(run, () =>
+            handlers.hasInputPriority() ? "input" : "background",
+          )
+      : undefined,
   );
   const gate = new TerminalStreamGate(output, (exitCode) => {
     const status = exitCode === null ? "" : ` with code ${exitCode}`;
@@ -205,43 +250,53 @@ function mountTerminal(
     gate.pushExit(payload.exitCode),
   );
 
-  // The snapshot is asked for one frame at a time: sessions asking together would decode their replays in one frame.
-  let cancelAttach = () => {};
-  exit.ready
-    .then(
-      () =>
-        new Promise<void>((resolve) => {
-          cancelAttach = queueTerminalFrame(resolve, "reveal");
-        }),
-    )
-    .then(() => {
-      return unwrap(
+  let cancelAttach: (() => void) | null = null;
+  const attachPriority = () =>
+    handlers.hasInputPriority() ? "input" : "reveal";
+  const reportAttachError = (error: unknown) => {
+    if (disposed) return;
+    replayPending = false;
+    syncSurface();
+    const reason = error instanceof Error ? error.message : String(error);
+    output.push(`\x1b[31m${reason}\x1b[0m\r\n`);
+  };
+  const startStream = async () => {
+    cancelAttach = null;
+    try {
+      const snapshot = await unwrap(
         attachTerminalOutput(terminalId, (chunk) => {
-          // Output that comes after the view is gone has no screen to draw on.
           if (!disposed) gate.pushOutput(chunk);
         }),
       );
-    })
-    .then((snapshot) => {
       if (disposed) return;
-      // The output was drawn at the session's size: the screen takes that size before replaying it, or the
-      // lines wrap at the wrong column, even while the container is hidden.
-      terminal.resize(snapshot.cols, snapshot.rows);
-      // The screen's own size may differ from the session's; the session takes the screen's size once the replay is parsed.
-      gate.attach(snapshot, () => {
-        // The last piece of a replay can finish after the terminal was closed: a closed terminal sends no size.
-        if (disposed) return;
-        sized = true;
-        fitIfVisible(true);
-        mounted.replayed = true;
-        handlers.onReplayed(mounted);
-      });
-    })
-    .catch((error: unknown) => {
-      if (disposed) return;
-      const reason = error instanceof Error ? error.message : String(error);
-      output.push(`\x1b[31m${reason}\x1b[0m\r\n`);
-    });
+      // Once subscribed, drain the snapshot and live stream in order, even if the camera moves again.
+      // Waiting for idle here could buffer live output for as long as someone keeps panning.
+      cancelAttach = queueTerminalFrame(() => {
+        cancelAttach = null;
+        // Replay at the session's size: otherwise full-screen output wraps at the wrong column.
+        terminal.resize(snapshot.cols, snapshot.rows);
+        gate.attach(snapshot, () => {
+          if (disposed) return;
+          sized = true;
+          replayPending = false;
+          syncSurface();
+          requestFit();
+          mounted.replayed = true;
+          handlers.onReplayed(mounted);
+        });
+      }, attachPriority);
+    } catch (error) {
+      reportAttachError(error);
+    }
+  };
+  void exit.ready.then(() => {
+    if (disposed) return;
+    cancelAttach = queueTerminalFrame(
+      () => void startStream(),
+      attachPriority,
+      () => handlers.canPrepare(),
+    );
+  }, reportAttachError);
 
   const releaseInputGuard = guardTerminalInput(container);
   const input = terminal.onData((data) => {
@@ -295,6 +350,8 @@ function mountTerminal(
       requestFit(true);
     },
     webgl,
+    canUseGpu: () => handlers.canUseGpu(),
+    syncSurface,
     setShown: (next) => {
       if (shown === next) return;
       shown = next;
@@ -304,7 +361,7 @@ function mountTerminal(
     replayed: false,
     dispose() {
       disposed = true;
-      cancelAttach();
+      cancelAttach?.();
       cancelFit();
       output.clear();
       if (liveTimer !== null) clearTimeout(liveTimer);
@@ -353,6 +410,7 @@ function TerminalViewBase({
   onExit,
   className,
 }: TerminalViewProps) {
+  const viewport = useContext(TerminalViewport);
   const containerRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef<Mounted | null>(null);
   const onExitRef = useRef(onExit);
@@ -376,19 +434,39 @@ function TerminalViewBase({
   }, []);
 
   // The GPU renderer starts once the replay is parsed, in a frame of its own, and only while the terminal is shown.
-  const requestGpu = useCallback((mounted: Mounted) => {
-    // A context the terminal already holds comes back at once: only a new one waits its turn in the frame queue.
-    if (!visibleRef.current) return;
-    if (mounted.webgl.attached) {
-      if (mounted.replayed && visibleRef.current) void mounted.webgl.show();
-      return;
-    }
-    // Several requests in one commit are one: the latest replaces the one still waiting.
-    gpuPending.current();
-    gpuPending.current = queueTerminalFrame(() => {
-      if (mounted.replayed && visibleRef.current) void mounted.webgl.show();
-    });
-  }, []);
+  const requestGpu = useCallback(
+    function request(mounted: Mounted) {
+      gpuPending.current();
+      if (
+        mountedRef.current !== mounted ||
+        !mounted.replayed ||
+        !mounted.canUseGpu() ||
+        mounted.webgl.attached
+      ) {
+        return;
+      }
+      gpuPending.current = queueTerminalFrame(
+        () => {
+          const canAttach = () =>
+            mounted.canUseGpu() && (!viewport || viewport.settled());
+          void mounted.webgl.show(canAttach).then(() => {
+            // The import can finish as a new pan starts. Retry after that pan without holding a context.
+            if (
+              mountedRef.current === mounted &&
+              mounted.canUseGpu() &&
+              viewport &&
+              !viewport.settled()
+            ) {
+              request(mounted);
+            }
+          });
+        },
+        "background",
+        viewport?.settled,
+      );
+    },
+    [viewport],
+  );
 
   useLayoutEffect(() => {
     onExitRef.current = onExit;
@@ -401,7 +479,9 @@ function TerminalViewBase({
     shownRef.current = active && (inView || focused);
     mountedRef.current?.webgl.setVisible(visibleRef.current);
     mountedRef.current?.setShown(shownRef.current);
-  }, [active, inView, focused]);
+    if (mountedRef.current?.syncSurface() && focused) focusIfVisible();
+    wakeTerminalFrames();
+  }, [active, inView, focused, focusIfVisible]);
 
   // Reserve space with the card; only the expensive host placement is deferred. An attached
   // terminal keeps its parser and scrollback through visibility changes and card closes.
@@ -413,9 +493,25 @@ function TerminalViewBase({
     const attach = () => {
       const entry = terminalHosts.place(terminalId, holder, slot);
       entry.handlers.onExit = (code) => onExitRef.current?.(code);
-      entry.handlers.onReplayed = (value) => requestGpu(value);
+      entry.handlers.onReplayed = requestGpu;
+      entry.handlers.canPrepare = () =>
+        !activeRef.current ||
+        focusedRef.current ||
+        !viewport ||
+        viewport.settled();
+      entry.handlers.hasInputPriority = () =>
+        activeRef.current && focusedRef.current;
+      // A background card can draw in the DOM without allocating a new GPU context on every visit.
+      // It keeps any context it already owns; selecting it can promote it again.
+      entry.handlers.canUseGpu = () =>
+        visibleRef.current && (!viewport || focusedRef.current);
       if (entry.value === null) {
-        entry.value = mountTerminal(entry.host, terminalId, entry.handlers);
+        entry.value = mountTerminal(
+          entry.host,
+          terminalId,
+          entry.handlers,
+          viewport !== null,
+        );
       } else {
         // Shown again: the terminal kept its screen, and only its settings may have changed meanwhile.
         entry.value.restyle(currentTerminalConfig());
@@ -425,6 +521,7 @@ function TerminalViewBase({
       slot.removeAttribute("aria-busy");
       mounted.webgl.setVisible(visibleRef.current);
       mounted.setShown(shownRef.current);
+      mounted.syncSurface();
       mounted.setLiveResize(liveRef.current);
       if (mounted.replayed) requestGpu(mounted);
       if (focusedRef.current) focusIfVisible();
@@ -432,6 +529,7 @@ function TerminalViewBase({
     const reveal = terminalReveal({
       isWarm: () => terminalHosts.has(terminalId),
       waitForFonts: terminalFontsReady,
+      viewportSettled: viewport?.settled,
       attach,
     });
     revealRef.current = reveal;
@@ -450,22 +548,26 @@ function TerminalViewBase({
         const handlers = terminalHosts.entryOf(terminalId).handlers;
         handlers.onReplayed = () => {};
         handlers.onExit = () => {};
+        handlers.canPrepare = () => true;
+        handlers.hasInputPriority = () => false;
+        handlers.canUseGpu = () => false;
+        wakeTerminalFrames();
       }
       mountedRef.current = null;
     };
-  }, [terminalId, requestGpu, focusIfVisible]);
+  }, [terminalId, viewport, requestGpu, focusIfVisible]);
 
   // Reprioritize pending work when the user pans or picks a different card.
   useLayoutEffect(() => {
     revealRef.current?.update(active && (inView || focused), focused);
   }, [active, inView, focused]);
 
-  // A terminal that comes back on the screen asks for its GPU renderer again: the budget then sees it as recent.
+  // A visible terminal can earn its GPU renderer when the user picks it.
   useEffect(() => {
     if (!inView) return;
     const mounted = mountedRef.current;
     if (mounted) requestGpu(mounted);
-  }, [active, inView, requestGpu]);
+  }, [active, focused, inView, requestGpu]);
 
   useEffect(() => {
     liveRef.current = resizeLive;

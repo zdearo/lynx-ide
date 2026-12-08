@@ -5,10 +5,12 @@ export function terminalReveal({
   isWarm,
   waitForFonts,
   attach,
+  viewportSettled = () => true,
 }: {
   isWarm: () => boolean;
   waitForFonts: () => Promise<void>;
   attach: () => void;
+  viewportSettled?: () => boolean;
 }) {
   let wanted = false;
   let focused = false;
@@ -53,7 +55,11 @@ export function terminalReveal({
     cancel();
     pending = {
       focused,
-      cancel: queueTerminalFrame(reveal, focused ? "input" : "reveal"),
+      cancel: queueTerminalFrame(
+        reveal,
+        focused ? "input" : "reveal",
+        () => focused || viewportSettled(),
+      ),
     };
   };
 

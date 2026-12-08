@@ -13,6 +13,8 @@ export const commands = {
 	botsChatgptSignOut: () => typedError<ChatGptStatus, IpcError>(__TAURI_INVOKE("bots_chatgpt_sign_out")),
 	/**  Every bot in the bots folder, by name. */
 	botsList: () => typedError<BotSummary[], IpcError>(__TAURI_INVOKE("bots_list")),
+	/**  Reads the sidebar previews without opening or creating any threads. */
+	botsMessagePreviews: () => typedError<BotMessagePreview[], IpcError>(__TAURI_INVOKE("bots_message_previews")),
 	/**  Makes a bot from the form. Its folder and files are written before the answer comes back. */
 	botsCreate: (bot: NewBot) => typedError<BotSummary, IpcError>(__TAURI_INVOKE("bots_create", { bot })),
 	/**  One bot's settings, instructions and folder, for the details tab. */
@@ -26,6 +28,8 @@ export const commands = {
 	botsChat: (id: string, thread: string, text: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_chat", { id, thread, text })),
 	/**  Replaces what a bot is told to do. Its next answer already uses the new instructions. */
 	botsUpdateInstructions: (id: string, instructions: string) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_instructions", { id, instructions })),
+	/**  Changes the bot's display name and short description. */
+	botsUpdateProfile: (id: string, profile: BotProfile) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_profile", { id, profile })),
 	/**  Removes a bot with its conversation. Refused while the bot is answering. */
 	botsDelete: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_delete", { id })),
 	/**  What deleting a bot takes with it, for the confirmation. Changes nothing. */
@@ -46,6 +50,8 @@ export const commands = {
 	botsWorkers: (id: string) => typedError<WorkerRow[], IpcError>(__TAURI_INVOKE("bots_workers", { id })),
 	/**  Changes a bot's engine, model and team. Its name, colour and instructions stay as they are. */
 	botsUpdateSetup: (id: string, setup: BotSetup) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_setup", { id, setup })),
+	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
+	botsSetApprovalMode: (id: string, mode: ApprovalMode) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_set_approval_mode", { id, mode })),
 	/**  Whether a Jev key is saved. */
 	botsJevStatus: () => typedError<JevStatus, IpcError>(__TAURI_INVOKE("bots_jev_status")),
 	/**  Saves the Jev key, replacing the old one. */
@@ -127,7 +133,10 @@ export const commands = {
 	botsMcpRevokeGrant: (bot: string, server: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_revoke_grant", { bot, server })),
 	/**  The requests a conversation's bot waits on. A channel shows none for a bot with a confidential source. */
 	botsMcpPending: (bot: string, conversation: ConversationRef) => typedError<PendingView[], IpcError>(__TAURI_INVOKE("bots_mcp_pending", { bot, conversation })),
-	/**  The person's answer to one request the bot waits on in that conversation. Anything else is refused. */
+	/**
+	 *  Answers a request in its own conversation. A literal configuration proposal is dispatched
+	 *  directly; other approvals let the bot retry the exact call once.
+	 */
 	botsMcpAnswer: (bot: string, conversation: ConversationRef, id: string, decision: ApprovalDecision) => typedError<null, IpcError>(__TAURI_INVOKE("bots_mcp_answer", { bot, conversation, id, decision })),
 	/**  Replaces a channel's members, and returns the channel as it now is. */
 	channelsUpdateMembers: (id: string, members: string[]) => typedError<ChannelSummary, IpcError>(__TAURI_INVOKE("channels_update_members", { id, members })),
@@ -597,6 +606,9 @@ export type AppInfo = {
 /**  The person's answer to one request. */
 export type ApprovalDecision = "approve" | "reject";
 
+/**  The bot-wide approval choice. Project access remains a separate scope grant. */
+export type ApprovalMode = "ask" | "autonomous";
+
 /**  Who wrote a message. */
 export type Author = "user" | "bot" | 
 /**  A reply that did not come: kept for the user to see, never sent back to the engine. */
@@ -609,6 +621,7 @@ export type BellStyle = "none" | "visual";
 export type BotDetail = {
 	id: string,
 	name: string,
+	title: string | null,
 	color: string,
 	provider: string,
 	model: string | null,
@@ -623,6 +636,21 @@ export type BotMcpServer = {
 	kind: McpKind,
 	/**  The command the server starts, or the address it is called at. */
 	target: string,
+};
+
+/**  A short, plain text preview across a bot's direct conversations. */
+export type BotMessagePreview = {
+	bot: string,
+	thread: string,
+	author: Author,
+	text: string,
+	at: UnixSecs,
+};
+
+/**  The identity fields edited at the top of the bot details form. */
+export type BotProfile = {
+	name: string,
+	title: string | null,
 };
 
 /**  The bot's answer, or the reason there is none. `ok` says which. */
@@ -1569,11 +1597,11 @@ export type RepoVisibility = "private" | "public";
  *  items, and the person approves or refuses. Only what approving does depends on the kind.
  */
 export type RequestKind = 
-/**  Read a registered project. */
+/**  Read a registered project and coordinate workers in its team. */
 "project" | 
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
-/**  Start agents, which run without asking for permission, in a registered project. */
+/**  Legacy request kind; old requests now grant the same full project access as `Project`. */
 "workers" | "configuration";
 
 export type ReviewDecision = "approved" | "changesRequested" | "reviewRequired";

@@ -65,6 +65,13 @@ interface ConversationProps {
   botOf: (speaker: string | null) => BotSummary | null;
   /** Why the box cannot be written in right now, shown in its place. Absent: it can. */
   blocked?: string;
+  /** Cards for decisions the person still owes the bot, shown just above the box. */
+  approvals?: ReactNode;
+  /**
+   * Let bot replies use the full message column. Only the Bots view's own chat turns this on; channels
+   * and chats embedded in Team cards keep the default prose measure.
+   */
+  wideReplies?: boolean;
 }
 
 /**
@@ -79,6 +86,8 @@ export function Conversation({
   loadFailed,
   botOf,
   blocked,
+  approvals,
+  wideReplies = false,
 }: ConversationProps) {
   const thread = useBotChatStore((state) => threadOf(state, key));
   const load = useBotChatStore((state) => state.load);
@@ -265,6 +274,7 @@ export function Conversation({
                   }
                   onRetry={() => retryTurn(message.id)}
                   generative={isBot}
+                  wideReplies={wideReplies}
                   onRespond={
                     isBot && blocked === undefined ? respond : undefined
                   }
@@ -277,6 +287,7 @@ export function Conversation({
                 streaming={thread.streaming}
                 streamKey={streamKeyOf(key, thread.streamId)}
                 generative={isBot}
+                wideReplies={wideReplies}
               />
             )}
             {isBot && queued.length > 0 && (
@@ -291,6 +302,8 @@ export function Conversation({
         </div>
         <div ref={endRef} />
       </div>
+
+      {approvals}
 
       <div
         role="status"
@@ -375,6 +388,7 @@ function Message({
   interrupted,
   onRetry,
   generative,
+  wideReplies,
   onRespond,
   drainKey,
   onDrained,
@@ -389,6 +403,8 @@ function Message({
   onRetry: () => void;
   /** A 1:1 bot's reply, whose `lynx-ui` blocks are drawn. A channel keeps plain Markdown. */
   generative: boolean;
+  /** Let this reply's Markdown use the whole column; widgets keep their own limits. */
+  wideReplies: boolean;
   /** Absent when the box is blocked: the drawn UI shows, but cannot answer. */
   onRespond?: (response: string) => Promise<void>;
   /** Set while this saved reply still draws its text: the stream it was written in. */
@@ -415,7 +431,7 @@ function Message({
           {text.you.charAt(0)}
         </span>
       ) : (
-        <BotAvatar name={bot.name} color={bot.color} />
+        <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -470,10 +486,13 @@ function Message({
                           ? "cut"
                           : "complete"
                     }
+                    wideReplies={wideReplies}
                     onRespond={onRespond}
                   />
                 ) : (
-                  <ChatMarkdown>{visible}</ChatMarkdown>
+                  <ChatMarkdown wideReplies={wideReplies}>
+                    {visible}
+                  </ChatMarkdown>
                 )
               }
             </Paced>
@@ -530,17 +549,20 @@ function Reply({
   streaming,
   streamKey,
   generative,
+  wideReplies,
 }: {
   bot: BotSummary | null;
   streaming: string;
   /** Names the stream: a reply that finishes keeps the same key, so its text carries on. */
   streamKey: string;
   generative: boolean;
+  /** Let the streaming reply's Markdown use the whole column, as its saved form will. */
+  wideReplies: boolean;
 }) {
   const text = copy.bots.chat;
   return (
     <article className="flex items-start gap-3" aria-busy="true">
-      {bot && <BotAvatar name={bot.name} color={bot.color} />}
+      {bot && <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />}
       <div className={bot ? "min-w-0 flex-1" : "min-w-0 flex-1 pl-9"}>
         {bot && <div className="text-ui font-medium">{bot.name}</div>}
         {streaming ? (
@@ -554,9 +576,15 @@ function Reply({
             >
               {(visible) =>
                 generative ? (
-                  <BotReplyContent text={visible} state="streaming" />
+                  <BotReplyContent
+                    text={visible}
+                    state="streaming"
+                    wideReplies={wideReplies}
+                  />
                 ) : (
-                  <ChatMarkdown>{visible}</ChatMarkdown>
+                  <ChatMarkdown wideReplies={wideReplies}>
+                    {visible}
+                  </ChatMarkdown>
                 )
               }
             </Paced>

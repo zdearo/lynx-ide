@@ -55,7 +55,9 @@ export default defineConfig(() => ({
       "@codemirror/view",
       "@lezer/common",
       "@lezer/highlight",
-      "@xyflow/react",
+      "@norbert_bodziony/bloub",
+      "@solidjs/web",
+      "solid-js",
     ],
   },
 
@@ -67,7 +69,9 @@ export default defineConfig(() => ({
   server: {
     port: 1420,
     strictPort: true,
-    host: host || false,
+    // Keep the local Vite bind address aligned with tauri.conf.json's devUrl.
+    // Node 26 may resolve localhost to IPv6 only, while WebKit can try IPv4 first.
+    host: host || "127.0.0.1",
     hmr: host
       ? {
           protocol: "ws",

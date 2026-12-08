@@ -159,14 +159,14 @@ impl WorkerHost for AppWorkers {
         let allowed = self
             .app
             .state::<Arc<BotChat>>()
-            .worker_grants(&bot)
+            .grants(&bot)
             .is_ok_and(|grants| {
                 repo.is_some_and(|repo| grants.iter().any(|grant| grant.id == repo))
             });
         if allowed {
             Ok(())
         } else {
-            Err("Você ainda não pode lançar agentes neste projeto. Peça à pessoa com bot_request, kind \"workers\" e o projeto em items; diga no motivo o que os agentes vão fazer, porque eles rodam sem pedir permissão a ninguém.".to_owned())
+            Err("Você ainda não tem acesso a este projeto. Peça à pessoa com bot_request, kind \"project\" e o projeto em items; explique que precisa ler e coordenar workers nesse projeto.".to_owned())
         }
     }
 

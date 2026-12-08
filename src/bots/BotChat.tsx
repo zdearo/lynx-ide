@@ -5,6 +5,7 @@ import type { BotSummary } from "@/bindings";
 import { botThread, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotWorkerProgress } from "@/bots/BotWorkerProgress";
 import { threadOrigin } from "@/bots/bot-origin";
+import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
 import { useWorkerProgress } from "@/bots/use-worker-progress";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
@@ -14,8 +15,17 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
 
-/** The conversation with one bot across the main area: the thread picked in the list. */
-export function BotChat({ bot }: { bot: BotSummary }) {
+/**
+ * The conversation with one bot across the main area: the thread picked in the list. The Bots view
+ * turns on full-width replies; embedded uses keep the default prose measure unless they ask for it.
+ */
+export function BotChat({
+  bot,
+  wideReplies = false,
+}: {
+  bot: BotSummary;
+  wideReplies?: boolean;
+}) {
   const text = copy.bots.chat;
   const loadThreads = useBotsStore((state) => state.loadThreads);
   const open = useBotsStore((state) => state.threadsOpen);
@@ -42,7 +52,7 @@ export function BotChat({ bot }: { bot: BotSummary }) {
     );
   }, [bot.id, loadThreads, writing]);
 
-  if (key === null) return null;
+  if (key === null || thread === null) return null;
   return (
     <div className="relative flex h-full min-h-0">
       {open && (
@@ -66,6 +76,16 @@ export function BotChat({ bot }: { bot: BotSummary }) {
           empty={text.empty(bot.name)}
           loadFailed={text.loadFailed}
           botOf={() => bot}
+          wideReplies={wideReplies}
+          // The gate keeps a request in memory and the real thread id names it; the store key is not
+          // sent to the app. Conversation is keyed by the thread, so this list is read again on a switch.
+          approvals={
+            <McpApprovalList
+              botId={bot.id}
+              conversation={{ kind: "thread", id: thread }}
+              className="px-6 pt-2"
+            />
+          }
         />
       </div>
     </div>

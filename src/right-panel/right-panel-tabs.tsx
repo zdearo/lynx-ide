@@ -8,15 +8,17 @@ import {
   GitDiffIcon,
   GitPullRequestIcon,
   GlobeIcon,
-  InfoIcon,
   NoteIcon,
-  TerminalIcon,
   TreeViewIcon,
 } from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
 import { FilesPanel } from "@/files/FilesPanel";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
+import {
+  BOT_PANEL_TAB_META,
+  type BotPanelTabId,
+} from "@/right-panel/bot-panel-tabs";
 import type {
   RightPanelTabId,
   WorkspaceSection,
@@ -68,24 +70,15 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
   },
 ];
 
+const BOT_PANELS: Record<BotPanelTabId, ComponentType> = {
+  "bot-details": BotDetailsPanel,
+  "bot-agents": BotAgentsPanel,
+  "bot-browser": BotBrowserPanel,
+};
+
 /** The side panel while the Bots view is open: what the picked bot is set up to do, and its browser. */
-export const BOT_RIGHT_PANEL_TABS: readonly RightPanelTab[] = [
-  {
-    id: "bot-details",
-    label: copy.bots.details.tab,
-    icon: InfoIcon,
-    panel: BotDetailsPanel,
-  },
-  {
-    id: "bot-agents",
-    label: copy.bots.agents.tab,
-    icon: TerminalIcon,
-    panel: BotAgentsPanel,
-  },
-  {
-    id: "bot-browser",
-    label: copy.bots.browser.tab,
-    icon: GlobeIcon,
-    panel: BotBrowserPanel,
-  },
-];
+export const BOT_RIGHT_PANEL_TABS: readonly RightPanelTab[] =
+  BOT_PANEL_TAB_META.map((tab) => ({
+    ...tab,
+    panel: BOT_PANELS[tab.id],
+  }));

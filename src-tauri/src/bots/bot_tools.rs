@@ -1,9 +1,10 @@
-//! The tools a bot calls through Lynx's MCP server. A bot can list the registered repositories and
-//! ask the person for permission: to read a project, or to run commands that match patterns. It
-//! cannot approve its own request: the person does that in the chat.
+//! The tools a bot calls through Lynx's MCP server. It can inspect and adjust its own safe
+//! configuration, request project or command access, and propose changes that need owner approval.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agents::hook_hub::ToolHandler;
@@ -12,7 +13,10 @@ use super::bot_access::{AccessRequest, AccessState, RegisteredRepos, RequestKind
 use super::bot_chat::{BotChat, RequestOutcome};
 use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::ChatMessage;
+use super::bot_folder::{self, BotFolder, BotSelfProfile};
+use super::bot_mcp;
 use super::bot_processes::BotProcesses;
+use super::bot_skills;
 use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
@@ -28,9 +32,11 @@ pub const STOP_COMMAND: &str = "bot_stop_command";
 pub const MEMORY: &str = "bot_memory_update";
 pub const MEMORY_TOPIC: &str = "bot_memory_topic";
 pub const UI_CATALOG: &str = "bot_ui_catalog";
+pub const READ_SELF: &str = "bot_read_self";
+pub const ADJUST_SELF: &str = "bot_adjust_self";
 
 /// What a bot's skill says about its own tools: how they are called, and what a refusal means.
-pub const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. bot_request pede uma permissão à pessoa: ela aprova no chat e você retoma sozinho depois; os tipos são project (ler um projeto), workers (lançar agentes num projeto que você já lê) e commands (padrões de comando). bot_configure propõe mudanças nas suas instruções, skills e MCPs ou a criação de outro bot, com aprovação no chat direto. Quando uma ferramenta recusar, o erro diz o motivo: repita à pessoa esse motivo, sem trocar por outro.";
+pub const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. bot_read_self mostra suas configurações seguras; consulte quando precisar entender seus limites. bot_adjust_self pode atualizar suas instruções, perfil e modelo, ou remover uma skill, um MCP ou um padrão de comando. Ele não pode ampliar seus acessos nem mudar o modo de aprovação. No modo Ask, a ação passa pela aprovação geral antes de rodar. bot_request pede acesso a projeto (leitura e coordenação de workers) ou padrões de comando; a pessoa aprova no chat e você retoma sozinho depois. Não altere código diretamente: delegue mudanças aos workers do team. bot_configure propõe adicionar skills e MCPs ou criar outro bot, com aprovação no chat direto. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
 /// The most items one request may carry.
 const MAX_ITEMS: usize = 20;
 /// The longest reason a bot may give, in characters.
@@ -45,11 +51,41 @@ enum Prepared {
     Answer(String),
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
+enum SelfAdjustment {
+    UpdateInstructions {
+        instructions: String,
+    },
+    UpdateProfile {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        color: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        team: Option<String>,
+    },
+    RemoveSkill {
+        name: String,
+    },
+    RemoveMcpServer {
+        name: String,
+    },
+    RemoveCommand {
+        pattern: String,
+    },
+}
+
 pub struct BotTools {
     chat: Arc<BotChat>,
     repos: Arc<dyn RegisteredRepos>,
     announce: Announce,
     processes: Arc<BotProcesses>,
+    bots_dir: PathBuf,
 }
 
 impl BotTools {
@@ -58,12 +94,108 @@ impl BotTools {
         repos: Arc<dyn RegisteredRepos>,
         announce: Announce,
         processes: Arc<BotProcesses>,
+        bots_dir: PathBuf,
     ) -> Self {
         Self {
             chat,
             repos,
             announce,
             processes,
+            bots_dir,
+        }
+    }
+
+    fn read_self(&self, session: &SessionKey) -> Result<String, String> {
+        let SessionKey::Thread { .. } = session else {
+            return Err("Configurações pessoais só podem ser lidas no chat direto.".into());
+        };
+        let bot = session.bot();
+        let folder = BotFolder::existing(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        let settings = folder.settings().map_err(|error| error.to_string())?;
+        let instructions = folder.instructions().map_err(|error| error.to_string())?;
+        let skills = bot_skills::list(folder.dir());
+        let mcp_servers: Vec<Value> = bot_mcp::list(folder.dir())
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|server| json!({ "name": server.name, "transport": server.kind }))
+            .collect();
+        let commands =
+            command_permissions::allowed(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        Ok(json!({
+            "profile": {
+                "name": settings.name,
+                "title": settings.title,
+                "color": settings.color,
+                "provider": settings.provider,
+                "model": settings.model,
+                "teamLabel": settings.team,
+            },
+            "instructions": instructions,
+            "approvalMode": settings.approval_mode,
+            "projects": settings.projects,
+            "commands": commands,
+            "skills": skills,
+            "mcpServers": mcp_servers,
+        })
+        .to_string())
+    }
+
+    fn adjust_self(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let SessionKey::Thread { .. } = session else {
+            return Err("Ajustes pessoais só podem ser feitos no chat direto.".into());
+        };
+        let change: SelfAdjustment = serde_json::from_value(arguments.clone())
+            .map_err(|_| "Ajuste inválido. Confira operation e os campos aceitos.".to_owned())?;
+        let bot = session.bot();
+        let folder = BotFolder::existing(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        match change {
+            SelfAdjustment::UpdateInstructions { instructions } => {
+                bot_folder::update_instructions(&self.bots_dir, bot, &instructions)
+                    .map_err(|error| error.to_string())?;
+                Ok("Atualizei suas instruções. A mudança vale na próxima resposta.".into())
+            }
+            SelfAdjustment::UpdateProfile {
+                name,
+                title,
+                color,
+                model,
+                team,
+            } => {
+                if name.is_none()
+                    && title.is_none()
+                    && color.is_none()
+                    && model.is_none()
+                    && team.is_none()
+                {
+                    return Err("Informe pelo menos um campo de perfil para atualizar.".into());
+                }
+                bot_folder::update_self_profile(
+                    &self.bots_dir,
+                    bot,
+                    BotSelfProfile {
+                        name,
+                        title,
+                        color,
+                        model,
+                        team,
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                Ok("Atualizei seu perfil. A mudança vale na próxima resposta.".into())
+            }
+            SelfAdjustment::RemoveSkill { name } => {
+                bot_skills::remove(folder.dir(), &name).map_err(|error| error.to_string())?;
+                Ok(format!("Removi a skill {name}."))
+            }
+            SelfAdjustment::RemoveMcpServer { name } => {
+                bot_mcp::remove(folder.dir(), &name).map_err(|error| error.to_string())?;
+                Ok(format!("Removi o servidor MCP {name}."))
+            }
+            SelfAdjustment::RemoveCommand { pattern } => {
+                command_permissions::remove(&self.bots_dir, bot, &pattern)
+                    .map_err(|error| error.to_string())?;
+                Ok(format!("Removi o padrão de comando {pattern}."))
+            }
         }
     }
 
@@ -77,7 +209,7 @@ impl BotTools {
             .iter()
             .map(|repo| {
                 let granted = if grants.iter().any(|grant| grant.id == repo.id) {
-                    " — você já pode ler"
+                    " — acesso liberado"
                 } else {
                     ""
                 };
@@ -124,7 +256,11 @@ impl BotTools {
         self.ask(session, request, &reason, &shown)
     }
 
-    fn configure(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+    pub(super) fn configure(
+        &self,
+        session: &SessionKey,
+        arguments: &Value,
+    ) -> Result<String, String> {
         if !matches!(session, SessionKey::Thread { .. }) {
             return Err("Propostas de configuração precisam ser feitas no chat direto.".into());
         }
@@ -133,7 +269,7 @@ impl BotTools {
             .get("change")
             .ok_or("Informe a mudança em change.")?;
         let mut change: ConfigurationChange = serde_json::from_value(input.clone())
-            .map_err(|_| "Configuração inválida. Confira os campos de bot_configure e mantenha credenciais fora do pedido.")?;
+            .map_err(|_| super::bot_configuration::INVALID_CHANGE)?;
         let items = self
             .chat
             .prepare_configuration(session.bot(), &mut change)
@@ -280,7 +416,7 @@ impl BotTools {
         Ok("Parei o comando.".to_owned())
     }
 
-    /// A request to read one registered project, and how to name it to the bot.
+    /// A request to access one registered project for reading and team orchestration.
     fn project_request(&self, bot: &str, items: &[String]) -> Result<Prepared, String> {
         let [query] = items else {
             return Err("Para project, informe um só projeto em items (nome ou id).".to_owned());
@@ -291,7 +427,10 @@ impl BotTools {
         })?;
         let grants = self.chat.grants(bot).map_err(|error| error.to_string())?;
         if grants.iter().any(|grant| grant.id == repo.id) {
-            return Ok(Prepared::Answer(format!("Você já pode ler {}.", repo.name)));
+            return Ok(Prepared::Answer(format!(
+                "Você já pode acessar {}: ler o contexto e coordenar workers.",
+                repo.name
+            )));
         }
         let request = AccessRequest {
             kind: RequestKind::Project,
@@ -300,47 +439,15 @@ impl BotTools {
             state: AccessState::Pending,
             configuration: None,
         };
-        Ok(Prepared::Ask(request, format!("ler {}", repo.name)))
-    }
-
-    /// A request to start agents in one registered project the bot already reads. Its workers run
-    /// without asking for permission, so this is the only thing between the bot and them.
-    fn workers_request(&self, bot: &str, items: &[String]) -> Result<Prepared, String> {
-        let [query] = items else {
-            return Err("Para workers, informe um só projeto em items (nome ou id).".to_owned());
-        };
-        let repos = self.repos.repos();
-        let repo = find_repo(&repos, query).ok_or_else(|| {
-            format!("Não há projeto registrado com o nome ou id \"{query}\". Use {LIST} para ver a lista.")
-        })?;
-        let reads = self.chat.grants(bot).map_err(|error| error.to_string())?;
-        if !reads.iter().any(|grant| grant.id == repo.id) {
-            return Err(format!(
-                "Você ainda não lê {}. Peça primeiro com kind \"project\".",
-                repo.name
-            ));
-        }
-        let granted = self
-            .chat
-            .worker_grants(bot)
-            .map_err(|error| error.to_string())?;
-        if granted.iter().any(|grant| grant.id == repo.id) {
-            return Ok(Prepared::Answer(format!(
-                "Você já pode lançar agentes em {}.",
-                repo.name
-            )));
-        }
-        let request = AccessRequest {
-            kind: RequestKind::Workers,
-            items: vec![repo.name.clone()],
-            repo_id: Some(repo.id.clone()),
-            state: AccessState::Pending,
-            configuration: None,
-        };
         Ok(Prepared::Ask(
             request,
-            format!("lançar agentes em {}", repo.name),
+            format!("acessar {} e coordenar workers", repo.name),
         ))
+    }
+
+    /// Legacy request kind retained for old prompts; project access now includes team orchestration.
+    fn workers_request(&self, bot: &str, items: &[String]) -> Result<Prepared, String> {
+        self.project_request(bot, items)
     }
 
     /// A request to run commands. A pattern Lynx refuses fails the whole request, with the reason;
@@ -379,6 +486,8 @@ impl ToolHandler for BotTools {
         let bot = session.bot();
         let outcome = match tool {
             LIST => self.list(bot),
+            READ_SELF => self.read_self(&session),
+            ADJUST_SELF => self.adjust_self(&session, &arguments),
             REQUEST => self.request(&session, &arguments),
             CONFIGURE => self.configure(&session, &arguments),
             START_COMMAND => self.start_command(&session, &arguments),
@@ -510,6 +619,13 @@ fn ui_catalog(arguments: &Value) -> Result<String, String> {
 fn own_definitions() -> Vec<Value> {
     vec![
         json!({
+            "name": READ_SELF,
+            "description": "Lê suas configurações no chat direto: perfil, instruções, modo de aprovação, projetos, comandos, skills e nomes/transportes MCP. Não revela caminhos locais, URLs, comandos de inicialização, variáveis de ambiente, headers ou credenciais.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        }),
+        self_adjustment_definition(),
+        json!({
             "name": UI_CATALOG,
             "description": "Descobre componentes de UI disponíveis na conversa direta. Sem query lista os componentes renderizáveis; com query retorna os esquemas e módulos do UI SDK correspondentes.",
             "inputSchema": {
@@ -522,7 +638,7 @@ fn own_definitions() -> Vec<Value> {
         }),
         json!({
             "name": LIST,
-            "description": "Lista os projetos registrados no Lynx, com o id de cada um e se você já pode lê-los.",
+            "description": "Lista os projetos registrados no Lynx, com o id de cada um e se você já pode acessá-los para ler e coordenar workers.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -576,18 +692,55 @@ fn own_definitions() -> Vec<Value> {
         }),
         json!({
             "name": REQUEST,
-            "description": "Pede à pessoa uma permissão. A pessoa aprova no chat; depois você retoma a tarefa sozinho. Use kind \"project\" com o nome ou id de um projeto (de bot_list_workspaces) para poder lê-lo. Use kind \"workers\" com o nome de um projeto que você já lê, para poder lançar agentes (workers) nele com as ferramentas lynx_*: eles rodam sem pedir permissão a ninguém, então diga no motivo o que vão fazer. Use kind \"commands\" com padrões de comando, como \"minha-cli *\", para poder rodá-los: o padrão começa pelo programa, e o * cobre os argumentos. Peça só o que a tarefa precisa. Não existe padrão que libere qualquer comando, e shells como bash, sh e sudo são recusados.",
+            "description": "Pede à pessoa uma permissão. A pessoa aprova no chat; depois você retoma a tarefa sozinho. Use kind \"project\" com o nome ou id de um projeto (de bot_list_workspaces) para poder ler o contexto e coordenar workers nele com as ferramentas lynx_*. Use kind \"commands\" com padrões de comando, como \"minha-cli *\", para poder rodá-los: o padrão começa pelo programa, e o * cobre os argumentos. Peça só o que a tarefa precisa. Não existe padrão que libere qualquer comando, e shells como bash, sh e sudo são recusados.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["project", "commands", "workers"], "description": "O que você pede." },
-                    "items": { "type": "array", "items": { "type": "string" }, "description": "Para project e workers: um projeto. Para commands: os padrões de comando." },
+                    "kind": { "type": "string", "enum": ["project", "commands"], "description": "O que você pede." },
+                    "items": { "type": "array", "items": { "type": "string" }, "description": "Para project: um projeto. Para commands: os padrões de comando." },
                     "reason": { "type": "string", "description": "Por que você precisa disso." },
                 },
                 "required": ["kind", "items", "reason"],
             },
         }),
     ]
+}
+
+fn self_adjustment_definition() -> Value {
+    let input = |operation: &str, fields: Value, required: &[&str]| {
+        let mut properties = fields.as_object().cloned().unwrap_or_default();
+        properties.insert("operation".into(), json!({ "const": operation }));
+        let required: Vec<_> = std::iter::once("operation")
+            .chain(required.iter().copied())
+            .collect();
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": false,
+        })
+    };
+    let string = json!({ "type": "string" });
+    json!({
+        "name": ADJUST_SELF,
+        "description": "Ajusta apenas seu perfil, suas instruções ou reduz capacidades removendo skills, MCPs e padrões de comando. Não pode conceder acesso a projetos, adicionar comandos/skills/MCPs, mudar o modo de aprovação nem ampliar permissões. No modo Ask, esta chamada passa pela aprovação geral.",
+        "inputSchema": {
+            "type": "object",
+            "oneOf": [
+                input("updateInstructions", json!({ "instructions": { "type": "string", "maxLength": 8000 } }), &["instructions"]),
+                input("updateProfile", json!({
+                    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+                    "title": { "type": "string", "maxLength": 120, "description": "Use string vazia para remover a descrição curta." },
+                    "color": { "type": "string", "enum": bot_folder::COLORS },
+                    "model": { "type": "string", "maxLength": 80, "description": "Use string vazia para voltar ao modelo padrão." },
+                    "team": { "type": "string", "maxLength": 24, "description": "Use string vazia para remover o rótulo." },
+                }), &[]),
+                input("removeSkill", json!({ "name": string }), &["name"]),
+                input("removeMcpServer", json!({ "name": string }), &["name"]),
+                input("removeCommand", json!({ "pattern": string }), &["pattern"]),
+            ]
+        }
+    })
 }
 
 fn reason_of(arguments: &Value) -> Result<String, String> {
@@ -721,9 +874,9 @@ mod tests {
         });
         let processes = Arc::new(BotProcesses::new(
             Arc::new(NoTerminals::default()),
-            bots_dir,
+            bots_dir.clone(),
         ));
-        let tools = BotTools::new(chat, Arc::new(Repos(repos)), announce, processes);
+        let tools = BotTools::new(chat, Arc::new(Repos(repos)), announce, processes, bots_dir);
         (root, tools, bot, announced)
     }
 
@@ -1250,8 +1403,9 @@ mod tests {
             .settings()
             .expect("settings");
         assert!(
-            settings.repos.is_empty()
+            settings.projects.is_empty()
                 && settings.commands.is_empty()
+                && settings.repos.is_empty()
                 && settings.workers.is_empty()
         );
 

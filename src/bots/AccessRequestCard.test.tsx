@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AccessRequest } from "@/bindings";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
+import { copy } from "@/ui-copy";
 
 function render(request: Partial<AccessRequest>, busy = false): string {
   return renderToStaticMarkup(
@@ -75,7 +76,7 @@ describe("AccessRequestCard", () => {
 
   it("keeps the old look of a project request: its items as chips, and no field list", () => {
     const markup = render({ kind: "project", items: ["lynx"], repoId: "r1" });
-    expect(markup).toContain("Wants to read this project");
+    expect(markup).toContain(copy.bots.access.kinds.project);
     expect(markup).toContain("lynx");
     expect(markup).not.toContain("<dt");
   });

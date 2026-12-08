@@ -1033,6 +1033,7 @@ impl BotChat {
     }
 
     /// The repositories where a bot may start agents.
+    #[allow(dead_code)]
     pub fn worker_grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
         bot_folder::worker_grants(&self.bots_dir, id)
     }

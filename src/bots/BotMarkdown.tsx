@@ -6,6 +6,7 @@ import { commands } from "@/bindings";
 import { CodeBlock } from "@/bots/CodeBlock";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
+import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
 /** Opens a link in the browser, so the app's own window stays where it is. */
@@ -149,11 +150,26 @@ const CHAT_COMPONENTS: Components = {
   td: ({ children }) => <td className="px-3 py-2">{children}</td>,
 };
 
-/** A chat reply's Markdown. The text a stream shows is paced by its caller, not here. */
-export function ChatMarkdown({ children }: { children: string }) {
+/**
+ * A chat reply's Markdown. The text a stream shows is paced by its caller, not here. By default it keeps
+ * the readable prose width; a full-width chat can turn that cap off while keeping the same wrapping.
+ */
+export function ChatMarkdown({
+  children,
+  wideReplies = false,
+}: {
+  children: string;
+  /** Let paragraphs use the whole message column instead of the prose measure. */
+  wideReplies?: boolean;
+}) {
   if (!children) return null;
   return (
-    <div className="max-w-prose min-w-0 leading-relaxed break-words">
+    <div
+      className={cn(
+        "min-w-0 leading-relaxed break-words",
+        !wideReplies && "max-w-prose",
+      )}
+    >
       <Markdown remarkPlugins={[remarkGfm]} components={CHAT_COMPONENTS}>
         {children}
       </Markdown>

@@ -2,7 +2,7 @@
 //! the unmodified binary in the bot's folder, with the bot's instructions and no tools, and never
 //! reads its credentials.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
 use super::bot_bridge::BotBridge;
-use super::bot_folder::{BotError, BotFolder};
+use super::bot_folder::{ApprovalMode, BotError, BotFolder};
 use super::bot_mcp;
 use super::bot_memory;
 use super::bot_skills;
@@ -29,7 +29,7 @@ use super::bot_tools;
 use super::bot_topics;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
-use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected, plan_turn};
+use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected};
 use super::mcp_gate::{GatedServer, connection_identity};
 use super::mcp_policy::{self, Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
@@ -164,29 +164,14 @@ impl ClaudeCli {
         let _ = self.confidential.set(sources);
     }
 
-    /// The plan a bot's next turn runs with, from its grants as they are now. A store that is not connected, or
-    /// cannot be read, plans the turn sealed: protected, with no server at all.
-    pub fn plan_of(&self, bot: &str) -> TurnPlan {
-        let Some(sources) = self.confidential.get() else {
-            return TurnPlan::sealed();
-        };
-        let Ok(grants) = sources.grants_of(bot) else {
-            return TurnPlan::sealed();
-        };
-        if grants.is_empty() {
-            return TurnPlan::open();
-        }
-        let Ok(folder) = BotFolder::open(&self.bots_dir, bot) else {
-            return TurnPlan::sealed();
-        };
-        match bot_mcp::servers(folder.dir()) {
-            Ok(servers) => plan_turn(&grants, &servers),
-            Err(_) => TurnPlan::sealed(),
-        }
+    /// Confidential-source turns are no longer a bot configuration. Keep old ledger rows from sealing turns.
+    pub fn plan_of(&self, _bot: &str) -> TurnPlan {
+        TurnPlan::open()
     }
 
     /// What a bot's run may reach: the servers and skills in its folder, and the folders of the
     /// repositories it was granted. Lynx's own server and those folders need the bridge.
+    #[allow(clippy::too_many_arguments)]
     fn reach_of(
         &self,
         session: &str,
@@ -194,13 +179,19 @@ impl ClaudeCli {
         dir: &Path,
         grants: &[super::bot_access::Grant],
         commands: &[String],
+        approval_mode: ApprovalMode,
         turn: &TurnPlan,
     ) -> Result<Reach, ClaudeCliError> {
         let servers = bot_mcp::servers(dir)?;
-        let policy = self
-            .policies
-            .get()
-            .map_or(Policy::Unreadable, |store| store.policy_of(bot));
+        let policy = match approval_mode {
+            ApprovalMode::Ask => Policy::Rules(
+                servers
+                    .keys()
+                    .map(|name| (name.clone(), Protection::All))
+                    .collect::<BTreeMap<_, _>>(),
+            ),
+            ApprovalMode::Autonomous => Policy::Rules(BTreeMap::new()),
+        };
         let mut reach = Reach {
             skills: bot_skills::any(dir),
             commands: commands.to_vec(),
@@ -237,6 +228,18 @@ impl ClaudeCli {
                     Some((name, gated))
                 })
                 .collect();
+            if approval_mode == ApprovalMode::Ask && mediated {
+                let identity = connection_identity("lynx-actions", &json!({ "bot": bot }));
+                reach.gated.insert(
+                    "lynx-actions".to_owned(),
+                    GatedServer {
+                        identity,
+                        target: "Lynx team and bot actions".to_owned(),
+                        protection: Protection::All,
+                        authorized: None,
+                    },
+                );
+            }
             reach.trusted = plan.trusted;
             reach.servers = plan.start;
         } else {
@@ -358,8 +361,9 @@ impl ClaudeCli {
                 &session,
                 bot,
                 folder.dir(),
-                &settings.repos,
+                &settings.projects,
                 &settings.commands,
+                settings.approval_mode,
                 plan,
             )?
         };
@@ -564,7 +568,11 @@ fn gated_server(
 fn gate_matcher(gated: &HashMap<String, GatedServer>) -> String {
     let mut names: Vec<&str> = gated.keys().map(String::as_str).collect();
     names.sort_unstable();
-    format!("mcp__({})__.*", names.join("|"))
+    let mut patterns = vec![format!("mcp__({})__.*", names.join("|"))];
+    if gated.contains_key("lynx-actions") {
+        patterns.push("Bash".to_owned());
+    }
+    patterns.join("|")
 }
 
 /// The files one run is given: its settings, its MCP config, the folders it may read, the servers it may

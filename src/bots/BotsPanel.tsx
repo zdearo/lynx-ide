@@ -1,14 +1,18 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
+import { commands, type BotMessagePreview, type BotSummary } from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
+import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { ChannelDialog } from "@/bots/ChannelDialog";
+import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotsStore } from "@/bots/bots-store";
 import { PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
+import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
@@ -30,6 +34,7 @@ export function BotsPanel() {
   const loadChannels = useBotsStore((state) => state.loadChannels);
   const askBotWizard = useDialogStore((state) => state.askBotWizard);
   const [creating, setCreating] = useState(false);
+  const [previews, setPreviews] = useState<BotMessagePreview[] | null>(null);
   const text = copy.bots;
   const channelText = text.channels;
 
@@ -44,6 +49,37 @@ export function BotsPanel() {
       toast.error(channelText.loadFailed, { description: errorMessage(error) }),
     );
   }, [loadChannels, channelText.loadFailed]);
+
+  useEffect(() => {
+    if (!bots?.length) return;
+    let active = true;
+    let version = 0;
+    const read = () => {
+      const request = ++version;
+      void unwrap(commands.botsMessagePreviews())
+        .then((found) => {
+          if (active && request === version) setPreviews(found);
+        })
+        .catch(() => {
+          // The live conversation still supplies a preview if the saved read fails.
+        });
+    };
+    read();
+    const unsubscribe = useBotsStore.subscribe((state, previous) => {
+      if (
+        bots.some(
+          ({ id }) =>
+            (previous.threadsByBot[id]?.length ?? 0) >
+            (state.threadsByBot[id]?.length ?? 0),
+        )
+      )
+        read();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [bots]);
 
   // Bots of one team sit together; a bot with no team comes first.
   const sorted = bots
@@ -125,22 +161,13 @@ export function BotsPanel() {
             >
               {sorted.map((bot) => (
                 <li key={bot.id}>
-                  <button
-                    type="button"
-                    aria-current={bot.id === selectedId ? "true" : undefined}
-                    onClick={() => select(bot.id)}
-                    className={row(bot.id === selectedId)}
-                  >
-                    <BotAvatar name={bot.name} color={bot.color} />
-                    <span className="min-w-0 flex-1 truncate text-ui">
-                      {bot.name}
-                    </span>
-                    {bot.team && (
-                      <span className="shrink-0 truncate text-meta text-muted-foreground">
-                        {bot.team}
-                      </span>
-                    )}
-                  </button>
+                  <BotRow
+                    bot={bot}
+                    selected={bot.id === selectedId}
+                    onSelect={() => select(bot.id)}
+                    saved={previews?.find((preview) => preview.bot === bot.id)}
+                    previewsLoaded={previews !== null}
+                  />
                 </li>
               ))}
             </ul>
@@ -152,6 +179,106 @@ export function BotsPanel() {
         <ChannelDialog bots={bots} onClose={() => setCreating(false)} />
       )}
     </div>
+  );
+}
+
+function BotRow({
+  bot,
+  selected,
+  onSelect,
+  saved,
+  previewsLoaded,
+}: {
+  bot: BotSummary;
+  selected: boolean;
+  onSelect: () => void;
+  saved?: BotMessagePreview;
+  previewsLoaded: boolean;
+}) {
+  const text = copy.bots.sidebar;
+  const statusId = useId();
+  const previewId = useId();
+  const answering = useBotChatStore(
+    (state) =>
+      botAnswering(state, bot.id) ||
+      Object.values(state.threads).some(
+        ({ status }) =>
+          status?.phase === "answering" && status.author === bot.id,
+      ),
+  );
+  const live = useBotChatStore((state) => {
+    const prefix = `bot:${bot.id}:`;
+    let latest;
+    for (const [key, thread] of Object.entries(state.threads)) {
+      if (!key.startsWith(prefix) || !thread.messages) continue;
+      const message = lastPreviewMessage(thread.messages);
+      if (message && (!latest || latest.at <= message.at)) latest = message;
+    }
+    return latest;
+  });
+  const preview = live && (!saved || live.at >= saved.at) ? live : saved;
+  const label = preview && previewText(preview.text);
+  const summary = label
+    ? preview?.author === "user"
+      ? text.you(label)
+      : label
+    : previewsLoaded
+      ? text.noMessages
+      : null;
+
+  return (
+    <button
+      type="button"
+      aria-label={bot.name}
+      aria-describedby={
+        answering || bot.team ? `${statusId} ${previewId}` : previewId
+      }
+      aria-current={selected ? "true" : undefined}
+      onClick={onSelect}
+      className={cn(row(selected), "min-h-12")}
+    >
+      <BotAvatar
+        name={bot.name}
+        seed={bot.id}
+        color={bot.color}
+        size="md"
+        working={answering}
+      />
+      <span className="grid min-w-0 flex-1 gap-0.5">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate text-ui font-medium">
+            {bot.name}
+          </span>
+          {answering ? (
+            <span
+              id={statusId}
+              className="flex shrink-0 items-center gap-1.5 text-meta text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 rounded-full bg-current motion-safe:animate-pulse"
+              />
+              {text.working}
+            </span>
+          ) : (
+            bot.team && (
+              <span
+                id={statusId}
+                className="max-w-[40%] truncate text-meta text-muted-foreground"
+              >
+                {bot.team}
+              </span>
+            )
+          )}
+        </span>
+        <span
+          id={previewId}
+          className="min-h-4 truncate text-meta text-muted-foreground"
+        >
+          {summary}
+        </span>
+      </span>
+    </button>
   );
 }
 

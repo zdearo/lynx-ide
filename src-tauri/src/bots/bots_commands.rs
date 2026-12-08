@@ -11,19 +11,23 @@ use crate::error::{AppError, IpcError};
 use crate::orchestration::service::{Orchestration, WorkerRow};
 use crate::process::blocking_task::run_blocking;
 use crate::team::team_events::TeamChanged;
+use crate::team::team_model::NewTeamMember;
 use crate::team::team_service::TeamService;
+use crate::workspace::workspace_service::WorkspaceService;
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration;
 use super::bot_conversation::{Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
-use super::bot_folder::{self, BotDetail, BotError, BotSetup, BotSummary, BotsRoot, NewBot};
+use super::bot_folder::{
+    self, ApprovalMode, BotDetail, BotError, BotProfile, BotSetup, BotSummary, BotsRoot, NewBot,
+};
 use super::bot_mcp::{self, BotMcpServer};
 use super::bot_memory::{self, MemoryView};
 use super::bot_processes::{BotProcesses, RunningCommand};
 use super::bot_skills::{self, BotSkill};
-use super::bot_thread::{self, ThreadSummary};
+use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bot_tools::Announce;
 use super::bot_turn::TurnRecord;
 use super::bots_events::{BotReplyDelta, ChannelStatus, ChatMessageAdded};
@@ -41,6 +45,27 @@ use super::jev_key;
 pub async fn bots_list(root: State<'_, Arc<BotsRoot>>) -> Result<Vec<BotSummary>, IpcError> {
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::list(&root.0)?)).await
+}
+
+/// Reads the sidebar previews without opening or creating any threads.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_message_previews(
+    root: State<'_, Arc<BotsRoot>>,
+) -> Result<Vec<BotMessagePreview>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        Ok::<_, AppError>(
+            bot_folder::list(&root.0)?
+                .into_iter()
+                .filter_map(|bot| {
+                    let dir = bot_folder::folder_of(&root.0, &bot.id).ok()?;
+                    bot_thread::latest_message(&dir, bot.id)
+                })
+                .collect(),
+        )
+    })
+    .await
 }
 
 /// Makes a bot from the form. Its folder and files are written before the answer comes back.
@@ -73,6 +98,19 @@ pub async fn bots_update_instructions(
     .await
 }
 
+/// Changes the bot's display name and short description.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_update_profile(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    profile: BotProfile,
+) -> Result<BotDetail, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(bot_folder::update_profile(&root.0, &id, profile)?))
+        .await
+}
+
 /// Changes a bot's engine, model and team. Its name, colour and instructions stay as they are.
 #[tauri::command]
 #[specta::specta]
@@ -83,6 +121,28 @@ pub async fn bots_update_setup(
 ) -> Result<BotDetail, IpcError> {
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::update_setup(&root.0, &id, setup)?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_approval_mode(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<ApprovalMode, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(bot_folder::approval_mode(&root.0, &id)?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_set_approval_mode(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    mode: ApprovalMode,
+) -> Result<ApprovalMode, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(bot_folder::set_approval_mode(&root.0, &id, mode)?))
+        .await
 }
 
 /// Whether a Jev key is saved. The key itself never leaves the backend.
@@ -425,11 +485,14 @@ pub async fn bots_grants(
 /// Applies the stored request the person approved and wakes the bot to continue.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn bots_approve_access(
     app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
+    team: State<'_, Arc<TeamService>>,
+    workspace: State<'_, WorkspaceService>,
     id: String,
     thread: String,
     message_id: String,
@@ -437,11 +500,21 @@ pub async fn bots_approve_access(
     let chat = Arc::clone(chat.inner());
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
+    let team = Arc::clone(team.inner());
+    let workspace = workspace.inner().clone();
     run_blocking(move || {
         let (note, configuration) =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
                 Ok((
-                    apply_access(&root.0, &id, &message_id, repos.as_ref(), asked)?,
+                    apply_access(
+                        &root.0,
+                        &id,
+                        &message_id,
+                        repos.as_ref(),
+                        team.as_ref(),
+                        &workspace,
+                        asked,
+                    )?,
                     asked.kind == RequestKind::Configuration,
                 ))
             })?;
@@ -454,6 +527,7 @@ pub async fn bots_approve_access(
                 text: note,
             });
         }
+        let _ = TeamChanged {}.emit(&app);
         let key = bot_thread::key_of(&id, &thread);
         let mut on_text = |piece: &str| {
             let _ = BotReplyDelta {
@@ -478,41 +552,36 @@ fn apply_access(
     id: &str,
     message_id: &str,
     repos: &dyn RegisteredRepos,
+    team: &TeamService,
+    workspace: &WorkspaceService,
     asked: &AccessRequest,
 ) -> Result<String, BotError> {
     Ok(match asked.kind {
-        RequestKind::Project => {
+        RequestKind::Project | RequestKind::Workers => {
             let repo_id = asked.repo_id.clone().unwrap_or_default();
             if !repos.repos().iter().any(|repo| repo.id == repo_id) {
                 return Err(BotError::UnknownRepo);
             }
             let name = asked.items.first().cloned().unwrap_or_default();
+            let had_access = bot_folder::grants(root, id)?
+                .iter()
+                .any(|grant| grant.id == repo_id);
             bot_folder::grant(
                 root,
                 id,
                 Grant {
-                    id: repo_id,
+                    id: repo_id.clone(),
                     name: name.clone(),
                 },
             )?;
-            format!("A pessoa aprovou seu acesso a {name}. Retome a tarefa de onde parou.")
-        }
-        RequestKind::Workers => {
-            let repo_id = asked.repo_id.clone().unwrap_or_default();
-            if !repos.repos().iter().any(|repo| repo.id == repo_id) {
-                return Err(BotError::UnknownRepo);
+            if let Err(error) = ensure_bot_project_team(root, workspace, team, id, &repo_id) {
+                if !had_access {
+                    let _ = bot_folder::revoke(root, id, &repo_id);
+                }
+                return Err(error);
             }
-            let name = asked.items.first().cloned().unwrap_or_default();
-            bot_folder::grant_workers(
-                root,
-                id,
-                Grant {
-                    id: repo_id,
-                    name: name.clone(),
-                },
-            )?;
             format!(
-                "A pessoa liberou você a lançar agentes em {name}. Eles rodam sem pedir permissão. Retome a tarefa de onde parou."
+                "A pessoa aprovou seu acesso a {name}: você pode ler o projeto e coordenar workers nele. Retome a tarefa de onde parou."
             )
         }
         RequestKind::Commands => {
@@ -528,6 +597,79 @@ fn apply_access(
             .ok_or(BotError::UnknownRequest)?
             .apply(root, id, message_id)?,
     })
+}
+
+/// Project access includes the bot's coordinator membership in the project's main worktree team.
+pub fn ensure_bot_project_team(
+    bots_dir: &Path,
+    workspace: &WorkspaceService,
+    team: &TeamService,
+    bot: &str,
+    repo_id: &str,
+) -> Result<(), BotError> {
+    let worktree = workspace
+        .list_worktrees(repo_id)
+        .map_err(|error| BotError::ProjectTeam(error.to_string()))?
+        .into_iter()
+        .find(|worktree| worktree.is_main)
+        .ok_or_else(|| BotError::ProjectTeam("the project has no main worktree".to_owned()))?;
+    if team
+        .members()
+        .map_err(|error| BotError::ProjectTeam(error.to_string()))?
+        .iter()
+        .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree.path)
+    {
+        return Ok(());
+    }
+    let role = bot_folder::detail(bots_dir, bot)?.name;
+    match team.add_member(NewTeamMember::Bot {
+        bot_id: bot.to_owned(),
+        role,
+        worktree: worktree.path.clone(),
+    }) {
+        Ok(_) => Ok(()),
+        Err(error)
+            if team.members().is_ok_and(|members| {
+                members.iter().any(|member| {
+                    member.bot_id.as_deref() == Some(bot) && member.worktree == worktree.path
+                })
+            }) =>
+        {
+            let _ = error;
+            Ok(())
+        }
+        Err(error) => Err(BotError::ProjectTeam(error.to_string())),
+    }
+}
+
+/// Brings existing project grants into the unified project/team model when Lynx starts.
+pub fn reconcile_project_teams(bots_dir: &Path, workspace: &WorkspaceService, team: &TeamService) {
+    let bots = match bot_folder::list(bots_dir) {
+        Ok(bots) => bots,
+        Err(error) => {
+            log::error!("could not read bots while reconciling project teams: {error}");
+            return;
+        }
+    };
+    for bot in bots {
+        let Ok(folder) = bot_folder::BotFolder::existing(bots_dir, &bot.id) else {
+            continue;
+        };
+        let Ok(settings) = folder.settings() else {
+            continue;
+        };
+        for project in settings.projects {
+            if let Err(error) =
+                ensure_bot_project_team(bots_dir, workspace, team, &bot.id, &project.id)
+            {
+                log::error!(
+                    "could not add bot {} to project {} team: {error}",
+                    bot.id,
+                    project.id
+                );
+            }
+        }
+    }
 }
 
 /// Refuses a bot's request to read a repository. The bot sees the refusal in the conversation.
@@ -586,16 +728,47 @@ pub async fn bots_revoke_workers(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_revoke_access(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
+    orchestration: State<'_, Arc<Orchestration>>,
+    workspace: State<'_, WorkspaceService>,
     id: String,
     repo_id: String,
 ) -> Result<Vec<Grant>, IpcError> {
     let root = Arc::clone(root.inner());
-    run_blocking(move || {
+    let orchestration = Arc::clone(orchestration.inner());
+    let workspace = workspace.inner().clone();
+    let grants = run_blocking(move || {
+        let previous = bot_folder::grants(&root.0, &id)?
+            .into_iter()
+            .find(|grant| grant.id == repo_id);
         bot_folder::revoke(&root.0, &id, &repo_id)?;
+        let cleanup = (|| {
+            let worktrees = workspace
+                .list_worktrees(&repo_id)
+                .map_err(|error| BotError::ProjectTeam(error.to_string()))?;
+            if let Some(main) = worktrees.into_iter().find(|worktree| worktree.is_main) {
+                orchestration
+                    .remove_bot_members_from_worktree(&id, &main.path)
+                    .map_err(|error| BotError::ProjectTeam(error.to_string()))?;
+            }
+            Ok::<_, BotError>(())
+        })();
+        if let Err(error) = cleanup {
+            if let Some(grant) = previous
+                && let Err(restore_error) = bot_folder::grant(&root.0, &id, grant)
+            {
+                log::error!(
+                    "could not restore bot {id}'s project grant after team cleanup failed: {restore_error}"
+                );
+            }
+            return Err(error.into());
+        }
         Ok::<_, AppError>(bot_folder::grants(&root.0, &id)?)
     })
-    .await
+    .await?;
+    let _ = TeamChanged {}.emit(&app);
+    Ok(grants)
 }
 
 /// The workers a bot started, and whether each still runs, for the bot's agents tab.
@@ -886,7 +1059,10 @@ pub async fn bots_queue_run(
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
         let mut on_text = stream_to(app, id.clone(), thread.clone());
-        Ok::<_, AppError>(chat.run_queue(&id, &thread, &mut on_text)?)
+        chat.run_queue(&id, &thread, &mut on_text)?;
+        // News that came while the queue ran is read now that the thread is free.
+        BotChat::kick(Arc::clone(&chat), SessionKey::thread(&id, &thread));
+        Ok::<_, AppError>(())
     })
     .await
 }

@@ -55,6 +55,21 @@ describe("nextPacedText", () => {
     expect(nextPacedText("pronto", "pronto", [])).toBe("pronto");
   });
 
+  it("reveals a larger budget in one step, cut at a grapheme boundary", () => {
+    const target = "👩🏽‍💻abc";
+    const next = nextPacedText("", target, [], 2);
+    // The emoji is one grapheme but larger than the budget; it still goes whole, never split.
+    expect(next).toBe("👩🏽‍💻");
+    expect(nextPacedText(next, target, [], 2)).toBe("👩🏽‍💻ab");
+  });
+
+  it("takes a whole UI block at once whatever the budget", () => {
+    const head = "Veja.\n\n";
+    const target = `${head}${UI}\n\nFim.`;
+    const spans = atomicSpans(target);
+    expect(nextPacedText(head, target, spans, 1)).toBe(`${head}${UI}`);
+  });
+
   it("takes a closed UI block in one step, so its JSON costs no frames", () => {
     const head = "Veja abaixo.\n\n";
     const tail = "\n\nFim.";

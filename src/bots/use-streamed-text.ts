@@ -6,6 +6,14 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 /** Most streams whose position is kept for a remount. The oldest goes first. */
 const MAX_KEPT_STREAMS = 32;
+/**
+ * How many characters of backlog one frame clears on average. Following the provider's own stream, a
+ * small backlog is drawn as it arrives and a burst catches up within a fraction of a second, instead
+ * of the fixed one-grapheme-per-frame that made a long reply take minutes to finish.
+ */
+const CATCH_UP_DIVISOR = 8;
+/** Most characters one frame reveals, so a large burst never freezes the page in a single repaint. */
+const MAX_REVEAL_PER_FRAME = 1024;
 /** What each stream shows, kept while its pacer is unmounted, so a remount resumes where it stopped. */
 const shownByStream = new Map<string, string>();
 
@@ -41,11 +49,6 @@ function motionIsReduced() {
 }
 
 /**
- * The text one step further. A step is one grapheme of prose, or a whole `lynx-ui`/`lynx-progress` block
- * at once, since its JSON is never shown. If `target` no longer continues `shown`, it is returned at once:
- * the text was changed underneath, so there is nothing to type from.
- */
-/**
  * The part of `shown` that `target` keeps, cut at a grapheme boundary. When the final text is not a
  * continuation of what was drawn (normalized, or rewritten), the drawing goes back to this point and types on.
  */
@@ -66,20 +69,41 @@ export function sharedPrefix(shown: string, target: string): string {
   return target.slice(0, cut);
 }
 
+/**
+ * The text one step further. A step is one grapheme of prose, or a whole `lynx-ui`/`lynx-progress` block
+ * at once, since its JSON is never shown. `budget` is how many characters this frame may reveal (a
+ * block still goes whole): `1` draws a single grapheme, larger values let a backlog catch up. If
+ * `target` no longer continues `shown`, it is returned at once: the text was changed underneath, so
+ * there is nothing to type from.
+ */
 export function nextPacedText(
   shown: string,
   target: string,
   spans: readonly AtomicSpan[],
+  budget = 1,
 ): string {
   if (!target.startsWith(shown)) return sharedPrefix(shown, target);
   if (shown === target) return shown;
-  const at = shown.length;
-  const block = spans.find((span) => span.start <= at && at < span.end);
-  if (block) return target.slice(0, block.end);
-  const next = spans.find((span) => span.start > at);
-  const prose = target.slice(at, next?.start ?? target.length);
-  for (const { segment } of graphemes.segment(prose)) return shown + segment;
-  return target;
+  let cursor = shown;
+  while (cursor !== target) {
+    const at = cursor.length;
+    if (at - shown.length >= budget) break;
+    const block = spans.find((span) => span.start <= at && at < span.end);
+    if (block) {
+      cursor = target.slice(0, block.end);
+      continue;
+    }
+    const next = spans.find((span) => span.start > at);
+    const prose = target.slice(at, next?.start ?? target.length);
+    let advanced = false;
+    for (const { segment } of graphemes.segment(prose)) {
+      cursor += segment;
+      advanced = true;
+      break;
+    }
+    if (!advanced) break;
+  }
+  return cursor;
 }
 
 export interface PacedOptions {
@@ -92,9 +116,10 @@ export interface PacedOptions {
 }
 
 /**
- * The text to show while `target` is drawn: at most one step per frame, so a burst from the provider
- * is not released at once. `streamKey` names the stream; a reply that finishes keeps its key, so its
- * text carries on instead of starting over.
+ * The text to show while `target` is drawn: it follows the stream as it arrives, clearing a growing
+ * share of the backlog each frame so a burst is caught up in a fraction of a second without dumping it
+ * all into one repaint. `streamKey` names the stream; a reply that finishes keeps its key, so its text
+ * carries on instead of starting over.
  */
 export function usePacedText(
   target: string,
@@ -128,7 +153,17 @@ export function usePacedText(
     const tick = () => {
       frame.current = null;
       const goal = latest.current;
-      const next = nextPacedText(cursor.current, goal.target, goal.spans);
+      const backlog = goal.target.length - cursor.current.length;
+      const budget = Math.min(
+        MAX_REVEAL_PER_FRAME,
+        Math.max(1, Math.ceil(backlog / CATCH_UP_DIVISOR)),
+      );
+      const next = nextPacedText(
+        cursor.current,
+        goal.target,
+        goal.spans,
+        budget,
+      );
       if (next !== cursor.current) {
         cursor.current = next;
         keepShown(streamKey, next);

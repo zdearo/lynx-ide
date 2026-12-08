@@ -4,15 +4,26 @@ import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import { commands, type BotSkill } from "@/bindings";
-import { DetailRow, DetailSection } from "@/bots/DetailSection";
+import { BotConfigRow } from "@/bots/BotConfigRow";
+import { DetailRow } from "@/bots/DetailSection";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
-/** The skills a bot has, with a way to add one from a folder and to take each one back. */
+/** A compact skills row that opens a dialog to inspect, add and remove skills. */
 export function BotSkillsSection({ botId }: { botId: string }) {
   const [skills, setSkills] = useState<BotSkill[] | null>(null);
+  const [open, setOpen] = useState(false);
   const text = copy.bots.skills;
 
   useEffect(() => {
@@ -47,42 +58,57 @@ export function BotSkillsSection({ botId }: { botId: string }) {
     }
   }
 
+  const summary = skills === null ? text.loading : text.assigned(skills.length);
+
   return (
-    <DetailSection
-      title={text.title}
-      hint={text.hint}
-      actions={
-        <TooltipIconButton label={text.add} onClick={() => void add()}>
-          <PlusIcon />
-        </TooltipIconButton>
-      }
-    >
-      {skills !== null &&
-        (skills.length === 0 ? (
-          <p className="text-ui text-muted-foreground">{text.none}</p>
-        ) : (
-          <ul
-            role="list"
-            aria-label={text.title}
-            className="grid grid-cols-1 gap-1"
-          >
-            {skills.map((skill) => (
-              <DetailRow
-                key={skill.name}
-                title={skill.name}
-                subtitle={skill.description}
-                action={
-                  <TooltipIconButton
-                    label={text.removeLabel(skill.name)}
-                    onClick={() => void remove(skill.name)}
-                  >
-                    <XIcon />
-                  </TooltipIconButton>
-                }
-              />
-            ))}
-          </ul>
-        ))}
-    </DetailSection>
+    <>
+      <BotConfigRow
+        label={text.title}
+        summary={summary}
+        onClick={() => setOpen(true)}
+      />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{text.title}</DialogTitle>
+            <DialogDescription>{text.hint}</DialogDescription>
+          </DialogHeader>
+          {skills === null ? (
+            <p className="text-ui text-muted-foreground">{text.loading}</p>
+          ) : skills.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border px-3 py-6 text-center text-ui text-muted-foreground">
+              {text.none}
+            </p>
+          ) : (
+            <ul role="list" aria-label={text.title} className="grid gap-1">
+              {skills.map((skill) => (
+                <DetailRow
+                  key={skill.name}
+                  title={skill.name}
+                  subtitle={skill.description}
+                  action={
+                    <TooltipIconButton
+                      label={text.removeLabel(skill.name)}
+                      onClick={() => void remove(skill.name)}
+                    >
+                      <XIcon />
+                    </TooltipIconButton>
+                  }
+                />
+              ))}
+            </ul>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              {text.close}
+            </Button>
+            <Button onClick={() => void add()}>
+              <PlusIcon />
+              {text.add}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

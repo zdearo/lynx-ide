@@ -2,17 +2,23 @@ import { useEffect, useState } from "react";
 import { XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
-import { commands, type BotDetail, type Grant } from "@/bindings";
+import {
+  commands,
+  type ApprovalMode,
+  type BotDetail,
+  type Grant,
+} from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotCommandsSection } from "@/bots/BotCommandsSection";
+import { BotConfigRow } from "@/bots/BotConfigRow";
 import { BotMcpSection } from "@/bots/BotMcpSection";
-import { McpRulesSection } from "@/bots/mcp-approval/McpRulesSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
 import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
+import { BotMemorySection } from "@/bots/BotMemorySection";
 import { ChannelDetails } from "@/bots/ChannelDetails";
-import { DetailRow, DetailSection } from "@/bots/DetailSection";
+import { DetailRow } from "@/bots/DetailSection";
 import { EnginePicker } from "@/bots/EnginePicker";
 import {
   selectedBotOf,
@@ -31,6 +37,14 @@ import {
 } from "@/components/ui/alert-dialog";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
@@ -47,9 +61,10 @@ export function BotDetailsPanel() {
   return <PickedBotDetails />;
 }
 
-/** The repositories a bot may read, with a way to take each one back. */
+/** The projects a bot may read and orchestrate, with a way to revoke each grant. */
 function BotAccess({ botId }: { botId: string }) {
   const [grants, setGrants] = useState<Grant[] | null>(null);
+  const [open, setOpen] = useState(false);
   const text = copy.bots.access;
 
   useEffect(() => {
@@ -75,91 +90,114 @@ function BotAccess({ botId }: { botId: string }) {
   }
 
   return (
-    <DetailSection title={text.granted}>
-      {grants !== null &&
-        (grants.length === 0 ? (
-          <p className="text-ui text-muted-foreground">{text.none}</p>
-        ) : (
-          <ul
-            role="list"
-            aria-label={text.granted}
-            className="grid grid-cols-1 gap-1"
-          >
-            {grants.map((grant) => (
-              <DetailRow
-                key={grant.id}
-                title={grant.name}
-                action={
-                  <TooltipIconButton
-                    label={text.revokeLabel(grant.name)}
-                    onClick={() => void revoke(grant.id)}
-                  >
-                    <XIcon />
-                  </TooltipIconButton>
-                }
-              />
-            ))}
-          </ul>
-        ))}
-    </DetailSection>
+    <>
+      <BotConfigRow
+        label={text.projects}
+        summary={
+          grants === null ? text.loading : text.accessCount(grants.length)
+        }
+        onClick={() => setOpen(true)}
+      />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{text.projects}</DialogTitle>
+            <DialogDescription>{text.projectHint}</DialogDescription>
+          </DialogHeader>
+          {grants === null ? (
+            <p className="text-ui text-muted-foreground">{text.loading}</p>
+          ) : grants.length === 0 ? (
+            <p className="rounded-md border border-dashed border-border px-3 py-6 text-center text-ui text-muted-foreground">
+              {text.none}
+            </p>
+          ) : (
+            <ul role="list" aria-label={text.projects} className="grid gap-1">
+              {grants.map((grant) => (
+                <DetailRow
+                  key={grant.id}
+                  title={grant.name}
+                  action={
+                    <TooltipIconButton
+                      label={text.revokeLabel(grant.name)}
+                      onClick={() => void revoke(grant.id)}
+                    >
+                      <XIcon />
+                    </TooltipIconButton>
+                  }
+                />
+              ))}
+            </ul>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              {text.close}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
-/** The repositories where a bot may start agents, with a way to take each one back. */
-function BotWorkerAccess({ botId }: { botId: string }) {
-  const [grants, setGrants] = useState<Grant[] | null>(null);
-  const text = copy.bots.access;
+/** One approval choice for the bot's tool, command and team actions. */
+function BotApproval({ botId }: { botId: string }) {
+  const [mode, setMode] = useState<ApprovalMode | null>(null);
+  const [saving, setSaving] = useState(false);
+  const text = copy.bots.approval;
 
   useEffect(() => {
     let current = true;
-    unwrap(commands.botsWorkerGrants(botId))
+    unwrap(commands.botsApprovalMode(botId))
       .then((found) => {
-        if (current) setGrants(found);
+        if (current) setMode(found);
       })
       .catch((error: unknown) =>
-        toast.error(text.revokeFailed, { description: errorMessage(error) }),
+        toast.error(text.loadFailed, { description: errorMessage(error) }),
       );
     return () => {
       current = false;
     };
-  }, [botId, text.revokeFailed]);
+  }, [botId, text.loadFailed]);
 
-  async function revoke(repoId: string) {
+  async function choose(next: ApprovalMode) {
+    if (saving || next === mode) return;
+    setSaving(true);
     try {
-      setGrants(await unwrap(commands.botsRevokeWorkers(botId, repoId)));
+      setMode(await unwrap(commands.botsSetApprovalMode(botId, next)));
     } catch (error) {
-      toast.error(text.revokeFailed, { description: errorMessage(error) });
+      toast.error(text.saveFailed, { description: errorMessage(error) });
+    } finally {
+      setSaving(false);
     }
   }
 
   return (
-    <DetailSection title={text.workersTitle} hint={text.workersHint}>
-      {grants !== null &&
-        (grants.length === 0 ? (
-          <p className="text-ui text-muted-foreground">{text.workersNone}</p>
-        ) : (
-          <ul
-            role="list"
-            aria-label={text.workersTitle}
-            className="grid grid-cols-1 gap-1"
-          >
-            {grants.map((grant) => (
-              <DetailRow
-                key={grant.id}
-                title={grant.name}
-                action={
-                  <TooltipIconButton
-                    label={text.revokeWorkersLabel(grant.name)}
-                    onClick={() => void revoke(grant.id)}
-                  >
-                    <XIcon />
-                  </TooltipIconButton>
-                }
-              />
-            ))}
-          </ul>
-        ))}
-    </DetailSection>
+    <div className="grid gap-2 border-t border-border/50 pt-3">
+      <div className="grid gap-1">
+        <p className="text-ui font-medium">{text.title}</p>
+        <p className="text-meta text-muted-foreground">{text.hint}</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant={mode === "ask" ? "secondary" : "outline"}
+          disabled={mode === null || saving}
+          aria-pressed={mode === "ask"}
+          onClick={() => void choose("ask")}
+        >
+          {text.ask}
+        </Button>
+        <Button
+          size="sm"
+          variant={mode === "autonomous" ? "secondary" : "outline"}
+          disabled={mode === null || saving}
+          aria-pressed={mode === "autonomous"}
+          onClick={() => void choose("autonomous")}
+        >
+          {text.autonomous}
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -224,9 +262,11 @@ function BotDetails({
 }) {
   const text = copy.bots.details;
   const wizard = copy.bots.wizard;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(detail.instructions);
+  const [draftName, setDraftName] = useState(detail.name);
+  const [draftTitle, setDraftTitle] = useState(detail.title ?? "");
   const [saving, setSaving] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const [asking, setAsking] = useState(false);
   const [editingSetup, setEditingSetup] = useState(false);
   const [provider, setProvider] = useState<BotProvider>(
@@ -235,11 +275,6 @@ function BotDetails({
   const [model, setModel] = useState("");
   const [team, setTeam] = useState("");
   const [savingSetup, setSavingSetup] = useState(false);
-
-  function startEditing() {
-    setDraft(detail.instructions.trim());
-    setEditing(true);
-  }
 
   function startEditingSetup() {
     setProvider(detail.provider as BotProvider);
@@ -257,11 +292,31 @@ function BotDetails({
         commands.botsUpdateInstructions(detail.id, instructions),
       );
       onSaved(saved);
-      setEditing(false);
+      setDraft(saved.instructions);
     } catch (error) {
       toast.error(text.saveFailed, { description: errorMessage(error) });
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveProfile() {
+    if (savingProfile) return;
+    setSavingProfile(true);
+    try {
+      const saved = await unwrap(
+        commands.botsUpdateProfile(detail.id, {
+          name: draftName,
+          title: draftTitle.trim() || null,
+        }),
+      );
+      onSaved(saved);
+      setDraftName(saved.name);
+      setDraftTitle(saved.title ?? "");
+    } catch (error) {
+      toast.error(text.saveProfileFailed, { description: errorMessage(error) });
+    } finally {
+      setSavingProfile(false);
     }
   }
 
@@ -291,36 +346,103 @@ function BotDetails({
     }
   }
 
-  const row = "grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-x-3";
+  const providerName =
+    copy.bots.providers[detail.provider as BotProvider] ?? detail.provider;
   return (
-    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4">
-      <div className="flex items-center gap-3">
-        <BotAvatar name={detail.name} color={detail.color} size="lg" />
-        <div className="min-w-0">
+    <div className="flex h-full min-h-0 flex-col overflow-y-auto px-3 py-2">
+      <div className="grid gap-3 pb-4">
+        <div className="flex items-center gap-2">
+          <BotAvatar
+            name={detail.name}
+            seed={detail.id}
+            color={detail.color}
+            size="sm"
+          />
           <p className="truncate text-ui font-medium">{detail.name}</p>
-          <p className="truncate text-meta text-muted-foreground">
-            {copy.bots.providers[detail.provider as BotProvider] ??
-              detail.provider}
-          </p>
         </div>
+        <label className="grid gap-1.5 text-meta text-muted-foreground">
+          {text.name}
+          <Input
+            value={draftName}
+            maxLength={40}
+            aria-label={text.name}
+            onChange={(event) => setDraftName(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-1.5 text-meta text-muted-foreground">
+          {text.title}
+          <Input
+            value={draftTitle}
+            maxLength={120}
+            placeholder={text.titlePlaceholder}
+            aria-label={text.title}
+            onChange={(event) => setDraftTitle(event.target.value)}
+          />
+        </label>
+        <label className="grid gap-1.5 text-meta text-muted-foreground">
+          {text.instructions}
+          <Textarea
+            value={draft}
+            rows={5}
+            maxLength={MAX_INSTRUCTIONS}
+            aria-label={text.instructions}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </label>
+        {(draftName.trim() !== detail.name ||
+          draftTitle.trim() !== (detail.title ?? "")) && (
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={savingProfile}
+              onClick={() => {
+                setDraftName(detail.name);
+                setDraftTitle(detail.title ?? "");
+              }}
+            >
+              {text.cancel}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!draftName.trim() || savingProfile}
+              onClick={() => void saveProfile()}
+            >
+              {text.save}
+            </Button>
+          </div>
+        )}
+        {draft.trim() !== detail.instructions.trim() && (
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDraft(detail.instructions)}
+            >
+              {text.cancel}
+            </Button>
+            <Button
+              size="sm"
+              disabled={!draft.trim() || saving}
+              onClick={() => void save()}
+            >
+              {text.save}
+            </Button>
+          </div>
+        )}
       </div>
 
-      <DetailSection
-        title={text.setup}
-        actions={
-          !editingSetup && (
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-label={text.editSetup}
-              onClick={startEditingSetup}
-            >
-              {text.edit}
-            </Button>
-          )
-        }
-      >
-        {editingSetup ? (
+      <BotConfigRow
+        label={text.usage}
+        summary={`${providerName} · ${detail.model ?? text.modelDefault}`}
+        onClick={startEditingSetup}
+      />
+      <Dialog open={editingSetup} onOpenChange={setEditingSetup}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text.usage}</DialogTitle>
+            <DialogDescription>{text.usageHint}</DialogDescription>
+          </DialogHeader>
           <div className="grid gap-3">
             <EnginePicker value={provider} onChange={setProvider} />
             <label className="grid gap-1.5 text-meta text-muted-foreground">
@@ -341,110 +463,30 @@ function BotDetails({
                 onChange={(event) => setTeam(event.target.value)}
               />
             </label>
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setEditingSetup(false)}
-              >
-                {text.cancel}
-              </Button>
-              <Button
-                size="sm"
-                disabled={savingSetup}
-                onClick={() => void saveSetup()}
-              >
-                {text.save}
-              </Button>
-            </div>
+            <BotApproval botId={detail.id} />
+            <p
+              className="truncate text-meta text-muted-foreground"
+              title={detail.folder}
+            >
+              {text.folder}: {detail.folder}
+            </p>
           </div>
-        ) : (
-          <dl className="grid gap-1.5 text-ui">
-            <div className={row}>
-              <dt className="text-meta text-muted-foreground">
-                {text.provider}
-              </dt>
-              <dd className="truncate">
-                {copy.bots.providers[detail.provider as BotProvider] ??
-                  detail.provider}
-              </dd>
-            </div>
-            <div className={row}>
-              <dt className="text-meta text-muted-foreground">{text.model}</dt>
-              <dd className="truncate">{detail.model ?? text.modelDefault}</dd>
-            </div>
-            <div className={row}>
-              <dt className="text-meta text-muted-foreground">{text.team}</dt>
-              <dd className="truncate">{detail.team ?? text.noTeam}</dd>
-            </div>
-            <div className={row}>
-              <dt className="text-meta text-muted-foreground">{text.folder}</dt>
-              <dd
-                title={detail.folder}
-                className="truncate font-mono text-meta"
-              >
-                {detail.folder}
-              </dd>
-            </div>
-          </dl>
-        )}
-      </DetailSection>
-
-      <DetailSection
-        title={text.instructions}
-        actions={
-          !editing && (
-            <Button variant="ghost" size="xs" onClick={startEditing}>
-              {text.edit}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditingSetup(false)}>
+              {text.cancel}
             </Button>
-          )
-        }
-      >
-        {editing ? (
-          <div className="grid gap-2">
-            <Textarea
-              value={draft}
-              rows={8}
-              maxLength={MAX_INSTRUCTIONS}
-              aria-label={text.instructions}
-              autoFocus
-              onChange={(event) => setDraft(event.target.value)}
-            />
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setEditing(false)}
-              >
-                {text.cancel}
-              </Button>
-              <Button
-                size="sm"
-                disabled={!draft.trim() || saving}
-                onClick={() => void save()}
-              >
-                {text.save}
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <p className="line-clamp-6 text-ui break-words whitespace-pre-wrap">
-            {detail.instructions.trim()}
-          </p>
-        )}
-      </DetailSection>
+            <Button disabled={savingSetup} onClick={() => void saveSetup()}>
+              {text.save}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      <BotAccess botId={detail.id} />
-
-      <BotWorkerAccess botId={detail.id} />
-
-      <BotCommandsSection botId={detail.id} />
-
+      <BotMemorySection botId={detail.id} />
       <BotSkillsSection botId={detail.id} />
-
+      <BotAccess botId={detail.id} />
+      <BotCommandsSection botId={detail.id} />
       <BotMcpSection botId={detail.id} />
-
-      <McpRulesSection botId={detail.id} />
 
       <div className="mt-auto grid gap-2 border-t border-border pt-4">
         {answering && (

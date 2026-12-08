@@ -265,6 +265,8 @@ fn invalid(reason: &str) -> BotError {
     BotError::InvalidConfiguration(reason.into())
 }
 
+pub(super) const INVALID_CHANGE: &str = "Configuração inválida. Informe change.operation e os campos da operação. Para um MCP HTTP, use {\"reason\":\"motivo\",\"change\":{\"operation\":\"addMcpUrl\",\"name\":\"exemplo\",\"url\":\"http://127.0.0.1:1234/mcp\"}}. Não inclua credenciais ou campos extras.";
+
 pub(super) fn definition() -> Value {
     let input = |operation: &str, fields: Value, required: &[&str]| {
         let mut properties = fields.as_object().cloned().unwrap_or_default();
@@ -279,7 +281,7 @@ pub(super) fn definition() -> Value {
     let string = json!({ "type": "string" });
     json!({
         "name": super::bot_tools::CONFIGURE,
-        "description": "No chat direto, proponha uma mudança solicitada pela pessoa. Ela revisa e aprova no cartão do Lynx antes da aplicação. updateInstructions substitui integralmente suas instruções; addSkill importa uma pasta local existente pelo caminho absoluto; addMcpUrl e addMcpCommand adicionam um MCP só neste bot; createBot cria um perfil Claude com instruções próprias, sem herdar permissões. Nunca passe tokens, senhas, chaves, valores de env ou headers. Conexões com credenciais devem ser configuradas pela pessoa na aba de detalhes.",
+        "description": "No chat direto, proponha uma mudança que a pessoa revisará no cartão do Lynx antes da aplicação. Use um único comando CLI com o JSON entre aspas simples. Exemplo para MCP HTTP: {\"reason\":\"Conectar o MCP pedido\",\"change\":{\"operation\":\"addMcpUrl\",\"name\":\"exemplo\",\"url\":\"http://127.0.0.1:1234/mcp\"}}. Campos de change por operação: updateInstructions usa instructions; addSkill usa path absoluto; addMcpCommand usa name, command e args opcional; createBot usa name e instructions. Nunca passe tokens, senhas, chaves, valores de env ou headers. Conexões com credenciais devem ser configuradas pela pessoa na aba de detalhes.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -45,6 +45,7 @@ export function McpApprovalCard({
         {approval.argumentsText}
       </pre>
       <p className="text-meta text-muted-foreground">{text.waiting}</p>
+      <p className="text-meta text-muted-foreground">{text.resumeHint}</p>
       <div className="flex gap-2">
         <Button
           size="sm"

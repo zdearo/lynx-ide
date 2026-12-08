@@ -12,8 +12,14 @@ const SPEC = JSON.stringify({
   },
 });
 
-const render = (text: string, state: "streaming" | "complete" | "cut") =>
-  renderToStaticMarkup(createElement(BotReplyContent, { text, state }));
+const render = (
+  text: string,
+  state: "streaming" | "complete" | "cut",
+  wideReplies?: boolean,
+) =>
+  renderToStaticMarkup(
+    createElement(BotReplyContent, { text, state, wideReplies }),
+  );
 
 describe("BotReplyContent", () => {
   it("draws a finished reply's UI and keeps its text", () => {
@@ -72,5 +78,23 @@ describe("BotReplyContent", () => {
 
     expect(markup).toContain(copy.bots.chat.uiCut);
     expect(markup).not.toContain("Escolha uma opção");
+  });
+
+  it("keeps the prose measure on Markdown segments by default", () => {
+    const markup = render("Veja abaixo.\n\nMais texto.", "complete");
+
+    expect(markup).toContain("max-w-prose");
+  });
+
+  it("lets Markdown segments use the full column when wide replies are on", () => {
+    const markup = render(
+      `Veja abaixo.\n\n\`\`\`lynx-ui\n${SPEC}\n\`\`\``,
+      "streaming",
+      true,
+    );
+
+    expect(markup).not.toContain("max-w-prose");
+    expect(markup).toContain("min-w-0");
+    expect(markup).toContain("Escolha uma opção");
   });
 });

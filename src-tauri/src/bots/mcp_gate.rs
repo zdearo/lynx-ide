@@ -76,6 +76,8 @@ pub fn fingerprint(identity: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Approve,
+    /// The caller dispatches the captured request directly. Leave no grant for a later retry.
+    ApproveForDispatch,
     Reject,
 }
 
@@ -328,6 +330,9 @@ impl Drop for TurnGuard {
 
 /// The server and the tool of an MCP call's name, `mcp__<server>__<tool>`.
 fn server_and_tool(name: &str) -> Option<(&str, &str)> {
+    if name == "Bash" {
+        return Some(("lynx-actions", "Bash"));
+    }
     let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
     (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
 }

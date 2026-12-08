@@ -12,6 +12,8 @@ interface BotReplyContentProps {
   state: ReplyState;
   /** Absent: the UI is shown but cannot answer (the box is blocked). */
   onRespond?: (response: string) => Promise<void>;
+  /** Let Markdown segments use the whole reply column; generated widgets keep their own limits. */
+  wideReplies?: boolean;
 }
 
 /** A bot's reply in a 1:1 chat: its Markdown, and each `lynx-ui` block as a UI or a readable notice. */
@@ -19,13 +21,18 @@ export function BotReplyContent({
   text,
   state,
   onRespond,
+  wideReplies = false,
 }: BotReplyContentProps) {
   const parts = useMemo(() => replyParts(text, state), [text, state]);
   return (
     <>
       {parts.map((part, index) => {
         if (part.kind === "markdown") {
-          return <ChatMarkdown key={index}>{part.text}</ChatMarkdown>;
+          return (
+            <ChatMarkdown key={index} wideReplies={wideReplies}>
+              {part.text}
+            </ChatMarkdown>
+          );
         }
         if (part.kind === "progress") {
           return (

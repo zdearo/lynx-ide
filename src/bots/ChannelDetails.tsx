@@ -127,7 +127,9 @@ export function ChannelDetails({ channel }: { channel: ChannelSummary }) {
                 key={bot.id}
                 title={bot.name}
                 subtitle={bot.team ?? undefined}
-                leading={<BotAvatar name={bot.name} color={bot.color} />}
+                leading={
+                  <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
+                }
               />
             ))}
           </ul>

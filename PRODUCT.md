@@ -20,7 +20,7 @@ Lynx is an Agentic Development Environment: a desktop app that runs many coding 
 
 ## Positioning
 
-Reproduce the core of Orca (worktree-per-task, agent terminals, status, review) and be much faster and lighter than it. The mechanism is a native Rust/Tauri backend that owns processes and state, with a thin React interface. Orca is an Electron app. No benchmark exists yet, so speed and weight are goals, never claims.
+Lynx is a terminal-first environment for running and reviewing parallel coding tasks. Each task gets a Git worktree, with agent terminals, status and code review kept together. A native Rust/Tauri backend owns processes and state, and React renders the interface. Fast interactions and low resource use are design goals; performance claims require measurements.
 
 ## Operating Context
 
@@ -46,14 +46,14 @@ Constraints:
 
 ## Brand Commitments
 
-- **Visual direction: the Orca family, executed at full craft.** The owner prefers the established direction of Orca (dark neutral chrome, three zones: project/worktree tree, terminal tabs, source-control panel; dense small type, hairline dividers, status dots and agent glyphs) and wants to adjust it to their own taste rather than invent a new visual world. This was chosen in place of the rolled directions (Wire Desk, Timing Tower, Line Diagram, Flight Strip Rack). Structure, density and conventions follow the reference; Orca's icons, marks and exact layout are not copied, because the implementation is written here.
-- **Craft bar: Orca, Linear and Raycast.** Lists must feel as fast, dense and consistent as Linear, with keyboard-first command surfaces as in Raycast.
-- **Baseline first, differences later.** The first interface reproduces the basics of the Orca family well; deliberate departures from it (e.g. right panel closed by default, stronger "needs you" state, leaner sidebar, quieter status bar) are deferred until the basics work and are not part of the minimal interface.
+- **Visual direction: a compact, terminal-first workspace.** Keep the chrome dark and neutral, with three distinct zones: the project and worktree tree, terminal tabs and the source-control panel. Use compact type, hairline dividers, status dots and agent glyphs so users can scan many worktrees without distracting from the terminal.
+- **Craft bar: fast lists and keyboard-first actions.** Keep lists dense, consistent and responsive. Make frequent actions easy to find and use from the keyboard.
+- **Get the core workflow right first.** Make it quick to find worktrees, switch terminals and see which agents need attention. Defer refinements to default panel visibility, sidebar density and status-bar emphasis until those basics work well.
 - **Product name: Lynx**, as the initial name (owner's decision). User data lives in `~/.lynx/`; `LYNX_HOME` overrides it. The technical name of the project (repository, crate, package and bundle identifier) is `lynx-ide`.
 
 ## Evidence on Hand
 
-No logos, benchmarks, customers or testimonials exist. Do not fabricate performance numbers, comparisons with Orca, or social proof.
+Back performance claims with reproducible benchmarks. Do not invent comparisons, customer names or testimonials.
 
 ## Product Principles
 

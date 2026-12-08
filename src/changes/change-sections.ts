@@ -27,7 +27,7 @@ export interface ChangeSection {
   entries: ChangeEntry[];
 }
 
-/** Orca's order: what blocks a commit first, then what is staged, then the rest. */
+/** Commits are blocked by conflicts, so show those first, then staged files and the rest. */
 const ORDER: readonly ChangeSectionId[] = [
   "conflicts",
   "staged",

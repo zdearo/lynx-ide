@@ -1563,6 +1563,22 @@ impl Orchestration {
         Ok(removed.len())
     }
 
+    /// Removes a bot's team subtree from one project and stops only the workers under that subtree.
+    pub fn remove_bot_members_from_worktree(
+        &self,
+        bot: &str,
+        worktree: &str,
+    ) -> Result<usize, OrchestrationError> {
+        let removed = self.team.remove_bot_from_worktree(bot, worktree)?;
+        for session in removed
+            .iter()
+            .filter_map(|member| member.session_id.as_deref())
+        {
+            self.host.stop(session);
+        }
+        Ok(removed.len())
+    }
+
     /// The workers of every member a bot has, in every worktree: the members that have started a worker.
     pub fn workers_of_bot(&self, bot: &str) -> Result<Vec<WorkerRow>, OrchestrationError> {
         let members = self.team.members()?;

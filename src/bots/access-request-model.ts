@@ -1,0 +1,61 @@
+import type { AccessRequest, ConfigurationChange } from "@/bindings";
+import { copy } from "@/ui-copy";
+
+/** One labeled field of a configuration change, as the person reviews it before approving. */
+export interface DetailRow {
+  label: string;
+  value: string;
+}
+
+/** The fields of a configuration change, read from the change itself, not from the preview list. */
+export function configurationRows(change: ConfigurationChange): DetailRow[] {
+  const fields = copy.bots.access.configuration.fields;
+  switch (change.operation) {
+    case "updateInstructions":
+      return [
+        { label: fields.instructions, value: change.instructions.trim() },
+      ];
+    case "addSkill":
+      return [
+        // The bot may leave the name out; the folder below still says what is installed.
+        { label: fields.name, value: change.name ?? "" },
+        { label: fields.folder, value: change.path },
+      ];
+    case "addMcpUrl":
+      return [
+        { label: fields.name, value: change.name },
+        { label: fields.url, value: change.url },
+      ];
+    case "addMcpCommand":
+      return [
+        { label: fields.name, value: change.name },
+        { label: fields.command, value: change.command },
+        {
+          label: fields.arguments,
+          // JSON keeps the boundaries of each argument visible, so a space inside one is not mistaken for two.
+          value:
+            (change.args ?? []).length > 0
+              ? JSON.stringify(change.args)
+              : fields.noArguments,
+        },
+      ];
+    case "createBot":
+      return [
+        { label: fields.name, value: change.name },
+        { label: fields.instructions, value: change.instructions.trim() },
+      ];
+  }
+}
+
+/** Whether the request still waits for an answer. A request without a state is one that waits. */
+export function isPending(request: AccessRequest): boolean {
+  return (request.state ?? "pending") === "pending";
+}
+
+/** A new bot appears in the list only after the approval, so the list is read again then. */
+export function refreshesBotsAfter(
+  request: AccessRequest | null | undefined,
+  approve: boolean,
+): boolean {
+  return approve && request?.configuration?.operation === "createBot";
+}

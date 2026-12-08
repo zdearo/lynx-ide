@@ -3,6 +3,8 @@ import { create } from "zustand";
 import { commands, type ChatMessage, type TurnRecord } from "@/bindings";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
+import { dropStream, dropStreams } from "@/bots/use-streamed-text";
+import { isPending } from "@/bots/access-request-model";
 
 /** The store key of one thread of a bot. Keys keep bots and channels apart even when their ids match. */
 export const botThread = (bot: string, thread: string) =>
@@ -39,18 +41,32 @@ export interface Thread {
   /** The reply's text so far, and the bot writing it. In a channel one bot writes at a time. */
   streaming: string;
   streamingAuthor: string | null;
+  /** Counts the streams written here: a new reply opens a new one, so the screen can tell them apart. */
+  streamId: number;
+  /** Saved replies whose text is still being drawn, mapped to the stream they were written in. */
+  draining: Record<string, number>;
+  /**
+   * The request in flight has saved its reply. A piece that still comes for it, with no turn running, would
+   * open a second bubble with the same text, so it is dropped. A new request clears this.
+   */
+  ended: boolean;
   /** A channel's answer status. Null in a bot's own chat, and before the first status arrives. */
   status: AnswerStatus | null;
   /** Requests from this screen whose answer is not finished yet. */
   requests: number;
+  /** Access requests whose decision is on its way, by message. A second decision waits for the first. */
+  deciding: Record<string, true>;
 }
 
 interface ChatState {
   threads: Record<string, Thread>;
   /** Throws when the conversation cannot be read; the screen says so. */
   load: (thread: string) => Promise<void>;
-  /** Sends a message. In a thread that is answering, the message waits in its queue and returns at once. */
-  send: (thread: string, text: string) => Promise<void>;
+  /**
+   * Sends a message. In a thread that is answering, the message waits in its queue and returns at once.
+   * Resolves true when the message was accepted, false when it failed (the error is shown in the thread).
+   */
+  send: (thread: string, text: string) => Promise<boolean>;
   /** Parar e enviar: stops the turn being answered, then sends the message behind the queue or now. */
   stopAndSend: (thread: string, text: string) => Promise<void>;
   /** Stops the answer being written. A bot's turn is stopped by its id, so another turn is never stopped. */
@@ -63,7 +79,10 @@ interface ChatState {
   runQueue: (thread: string) => Promise<void>;
   /** A bot's turns changed: the turns and the conversation are read again. */
   turnsChanged: (thread: string) => Promise<void>;
-  /** Approves or denies a bot's request. Approving wakes the bot to go on. */
+  /**
+   * Approves or denies a bot's request. Approving wakes the bot to go on. A request is decided once: a call
+   * for one that is being decided, or already answered, does nothing.
+   */
   decideAccess: (
     thread: string,
     bot: string,
@@ -76,6 +95,8 @@ interface ChatState {
   status: (thread: string, status: AnswerStatus) => void;
   /** A message was saved to a conversation, so it is shown as soon as it exists. */
   added: (thread: string, message: ChatMessage) => void;
+  /** A saved reply has finished drawing its text. */
+  settled: (thread: string, message: string) => void;
   /** Drops a conversation from memory, once its bot or thread is deleted. */
   forget: (thread: string) => void;
   /** Drops every conversation of a bot from memory, once the bot is deleted. */
@@ -88,8 +109,12 @@ const NO_THREAD: Thread = {
   thinking: false,
   streaming: "",
   streamingAuthor: null,
+  streamId: 0,
+  draining: {},
+  ended: false,
   status: null,
   requests: 0,
+  deciding: {},
 };
 
 export function threadOf(state: ChatState, thread: string): Thread {
@@ -125,9 +150,72 @@ export function queuedOf(thread: Thread): TurnRecord[] {
   return thread.turns.filter((turn) => turn.state === "queued");
 }
 
-/** How many replies a bot has saved in a thread. */
-const botRepliesOf = (thread: Thread): number =>
-  (thread.messages ?? []).filter((message) => message.author === "bot").length;
+/** The key of one stream's pacing: the live reply and the saved message that ends it share it. */
+export const streamKeyOf = (thread: string, streamId: number) =>
+  `${thread}#${streamId}`;
+
+/**
+ * Whether a saved message is the reply that ends the stream of `author`. A channel's reply matches its speaker.
+ * A bot's own chat has one bot, and its reply has no speaker; a request card is never the reply.
+ */
+function endsStreamOf(
+  thread: string,
+  message: ChatMessage,
+  author: string | null,
+): boolean {
+  if (message.request) return false;
+  if (isChannel(thread))
+    return message.author !== "user" && message.speaker === author;
+  return message.author === "bot";
+}
+
+/** The newest reply saved since `before` that ends the stream of its author. */
+function savedReplyOf(
+  thread: string,
+  before: Set<string>,
+  saved: ChatMessage[],
+  author: string | null,
+): ChatMessage | null {
+  const fresh = saved.filter(
+    (message) =>
+      !before.has(message.id) && endsStreamOf(thread, message, author),
+  );
+  return fresh[fresh.length - 1] ?? null;
+}
+
+/**
+ * Forgets a stream's kept position once nothing draws it. A saved reply still drawing its text keeps it, so
+ * the visible prefix is not typed again from the start when the message mounts.
+ */
+function releaseStream(
+  thread: string,
+  streamId: number,
+  draining: Record<string, number>,
+) {
+  if (Object.values(draining).includes(streamId)) return;
+  dropStream(streamKeyOf(thread, streamId));
+}
+
+/**
+ * The stream ends with its saved reply. A finished reply keeps drawing its text in its place; a stopped or
+ * empty one shows at once, since the person asked it to stop.
+ */
+function endedBy(
+  thread: string,
+  saved: ChatMessage,
+  streamId: number,
+  draining: Record<string, number>,
+): Partial<Thread> {
+  const drains = saved.author === "bot" && !saved.stopped && saved.text !== "";
+  // A stopped or empty reply is not drawn, so its stream's kept position goes now.
+  if (!drains) dropStream(streamKeyOf(thread, streamId));
+  return {
+    streaming: "",
+    streamingAuthor: null,
+    draining: drains ? { ...draining, [saved.id]: streamId } : draining,
+    ended: true,
+  };
+}
 
 /** Whether a bot is answering in any of its threads. It answers in one at a time. */
 export function botAnswering(state: ChatState, bot: string): boolean {
@@ -197,6 +285,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
   const settleWriting = (thread: string) => {
     const current = threadOf(get(), thread);
     if (current.requests === 0 && runningTurnOf(current) === null) {
+      releaseStream(thread, current.streamId, current.draining);
       patch(thread, {
         thinking: false,
         streaming: "",
@@ -213,9 +302,11 @@ export const useBotChatStore = create<ChatState>((set, get) => {
   const answer = async (thread: string, call: () => Promise<unknown>) => {
     const before = threadOf(get(), thread);
     const writingBefore = isWriting(before);
+    if (!writingBefore) releaseStream(thread, before.streamId, before.draining);
     patch(thread, {
       requests: before.requests + 1,
       thinking: true,
+      ended: false,
       ...(writingBefore
         ? {}
         : { streaming: "", streamingAuthor: null, status: null }),
@@ -238,14 +329,16 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     turn: string,
     text: string,
     call: () => Promise<unknown>,
-  ) => {
+  ): Promise<boolean> => {
     // Shown as a message when the thread is free, and as a queued turn while it answers.
     if (isWriting(threadOf(get(), thread))) queue(thread, turn, text);
     else add(thread, "user", text, `local-${turn}`);
     try {
       await answer(thread, call);
+      return true;
     } catch (error) {
       add(thread, "error", errorMessage(error));
+      return false;
     }
   };
 
@@ -264,22 +357,54 @@ export const useBotChatStore = create<ChatState>((set, get) => {
           ? unwrap(commands.botsTurns(key.bot, key.thread))
           : Promise.resolve<TurnRecord[]>([]),
       ]);
+      const state = threadOf(get(), thread);
+      const shown = state.messages ?? [];
       // Messages that arrived while the list was loading are kept, after the loaded ones. A local message
       // (shown before the backend saved it) is never kept: its saved copy is already in `loaded`.
-      const current = threadOf(get(), thread).messages ?? [];
-      const extra = current.filter(
+      const extra = shown.filter(
         (message) =>
           !message.id.startsWith("local-") &&
           !loaded.some((saved) => saved.id === message.id),
       );
-      patch(thread, { messages: [...loaded, ...extra], turns });
+      const messages = [...loaded, ...extra];
+      const ids = new Set(messages.map((message) => message.id));
+      const draining = Object.fromEntries(
+        Object.entries(state.draining).filter(([id]) => ids.has(id)),
+      );
+      // A bot's saved reply ends its stream. A stopped one saved after a newer turn started does not: that
+      // turn's text is the stream now. A reply that arrives while a turn is active is drawn even when no
+      // piece came first; history loaded when nothing is being written is not.
+      const running = turns.some((turn) => turn.state === "running");
+      const active =
+        state.messages !== null && (isWriting(state) || state.streaming !== "");
+      const found =
+        key && active
+          ? savedReplyOf(
+              thread,
+              new Set(shown.map((message) => message.id)),
+              loaded,
+              state.streamingAuthor,
+            )
+          : null;
+      const saved = found && !(found.stopped && running) ? found : null;
+      // A reply with no piece before it opens its own stream, so its drawing starts from nothing.
+      const streamId =
+        state.streaming === "" ? state.streamId + 1 : state.streamId;
+      patch(thread, {
+        messages,
+        turns,
+        draining,
+        ...(saved
+          ? { ...endedBy(thread, saved, streamId, draining), streamId }
+          : {}),
+      });
     },
 
     async send(thread, text) {
       const key = botAndThread(thread);
       if (!key) {
         // A channel answers one message at a time, and shows each message as it happens, through events.
-        if (threadOf(get(), thread).thinking) return;
+        if (threadOf(get(), thread).thinking) return false;
         const sent = text.trim();
         patch(thread, {
           thinking: true,
@@ -287,8 +412,10 @@ export const useBotChatStore = create<ChatState>((set, get) => {
           streamingAuthor: null,
           status: null,
         });
+        let accepted = false;
         try {
           await unwrap(commands.channelsChat(idOf(thread), sent));
+          accepted = true;
         } catch (error) {
           add(thread, "error", errorMessage(error));
         } finally {
@@ -299,12 +426,12 @@ export const useBotChatStore = create<ChatState>((set, get) => {
             status: null,
           });
         }
-        return;
+        return accepted;
       }
       const sent = text.trim();
-      if (!sent) return;
+      if (!sent) return false;
       const turn = newTurnId();
-      await submit(thread, turn, sent, () =>
+      return submit(thread, turn, sent, () =>
         unwrap(commands.botsQueueSend(key.bot, key.thread, turn, sent)),
       );
     },
@@ -316,6 +443,10 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       const turn = newTurnId();
       // The turn being answered is named, so the backend stops only that one.
       const stopTurn = runningTurnOf(threadOf(get(), thread));
+      // The stopped text is shown as it was saved; the next reply must not continue it.
+      const current = threadOf(get(), thread);
+      releaseStream(thread, current.streamId, current.draining);
+      patch(thread, { streaming: "", streamingAuthor: null });
       await submit(thread, turn, sent, () =>
         unwrap(
           commands.botsStopAndSend(key.bot, key.thread, stopTurn, turn, sent),
@@ -365,43 +496,52 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     async turnsChanged(thread) {
       if (!botAndThread(thread)) return;
-      const replies = botRepliesOf(threadOf(get(), thread));
+      // The reload ends the stream when its reply was saved, so the reply drains in place.
       await get().load(thread);
-      // A reply that was saved ends the text that streamed for it, so the next turn's reply starts afresh.
-      if (botRepliesOf(threadOf(get(), thread)) > replies) {
-        patch(thread, { streaming: "", streamingAuthor: null });
-      }
       settleWriting(thread);
     },
 
     async decideAccess(thread, bot, messageId, approve) {
-      const id = botAndThread(thread)?.thread ?? "";
-      if (!approve) {
-        try {
-          await unwrap(commands.botsDenyAccess(bot, id, messageId));
-        } finally {
-          await get().load(thread);
-        }
+      const current = threadOf(get(), thread);
+      const request = current.messages?.find(
+        (message) => message.id === messageId,
+      )?.request;
+      if (!request || current.deciding[messageId] || !isPending(request))
         return;
-      }
-      if (threadOf(get(), thread).thinking) return;
-      // Approving wakes the bot, so its answer streams in like any other reply.
+      const id = botAndThread(thread)?.thread ?? "";
+      // Approving a request that is not a configuration change wakes the bot to answer like a reply.
+      const wakes = approve && request.kind !== "configuration";
+      if (wakes && current.thinking) return;
       patch(thread, {
-        thinking: true,
-        streaming: "",
-        streamingAuthor: null,
-        status: null,
+        deciding: { ...current.deciding, [messageId]: true },
+        ...(wakes
+          ? {
+              thinking: true,
+              streaming: "",
+              streamingAuthor: null,
+              status: null,
+            }
+          : {}),
       });
       try {
-        await unwrap(commands.botsApproveAccess(bot, id, messageId));
+        if (approve)
+          await unwrap(commands.botsApproveAccess(bot, id, messageId));
+        else await unwrap(commands.botsDenyAccess(bot, id, messageId));
       } finally {
-        patch(thread, {
-          thinking: false,
-          streaming: "",
-          streamingAuthor: null,
-          status: null,
-        });
-        await get().load(thread);
+        if (wakes)
+          patch(thread, {
+            thinking: false,
+            streaming: "",
+            streamingAuthor: null,
+            status: null,
+          });
+        try {
+          await get().load(thread);
+        } finally {
+          const deciding = { ...threadOf(get(), thread).deciding };
+          delete deciding[messageId];
+          patch(thread, { deciding });
+        }
       }
     },
 
@@ -410,11 +550,27 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       // A bot's wake writes a reply nobody asked for here, so its first piece starts the writing. A channel's
       // pieces count only while its request is writing.
       if (!current.thinking && !botAndThread(thread)) return;
-      const streaming =
-        current.thinking && current.streamingAuthor === author
-          ? current.streaming + piece
-          : piece;
-      patch(thread, { thinking: true, streaming, streamingAuthor: author });
+      // The reply of the request in flight is saved, and no turn runs: this piece is its late tail.
+      if (
+        current.ended &&
+        current.thinking &&
+        runningTurnOf(current) === null
+      ) {
+        return;
+      }
+      // A piece goes on the text only from the same author, and only while that text has not ended.
+      const continues =
+        current.thinking &&
+        current.streaming !== "" &&
+        current.streamingAuthor === author;
+      patch(thread, {
+        thinking: true,
+        streaming: continues ? current.streaming + piece : piece,
+        streamingAuthor: author,
+        streamId: continues ? current.streamId : current.streamId + 1,
+        // The guard above let this piece through, so it belongs to a series that is accepted now.
+        ended: false,
+      });
     },
 
     status(thread, status) {
@@ -425,17 +581,38 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       const current = threadOf(get(), thread);
       const messages = current.messages ?? [];
       if (messages.some((existing) => existing.id === message.id)) return;
-      // A saved reply replaces the text that was streaming for its bot.
+      // A saved reply ends the text that was streaming for its bot, and then drains in its place.
+      // A reply announced while the person's request is still writing is drawn, with or without pieces before it.
+      // Before any piece, a channel names the writer in its status.
+      const writer = current.streamingAuthor ?? current.status?.author ?? null;
       const finishes =
-        message.author !== "user" &&
-        current.streamingAuthor === (message.speaker ?? null);
+        (current.streaming !== "" || current.thinking) &&
+        endsStreamOf(thread, message, writer);
+      const streamId =
+        current.streaming === "" ? current.streamId + 1 : current.streamId;
       patch(thread, {
         messages: [...messages, message],
-        ...(finishes ? { streaming: "", streamingAuthor: null } : {}),
+        ...(finishes
+          ? {
+              ...endedBy(thread, message, streamId, current.draining),
+              streamId,
+            }
+          : {}),
+      });
+    },
+
+    settled(thread, message) {
+      const current = threadOf(get(), thread);
+      if (!(message in current.draining)) return;
+      patch(thread, {
+        draining: Object.fromEntries(
+          Object.entries(current.draining).filter(([id]) => id !== message),
+        ),
       });
     },
 
     forget(thread) {
+      dropStreams(`${thread}#`);
       set((state) => {
         const threads = { ...state.threads };
         delete threads[thread];
@@ -445,6 +622,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     forgetBot(bot) {
       const prefix = `bot:${bot}:`;
+      dropStreams(prefix);
       set((state) => ({
         threads: Object.fromEntries(
           Object.entries(state.threads).filter(

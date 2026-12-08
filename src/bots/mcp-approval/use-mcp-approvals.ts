@@ -22,7 +22,9 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
     items: McpApprovalView[];
   }>({ key, items: [] });
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(
+    null,
+  );
   const reads = useRef(0);
   const flying = useRef(new Set<string>());
 
@@ -33,7 +35,8 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
         if (turn === reads.current) setState({ key, items: found });
       })
       .catch((failure: unknown) => {
-        if (turn === reads.current) setError(errorMessage(failure));
+        if (turn === reads.current)
+          setError({ key, message: errorMessage(failure) });
       });
   }, [botId, kind, id, key]);
 
@@ -83,7 +86,7 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
             : current,
         );
       } catch (failure) {
-        setError(errorMessage(failure));
+        setError({ key, message: errorMessage(failure) });
         void read();
       } finally {
         flying.current.delete(requestId);
@@ -96,7 +99,8 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
   return {
     waiting: state.key === key ? state.items : [],
     busy,
-    error,
+    // An error from another conversation is not about this one.
+    error: error?.key === key ? error.message : null,
     answer,
   };
 }

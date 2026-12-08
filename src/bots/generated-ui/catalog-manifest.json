@@ -1,0 +1,1063 @@
+{
+  "components": [
+    {
+      "name": "Stack",
+      "description": "Vertical list of blocks.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "gap": {
+            "default": "md",
+            "type": "string",
+            "enum": ["sm", "md", "lg"]
+          }
+        },
+        "required": ["gap"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Row",
+      "description": "Horizontal list of blocks.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "gap": {
+            "default": "md",
+            "type": "string",
+            "enum": ["sm", "md", "lg"]
+          },
+          "wrap": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": ["gap", "wrap"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Card",
+      "description": "Bordered surface grouping blocks, with an optional title.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Heading",
+      "description": "A heading, level 2 or 3.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "level": {
+            "default": 2,
+            "anyOf": [
+              {
+                "type": "number",
+                "const": 2
+              },
+              {
+                "type": "number",
+                "const": 3
+              }
+            ]
+          }
+        },
+        "required": ["text", "level"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Text",
+      "description": "A paragraph of plain text.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": ["default", "muted"]
+          }
+        },
+        "required": ["text", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Table",
+      "description": "Table with headers and TableRow children, or static text rows for older replies.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "headers": {
+            "default": [],
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "rows": {
+            "default": [],
+            "maxItems": 50,
+            "type": "array",
+            "items": {
+              "maxItems": 8,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          }
+        },
+        "required": ["headers", "rows"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "TableRow",
+      "description": "A row inside a Table. Contains TableCell children.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "TableCell",
+      "description": "A cell inside a TableRow. Compose text, checkboxes, inputs, and other blocks.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "heading": {
+            "default": false,
+            "type": "boolean"
+          },
+          "align": {
+            "default": "left",
+            "type": "string",
+            "enum": ["left", "right"]
+          }
+        },
+        "required": ["heading", "align"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Checkbox",
+      "description": "UI SDK checkbox bound to a boolean in this message.",
+      "source": "@ui-sdk/react/checkbox",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          }
+        },
+        "required": ["label", "bind"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Switch",
+      "description": "UI SDK switch bound to a boolean in this message.",
+      "source": "@ui-sdk/react/switch",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          }
+        },
+        "required": ["label", "bind"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Input",
+      "description": "UI SDK text input bound to text in this message.",
+      "source": "@ui-sdk/react/input",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          },
+          "placeholder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": ["label", "bind"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Select",
+      "description": "UI SDK dropdown bound to one of its options. Empty text means nothing is selected.",
+      "source": "@ui-sdk/react/select",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          },
+          "options": {
+            "minItems": 1,
+            "maxItems": 24,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          }
+        },
+        "required": ["label", "bind", "options"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Collapsible",
+      "description": "UI SDK disclosure containing arbitrary blocks.",
+      "source": "@ui-sdk/react/collapsible",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "initiallyOpen": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": ["label", "initiallyOpen"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "NumberInput",
+      "description": "UI SDK number input bound to a number in this message.",
+      "source": "@ui-sdk/react/number-input",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          },
+          "min": {
+            "default": 0,
+            "type": "number"
+          },
+          "max": {
+            "default": 100,
+            "type": "number"
+          },
+          "step": {
+            "default": 1,
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["label", "bind", "min", "max", "step"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Slider",
+      "description": "UI SDK slider bound to a number in this message.",
+      "source": "@ui-sdk/react/slider",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "bind": {
+            "type": "string",
+            "pattern": "^\\/[a-z][a-z0-9-]{0,63}$"
+          },
+          "min": {
+            "default": 0,
+            "type": "number"
+          },
+          "max": {
+            "default": 100,
+            "type": "number"
+          },
+          "step": {
+            "default": 1,
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 24
+          }
+        },
+        "required": ["label", "bind", "min", "max", "step"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Value",
+      "description": "Displays a value, optionally formatted as currency or with a unit. Can show a calculation.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "maxLength": 200
+              }
+            ]
+          },
+          "currency": {
+            "type": "string",
+            "enum": ["BRL", "USD", "EUR", "GBP"]
+          },
+          "locale": {
+            "default": "en-US",
+            "type": "string",
+            "enum": ["pt-BR", "en-US", "es-ES", "fr-FR"]
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 24
+          },
+          "digits": {
+            "default": 2,
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4
+          }
+        },
+        "required": ["label", "value", "locale", "digits"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Copy",
+      "description": "Copies its (possibly calculated) text when the person clicks.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "required": ["label", "text"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Divider",
+      "description": "A horizontal separator built with UI SDK.",
+      "source": "@ui-sdk/react/separator",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Form",
+      "description": "Groups fields and one button; the button sends the chosen values as text.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "submitLabel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          }
+        },
+        "required": ["submitLabel"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "ChoiceField",
+      "description": "Pick one option (or several with multiple). Only inside Form.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "options": {
+            "minItems": 1,
+            "maxItems": 12,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            }
+          },
+          "multiple": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": ["label", "options", "multiple"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "TextField",
+      "description": "A text answer. Only inside Form.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "placeholder": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "multiline": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": ["label", "multiline"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Svg",
+      "description": "A drawing area; children are only Line, Rect, Circle and Label.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 800
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 40,
+            "maximum": 600
+          }
+        },
+        "required": ["label", "width", "height"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Line",
+      "description": "A straight line inside Svg.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "x1": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "y1": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "x2": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "y2": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          },
+          "width": {
+            "default": 1,
+            "type": "number",
+            "minimum": 1,
+            "maximum": 4
+          }
+        },
+        "required": ["x1", "y1", "x2", "y2", "tone", "width"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Rect",
+      "description": "A filled rectangle inside Svg, optionally inspectable.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "width": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "height": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          },
+          "detail": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "required": ["label", "value"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["x", "y", "width", "height", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Circle",
+      "description": "A filled circle inside Svg, optionally inspectable.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "cx": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "cy": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "r": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 400
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          },
+          "detail": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "required": ["label", "value"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["cx", "cy", "r", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Label",
+      "description": "A short text placed inside Svg.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "y": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 800
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "tone": {
+            "default": "muted",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          }
+        },
+        "required": ["x", "y", "text", "tone"],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "sdk": [
+    {
+      "module": "@ui-sdk/react/accordion",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/agent",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/alert-dialog",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/async-options",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/autocomplete",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/avatar",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/button",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/calendar",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/carousel",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/checkbox",
+      "component": "Checkbox"
+    },
+    {
+      "module": "@ui-sdk/react/collapsible",
+      "component": "Collapsible"
+    },
+    {
+      "module": "@ui-sdk/react/color",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/color-picker",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/combobox",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/command",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/date",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/date-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/date-picker",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/dialog",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/drawer",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/field",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/file-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/gesture",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/history",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/hover-card",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/image",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/image-cropper",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/input",
+      "component": "Input"
+    },
+    {
+      "module": "@ui-sdk/react/label",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/listbox",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/menu",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/menubar",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/meter",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/navigation-menu",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/number",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/number-input",
+      "component": "NumberInput"
+    },
+    {
+      "module": "@ui-sdk/react/observe",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/otp-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/overlays",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/pagination",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/password-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/popover",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/preferences",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/primitive",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/progress",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/radio",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/rating",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/resizable",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/scroll-area",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/segmented-control",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/select",
+      "component": "Select"
+    },
+    {
+      "module": "@ui-sdk/react/separator",
+      "component": "Divider"
+    },
+    {
+      "module": "@ui-sdk/react/shortcuts",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/slider",
+      "component": "Slider"
+    },
+    {
+      "module": "@ui-sdk/react/switch",
+      "component": "Switch"
+    },
+    {
+      "module": "@ui-sdk/react/tabs",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/text-match",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/textarea",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/time-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/timeline",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/toast",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/toggle",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/token-input",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/toolbar",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/tooltip",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/tree",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/trigger-menu",
+      "component": null
+    },
+    {
+      "module": "@ui-sdk/react/waterfall",
+      "component": null
+    }
+  ]
+}

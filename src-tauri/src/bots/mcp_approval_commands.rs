@@ -221,6 +221,11 @@ impl ConversationRef {
             ConversationKind::Channel => Conversation::Channel(&self.id),
         }
     }
+
+    /// The session of the bot's turns in this conversation, as the gate and the chat keep it.
+    pub fn session(&self, bot: &str) -> SessionKey {
+        self.as_conversation().session(bot)
+    }
 }
 
 /// The person's answer to one request.
@@ -260,15 +265,12 @@ pub fn conversation_of_session(session: &str) -> Option<(String, ConversationRef
 /// source: such a bot does not take part in channels.
 pub fn approvals_on_screen(
     gate: &McpGate,
-    grants: &ConfidentialSources,
+    _grants: &ConfidentialSources,
     bots_dir: &Path,
     bot: &str,
     conversation: Conversation<'_>,
     now: Instant,
 ) -> Result<Vec<PendingView>, CommandError> {
-    if matches!(conversation, Conversation::Channel(_)) && !grants.grants_of(bot)?.is_empty() {
-        return Ok(Vec::new());
-    }
     pending_approvals(gate, bots_dir, bot, conversation, now)
 }
 

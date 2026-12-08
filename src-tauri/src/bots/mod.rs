@@ -11,6 +11,7 @@ pub mod bot_bridge;
 pub mod bot_browser_pause;
 pub mod bot_browser_pause_store;
 pub mod bot_chat;
+mod bot_configuration;
 pub mod bot_conversation;
 pub mod bot_delete_impact;
 pub mod bot_folder;

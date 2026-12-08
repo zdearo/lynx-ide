@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::bot_conversation::{self, Author};
 use super::bot_folder::BotError;
 use super::conversation_key::ConversationKey;
 use crate::private_file;
@@ -30,6 +31,51 @@ pub struct ThreadSummary {
     pub title: String,
     pub created_at: UnixSecs,
     pub updated_at: UnixSecs,
+}
+
+/// A short, plain text preview across a bot's direct conversations.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMessagePreview {
+    pub bot: String,
+    pub thread: String,
+    pub author: Author,
+    pub text: String,
+    pub at: UnixSecs,
+}
+
+pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePreview> {
+    let (thread, message) = ids(bot_dir)
+        .into_iter()
+        .filter_map(|thread| {
+            let dir = dir(bot_dir, &thread).ok()?;
+            let message = bot_conversation::read(&dir)
+                .ok()?
+                .into_iter()
+                .rev()
+                .find(|message| {
+                    message.author != Author::Error && !message.text.trim().is_empty()
+                })?;
+            Some((thread, message))
+        })
+        .max_by_key(|(_, message)| message.at)?;
+    let plain = message
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = plain.chars();
+    let mut text: String = chars.by_ref().take(160).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    Some(BotMessagePreview {
+        bot,
+        thread,
+        author: message.author,
+        text,
+        at: message.at,
+    })
 }
 
 #[derive(Serialize, Deserialize, Default)]

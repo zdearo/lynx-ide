@@ -77,6 +77,122 @@ pub fn add(bot_dir: &Path, source: &Path) -> Result<Vec<BotSkill>, BotError> {
     Ok(list(bot_dir))
 }
 
+/// What installing a skill folder would write: its name, the digest of every byte, and its files.
+/// It is staged in a temporary folder, so nothing reaches the bot before the person approves.
+pub(super) struct Proposal {
+    pub name: String,
+    pub digest: String,
+    pub files: Vec<String>,
+}
+
+pub(super) fn proposal(source: &Path) -> Result<Proposal, BotError> {
+    let staging = tempfile::tempdir()?;
+    stage_proposal(source, staging.path())
+}
+
+/// Installs the proposal the person approved. The folder is staged again and must match the digest
+/// the request kept, so a folder changed since the request is not installed. Installing the same
+/// skill again changes nothing.
+pub(super) fn install_proposal(
+    bot_dir: &Path,
+    source: &Path,
+    name: &str,
+    digest: &str,
+) -> Result<(), BotError> {
+    let skills = skills_dir(bot_dir);
+    fs::create_dir_all(&skills)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".skill-")
+        .tempdir_in(&skills)?;
+    let checked = stage_proposal(source, staging.path())?;
+    if checked.name != name || checked.digest != digest {
+        return Err(BotError::InvalidConfiguration(
+            "the skill changed after the request; ask again".into(),
+        ));
+    }
+    let target = skills.join(name);
+    if target.exists() {
+        return if fingerprint(&target, &files_of(&target)?)? == digest {
+            Ok(())
+        } else {
+            Err(BotError::SkillExists)
+        };
+    }
+    fs::rename(staging.path(), target)?;
+    Ok(())
+}
+
+fn stage_proposal(source: &Path, staging: &Path) -> Result<Proposal, BotError> {
+    if !source.is_absolute() || !fs::symlink_metadata(source)?.is_dir() {
+        return Err(BotError::InvalidSkill);
+    }
+    copy_tree(source, staging)?;
+    let skill = read_source_with_name(staging, source.file_name())?;
+    if skill.name == RESERVED {
+        return Err(BotError::ReservedSkill);
+    }
+    write_skill(staging, &skill)?;
+    let files = files_of(staging)?;
+    let names = files
+        .iter()
+        .map(|file| {
+            file.strip_prefix(staging)
+                .unwrap_or(file)
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    Ok(Proposal {
+        name: skill.name,
+        digest: fingerprint(staging, &files)?,
+        files: names,
+    })
+}
+
+/// Every file under `root`, sorted. A link or any other entry is refused.
+fn files_of(root: &Path) -> Result<Vec<PathBuf>, BotError> {
+    fn collect(dir: &Path, paths: &mut Vec<PathBuf>) -> Result<(), BotError> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                collect(&entry.path(), paths)?;
+            } else if kind.is_file() {
+                paths.push(entry.path());
+            } else {
+                return Err(BotError::SkillLink);
+            }
+        }
+        Ok(())
+    }
+
+    let mut files = Vec::new();
+    collect(root, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn fingerprint(root: &Path, files: &[PathBuf]) -> Result<String, BotError> {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    for file in files {
+        let path = file.strip_prefix(root).map_err(std::io::Error::other)?;
+        let name = path.as_os_str().as_encoded_bytes();
+        let contents = fs::read(file)?;
+        hash.update(name.len().to_le_bytes());
+        hash.update(name);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            hash.update(fs::metadata(file)?.permissions().mode().to_le_bytes());
+        }
+        hash.update(contents.len().to_le_bytes());
+        hash.update(contents);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 /// Takes a skill out of the bot. Returns the bot's skills after the removal.
 pub fn remove(bot_dir: &Path, name: &str) -> Result<Vec<BotSkill>, BotError> {
     if !valid_name(name) || name == RESERVED {
@@ -105,15 +221,20 @@ fn skills_dir(bot_dir: &Path) -> PathBuf {
 /// The skill a folder declares, read the way the copy will keep it. A folder that is not a skill is
 /// refused, so the person hears why.
 fn read_source(source: &Path) -> Result<Source, BotError> {
+    read_source_with_name(source, source.file_name())
+}
+
+fn read_source_with_name(
+    source: &Path,
+    folder: Option<&std::ffi::OsStr>,
+) -> Result<Source, BotError> {
     let is_folder = fs::symlink_metadata(source).is_ok_and(|meta| meta.is_dir());
     if !is_folder {
         return Err(BotError::InvalidSkill);
     }
     let text = fs::read_to_string(source.join(SKILL_FILE)).map_err(|_| BotError::InvalidSkill)?;
     let (fields, body) = split(&text);
-    let folder = source
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
+    let folder = folder.map(|name| name.to_string_lossy().into_owned());
     let name = field(&fields, "name").or(folder).unwrap_or_default();
     let description = field(&fields, "description").unwrap_or_default();
     if !valid_name(&name) || description.is_empty() || description.chars().count() > MAX_DESCRIPTION
@@ -142,7 +263,7 @@ fn write_skill(dir: &Path, skill: &Source) -> Result<(), BotError> {
 
 /// Copies every file under `from` to `to`. Links are refused, and so is a skill over the size limits.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), BotError> {
-    let mut files = 0;
+    let mut entries = 0;
     let mut bytes = 0;
     let mut pending = vec![(from.to_path_buf(), to.to_path_buf())];
     while let Some((source, target)) = pending.pop() {
@@ -150,18 +271,27 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), BotError> {
         for entry in fs::read_dir(&source)? {
             let entry = entry?;
             let kind = entry.file_type()?;
+            entries += 1;
+            if entries > MAX_FILES {
+                return Err(BotError::SkillTooLarge);
+            }
             let destination = target.join(entry.file_name());
             if kind.is_symlink() {
                 return Err(BotError::SkillLink);
             } else if kind.is_dir() {
                 pending.push((entry.path(), destination));
-            } else {
-                files += 1;
-                bytes += entry.metadata()?.len();
-                if files > MAX_FILES || bytes > MAX_BYTES {
+            } else if kind.is_file() {
+                use std::io::Read;
+                let metadata = entry.metadata()?;
+                let mut input = fs::File::open(entry.path())?.take(MAX_BYTES - bytes + 1);
+                let mut output = fs::File::create(&destination)?;
+                bytes += std::io::copy(&mut input, &mut output)?;
+                if bytes > MAX_BYTES {
                     return Err(BotError::SkillTooLarge);
                 }
-                fs::copy(entry.path(), destination)?;
+                output.set_permissions(metadata.permissions())?;
+            } else {
+                return Err(BotError::InvalidSkill);
             }
         }
     }

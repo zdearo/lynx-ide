@@ -59,6 +59,7 @@ impl TurnPlan {
 
 /// The plan a bot's turn gets from its grants and its connections as they are now. A grant whose connection
 /// changed is dropped, and the turn is still protected: a stale grant is no reason to run open.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn plan_turn(grants: &Grants, servers: &Map<String, Value>) -> TurnPlan {
     let grants_kept = grants
         .iter()

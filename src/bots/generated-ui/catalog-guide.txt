@@ -1,0 +1,107 @@
+GUIA DO CATÁLOGO lynx-ui
+
+Use bot_ui_catalog (quando disponível) para encontrar peças e ler o esquema de propriedades.
+Sem query ele lista componentes renderizáveis. Com o nome de uma peça ele mostra seu esquema.
+Se pesquisar módulos do UI SDK, apenas os resultados com component preenchido estão prontos para uso.
+
+Quando uma resposta ganha uma interface (escolhas, campos, tabela, gráfico simples), escreva
+um bloco de código Markdown raiz, com a info exata lynx-ui, contendo um único objeto JSON:
+
+```lynx-ui
+{"root": "...", "elements": { "<chave>": {"type": "...", "props": {...}, "children": ["<chave>", ...]} }}
+```
+
+Ao criar uma interface ou preparar uma resposta longa, comece com uma nota breve em um bloco Markdown raiz
+lynx-progress. Diga à pessoa em uma ou duas frases o que você está preparando, verificando ou
+esperando, na língua da conversa. Escreva um resumo público de andamento, sem raciocínio privado.
+Feche esse bloco, continue escrevendo texto normal e publique cada interface independente em seu
+próprio bloco lynx-ui. Por exemplo, feche o gráfico e só então comece o formulário. O Lynx mostra
+cada bloco completo assim que estiver pronto, enquanto o restante da resposta continua chegando.
+
+Regras gerais:
+- O JSON tem root, elements e um state opcional com dados locais da mensagem.
+- Cada elemento tem exatamente type, props e children (lista de chaves; use [] quando não tiver filhos).
+- Chaves de elementos: camelCase ASCII (letras, dígitos e hífen; começa com minúscula, dígito ou hífen), até 64 caracteres. Não use nomes nativos do JavaScript, como constructor ou toString. Cada elemento entra em um único pai.
+- Use apenas as peças do catálogo. O JSON aceita referências a estado e cálculos declarativos, descritos abaixo.
+- Props são dados simples. Nenhuma prop fora da lista é aceita, e um valor fora do limite invalida a interface inteira.
+- Os controles locais editam somente o estado do bloco. Um Form envia os valores no chat direto após um clique explícito. Solicite autorizações com o fluxo oficial do Lynx.
+- Escreva a parte em texto normal antes ou depois do bloco. Sem interface, a resposta continua sendo só texto.
+- Limites: 80 elementos, 8 níveis de profundidade, 40 filhos por elemento e cerca de 12 mil caracteres de texto no total.
+
+COMPONENTES
+
+Layout
+- Stack { gap?: "sm" | "md" | "lg" } — blocos em coluna. Aceita blocos e, dentro de Form, campos.
+- Row { gap?: "sm" | "md" | "lg", wrap?: boolean } — blocos em linha.
+- Card { title?: string ≤120 } — superfície com borda; aceita blocos.
+
+Texto
+- Heading { text: string ≤200, level?: 2 | 3 } — título.
+- Text { text: string ≤4000, tone?: "default" | "muted" } — parágrafo (quebras de linha são mantidas).
+
+Tabela
+- Table { headers?: string[0..8] (≤80 cada), rows?: string[][] } aceita TableRow como filhos;
+  TableRow aceita TableCell; TableCell { heading?: boolean, align?: "left" | "right" } contém blocos.
+  Para células interativas, omita rows e componha linha e célula com elementos.
+  
+Estado local, controles e valores calculados
+- state é um objeto plano, por exemplo {"preco":40,"comprado":false,"volume":250}. Cada chave começa com uma letra minúscula e pode conter dígitos e hífen.
+- Em qualquer prop use {"$state":"/preco"} para ler o valor ou {"$computed":"sum","args":[{"$state":"/preco"},24]} para calcular.
+- Operações: sum, multiply, subtract, divide (dois argumentos nas duas últimas) e concat. Argumentos aceitam referências e cálculos aninhados.
+- Checkbox e Switch {label,bind}: bind é o caminho, por exemplo "/comprado", e aponta para booleano.
+- NumberInput e Slider {label,bind,min?,max?,step?}: bind aponta para número já dentro dos limites. Slider também aceita unit.
+- Input {label,bind,placeholder?} usa estado textual. Select {label,bind,options} usa um texto que coincide com uma opção, ou "" sem seleção.
+- Value {label,value,currency?,locale?,unit?,digits?} mostra um valor. Para reais, use currency "BRL" e locale "pt-BR".
+- Copy {label,text} copia texto com clique, inclusive um concat de valores atuais.
+- Collapsible {label,initiallyOpen?} envolve outros blocos. Divider {} separa seções.
+
+Formulário (só escolhas e campos + um botão)
+- Form { title?: string ≤120, submitLabel: string ≤40 } — agrupa campos e envia o botão.
+- ChoiceField { label ≤120, options: string[1..12] (≤80 cada, distintas), multiple?: boolean } — escolha de uma opção (ou várias com multiple). Só dentro de Form.
+- TextField { label ≤120, placeholder?: string ≤120, multiline?: boolean } — resposta em texto. Só dentro de Form.
+- Um Form tem no máximo um botão, que é o próprio submitLabel. Não coloque Form dentro de Form.
+
+Gráfico simples (primitivas)
+- Svg { label ≤120 (descrição para leitores de tela), width: 40..800 (inteiro), height: 40..600 (inteiro) } — área de desenho. Filhos: só Line, Rect, Circle e Label.
+- Line { x1, y1, x2, y2, tone?, width?: 1..4 }
+- Rect { x, y, width, height, tone?, detail?: { label: string ≤120, value: string ≤80 } }
+- Circle { cx, cy, r: 1..400, tone?, detail?: { label: string ≤120, value: string ≤80 } }
+- Label { x, y, text ≤80, tone? } — texto dentro do gráfico.
+- Coordenadas: números de 0 a 800, dentro do tamanho do Svg. Para gráficos no chat, prefira uma área
+  de cerca de 480 × 180 com margens para rótulos, eixos finos e poucas linhas de grade no tom grid.
+- Use o label do Svg como título curto. Use detail para barras e pontos que a pessoa pode inspecionar
+  com mouse, teclado ou toque. Mostre também rótulos e valores na área de desenho quando couber.
+- tone (cor, por token do tema): "default" | "muted" | "added" | "modified" | "removed" | "agent" | "grid". Padrão: default; Label usa muted.
+
+Onde cada um pode estar:
+- A raiz é um bloco, como Stack, Row, Card, Heading, Text, Table, Svg, Form ou qualquer controle local.
+- Stack, Row, Card e Form aceitam blocos. Dentro de Form, aceitam também ChoiceField e TextField.
+- Svg aceita só Line, Rect, Circle e Label. Os gráficos não entram em outros lugares.
+- Heading, Text, Table, ChoiceField, TextField e as primitivas não têm filhos.
+
+AMOSTRAS
+
+Pergunta com escolha única e botão:
+--- spec
+{"root":"main","elements":{"main":{"type":"Form","props":{"title":"Escolha o prazo","submitLabel":"Confirmar"},"children":["prazo"]},"prazo":{"type":"ChoiceField","props":{"label":"Prazo","options":["Hoje","Amanhã","Sexta"]},"children":[]}}}
+--- fim
+
+Formulário com texto e escolha múltipla:
+--- spec
+{"root":"form","elements":{"form":{"type":"Form","props":{"title":"Detalhes da tarefa","submitLabel":"Enviar"},"children":["canais","obs"]},"canais":{"type":"ChoiceField","props":{"label":"Canais","options":["Email","Chat","Telefone"],"multiple":true},"children":[]},"obs":{"type":"TextField","props":{"label":"Observações","multiline":true,"placeholder":"Opcional"},"children":[]}}}
+--- fim
+
+Tabela dentro de um cartão:
+--- spec
+{"root":"card","elements":{"card":{"type":"Card","props":{"title":"Worktrees"},"children":["tab"]},"tab":{"type":"Table","props":{"headers":["Branch","Status"],"rows":[["feature-bots","Trabalhando"],["main","Ocioso"]]},"children":[]}}}
+--- fim
+
+Gráfico compacto com grade e barras inspecionáveis:
+--- spec
+{"root":"plot","elements":{"plot":{"type":"Svg","props":{"label":"Tarefas por status","width":480,"height":176},"children":["grid","base","b1","b2","v1","v2","l1","l2"]},"grid":{"type":"Line","props":{"x1":24,"y1":73,"x2":456,"y2":73,"tone":"grid"},"children":[]},"base":{"type":"Line","props":{"x1":24,"y1":139,"x2":456,"y2":139,"tone":"grid"},"children":[]},"b1":{"type":"Rect","props":{"x":83,"y":36,"width":84,"height":103,"tone":"added","detail":{"label":"Concluídas","value":"4 tarefas"}},"children":[]},"b2":{"type":"Rect","props":{"x":310,"y":87.5,"width":84,"height":51.5,"tone":"agent","detail":{"label":"Em andamento","value":"2 tarefas"}},"children":[]},"v1":{"type":"Label","props":{"x":121,"y":27,"text":"4","tone":"default"},"children":[]},"v2":{"type":"Label","props":{"x":348,"y":78,"text":"2","tone":"default"},"children":[]},"l1":{"type":"Label","props":{"x":92,"y":161,"text":"Concluídas"},"children":[]},"l2":{"type":"Label","props":{"x":309,"y":161,"text":"Em andamento"},"children":[]}}}
+--- fim
+
+Calculadora com controles e cálculo locais:
+--- spec
+{"root":"main","state":{"quantidade":2,"preco":7},"elements":{"main":{"type":"Stack","props":{},"children":["quantidade","preco","total","copiar"]},"quantidade":{"type":"Slider","props":{"label":"Quantidade","bind":"/quantidade","min":1,"max":10},"children":[]},"preco":{"type":"NumberInput","props":{"label":"Preço unitário","bind":"/preco","min":0,"max":1000,"step":0.01},"children":[]},"total":{"type":"Value","props":{"label":"Total","value":{"$computed":"multiply","args":[{"$state":"/preco"},{"$state":"/quantidade"}]},"currency":"BRL","locale":"pt-BR"},"children":[]},"copiar":{"type":"Copy","props":{"label":"Copiar compra","text":{"$computed":"concat","args":[{"$state":"/quantidade"}," unidades a R$ ",{"$state":"/preco"}]}},"children":[]}}}
+--- fim

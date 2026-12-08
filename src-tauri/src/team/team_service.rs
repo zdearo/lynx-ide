@@ -866,6 +866,27 @@ impl TeamService {
             .collect())
     }
 
+    /// Removes a bot's team subtree from one project's main worktree, leaving its other projects alone.
+    pub fn remove_bot_from_worktree(
+        &self,
+        bot_id: &str,
+        worktree: &str,
+    ) -> Result<Vec<TeamMember>, TeamError> {
+        let _turn = self.turn();
+        let members = self.database.team_members()?;
+        let subtree = bot_and_its_members(&members, bot_id);
+        let gone: Vec<String> = members
+            .iter()
+            .filter(|member| member.worktree == worktree && subtree.contains(&member.id))
+            .map(|member| member.id.clone())
+            .collect();
+        self.remove_members(&gone)?;
+        Ok(members
+            .into_iter()
+            .filter(|member| gone.contains(&member.id))
+            .collect())
+    }
+
     /// Removes every bot that `bot_exists` no longer accepts, each with the same cascade as `remove_bot`, in one
     /// transaction. The app calls it once at startup, to clear a bot deleted before its team lines went with it.
     /// Returns how many members went.

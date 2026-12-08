@@ -2,7 +2,7 @@
 //! the unmodified binary in the bot's folder, with the bot's instructions and no tools, and never
 //! reads its credentials.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,7 @@ use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
 use super::bot_bridge::BotBridge;
-use super::bot_folder::{BotError, BotFolder};
+use super::bot_folder::{ApprovalMode, BotError, BotFolder};
 use super::bot_mcp;
 use super::bot_memory;
 use super::bot_skills;
@@ -29,7 +29,7 @@ use super::bot_tools;
 use super::bot_topics;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
-use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected, plan_turn};
+use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected};
 use super::mcp_gate::{GatedServer, connection_identity};
 use super::mcp_policy::{self, Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
@@ -48,6 +48,9 @@ const SKILL_TOOL: &str = "Skill";
 /// The tool that runs commands. A bot gets it only with patterns to run: the CLI refuses any command
 /// that does not match one, and one chained to a match.
 const BASH_TOOL: &str = "Bash";
+/// How a bot's reply draws an interface, for the person's direct chats only. Only the prompt carries it:
+/// it adds no tool and no permission. Channels and the helper turns (`ask_in`) never get it.
+const GENERATED_UI_GUIDE: &str = include_str!("../../../src/bots/generated-ui/catalog-guide.txt");
 /// Files a bot is never let read, even inside a granted repository: keys, tokens and credentials.
 const SECRET_DENIALS: [&str; 6] = [
     "Read(**/.env)",
@@ -161,29 +164,14 @@ impl ClaudeCli {
         let _ = self.confidential.set(sources);
     }
 
-    /// The plan a bot's next turn runs with, from its grants as they are now. A store that is not connected, or
-    /// cannot be read, plans the turn sealed: protected, with no server at all.
-    pub fn plan_of(&self, bot: &str) -> TurnPlan {
-        let Some(sources) = self.confidential.get() else {
-            return TurnPlan::sealed();
-        };
-        let Ok(grants) = sources.grants_of(bot) else {
-            return TurnPlan::sealed();
-        };
-        if grants.is_empty() {
-            return TurnPlan::open();
-        }
-        let Ok(folder) = BotFolder::open(&self.bots_dir, bot) else {
-            return TurnPlan::sealed();
-        };
-        match bot_mcp::servers(folder.dir()) {
-            Ok(servers) => plan_turn(&grants, &servers),
-            Err(_) => TurnPlan::sealed(),
-        }
+    /// Confidential-source turns are no longer a bot configuration. Keep old ledger rows from sealing turns.
+    pub fn plan_of(&self, _bot: &str) -> TurnPlan {
+        TurnPlan::open()
     }
 
     /// What a bot's run may reach: the servers and skills in its folder, and the folders of the
     /// repositories it was granted. Lynx's own server and those folders need the bridge.
+    #[allow(clippy::too_many_arguments)]
     fn reach_of(
         &self,
         session: &str,
@@ -191,13 +179,19 @@ impl ClaudeCli {
         dir: &Path,
         grants: &[super::bot_access::Grant],
         commands: &[String],
+        approval_mode: ApprovalMode,
         turn: &TurnPlan,
     ) -> Result<Reach, ClaudeCliError> {
         let servers = bot_mcp::servers(dir)?;
-        let policy = self
-            .policies
-            .get()
-            .map_or(Policy::Unreadable, |store| store.policy_of(bot));
+        let policy = match approval_mode {
+            ApprovalMode::Ask => Policy::Rules(
+                servers
+                    .keys()
+                    .map(|name| (name.clone(), Protection::All))
+                    .collect::<BTreeMap<_, _>>(),
+            ),
+            ApprovalMode::Autonomous => Policy::Rules(BTreeMap::new()),
+        };
         let mut reach = Reach {
             skills: bot_skills::any(dir),
             commands: commands.to_vec(),
@@ -234,6 +228,18 @@ impl ClaudeCli {
                     Some((name, gated))
                 })
                 .collect();
+            if approval_mode == ApprovalMode::Ask && mediated {
+                let identity = connection_identity("lynx-actions", &json!({ "bot": bot }));
+                reach.gated.insert(
+                    "lynx-actions".to_owned(),
+                    GatedServer {
+                        identity,
+                        target: "Lynx team and bot actions".to_owned(),
+                        protection: Protection::All,
+                        authorized: None,
+                    },
+                );
+            }
             reach.trusted = plan.trusted;
             reach.servers = plan.start;
         } else {
@@ -331,6 +337,7 @@ impl ClaudeCli {
             });
         }
         let instructions = folder.instructions()?;
+        let system_prompt = system_prompt_of(folder.dir(), session, &instructions);
         // The session lives for the whole run: the bot's tool calls reach the app only while it does.
         let label = session.label();
         let session = session.to_string();
@@ -354,8 +361,9 @@ impl ClaudeCli {
                 &session,
                 bot,
                 folder.dir(),
-                &settings.repos,
+                &settings.projects,
                 &settings.commands,
+                settings.approval_mode,
                 plan,
             )?
         };
@@ -367,7 +375,7 @@ impl ClaudeCli {
             .map(|bridge| bridge.open_turn(&session, reach.gated.clone(), reach.protected));
         self.run_in(
             folder.dir(),
-            &system_prompt_of(folder.dir(), &instructions),
+            &system_prompt,
             settings.model.as_deref(),
             &reach,
             message,
@@ -514,9 +522,23 @@ fn bot_instructions() -> String {
     )
 }
 
-/// The bot's system prompt: the base, its instructions, and what it remembers.
-fn system_prompt_of(bot_dir: &Path, instructions: &str) -> String {
+/// The interface guide a turn gets: only a direct chat's, and nothing when the guide is blank.
+fn guide_for(session: &SessionKey, guide: &'static str) -> Option<&'static str> {
+    let guide = guide.trim();
+    match session {
+        SessionKey::Thread { .. } if !guide.is_empty() => Some(guide),
+        _ => None,
+    }
+}
+
+/// The bot's system prompt: the base, its instructions, the interface guide for a direct chat, and what
+/// it remembers.
+fn system_prompt_of(bot_dir: &Path, session: &SessionKey, instructions: &str) -> String {
     let prompt = base_instructions::with_base(instructions);
+    let prompt = match guide_for(session, GENERATED_UI_GUIDE) {
+        Some(guide) => format!("{prompt}\n\n{guide}"),
+        None => prompt,
+    };
     [
         bot_memory::prompt_section(bot_dir),
         bot_topics::index_section(bot_dir),
@@ -546,7 +568,11 @@ fn gated_server(
 fn gate_matcher(gated: &HashMap<String, GatedServer>) -> String {
     let mut names: Vec<&str> = gated.keys().map(String::as_str).collect();
     names.sort_unstable();
-    format!("mcp__({})__.*", names.join("|"))
+    let mut patterns = vec![format!("mcp__({})__.*", names.join("|"))];
+    if gated.contains_key("lynx-actions") {
+        patterns.push("Bash".to_owned());
+    }
+    patterns.join("|")
 }
 
 /// The files one run is given: its settings, its MCP config, the folders it may read, the servers it may
@@ -828,19 +854,74 @@ mod tests {
         );
     }
 
+    const THREAD: &str = "0123456789abcdef0123456789abcdef";
+
     #[test]
     fn what_the_bot_remembers_follows_its_instructions_in_the_prompt() {
         let dir = tempfile::tempdir().expect("temp dir");
+        let channel = SessionKey::of("ada", "ch-dev");
         assert_eq!(
-            system_prompt_of(dir.path(), "Ajude."),
+            system_prompt_of(dir.path(), &channel, "Ajude."),
             base_instructions::with_base("Ajude."),
-            "no memory, nothing added"
+            "no memory and no guide in a channel, nothing added"
         );
 
         bot_memory::add(dir.path(), "gosta de café", "2026-10-26").expect("added");
-        let prompt = system_prompt_of(dir.path(), "Ajude.");
+        let prompt = system_prompt_of(dir.path(), &channel, "Ajude.");
         let (instructions, memory) = (prompt.find("Ajude."), prompt.find("gosta de café"));
         assert!(instructions < memory && memory.is_some(), "{prompt}");
+    }
+
+    /// The real guide must be in place: a placeholder (empty file) or a guide without the reply fence
+    /// fails here, so a direct chat never ships without the interface.
+    #[test]
+    fn a_direct_chat_prompt_carries_the_real_guide_after_the_instructions_and_before_memory() {
+        let guide = GENERATED_UI_GUIDE.trim();
+        assert!(
+            !guide.is_empty(),
+            "the interface guide is still an empty placeholder"
+        );
+        assert!(
+            guide.contains("```lynx-ui"),
+            "the guide has no lynx-ui fence"
+        );
+        assert!(
+            guide.contains("lynx-progress"),
+            "the guide has no public progress summary instructions"
+        );
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        bot_memory::add(dir.path(), "gosta de café", "2026-10-26").expect("added");
+        let thread = SessionKey::thread("ada", THREAD);
+        let head = format!("{}\n\n{guide}", base_instructions::with_base("Ajude."));
+
+        let prompt = system_prompt_of(dir.path(), &thread, "Ajude.");
+        assert!(prompt.starts_with(&head), "{prompt}");
+        assert!(prompt[head.len()..].contains("gosta de café"), "{prompt}");
+    }
+
+    #[test]
+    fn only_a_direct_chat_gets_the_guide_and_a_blank_guide_adds_nothing() {
+        let thread = SessionKey::thread("ada", THREAD);
+        let channel = SessionKey::of("ada", "ch-dev");
+        assert_eq!(guide_for(&thread, "  Guia  \n"), Some("Guia"));
+        assert_eq!(guide_for(&thread, " \n"), None);
+        assert_eq!(guide_for(&channel, "Guia"), None);
+    }
+
+    /// The guide only describes what the reply may draw. A `bot_*` or `lynx_*` name in it must be one a bot
+    /// has: `bot_tools::names` includes the orchestration tools a coordinator gets, and not `lynx_report`.
+    #[test]
+    fn the_guide_names_no_tool_the_bot_does_not_have() {
+        let names = bot_tools::names();
+        for word in GENERATED_UI_GUIDE.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if (word.starts_with("lynx_") || word.starts_with("bot_")) && !word.ends_with('_') {
+                assert!(
+                    names.iter().any(|name| name == word),
+                    "{word} is not a tool of a bot"
+                );
+            }
+        }
     }
 
     #[test]

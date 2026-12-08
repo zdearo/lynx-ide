@@ -6,10 +6,19 @@ import { useBrowserStore } from "@/browser/browser-store";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
 import { useBotChatStore } from "@/bots/bot-chat-store";
+import {
+  selectedBotOf,
+  selectedChannelOf,
+  useBotsStore,
+} from "@/bots/bots-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
 import { useExplorerStore } from "@/files/explorer-store";
+import {
+  effectiveBotPanelTab,
+  visibleBotPanelTabs,
+} from "@/right-panel/bot-panel-tabs";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { Toaster } from "@/components/ui/sonner";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -60,6 +69,20 @@ function App() {
 
   const toggleFilesPanel = useCallback(() => {
     const panel = useRightPanelStore.getState();
+    if (useNavigationStore.getState().activeView === "bots") {
+      if (panel.dockedOpen) {
+        panel.toggle(true);
+        return;
+      }
+      const bots = useBotsStore.getState();
+      const tabs = visibleBotPanelTabs(
+        selectedBotOf(bots) !== null,
+        selectedChannelOf(bots) !== null,
+      );
+      const tab = effectiveBotPanelTab(tabs, panel.activeTab) ?? tabs[0];
+      if (tab) panel.show(tab.id, true);
+      return;
+    }
     if (panel.dockedOpen && panel.workspaceSection === "files")
       panel.toggle(true);
     else panel.show("files", true);

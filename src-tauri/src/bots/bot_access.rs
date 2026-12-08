@@ -1,10 +1,11 @@
-//! The repositories a bot may read. The person registers a repository in Projects, the bot asks to
-//! read it, and the person approves in the chat. A grant covers the repository and its worktrees.
+//! The projects a bot may access. Approval includes project context and coordinator membership in its main team.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+
+use super::bot_configuration::ConfigurationChange;
 
 /// A repository registered in Lynx, as a bot may name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,13 +44,14 @@ pub enum AccessState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum RequestKind {
-    /// Read a registered project.
+    /// Read a registered project and coordinate workers in its team.
     #[default]
     Project,
     /// Run commands that match patterns like `minha-cli *`.
     Commands,
-    /// Start agents, which run without asking for permission, in a registered project.
+    /// Legacy request kind; old requests now grant the same full project access as `Project`.
     Workers,
+    Configuration,
 }
 
 /// A bot's request, as the chat shows it.
@@ -62,6 +64,8 @@ pub struct AccessRequest {
     /// The project asked for, when the kind is `project`.
     pub repo_id: Option<String>,
     pub state: AccessState,
+    /// The change a configuration request proposes; applied only when the person approves it.
+    pub configuration: Option<ConfigurationChange>,
 }
 
 impl AccessRequest {
@@ -72,7 +76,10 @@ impl AccessRequest {
             items.sort();
             items
         };
-        self.kind == other.kind && self.repo_id == other.repo_id && sorted(self) == sorted(other)
+        self.kind == other.kind
+            && self.repo_id == other.repo_id
+            && self.configuration == other.configuration
+            && sorted(self) == sorted(other)
     }
 }
 
@@ -83,6 +90,7 @@ impl Default for AccessRequest {
             items: Vec::new(),
             repo_id: None,
             state: AccessState::Pending,
+            configuration: None,
         }
     }
 }

@@ -335,6 +335,11 @@ pub fn run() {
                 }
                 Err(error) => log::error!("could not clear the team of deleted bots: {error}"),
             }
+            bots::bots_commands::reconcile_project_teams(
+                &bots_dir,
+                app.state::<WorkspaceService>().inner(),
+                team.as_ref(),
+            );
             let announce = bots::bots_commands::announce_message(app.handle().clone());
             let bot_chat = Arc::clone(&*app.state::<Arc<bots::bot_chat::BotChat>>());
             bot_chat.attach_announce(Arc::clone(&announce));
@@ -360,7 +365,9 @@ pub fn run() {
                 Arc::clone(&registered),
                 announce,
                 bot_processes,
+                bots_dir.clone(),
             ));
+            app.manage(Arc::clone(&bot_tools));
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(
                     Arc::new(browser::AgentToolBridge::new(

@@ -659,6 +659,7 @@ mod tests {
         BotDetail {
             id: id.to_owned(),
             name: name.to_owned(),
+            title: None,
             color: "sky".to_owned(),
             provider: "claude".to_owned(),
             model: None,

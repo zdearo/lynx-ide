@@ -13,6 +13,7 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::bot_access::{AccessRequest, AccessState, Grant};
+use super::bot_configuration::ConfigurationChange;
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotError, BotFolder, BotSettings};
 use super::bot_memory;
@@ -33,7 +34,7 @@ use crate::orchestration::reports::{ReportSource, Reports};
 /// What asking for access did: the person is asked now, or was asked and has not answered yet.
 pub enum RequestOutcome {
     /// The message that asks, and the thread it was written in.
-    Asked(ChatMessage, String),
+    Asked(Box<ChatMessage>, String),
     AlreadyAsked,
 }
 
@@ -1032,6 +1033,7 @@ impl BotChat {
     }
 
     /// The repositories where a bot may start agents.
+    #[allow(dead_code)]
     pub fn worker_grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
         bot_folder::worker_grants(&self.bots_dir, id)
     }
@@ -1039,6 +1041,14 @@ impl BotChat {
     /// The repositories a bot may read.
     pub fn grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
         bot_folder::grants(&self.bots_dir, id)
+    }
+
+    pub(super) fn prepare_configuration(
+        &self,
+        id: &str,
+        change: &mut ConfigurationChange,
+    ) -> Result<Vec<String>, BotError> {
+        change.prepare(&self.bots_dir, id)
     }
 
     /// Asks the person for a permission, in the thread the run belongs to (`label`). A request still
@@ -1067,34 +1077,19 @@ impl BotChat {
             .spoken_by(id)
             .requesting(request);
         bot_conversation::append(&dir, std::slice::from_ref(&message))?;
-        Ok(RequestOutcome::Asked(message, thread))
+        Ok(RequestOutcome::Asked(Box::new(message), thread))
     }
 
-    /// The request a message of a thread asks, while it still waits for the person's answer.
-    pub fn pending_request(
-        &self,
-        id: &str,
-        thread: &str,
-        message_id: &str,
-    ) -> Result<AccessRequest, BotError> {
-        let dir = self.thread_dir(id, thread)?;
-        let _guard = self.lock();
-        bot_conversation::read(&dir)?
-            .into_iter()
-            .find(|turn| turn.id == message_id)
-            .and_then(|turn| turn.request)
-            .filter(|asked| asked.state == AccessState::Pending)
-            .ok_or(BotError::UnknownRequest)
-    }
-
-    /// Answers a request: approved or denied. Only a request still waiting can be answered, and once.
-    pub fn decide_request(
+    /// Answers a pending request once. The approved effect uses the stored proposal under the
+    /// same lock as the decision so a concurrent refusal or second approval cannot overtake it.
+    pub(super) fn resolve_request<T>(
         &self,
         id: &str,
         thread: &str,
         message_id: &str,
         state: AccessState,
-    ) -> Result<AccessRequest, BotError> {
+        apply: impl FnOnce(&AccessRequest) -> Result<T, BotError>,
+    ) -> Result<T, BotError> {
         let dir = self.thread_dir(id, thread)?;
         let _guard = self.lock();
         let mut history = bot_conversation::read(&dir)?;
@@ -1104,10 +1099,10 @@ impl BotChat {
             .and_then(|turn| turn.request.as_mut())
             .filter(|asked| asked.state == AccessState::Pending)
             .ok_or(BotError::UnknownRequest)?;
+        let outcome = apply(asked)?;
         asked.state = state;
-        let decided = asked.clone();
         bot_conversation::write(&dir, &history)?;
-        Ok(decided)
+        Ok(outcome)
     }
 
     /// Removes a bot and its conversation. A bot that is answering, in any thread, cannot be removed until
@@ -1260,7 +1255,7 @@ enum Found {
     Queued,
     Running,
     Interrupted,
-    Answered(ChatMessage),
+    Answered(Box<ChatMessage>),
 }
 
 /// Where a message sent under `turn` stands in its thread. The caller holds the file lock.
@@ -1270,7 +1265,7 @@ fn lookup(dir: &Path, turn: &str) -> Result<Found, BotError> {
         .iter()
         .find(|message| message.id == bot_turn::reply_id(turn))
     {
-        return Ok(Found::Answered(reply.clone()));
+        return Ok(Found::Answered(Box::new(reply.clone())));
     }
     let turns = bot_turn::read(dir)?;
     if let Some(record) = turns.iter().find(|record| record.question.id == turn) {

@@ -24,6 +24,7 @@ pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
 const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
 const SETTINGS_FILE: &str = "bot.json";
 const MAX_NAME: usize = 40;
+const MAX_TITLE: usize = 120;
 const MAX_INSTRUCTIONS: usize = 8000;
 const MAX_MODEL: usize = 80;
 const MAX_TEAM: usize = 24;
@@ -35,16 +36,26 @@ const DEFAULT_INSTRUCTIONS: &str = "Você é a Ada, uma assistente pessoal de ro
 #[serde(rename_all = "camelCase", default)]
 pub struct BotSettings {
     pub name: String,
+    /// A short description separate from the bot's instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub color: String,
     pub provider: String,
     pub model: Option<String>,
+    /// Whether MCP actions ask the person before running.
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     /// The team the bot belongs to, a label shown beside it. Absent: no team.
     pub team: Option<String>,
-    /// The registered repositories the person let this bot read.
-    pub repos: Vec<Grant>,
+    /// The registered projects the person let this bot access, including reading and orchestration.
+    #[serde(default)]
+    pub projects: Vec<Grant>,
     /// The command patterns the person let this bot run, like `minha-cli *`.
     pub commands: Vec<String>,
-    /// The registered repositories where the person let this bot start agents.
+    /// Old split grants are read once for migration, then omitted from future writes.
+    #[serde(default, skip_serializing)]
+    pub repos: Vec<Grant>,
+    #[serde(default, skip_serializing)]
     pub workers: Vec<Grant>,
 }
 
@@ -52,15 +63,27 @@ impl Default for BotSettings {
     fn default() -> Self {
         Self {
             name: "Ada".to_owned(),
+            title: None,
             color: "rose".to_owned(),
             provider: "claude".to_owned(),
             model: None,
+            approval_mode: ApprovalMode::Ask,
             team: None,
-            repos: Vec::new(),
+            projects: Vec::new(),
             commands: Vec::new(),
+            repos: Vec::new(),
             workers: Vec::new(),
         }
     }
+}
+
+/// The bot-wide approval choice. Project access remains a separate scope grant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalMode {
+    #[default]
+    Ask,
+    Autonomous,
 }
 
 /// A bot as the bots screen lists it.
@@ -93,6 +116,7 @@ pub struct NewBot {
 pub struct BotDetail {
     pub id: String,
     pub name: String,
+    pub title: Option<String>,
     pub color: String,
     pub provider: String,
     pub model: Option<String>,
@@ -110,6 +134,23 @@ pub struct BotSetup {
     pub team: Option<String>,
 }
 
+/// The harmless profile fields a bot may adjust for itself. An empty model or team label resets it.
+pub struct BotSelfProfile {
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub color: Option<String>,
+    pub model: Option<String>,
+    pub team: Option<String>,
+}
+
+/// The identity fields edited at the top of the bot details form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProfile {
+    pub name: String,
+    pub title: Option<String>,
+}
+
 /// Where every bot's folder lives, so the commands can find them.
 pub struct BotsRoot(pub PathBuf);
 
@@ -117,6 +158,8 @@ pub struct BotsRoot(pub PathBuf);
 pub enum BotError {
     #[error("the bot name needs 1 to 40 characters, with letters or digits")]
     InvalidName,
+    #[error("the title can be at most 120 characters")]
+    InvalidTitle,
     #[error("that colour is not one Lynx offers")]
     InvalidColor,
     #[error("that provider is not one Lynx knows")]
@@ -143,6 +186,8 @@ pub enum BotError {
     NotQueued,
     #[error("that project is no longer registered in Lynx")]
     UnknownRepo,
+    #[error("could not update the bot's project team: {0}")]
+    ProjectTeam(String),
     #[error("the model name is longer than 80 characters")]
     InvalidModel,
     #[error("the team name is longer than 24 characters")]
@@ -161,6 +206,8 @@ pub enum BotError {
     ReservedSkill,
     #[error("the MCP servers are not valid: {0}")]
     InvalidMcp(String),
+    #[error("the configuration request is invalid: {0}")]
+    InvalidConfiguration(String),
     #[error("the bot has no MCP server with that name")]
     UnknownMcp,
     #[error("there is no approval waiting with that id in this conversation")]
@@ -260,8 +307,43 @@ pub fn list(bots_dir: &Path) -> Result<Vec<BotSummary>, BotError> {
 /// Makes a bot's folder and its two files. A name already taken gets the next free folder, so no
 /// existing bot is overwritten.
 pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
+    let settings = settings_for_new(&bot)?;
+    let base = slug(&settings.name);
+    fs::create_dir_all(bots_dir)?;
+    let (id, dir) = claim_folder(bots_dir, &base)?;
+    write_new(&dir, &settings, &bot.instructions)?;
+    Ok(summary(id, settings))
+}
+
+/// One approval can create one bot, even if saving the approval status has to be retried.
+pub(super) fn create_for_request(
+    bots_dir: &Path,
+    request: &str,
+    bot: NewBot,
+) -> Result<BotSummary, BotError> {
+    let request = uuid::Uuid::parse_str(request).map_err(|_| BotError::UnknownRequest)?;
+    let id = format!("requested-{}", request.simple());
+    let settings = settings_for_new(&bot)?;
+    let destination = bots_dir.join(&id);
+    if destination.exists() {
+        let folder = BotFolder::existing(bots_dir, &id)?;
+        return Ok(summary(id, folder.settings()?));
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".new-bot-")
+        .tempdir_in(bots_dir)?;
+    write_new(staging.path(), &settings, &bot.instructions)?;
+    fs::rename(staging.path(), destination)?;
+    Ok(summary(id, settings))
+}
+
+pub(super) fn validate_new(bot: &NewBot) -> Result<(), BotError> {
+    settings_for_new(bot).map(|_| ())
+}
+
+fn settings_for_new(bot: &NewBot) -> Result<BotSettings, BotError> {
     let name = bot.name.trim().to_owned();
-    if name.is_empty() || name.chars().count() > MAX_NAME {
+    if name.is_empty() || name.chars().count() > MAX_NAME || slug(&name).is_empty() {
         return Err(BotError::InvalidName);
     }
     if !COLORS.contains(&bot.color.as_str()) {
@@ -271,38 +353,32 @@ pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
         return Err(BotError::InvalidProvider);
     }
     check_instructions(&bot.instructions)?;
-    let team = team_of(bot.team)?;
-    let model = model_of(bot.model)?;
-    let base = slug(&name);
-    if base.is_empty() {
-        return Err(BotError::InvalidName);
-    }
-
-    fs::create_dir_all(bots_dir)?;
-    let (id, dir) = claim_folder(bots_dir, &base)?;
-    let instructions = if bot.instructions.trim().is_empty() {
-        format!("Você é {name}.")
-    } else {
-        bot.instructions
-    };
-    fs::write(dir.join(INSTRUCTIONS_FILE), instructions)?;
-    let settings = BotSettings {
+    let team = team_of(bot.team.clone())?;
+    let model = model_of(bot.model.clone())?;
+    Ok(BotSettings {
         name,
-        color: bot.color,
-        provider: bot.provider,
+        title: None,
+        color: bot.color.clone(),
+        provider: bot.provider.clone(),
         model,
+        approval_mode: ApprovalMode::Ask,
         team,
-        repos: Vec::new(),
+        projects: Vec::new(),
         commands: Vec::new(),
+        repos: Vec::new(),
         workers: Vec::new(),
-    };
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+    })
+}
+
+fn write_new(dir: &Path, settings: &BotSettings, instructions: &str) -> Result<(), BotError> {
+    fs::write(dir.join(INSTRUCTIONS_FILE), instructions)?;
+    let text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     fs::write(dir.join(SETTINGS_FILE), text)?;
-    Ok(summary(id, settings))
+    Ok(())
 }
 
 /// The instructions a bot is given: something to say, and no more than the limit.
-fn check_instructions(instructions: &str) -> Result<(), BotError> {
+pub(super) fn check_instructions(instructions: &str) -> Result<(), BotError> {
     let length = instructions.trim().chars().count();
     if length == 0 || length > MAX_INSTRUCTIONS {
         return Err(BotError::InvalidInstructions);
@@ -342,6 +418,83 @@ pub fn update_setup(bots_dir: &Path, id: &str, setup: BotSetup) -> Result<BotDet
     detail(bots_dir, id)
 }
 
+/// Changes only the bot's display profile. Provider, permissions and approval mode stay user-controlled.
+pub fn update_self_profile(
+    bots_dir: &Path,
+    id: &str,
+    profile: BotSelfProfile,
+) -> Result<BotDetail, BotError> {
+    let name = profile
+        .name
+        .map(|name| {
+            let name = name.trim().to_owned();
+            if name.is_empty() || name.chars().count() > MAX_NAME || slug(&name).is_empty() {
+                return Err(BotError::InvalidName);
+            }
+            Ok(name)
+        })
+        .transpose()?;
+    let title = profile.title.map(title_of).transpose()?;
+    let color = profile
+        .color
+        .map(|color| {
+            if !COLORS.contains(&color.as_str()) {
+                return Err(BotError::InvalidColor);
+            }
+            Ok(color)
+        })
+        .transpose()?;
+    let model = profile
+        .model
+        .map(|model| model_of(Some(model)))
+        .transpose()?;
+    let team = profile.team.map(|team| team_of(Some(team))).transpose()?;
+    edit_settings(bots_dir, id, |settings| {
+        if let Some(name) = name {
+            settings.name = name;
+        }
+        if let Some(title) = title {
+            settings.title = title;
+        }
+        if let Some(color) = color {
+            settings.color = color;
+        }
+        if let Some(model) = model {
+            settings.model = model;
+        }
+        if let Some(team) = team {
+            settings.team = team;
+        }
+    })?;
+    detail(bots_dir, id)
+}
+
+/// Updates the bot's name and short description from its details form.
+pub fn update_profile(
+    bots_dir: &Path,
+    id: &str,
+    profile: BotProfile,
+) -> Result<BotDetail, BotError> {
+    let name = profile.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > MAX_NAME || slug(&name).is_empty() {
+        return Err(BotError::InvalidName);
+    }
+    let title = profile.title.map(title_of).transpose()?.flatten();
+    edit_settings(bots_dir, id, |settings| {
+        settings.name = name;
+        settings.title = title;
+    })?;
+    detail(bots_dir, id)
+}
+
+fn title_of(title: String) -> Result<Option<String>, BotError> {
+    let title = title.trim();
+    if title.chars().count() > MAX_TITLE {
+        return Err(BotError::InvalidTitle);
+    }
+    Ok((!title.is_empty()).then(|| title.to_owned()))
+}
+
 /// The folder of a bot that exists, for the features that keep their files in it. Never makes one.
 pub fn folder_of(bots_dir: &Path, id: &str) -> Result<PathBuf, BotError> {
     Ok(BotFolder::existing(bots_dir, id)?.dir().to_path_buf())
@@ -349,52 +502,52 @@ pub fn folder_of(bots_dir: &Path, id: &str) -> Result<PathBuf, BotError> {
 
 /// The repositories a bot may read, as the person granted them.
 pub fn grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
-    Ok(BotFolder::existing(bots_dir, id)?.settings()?.repos)
+    Ok(BotFolder::existing(bots_dir, id)?.settings()?.projects)
+}
+
+pub fn approval_mode(bots_dir: &Path, id: &str) -> Result<ApprovalMode, BotError> {
+    Ok(BotFolder::existing(bots_dir, id)?.settings()?.approval_mode)
+}
+
+pub fn set_approval_mode(
+    bots_dir: &Path,
+    id: &str,
+    mode: ApprovalMode,
+) -> Result<ApprovalMode, BotError> {
+    edit_settings(bots_dir, id, |settings| settings.approval_mode = mode)?;
+    approval_mode(bots_dir, id)
 }
 
 /// Lets a bot read a repository. Granting one it already has changes nothing.
 pub fn grant(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    edit_grants(bots_dir, id, |repos| {
-        if !repos.iter().any(|known| known.id == grant.id) {
-            repos.push(grant);
+    edit_settings(bots_dir, id, |settings| {
+        if !settings.projects.iter().any(|known| known.id == grant.id) {
+            settings.projects.push(grant);
         }
     })
 }
 
 /// Takes back a repository a bot could read. A repository it never had changes nothing.
 pub fn revoke(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
-    edit_grants(bots_dir, id, |repos| {
-        repos.retain(|known| known.id != repo_id)
+    edit_settings(bots_dir, id, |settings| {
+        settings.projects.retain(|known| known.id != repo_id)
     })
 }
 
 /// The repositories where a bot may start agents.
 pub fn worker_grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
-    Ok(BotFolder::existing(bots_dir, id)?.settings()?.workers)
+    grants(bots_dir, id)
 }
 
 /// Lets a bot start agents in a repository. Granting one it already has changes nothing.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn grant_workers(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        if !settings.workers.iter().any(|known| known.id == grant.id) {
-            settings.workers.push(grant);
-        }
-    })
+    self::grant(bots_dir, id, grant)
 }
 
 /// Takes back the right to start agents in a repository.
 pub fn revoke_workers(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        settings.workers.retain(|known| known.id != repo_id);
-    })
-}
-
-fn edit_grants(
-    bots_dir: &Path,
-    id: &str,
-    change: impl FnOnce(&mut Vec<Grant>),
-) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| change(&mut settings.repos))
+    revoke(bots_dir, id, repo_id)
 }
 
 /// Changes a bot's `bot.json` in one step and keeps the rest of it as it was.
@@ -432,9 +585,11 @@ pub fn detail(bots_dir: &Path, id: &str) -> Result<BotDetail, BotError> {
         model,
         team,
     } = summary(id.to_owned(), settings);
+    let title = folder.settings()?.title;
     Ok(BotDetail {
         id,
         name,
+        title,
         color,
         provider,
         model,
@@ -524,7 +679,13 @@ pub fn slug(name: &str) -> String {
 
 fn read_settings(path: &Path) -> io::Result<BotSettings> {
     let text = fs::read_to_string(path)?;
-    serde_json::from_str(&text).map_err(io::Error::other)
+    let mut settings: BotSettings = serde_json::from_str(&text).map_err(io::Error::other)?;
+    for grant in settings.repos.drain(..).chain(settings.workers.drain(..)) {
+        if !settings.projects.iter().any(|known| known.id == grant.id) {
+            settings.projects.push(grant);
+        }
+    }
+    Ok(settings)
 }
 
 /// Lowercase letters, digits and dashes. A folder name must not reach outside `bots/`.

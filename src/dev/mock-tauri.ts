@@ -11,6 +11,7 @@ import type {
   AgentStatus,
   AppConfig,
   BotDetail,
+  BotProfile,
   BotSetup,
   BotSummary,
   BrowserPageInfo,
@@ -48,6 +49,7 @@ import {
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
 import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
+import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
@@ -601,6 +603,7 @@ export function installMockTauri(scenario: string): void {
   const mockChannelConversations = new Map<string, ChatMessage[]>();
   // The instructions and the conversation of each mock bot, by id, as the backend keeps them.
   const mockInstructions = new Map<string, string>();
+  const mockTitles = new Map<string, string | null>();
   // A conversation is kept by its thread's id.
   const mockConversations = new Map<string, ChatMessage[]>();
   // Each thread's unfinished turns, as the backend keeps them, and the threads whose answer is being written.
@@ -2407,6 +2410,28 @@ export function installMockTauri(scenario: string): void {
           return structuredClone(chatGptStatus);
         case "bots_list":
           return structuredClone(mockBots);
+        case "bots_message_previews":
+          return mockBots.flatMap(({ id: bot }) => {
+            const previews = (mockThreads.get(bot) ?? []).flatMap(
+              ({ id: thread }) => {
+                const message = lastPreviewMessage(
+                  mockConversations.get(thread) ?? [],
+                );
+                return message
+                  ? [
+                      {
+                        bot,
+                        thread,
+                        author: message.author,
+                        at: message.at,
+                        text: previewText(message.text).slice(0, 160),
+                      },
+                    ]
+                  : [];
+              },
+            );
+            return previews.sort((a, b) => b.at - a.at).slice(0, 1);
+          });
         case "bots_create": {
           const bot = args.bot as NewBot;
           const name = bot.name.trim();
@@ -2425,6 +2450,7 @@ export function installMockTauri(scenario: string): void {
             a.name.localeCompare(b.name),
           );
           mockInstructions.set(created.id, bot.instructions);
+          mockTitles.set(created.id, null);
           return structuredClone(created);
         }
         case "bots_get": {
@@ -2438,6 +2464,7 @@ export function installMockTauri(scenario: string): void {
           }
           const detail: BotDetail = {
             ...structuredClone(bot),
+            title: mockTitles.get(id) ?? null,
             instructions: mockInstructions.get(id) ?? "",
             folder: `/home/mock/.lynx/bots/${id}`,
           };
@@ -2455,6 +2482,27 @@ export function installMockTauri(scenario: string): void {
           mockInstructions.set(id, String(args.instructions).trim());
           const detail: BotDetail = {
             ...structuredClone(bot),
+            title: mockTitles.get(id) ?? null,
+            instructions: mockInstructions.get(id) ?? "",
+            folder: `/home/mock/.lynx/bots/${id}`,
+          };
+          return detail;
+        }
+        case "bots_update_profile": {
+          const id = String(args.id);
+          const profile = args.profile as BotProfile;
+          const bot = mockBots.find((candidate) => candidate.id === id);
+          if (!bot) {
+            throw {
+              kind: "invalidBot",
+              message: "there is no bot with that id",
+            };
+          }
+          bot.name = profile.name.trim();
+          mockTitles.set(id, profile.title?.trim() || null);
+          const detail: BotDetail = {
+            ...structuredClone(bot),
+            title: mockTitles.get(id) ?? null,
             instructions: mockInstructions.get(id) ?? "",
             folder: `/home/mock/.lynx/bots/${id}`,
           };
@@ -2475,6 +2523,7 @@ export function installMockTauri(scenario: string): void {
           bot.team = setup.team;
           const detail: BotDetail = {
             ...structuredClone(bot),
+            title: mockTitles.get(id) ?? null,
             instructions: mockInstructions.get(id) ?? "",
             folder: `/home/mock/.lynx/bots/${id}`,
           };

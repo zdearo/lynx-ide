@@ -13,14 +13,16 @@ use tauri_specta::Event;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
+use super::bot_chat::BotChat;
 use super::bot_folder::{BotError, BotsRoot};
+use super::bot_tools::BotTools;
 use super::mcp_approval_commands::{
-    ApprovalDecision, CommandError, ConversationRef, GrantView, PendingView, RuleMode, ServerRule,
-    answer_approval, approvals_on_screen, conversation_of_session, grant_tools, grants_view,
-    revoke_grant, server_rules, set_server_rule,
+    ApprovalDecision, CommandError, ConversationKind, ConversationRef, GrantView, PendingView,
+    RuleMode, ServerRule, answer_approval, approvals_on_screen, conversation_of_session,
+    grant_tools, grants_view, pending_approvals, revoke_grant, server_rules, set_server_rule,
 };
 use super::mcp_confidential::ConfidentialSources;
-use super::mcp_gate::McpGate;
+use super::mcp_gate::{Decision, McpGate};
 use super::mcp_policy_store::McpPolicyStore;
 
 /// A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again.
@@ -157,10 +159,13 @@ pub async fn bots_mcp_pending(
     .await
 }
 
-/// The person's answer to one request the bot waits on in that conversation. Anything else is refused.
+/// Answers a request in its own conversation. A literal configuration proposal is dispatched
+/// directly; other approvals let the bot retry the exact call once.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_answer(
+    chat: State<'_, Arc<BotChat>>,
+    tools: State<'_, Arc<BotTools>>,
     gate: State<'_, Arc<McpGate>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
@@ -168,21 +173,134 @@ pub async fn bots_mcp_answer(
     id: String,
     decision: ApprovalDecision,
 ) -> Result<(), IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let tools = Arc::clone(tools.inner());
     let gate = Arc::clone(gate.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
-        answer_approval(
-            &gate,
-            &root.0,
-            &bot,
-            conversation.as_conversation(),
-            &id,
-            decision.into(),
-            Instant::now(),
-        )
-        .map_err(refusal)
+        if matches!(decision, ApprovalDecision::Approve)
+            && conversation.kind == ConversationKind::Thread
+        {
+            let session = conversation.session(&bot);
+            let now = Instant::now();
+            let pending = gate
+                .pending_for(&session.to_string(), now)
+                .into_iter()
+                .find(|request| request.id == id);
+            if let Some(arguments) = pending.as_ref().and_then(configuration_arguments) {
+                answer_approval(
+                    &gate,
+                    &root.0,
+                    &bot,
+                    conversation.as_conversation(),
+                    &id,
+                    Decision::ApproveForDispatch,
+                    now,
+                )
+                .map_err(refusal)?;
+                let arguments = arguments.map_err(|_| {
+                    AppError::Bot(BotError::InvalidConfiguration(
+                        super::bot_configuration::INVALID_CHANGE.to_owned(),
+                    ))
+                })?;
+                tools
+                    .configure(&session, &arguments)
+                    .map_err(|reason| AppError::Bot(BotError::InvalidConfiguration(reason)))?;
+                return Ok(());
+            }
+        }
+        answer_request(&chat, &gate, &root.0, &bot, &conversation, &id, decision)
+            .map_err(refusal)
+            .map(|_| ())
     })
     .await
+}
+
+/// Recognizes the literal CLI form documented in the bot skill. The captured Bash
+/// command is never executed here. Only its JSON goes to the configuration tool.
+fn configuration_arguments(
+    request: &super::mcp_gate::PendingApproval,
+) -> Option<serde_json::Result<serde_json::Value>> {
+    if request.server != "lynx-actions" || request.tool != "Bash" {
+        return None;
+    }
+    let executable = crate::app_image_environment::launch_executable(std::env::current_exe().ok())?;
+    let command = request.arguments.get("command")?.as_str()?;
+    literal_configuration_arguments(executable.to_str()?, command)
+}
+
+fn literal_configuration_arguments(
+    executable: &str,
+    command: &str,
+) -> Option<serde_json::Result<serde_json::Value>> {
+    let (program, arguments) = command.trim().split_once(" --cli bot_configure ")?;
+    if program != executable && program != format!("\"{executable}\"") {
+        return None;
+    }
+    let literal = arguments.trim().strip_prefix('\'')?.strip_suffix('\'')?;
+    // A single-quoted shell word has no expansions. Support the usual escaped
+    // apostrophe between quoted fragments, and leave other shell forms to the gate.
+    let parts: Vec<_> = literal.split("'\\''").collect();
+    if parts.iter().any(|part| part.contains('\'')) {
+        return None;
+    }
+    Some(serde_json::from_str(&parts.join("'")))
+}
+
+/// Records the person's answer, and for an approval in a thread wakes the bot to try that exact call again.
+/// Returns whether a wake was queued. The gate keeps the arguments, so the retry must match them exactly to
+/// run; a channel keeps its own flow and is not woken from here.
+fn answer_request(
+    chat: &Arc<BotChat>,
+    gate: &McpGate,
+    bots_dir: &std::path::Path,
+    bot: &str,
+    conversation: &ConversationRef,
+    id: &str,
+    decision: ApprovalDecision,
+) -> Result<bool, CommandError> {
+    let now = Instant::now();
+    // Read the call before the answer takes it off the gate, to name it in the wake. Its arguments stay
+    // in the gate: they never reach the conversation, a log, or the bot.
+    let approved = if matches!(decision, ApprovalDecision::Approve) {
+        pending_approvals(gate, bots_dir, bot, conversation.as_conversation(), now)?
+            .into_iter()
+            .find(|request| request.id == id)
+    } else {
+        None
+    };
+    answer_approval(
+        gate,
+        bots_dir,
+        bot,
+        conversation.as_conversation(),
+        id,
+        decision.into(),
+        now,
+    )?;
+    let Some(request) = approved else {
+        return Ok(false);
+    };
+    let Some(session) =
+        (conversation.kind == ConversationKind::Thread).then(|| conversation.session(bot))
+    else {
+        return Ok(false);
+    };
+    // A wake that finds the thread answering waits in the queue; the turn that ends it runs the queue again.
+    chat.wake(&session, &approval_note(&request));
+    BotChat::kick(Arc::clone(chat), session);
+    Ok(true)
+}
+
+/// What the bot is told after the person approves a held call. It names the call but not its arguments, so
+/// nothing the gate keeps is repeated back to the bot; the gate still matches the exact arguments when it runs.
+fn approval_note(request: &PendingView) -> String {
+    format!(
+        "A pessoa aprovou a chamada {}/{} que você deixou pendente neste chat. Refaça exatamente a mesma \
+         chamada, com os mesmos argumentos e sem alterar nada: a aprovação vale uma vez. Se a chamada abrir \
+         uma proposta de configuração, ela ainda pede a aprovação da pessoa no próprio cartão.",
+        request.server, request.tool
+    )
 }
 
 #[cfg(test)]
@@ -192,18 +310,36 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Instant;
 
+    #[test]
+    fn captures_the_configuration_payload_without_interpreting_shell_syntax() {
+        let exe = "/opt/lynx";
+        let call = r#""/opt/lynx" --cli bot_configure '{"reason":"it'\''s needed","change":{"operation":"addMcpUrl","name":"demo","url":"http://localhost:1234/mcp"}}'"#;
+        let input = super::literal_configuration_arguments(exe, call)
+            .expect("literal call")
+            .expect("valid JSON");
+        assert_eq!(input["reason"], "it's needed");
+        assert_eq!(input["change"]["operation"], "addMcpUrl");
+        assert!(
+            super::literal_configuration_arguments(exe, &format!("{call}; echo 'extra'")).is_none()
+        );
+        assert!(
+            super::literal_configuration_arguments(exe, &call.replace(exe, "/other")).is_none()
+        );
+    }
+
     use serde_json::json;
     use tempfile::TempDir;
 
     use crate::agents::hook_hub::GateHandler;
     use crate::bots::bot_folder::BotFolder;
     use crate::bots::bot_mcp;
+    use crate::bots::claude_cli::ClaudeAnswer;
     use crate::bots::conversation_key::SessionKey;
     use crate::bots::mcp_approval_commands::{
         Conversation, ConversationKind, approvals_on_screen, conversation_of_session, grant_tools,
         grants_view, pending_approvals, revoke_grant,
     };
-    use crate::bots::mcp_confidential::{ConfidentialSources, FILE_NAME};
+    use crate::bots::mcp_confidential::{ConfidentialSources, FILE_NAME, TurnPlan};
     use crate::bots::mcp_gate::{Decision, GatedServer, McpGate, connection_identity, fingerprint};
     use crate::bots::mcp_policy::Protection;
 
@@ -296,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_shows_no_request_for_a_bot_with_a_confidential_source() {
+    fn a_channel_shows_its_bot_request_like_a_thread() {
         let (_root, bots, sources, gate) = fixture();
         let session = SessionKey::of("ada", "ch-dev").to_string();
         let _turn = gate.open_turn(
@@ -329,9 +465,10 @@ mod tests {
         grant_tools(&sources, &bots, "ada", "crm", &tools(&["get_contact"])).expect("granted");
         let guarded = approvals_on_screen(&gate, &sources, &bots, "ada", channel, Instant::now())
             .expect("shown");
-        assert!(
-            guarded.is_empty(),
-            "a channel shows nothing for a bot with a confidential source"
+        assert_eq!(
+            guarded.len(),
+            1,
+            "the request is still shown after a confidential grant"
         );
     }
 
@@ -432,5 +569,213 @@ mod tests {
             )),
             AppError::Bot(BotError::UnknownApproval)
         ));
+    }
+
+    /// An engine that records the prompt of each turn and answers at once.
+    struct RecordingEngine {
+        started: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    }
+
+    impl crate::bots::bot_chat::Engine for RecordingEngine {
+        fn ask_streaming(
+            &self,
+            _session: &SessionKey,
+            message: &str,
+            on_text: &mut dyn FnMut(&str),
+        ) -> ClaudeAnswer {
+            if let Some(started) = self.started.lock().expect("started").take() {
+                let _ = started.send(message.to_owned());
+            }
+            on_text("feito");
+            ClaudeAnswer {
+                ok: true,
+                text: "feito".to_owned(),
+                stopped: false,
+            }
+        }
+
+        fn ask_in(
+            &self,
+            _dir: &std::path::Path,
+            _instructions: &str,
+            _message: &str,
+        ) -> ClaudeAnswer {
+            ClaudeAnswer {
+                ok: false,
+                text: String::new(),
+                stopped: false,
+            }
+        }
+
+        fn stop(&self, _session: &SessionKey) -> bool {
+            false
+        }
+
+        fn plan_of(&self, _bot: &str) -> TurnPlan {
+            TurnPlan::open()
+        }
+    }
+
+    /// A bot `ada`, its thread, a running turn with `send_email` gated, and a `BotChat` with a recording engine.
+    /// The guard keeps the turn registered for the test; the channel receives the wake's prompt.
+    fn held_call(
+        bots: &std::path::Path,
+        gate: &Arc<McpGate>,
+    ) -> (
+        crate::bots::mcp_gate::TurnGuard,
+        String,
+        String,
+        serde_json::Value,
+        Arc<BotChat>,
+        std::sync::mpsc::Receiver<String>,
+        ConversationRef,
+    ) {
+        let folder = BotFolder::existing(bots, "ada").expect("the bot");
+        let thread = crate::bots::bot_thread::create(folder.dir())
+            .expect("a thread")
+            .id;
+        let session = SessionKey::of("ada", &thread).to_string();
+        let guard = gate.open_turn(
+            &session,
+            HashMap::from([(
+                "crm".to_owned(),
+                GatedServer {
+                    identity: connection_identity("crm", &crm()),
+                    target: "crm-server".to_owned(),
+                    protection: Protection::tools(&["send_email"]).expect("a rule"),
+                    authorized: None,
+                },
+            )]),
+            false,
+        );
+        let call = json!({
+            "tool_name": "mcp__crm__send_email",
+            "tool_input": { "to": "ana@example.com" }
+        });
+        assert!(
+            !gate.decide(&session, &call).allow,
+            "the first call is held"
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let chat = Arc::new(BotChat::new(
+            bots.to_path_buf(),
+            Arc::new(RecordingEngine {
+                started: Mutex::new(Some(sender)),
+            }),
+        ));
+        let conversation = ConversationRef {
+            kind: ConversationKind::Thread,
+            id: thread.clone(),
+        };
+        (guard, thread, session, call, chat, receiver, conversation)
+    }
+
+    /// Waits for the wake's reply to be saved, so the test ends after the turn wrote to its temporary folder.
+    fn wait_for_reply(chat: &BotChat, thread: &str) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if chat
+                .history("ada", thread)
+                .is_ok_and(|messages| !messages.is_empty())
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the wake did not save its reply");
+    }
+
+    #[test]
+    fn approving_a_held_call_wakes_the_bot_and_the_exact_call_runs_once() {
+        let (_root, bots, _sources, gate) = fixture();
+        let (_turn, thread, session, call, chat, receiver, conversation) = held_call(&bots, &gate);
+        let id = pending_approvals(
+            &gate,
+            &bots,
+            "ada",
+            Conversation::Thread(&thread),
+            Instant::now(),
+        )
+        .expect("listed")[0]
+            .id
+            .clone();
+
+        let woke = answer_request(
+            &chat,
+            &gate,
+            &bots,
+            "ada",
+            &conversation,
+            &id,
+            ApprovalDecision::Approve,
+        )
+        .expect("answered");
+        assert!(woke, "an approval wakes the bot");
+
+        let note = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the wake runs a turn");
+        assert!(note.contains("crm/send_email"), "{note}");
+        assert!(
+            !note.contains("ana@example.com"),
+            "the held arguments are never repeated to the bot: {note}"
+        );
+        wait_for_reply(&chat, &thread);
+
+        assert!(
+            gate.decide(&session, &call).allow,
+            "the exact call runs after the wake"
+        );
+        assert!(
+            !gate.decide(&session, &call).allow,
+            "the approval is spent by one run"
+        );
+        let other = json!({
+            "tool_name": "mcp__crm__send_email",
+            "tool_input": { "to": "bia@example.com" }
+        });
+        assert!(
+            !gate.decide(&session, &other).allow,
+            "another call needs its own answer"
+        );
+    }
+
+    #[test]
+    fn refusing_a_held_call_wakes_nobody_and_the_call_stays_denied() {
+        let (_root, bots, _sources, gate) = fixture();
+        let (_turn, thread, session, call, chat, receiver, conversation) = held_call(&bots, &gate);
+        let id = pending_approvals(
+            &gate,
+            &bots,
+            "ada",
+            Conversation::Thread(&thread),
+            Instant::now(),
+        )
+        .expect("listed")[0]
+            .id
+            .clone();
+
+        let woke = answer_request(
+            &chat,
+            &gate,
+            &bots,
+            "ada",
+            &conversation,
+            &id,
+            ApprovalDecision::Reject,
+        )
+        .expect("answered");
+
+        assert!(!woke, "a refusal wakes nobody");
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "no turn ran"
+        );
+        assert!(
+            !gate.decide(&session, &call).allow,
+            "the refused call stays denied"
+        );
     }
 }

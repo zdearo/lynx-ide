@@ -26,6 +26,10 @@ import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import {
+  effectiveBotPanelTab,
+  visibleBotPanelTabs,
+} from "@/right-panel/bot-panel-tabs";
 import { TeamNoteDialog } from "@/team/TeamNoteDialog";
 import { useTeamStore } from "@/team/team-store";
 import { TeamTopBar } from "@/team/TeamTopBar";
@@ -71,11 +75,17 @@ export function TerminalWorkspace({
   const openFile = useEditorStore((state) => activeFileOf(state, path));
   const browserOpen = useBrowserStore((state) => state.open);
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
+  const rememberedRightTab = useRightPanelStore((state) => state.activeTab);
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
   const botsView = useNavigationStore((state) => state.activeView === "bots");
   const bot = useBotsStore(selectedBotOf);
   const channel = useBotsStore(selectedChannelOf);
+  const activeBotPanelTab =
+    effectiveBotPanelTab(
+      visibleBotPanelTabs(bot !== null, channel !== null),
+      rememberedRightTab,
+    )?.id ?? null;
 
   // Remembers each worktree seen, so its team stays mounted. Set during render, as React allows for derived state.
   if (path && !visited.includes(path)) setVisited([...visited, path]);
@@ -102,7 +112,6 @@ export function TerminalWorkspace({
     useBrowserStore.getState().setOpen(false);
     useRightPanelStore.getState().expandSection(null);
   };
-  const toggleContext = () => useRightPanelStore.getState().toggle(true);
 
   return (
     <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
@@ -111,8 +120,8 @@ export function TerminalWorkspace({
           bot={bot}
           channel={channel}
           rightPanelOpen={contextOpen}
+          activeRightPanelTab={activeBotPanelTab}
           onToggleSidebar={onToggleSidebar}
-          onToggleRightPanel={toggleContext}
         />
       ) : (
         <TeamTopBar
@@ -190,7 +199,11 @@ export function TerminalWorkspace({
         <Suspense fallback={null}>
           {botsView
             ? contextOpen && (
-                <aside className="absolute inset-y-0 right-0 z-20 w-[min(18rem,100%)] border-l border-hairline">
+                <aside
+                  id="side-panel"
+                  aria-label={copy.rightPanel.label}
+                  className="absolute inset-y-0 right-0 z-20 w-[min(18rem,100%)] border-l border-hairline"
+                >
                   <RightSidebar />
                 </aside>
               )

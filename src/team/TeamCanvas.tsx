@@ -18,6 +18,10 @@ import {
   type PointerEvent,
 } from "react";
 import { webglBudget } from "@/terminal/terminal-renderer";
+import {
+  createTerminalViewport,
+  TerminalViewport,
+} from "@/terminal/terminal-viewport";
 
 import type { TeamMember } from "@/team/team-fixtures";
 import {
@@ -488,6 +492,7 @@ export function TeamCanvas({
   // Where the ghost goes, read by the canvas's render: kept out of the render itself.
   const spotRef = useRef<TeamPosition | null>(null);
   const canvas = useRef<cytoscape.Core | null>(null);
+  const [terminalViewport] = useState(createTerminalViewport);
   // The card being held and where its top-left corner is, in canvas units.
   const [drag, setDrag] = useState<{
     id: string;
@@ -961,6 +966,10 @@ export function TeamCanvas({
         }
       }
     };
+    const viewportChanged = () =>
+      terminalViewport.update({ ...cy.pan(), zoom: cy.zoom() });
+    viewportChanged();
+    cy.on("viewport", viewportChanged);
     cy.on("render", place);
     cy.on("tap", (event) => {
       if (event.target === cy) useTeamStore.getState().select(null);
@@ -973,8 +982,9 @@ export function TeamCanvas({
       scheme.removeEventListener("change", restyle);
       observer.disconnect();
       cy.destroy();
+      terminalViewport.reset();
     };
-  }, []);
+  }, [terminalViewport]);
 
   // The fit button fits the team on the screen. A team kept hidden must not take it from the one that is shown.
   useEffect(() => {
@@ -1699,18 +1709,21 @@ export function TeamCanvas({
                 hiddenInFocus && "invisible",
               )}
             >
-              <TeamNodeCard
-                member={member}
-                hasChildren={members.some(
-                  (other) => other.parentId === member.id,
-                )}
-                expanded={expanded.includes(member.id)}
-                selected={member.id === selectedId}
-                open={open}
-                canOpen={!open}
-                onScreen={onScreen.has(member.id)}
-                resizeLive={resizing?.id === member.id}
-              />
+              <TerminalViewport.Provider value={terminalViewport}>
+                <TeamNodeCard
+                  member={member}
+                  hasChildren={members.some(
+                    (other) => other.parentId === member.id,
+                  )}
+                  expanded={expanded.includes(member.id)}
+                  selected={member.id === selectedId}
+                  open={open}
+                  canOpen={!open}
+                  active={selected && !hiddenInFocus}
+                  onScreen={onScreen.has(member.id)}
+                  resizeLive={resizing?.id === member.id}
+                />
+              </TerminalViewport.Provider>
               <ResizeDot
                 edge="right"
                 onStart={(event) => startResize(member.id, "right", event)}

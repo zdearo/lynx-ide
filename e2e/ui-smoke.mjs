@@ -7032,6 +7032,94 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
+// A cold card seen only in passing must not start xterm or a replay during a map move.
+await session("?mock=full&perf=team12", 1400, 860, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  const card = p.locator('[data-team-id="builder"]');
+  await card.waitFor();
+  await p.evaluate(async () => {
+    const { useTeamStore } = await import("/src/team/team-store.ts");
+    // Drive Cytoscape's real viewport without depending on the mock team's layout or mouse coordinates.
+    const map = document
+      .querySelector('[data-team-id="builder"]')
+      .closest('[aria-label="Team map"]');
+    const surface = [...map.querySelectorAll("div")].find(
+      (node) => node._cyreg,
+    );
+    const cy = surface._cyreg.cy;
+    const id = "builder";
+    const place = (fraction) => {
+      const node = cy.getElementById(id);
+      cy.pan({
+        x: cy.width() * fraction - node.position("x") * cy.zoom(),
+        y: cy.height() * 0.52 - node.position("y") * cy.zoom(),
+      });
+    };
+    useTeamStore.getState().select(null);
+    place(1.5);
+    useTeamStore.getState().openTerminal(id, { keepCamera: true });
+    window.__teamPanFixture = { place };
+  });
+  await card
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .waitFor({
+      state: "attached",
+    });
+  await settle(p, 400);
+
+  const move = (continuePast) =>
+    p.evaluate(
+      (goBack) =>
+        new Promise((resolve) => {
+          const { place } = window.__teamPanFixture;
+          const card = document.querySelector('[data-team-id="builder"]');
+          const checks = [];
+          const start = performance.now();
+          const step = (now) => {
+            const progress = Math.min(1, Math.max(0, (now - start) / 460));
+            const leg = goBack
+              ? Math.min(progress * 2, (1 - progress) * 2)
+              : progress;
+            place(1.5 - leg * 0.94);
+            checks.push(card.querySelector(".xterm") === null);
+            if (progress < 1) requestAnimationFrame(step);
+            else resolve(checks.every(Boolean));
+          };
+          requestAnimationFrame(step);
+        }),
+      continuePast,
+    );
+  const passedBy = await move(true);
+  await p.waitForTimeout(220);
+  check(
+    "panning across and past a cold terminal does not mount it",
+    passedBy && (await card.locator(".xterm").count()) === 0,
+  );
+  const keptInView = await move(false);
+  await card.locator(".xterm").waitFor({ state: "attached" });
+  const original = await card.locator(".xterm").elementHandle();
+  check("a visible cold terminal mounts after the camera stops", keptInView);
+  await card.locator("[data-terminal-font-family]").click();
+  const input = card.locator(".xterm-helper-textarea");
+  await p.waitForFunction(() =>
+    document.activeElement?.matches(
+      '[data-team-id="builder"] .xterm-helper-textarea',
+    ),
+  );
+  await p.keyboard.type("p4n-ok");
+  await card
+    .locator(".xterm-rows")
+    .getByText(/p4n-ok/)
+    .waitFor();
+  check(
+    "a revealed terminal takes keyboard input without replacing its host",
+    await input.evaluate(
+      (el, original) => el.closest(".xterm") === original,
+      original,
+    ),
+  );
+});
+
 // A member's terminal lives in its card, in terminal mode: it stays mounted once it is open, on the screen or not, and its
 // process gets the card's size once it opens. A bot's chat and an agent with no session are drawn in the card.
 await session("?mock=full", 1400, 860, async (p) => {

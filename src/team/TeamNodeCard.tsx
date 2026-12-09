@@ -34,6 +34,7 @@ function TeamNodeCardBase({
   open,
   selected,
   canOpen,
+  active,
   onScreen,
   resizeLive,
 }: {
@@ -46,7 +47,9 @@ function TeamNodeCardBase({
   selected: boolean;
   /** Whether the card offers its terminal: a card whose terminal is not open on the map. */
   canOpen: boolean;
-  /** Whether the open card's terminal is on the screen; off it, the terminal is not mounted. */
+  /** Only the selected Team (and the card in focus mode) can attach terminal views. */
+  active: boolean;
+  /** Whether the card is on screen and can attach a pending terminal. */
   onScreen: boolean;
   /** Whether the node is being dragged to a new size. */
   resizeLive: boolean;
@@ -70,12 +73,17 @@ function TeamNodeCardBase({
     onClose();
     rootRef.current?.focus({ preventScroll: true });
   };
-  // A card whose terminal opens takes the focus, unless the terminal takes it itself (see TerminalView).
+  // Only the selected card can take focus when opening a batch of terminals.
   useEffect(() => {
-    if (open && !rootRef.current?.contains(document.activeElement)) {
+    if (
+      active &&
+      selected &&
+      open &&
+      !rootRef.current?.contains(document.activeElement)
+    ) {
       rootRef.current?.focus({ preventScroll: true });
     }
-  }, [open]);
+  }, [active, selected, open]);
   const status = copy.team.status[member.status];
   const bots = useBotsStore((state) => state.bots);
   const bot = botOf(member, bots);
@@ -241,6 +249,7 @@ function TeamNodeCardBase({
               >
                 <TeamNodeBody
                   member={member}
+                  active={active}
                   onScreen={onScreen}
                   resizeLive={resizeLive}
                 />

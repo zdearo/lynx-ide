@@ -18,10 +18,12 @@ import { copy } from "@/ui-copy";
  */
 export function TeamNodeBody({
   member,
+  active,
   onScreen,
   resizeLive,
 }: {
   member: TeamMember;
+  active: boolean;
   onScreen: boolean;
   resizeLive: boolean;
 }) {
@@ -34,16 +36,23 @@ export function TeamNodeBody({
       />
     );
   return (
-    <AgentBody member={member} onScreen={onScreen} resizeLive={resizeLive} />
+    <AgentBody
+      member={member}
+      active={active}
+      onScreen={onScreen}
+      resizeLive={resizeLive}
+    />
   );
 }
 
 function AgentBody({
   member,
+  active,
   onScreen,
   resizeLive,
 }: {
   member: TeamAgent;
+  active: boolean;
   onScreen: boolean;
   resizeLive: boolean;
 }) {
@@ -76,12 +85,12 @@ function AgentBody({
     return <ClosedAgentBody member={member} />;
   }
 
-  // An open terminal stays mounted, on or off the screen: the screen only says which ones are in view.
+  // Once attached, a terminal stays mounted; off-screen cards can defer the initial attachment.
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <TerminalView
         terminalId={session.id}
-        active
+        active={active}
         focused={focused}
         inView={onScreen}
         resizeLive={resizeLive}

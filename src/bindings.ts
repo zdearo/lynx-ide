@@ -93,6 +93,12 @@ export const commands = {
 	 *  that is answering takes the message into its queue and returns at once as `queued`.
 	 */
 	botsQueueSend: (id: string, thread: string, turn: string, text: string) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_queue_send", { id, thread, turn, text })),
+	/**  Attaches an image to the user's next turn without mixing bytes into conversation history. */
+	botsSendImage: (id: string, thread: string, turn: string, text: string, image: ImageUpload) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_send_image", { id, thread, turn, text, image })),
+	/**  Fetches the bytes only when the UI displays an image card belonging to this thread. */
+	botsReadImage: (id: string, thread: string, image: string) => typedError<FileImage, IpcError>(__TAURI_INVOKE("bots_read_image", { id, thread, image })),
+	/**  Saves only a persisted attachment, at the path the person chooses in the native dialog. */
+	botsSaveImage: (id: string, thread: string, image: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_save_image", { id, thread, image })),
 	/**
 	 *  Parar e enviar, as one command: stops `stop_turn` while it is still the turn answered, then queues `turn`
 	 *  behind what was queued before it, or answers it now when the thread is free.
@@ -886,6 +892,15 @@ export type ChatGptStatus = {
 	detail: string | null,
 };
 
+export type ChatImage = {
+	id: string,
+	name: string,
+	width: number,
+	height: number,
+	/**  User attachments are sent only to the provider chosen when the turn was queued. */
+	provider: string | null,
+};
+
 /**
  *  One message of a conversation. `at` is when it was written, in seconds since the Unix epoch.
  *  `speaker` is the bot that wrote a message in a channel; a bot's own chat leaves it empty.
@@ -919,6 +934,7 @@ export type ChatMessage_Deserialize = {
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
+	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
 };
@@ -935,6 +951,7 @@ export type ChatMessage_Serialize = {
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
 	request?: AccessRequest | null,
+	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
 };
@@ -1241,6 +1258,11 @@ export type HookInstallStatus = {
 export type HubStatus = {
 	listening: boolean,
 	reason: string | null,
+};
+
+export type ImageUpload = {
+	name: string,
+	data: string,
 };
 
 export type ImpactMember = {

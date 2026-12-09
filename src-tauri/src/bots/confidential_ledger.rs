@@ -77,13 +77,6 @@ impl Ledger {
 
     /// Whether anything in the conversation is protected, marked or planned to run protected. What a branch
     /// or an export of it would carry.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the branch and export commands call it in the next window"
-        )
-    )]
     pub fn is_confidential(&self) -> bool {
         !self.marked.is_empty() || self.plans.values().any(|plan| plan.confidential)
     }

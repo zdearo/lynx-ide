@@ -10,6 +10,7 @@ fn turn(cancel: &AtomicBool) -> Turn<'_> {
         model: "real-model-slug",
         instructions: "Answer in Portuguese.",
         message: "Previous chat: oi. New message: tudo bem?",
+        image: None,
         cancel,
     }
 }
@@ -47,6 +48,36 @@ fn received(events: Vec<Event>) -> Receiver<Result<Event, String>> {
         send.send(Ok(event)).expect("fixture channel is open");
     }
     receive
+}
+
+#[test]
+fn image_uses_a_multimodal_user_part_and_has_its_own_byte_budget() {
+    let cancel = AtomicBool::new(false);
+    let image = "a".repeat(1_200_000);
+    let spec = Turn {
+        image: Some(&image),
+        ..turn(&cancel)
+    };
+    let got = Mutex::new(Vec::new());
+    let mut on_text = |_: &str| {};
+    let mut reply = Reply::new(&mut on_text);
+    let result = run_turn(&spec, &mut reply, None, |payload, _| {
+        got.lock()
+            .unwrap()
+            .push(serde_json::from_slice::<Value>(&payload).unwrap());
+        Ok(received(vec![Event::Completed(vec![message("I see it.")])]))
+    });
+    assert!(result.is_ok());
+    let body = got.into_inner().unwrap().remove(0);
+    let blocks = &body["input"][0]["content"];
+    assert_eq!(blocks[0]["type"], "input_text");
+    assert_eq!(blocks[0]["text"], spec.message);
+    assert_eq!(blocks[1]["type"], "input_image");
+    assert_eq!(
+        blocks[1]["image_url"],
+        format!("data:image/png;base64,{image}")
+    );
+    assert!(user_message("plain", None)["content"].is_string());
 }
 
 #[test]

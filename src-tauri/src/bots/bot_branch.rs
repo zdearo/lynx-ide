@@ -141,10 +141,8 @@ pub fn branch(
         asked.retain(|asked| asked.request != request);
     }
 
-    let copied = history_until(
-        &bot_conversation::read(&bot_thread::dir(bot_dir, source)?)?,
-        message,
-    )?;
+    let source_dir = bot_thread::dir(bot_dir, source)?;
+    let copied = history_until(&bot_conversation::read(&source_dir)?, message)?;
     let created = bot_thread::create(bot_dir)?;
     asked.push(Asked {
         request: request.to_owned(),
@@ -167,7 +165,11 @@ pub fn branch(
         at: UnixSecs::now(),
     };
     // The origin is written last: a thread that has one is finished, and one that does not is retried.
-    let written = bot_conversation::write(&target, &copied)
+    let written = copied
+        .iter()
+        .filter_map(|message| message.image.as_ref())
+        .try_for_each(|image| super::bot_image::copy(&source_dir, &target, image))
+        .and_then(|()| bot_conversation::write(&target, &copied))
         .map_err(BranchError::from)
         .and_then(|()| write_origin(&target, &origin));
     if let Err(error) = written {

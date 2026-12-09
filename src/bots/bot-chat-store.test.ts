@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   botsConversation: vi.fn(),
   botsTurns: vi.fn(),
   botsQueueSend: vi.fn(),
+  botsSendImage: vi.fn(),
   botsStopAndSend: vi.fn(),
   botsStopTurn: vi.fn(),
   botsStop: vi.fn(),
@@ -119,6 +120,55 @@ function resetMocks() {
   mocks.botsStopTurn.mockResolvedValue(ok(true));
   mocks.channelsStop.mockResolvedValue(ok(true));
 }
+
+describe("image attachments", () => {
+  beforeEach(() => {
+    resetMocks();
+    useBotChatStore.getState().forget(THREAD);
+    showing([]);
+  });
+
+  it("sends an image without a caption and never falls back to a text-only command", async () => {
+    const image = { name: "chart.png", data: "png-data" };
+    mocks.botsSendImage.mockResolvedValue(ok({ status: "queued" }));
+    await expect(
+      useBotChatStore.getState().send(THREAD, "", image),
+    ).resolves.toBe(true);
+    expect(mocks.botsSendImage).toHaveBeenCalledWith(
+      "ada",
+      "t1",
+      expect.any(String),
+      "",
+      image,
+    );
+    expect(mocks.botsQueueSend).not.toHaveBeenCalled();
+    await expect(
+      useBotChatStore.getState().send(channelThread("dev"), "", image),
+    ).resolves.toBe(false);
+    expect(mocks.channelsChat).not.toHaveBeenCalled();
+  });
+
+  it("does not mistake a bot-published image for the end of its text reply", () => {
+    showing([], {
+      thinking: true,
+      streaming: "Here is ",
+      streamingAuthor: "ada",
+    });
+    useBotChatStore.getState().added(THREAD, {
+      ...saved("image", "", "bot"),
+      image: {
+        id: "card",
+        name: "chart.png",
+        width: 16,
+        height: 16,
+        provider: null,
+      },
+    });
+    expect(current()?.streaming).toBe("Here is ");
+    expect(current()?.ended).toBe(false);
+    expect(current()?.messages?.[0]?.image?.name).toBe("chart.png");
+  });
+});
 
 describe("loading a conversation that is already on screen", () => {
   beforeEach(() => {

@@ -1,6 +1,11 @@
 import { create } from "zustand";
 
-import { commands, type ChatMessage, type TurnRecord } from "@/bindings";
+import {
+  commands,
+  type ChatMessage,
+  type ImageUpload,
+  type TurnRecord,
+} from "@/bindings";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { dropStream, dropStreams } from "@/bots/use-streamed-text";
@@ -69,7 +74,7 @@ interface ChatState {
    * Sends a message. In a thread that is answering, the message waits in its queue and returns at once.
    * Resolves true when the message was accepted, false when it failed (the error is shown in the thread).
    */
-  send: (thread: string, text: string) => Promise<boolean>;
+  send: (thread: string, text: string, image?: ImageUpload) => Promise<boolean>;
   /** Parar e enviar: stops the turn being answered, then sends the message behind the queue or now. */
   stopAndSend: (thread: string, text: string) => Promise<void>;
   /** Stops the answer being written. A bot's turn is stopped by its id, so another turn is never stopped. */
@@ -166,7 +171,7 @@ function endsStreamOf(
   message: ChatMessage,
   author: string | null,
 ): boolean {
-  if (message.request) return false;
+  if (message.request || (message.image && !message.text)) return false;
   if (isChannel(thread))
     return message.author !== "user" && message.speaker === author;
   return message.author === "bot";
@@ -507,11 +512,11 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       return reads.opening;
     },
 
-    async send(thread, text) {
+    async send(thread, text, image) {
       const key = botAndThread(thread);
       if (!key) {
         // A channel answers one message at a time, and shows each message as it happens, through events.
-        if (threadOf(get(), thread).thinking) return false;
+        if (image || threadOf(get(), thread).thinking) return false;
         const sent = text.trim();
         const reads = readsOf(thread);
         patch(thread, {
@@ -540,10 +545,14 @@ export const useBotChatStore = create<ChatState>((set, get) => {
         return accepted;
       }
       const sent = text.trim();
-      if (!sent) return false;
+      if (!sent && !image) return false;
       const turn = newTurnId();
       return submit(thread, turn, sent, () =>
-        unwrap(commands.botsQueueSend(key.bot, key.thread, turn, sent)),
+        unwrap(
+          image
+            ? commands.botsSendImage(key.bot, key.thread, turn, sent, image)
+            : commands.botsQueueSend(key.bot, key.thread, turn, sent),
+        ),
       );
     },
 

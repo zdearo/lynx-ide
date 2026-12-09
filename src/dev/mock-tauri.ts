@@ -610,6 +610,7 @@ export function installMockTauri(scenario: string): void {
   const mockConversations = new Map<string, ChatMessage[]>();
   // Each thread's unfinished turns, as the backend keeps them, and the threads whose answer is being written.
   const mockTurns = new Map<string, TurnRecord[]>();
+  const mockImageBytes = new Map<string, string>();
   const mockAnswering = new Set<string>();
   const threadKeyOf = (args: Args) =>
     `${String(args.id)}:${String(args.thread)}`;
@@ -3030,7 +3031,19 @@ export function installMockTauri(scenario: string): void {
         // in order, each one as bots_chat answers.
         case "bots_turns":
           return structuredClone(mockTurns.get(threadKeyOf(args)) ?? []);
+        case "bots_read_image":
+        case "bots_save_image": {
+          const card = (mockConversations.get(String(args.thread)) ?? []).find(
+            (message) => message.image?.id === args.image,
+          );
+          const data = card?.image && mockImageBytes.get(card.image.id);
+          if (!data) throw { kind: "unknown", message: "Image unavailable." };
+          return command === "bots_save_image"
+            ? true
+            : { mime: "image/png", data };
+        }
         case "bots_queue_send":
+        case "bots_send_image":
         case "bots_stop_and_send": {
           const key = threadKeyOf(args);
           const turns = mockTurns.get(key) ?? [];
@@ -3040,6 +3053,18 @@ export function installMockTauri(scenario: string): void {
             text: String(args.text).trim(),
             at: Math.floor(Date.now() / 1000),
           };
+          if (command === "bots_send_image") {
+            const upload = args.image as { name: string; data: string };
+            const id = crypto.randomUUID();
+            question.image = {
+              id,
+              name: upload.name,
+              width: 64,
+              height: 48,
+              provider: "claude",
+            };
+            mockImageBytes.set(id, upload.data);
+          }
           if (mockAnswering.has(key)) {
             turns.push({ question, state: "queued" });
             mockTurns.set(key, turns);
@@ -3089,6 +3114,9 @@ export function installMockTauri(scenario: string): void {
           }
           const text = String(args.text).trim();
           const log = mockConversations.get(thread) ?? [];
+          const image = (mockTurns.get(threadKeyOf(args)) ?? []).find(
+            (record) => record.question.id === args.turn,
+          )?.question.image;
           // The first message titles the thread, as the backend does.
           const titled = threadsOfMockBot(id).find((one) => one.id === thread);
           if (titled && log.length === 0 && !titled.title)
@@ -3098,9 +3126,42 @@ export function installMockTauri(scenario: string): void {
             id: typeof args.turn === "string" ? args.turn : crypto.randomUUID(),
             author: "user",
             text,
+            ...(image ? { image } : {}),
             at: Math.floor(Date.now() / 1000),
           });
           mockConversations.set(thread, log);
+          if (image) {
+            const attachment = {
+              ...image,
+              id: crypto.randomUUID(),
+              name: "bot-preview.png",
+              provider: null,
+            };
+            const data = mockImageBytes.get(image.id);
+            if (data) mockImageBytes.set(attachment.id, data);
+            const message: ChatMessage = {
+              id: crypto.randomUUID(),
+              author: "bot",
+              text: "",
+              at: Math.floor(Date.now() / 1000),
+              image: attachment,
+            };
+            const answer = "Image received.";
+            log.push(
+              {
+                ...message,
+                id: crypto.randomUUID(),
+                text: answer,
+                image: undefined,
+              },
+              message,
+            );
+            void emit("chat-message-added", {
+              thread: `bot:${id}:${thread}`,
+              message,
+            });
+            return { ok: true, text: answer };
+          }
           // Asking to read a registered repository leaves a request in the chat, as the backend does.
           if (text.includes("acesso ao lynx")) {
             // The backend keeps the answer under the question and the request after it.

@@ -5357,6 +5357,142 @@ await session("?mock=full", 1380, 820, async (p) => {
   );
 });
 
+// Bot image round trip uses the same chat and IPC bindings as the desktop. The mock echoes a
+// fixture as a *different* attachment card; it does not simulate an image-capable model.
+await session("?mock=full", 1200, 780, async (p) => {
+  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.waitFor();
+  await p.evaluate(() => {
+    const original = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = (cmd, args, options) => {
+      if (cmd === "bots_send_image") {
+        window.__testBotImage = {
+          thread: args.thread,
+          text: args.text,
+          name: args.image.name,
+          startsWithPng: args.image.data.startsWith("iVBORw0KGgo"),
+        };
+      }
+      return original(cmd, args, options);
+    };
+  });
+
+  const png = Buffer.from(
+    await p.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 48;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "purple";
+      ctx.fillRect(0, 0, 64, 48);
+      return canvas.toDataURL("image/png").split(",")[1];
+    }),
+    "base64",
+  );
+  const pick = await Promise.all([
+    p.waitForEvent("filechooser"),
+    p.getByRole("button", { name: "Attach image", exact: true }).click(),
+  ]);
+  await pick[0].setFiles({
+    name: "input.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  const remove = p.getByRole("button", { name: "Remove image", exact: true });
+  await remove.waitFor();
+  check(
+    "bot image draft discloses the provider boundary",
+    await p
+      .getByText(
+        "The image is sent to this bot’s provider with this message.",
+        { exact: true },
+      )
+      .isVisible(),
+  );
+  await remove.click();
+  check(
+    "removing the image restores the empty composer",
+    await p.getByRole("button", { name: "Send", exact: true }).isDisabled(),
+  );
+
+  // Clipboard paste targets this conversation. Send is allowed with an empty caption.
+  await composer.evaluate(
+    (node, bytes) => {
+      const clipboard = new DataTransfer();
+      clipboard.items.add(
+        new File([Uint8Array.from(bytes)], "pasted.png", { type: "image/png" }),
+      );
+      node.dispatchEvent(
+        new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: clipboard,
+        }),
+      );
+    },
+    [...png],
+  );
+  await remove.waitFor();
+  await composer.press("Enter");
+  const log = p.getByRole("log");
+  const inbound = log.getByRole("button", {
+    name: "Open image: pasted.png",
+    exact: true,
+  });
+  const outbound = log.getByRole("button", {
+    name: "Open image: bot-preview.png",
+    exact: true,
+  });
+  await inbound.waitFor();
+  await outbound.waitFor();
+  const payload = await p.evaluate(() => window.__testBotImage);
+  check(
+    "the bot receives bounded PNG bytes with no caption",
+    payload?.startsWithPng &&
+      payload.name === "pasted.png" &&
+      payload.text === "",
+  );
+  check(
+    "both image cards use local blob URLs",
+    await log
+      .getByRole("img", {
+        name: /pasted\.png|bot-preview\.png/,
+      })
+      .evaluateAll(
+        (imgs) =>
+          imgs.length === 2 &&
+          imgs.every(
+            (img) => img.src.startsWith("blob:") && img.naturalWidth === 64,
+          ),
+      ),
+  );
+  await outbound.click();
+  const preview = p.getByRole("dialog", {
+    name: "bot-preview.png",
+    exact: true,
+  });
+  await preview.waitFor();
+  await preview
+    .getByRole("button", { name: "Save image", exact: true })
+    .click();
+  await p.getByText("Image saved.", { exact: true }).waitFor();
+  check(
+    "the bot image opens and uses native save IPC",
+    await preview.isVisible(),
+  );
+  if (process.env.E2E_BOT_IMAGE_SCREENSHOT) {
+    await p.screenshot({ path: process.env.E2E_BOT_IMAGE_SCREENSHOT });
+  }
+});
+
 // Bots: with no bot the Bots view says so and offers the wizard. The wizard makes a bot in steps, and
 // the new bot is picked, so the main area becomes its chat: a reply comes back after the bot's status
 // says it is thinking. The side panel then shows the bot's own tabs, not the worktree's.
@@ -6594,6 +6730,56 @@ const teamEdges = async (p) =>
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
+
+// A team node uses the same attachment workflow, without dropping or routing the
+// draft to the direct chat's currently selected thread.
+await session("?mock=full", 1480, 860, async (p) => {
+  await switchWorkspace(p, "Work");
+  await worktreeRow(p, /^docs\/readme/).click();
+  const bot = p.locator('[data-team-id="docs-lead"]');
+  await bot.press("Enter");
+  const composer = bot.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.waitFor();
+  await composer.fill("Review this screenshot");
+  const chooser = await Promise.all([
+    p.waitForEvent("filechooser"),
+    bot.getByRole("button", { name: "Attach image", exact: true }).click(),
+  ]);
+  const png = await p.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 48;
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await chooser[0].setFiles({
+    name: "team.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await bot
+    .getByRole("button", { name: "Remove image", exact: true })
+    .waitFor();
+  await composer.press("Enter");
+  const log = bot.getByRole("log");
+  await log
+    .getByRole("button", { name: "Open image: bot-preview.png", exact: true })
+    .waitFor();
+  const caption = log.getByText("Review this screenshot", { exact: true });
+  await caption.waitFor();
+  await caption.scrollIntoViewIfNeeded();
+  const sent = log.getByRole("button", {
+    name: "Open image: team.png",
+    exact: true,
+  });
+  await sent.waitFor();
+  check(
+    "the expanded Team bot keeps the caption and both attachments inside its node",
+    await sent.isVisible(),
+  );
+});
 
 // The same bot chat, when embedded in Team, must grow and shrink with the card rather than stop at the prose cap.
 await session("?mock=full", 1480, 860, async (p) => {

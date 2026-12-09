@@ -15,6 +15,7 @@ mod bot_configuration;
 pub mod bot_conversation;
 pub mod bot_delete_impact;
 pub mod bot_folder;
+mod bot_image;
 pub mod bot_mcp;
 pub mod bot_memory;
 pub mod bot_memory_capture;

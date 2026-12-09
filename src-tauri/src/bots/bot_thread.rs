@@ -54,7 +54,8 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
                 .into_iter()
                 .rev()
                 .find(|message| {
-                    message.author != Author::Error && !message.text.trim().is_empty()
+                    message.author != Author::Error
+                        && (!message.text.trim().is_empty() || message.image.is_some())
                 })?;
             Some((thread, message))
         })
@@ -64,7 +65,12 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let mut chars = plain.chars();
+    let mut chars = if plain.is_empty() {
+        "Image attachment"
+    } else {
+        &plain
+    }
+    .chars();
     let mut text: String = chars.by_ref().take(160).collect();
     if chars.next().is_some() {
         text.push('…');

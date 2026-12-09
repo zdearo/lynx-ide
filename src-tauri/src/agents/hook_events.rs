@@ -27,7 +27,7 @@ pub fn event_for(harness: HarnessId, payload: &Value) -> Option<HookEvent> {
 pub fn resume_id_of(harness: HarnessId, payload: &Value) -> Option<String> {
     let id = match harness {
         HarnessId::Claude | HarnessId::Codex => payload.get("session_id")?.as_str()?,
-        HarnessId::Opencode => payload.pointer("/properties/info/id")?.as_str()?,
+        HarnessId::Opencode => opencode_hooks::session_id(payload)?,
         HarnessId::Omp => return None,
     };
     let plain = !id.is_empty()

@@ -27,6 +27,8 @@ pub enum HookEvent {
     NeedsYou,
     /// The turn ended.
     Finished,
+    /// The integration cannot identify a ready conversation in this terminal.
+    Unconfirmed,
     /// The harness session ended. The monitor turns the session back into a shell; the rules
     /// keep no status for it.
     Ended,
@@ -57,6 +59,7 @@ impl AgentActivity {
                 AgentStatus::Unknown => self.change(AgentStatus::Idle),
                 AgentStatus::Done | AgentStatus::Idle => None,
             },
+            HookEvent::Unconfirmed => self.change(AgentStatus::Unknown),
             HookEvent::Ended => None,
         }
     }

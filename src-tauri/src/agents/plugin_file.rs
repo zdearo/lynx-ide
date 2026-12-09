@@ -61,18 +61,24 @@ impl PluginFileTarget {
         }
     }
 
-    /// Writes the plugin. A file with another name is never touched, and one with another
-    /// owner's content at this name is refused.
-    pub fn install(&self) -> Result<HookInstallStatus, HookInstallError> {
-        let source = self
-            .source
-            .as_deref()
-            .ok_or(HookInstallError::NoExecutable)?;
+    /// Checks ownership and availability without changing the file.
+    pub fn check_install(&self) -> Result<(), HookInstallError> {
+        self.source.as_ref().ok_or(HookInstallError::NoExecutable)?;
         if let Some(text) = read_optional(&self.file)?
             && !text.starts_with(&self.marker)
         {
             return Err(invalid_config(&self.file));
         }
+        Ok(())
+    }
+
+    /// Writes only the managed plugin; an unrelated file at this path is refused.
+    pub fn install(&self) -> Result<HookInstallStatus, HookInstallError> {
+        self.check_install()?;
+        let source = self
+            .source
+            .as_deref()
+            .ok_or(HookInstallError::NoExecutable)?;
         write_atomic(&self.file, source)?;
         Ok(self.status())
     }

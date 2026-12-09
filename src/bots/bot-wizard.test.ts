@@ -27,8 +27,20 @@ describe("the bot wizard", () => {
   it("lets the engine step go on only with an engine Lynx can reach", () => {
     expect(canAdvance("engine", EMPTY_DRAFT)).toBe(true);
     expect(canAdvance("engine", { ...EMPTY_DRAFT, provider: "chatgpt" })).toBe(
+      true,
+    );
+    expect(canAdvance("engine", { ...EMPTY_DRAFT, provider: "grok" })).toBe(
       false,
     );
+  });
+
+  it("takes provider model IDs up to 256 characters", () => {
+    expect(
+      canAdvance("engine", { ...EMPTY_DRAFT, model: "a".repeat(256) }),
+    ).toBe(true);
+    expect(
+      canAdvance("engine", { ...EMPTY_DRAFT, model: "a".repeat(257) }),
+    ).toBe(false);
   });
 
   it("needs instructions before the review", () => {

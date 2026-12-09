@@ -19,14 +19,14 @@ pub const DEFAULT_BOT: &str = "ada";
 pub const COLORS: [&str; 8] = [
     "rose", "sky", "indigo", "violet", "amber", "green", "teal", "graphite",
 ];
-/// The providers a bot can name. Only Claude answers so far; the others are reserved.
+/// The providers a bot can name. Grok is reserved until an engine is connected.
 pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
 const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
 const SETTINGS_FILE: &str = "bot.json";
 const MAX_NAME: usize = 40;
 const MAX_TITLE: usize = 120;
 const MAX_INSTRUCTIONS: usize = 8000;
-const MAX_MODEL: usize = 80;
+const MAX_MODEL: usize = 256;
 const MAX_TEAM: usize = 24;
 /// Written once, when the folder is first made. After that the file belongs to the user.
 const DEFAULT_INSTRUCTIONS: &str = "Você é a Ada, uma assistente pessoal de rotina. Você não é um agente de programação: não escreve nem altera código, e responde em português, de forma breve.";
@@ -188,7 +188,7 @@ pub enum BotError {
     UnknownRepo,
     #[error("could not update the bot's project team: {0}")]
     ProjectTeam(String),
-    #[error("the model name is longer than 80 characters")]
+    #[error("the model name is longer than 256 characters")]
     InvalidModel,
     #[error("the team name is longer than 24 characters")]
     InvalidTeam,

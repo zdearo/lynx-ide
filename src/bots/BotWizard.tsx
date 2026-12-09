@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 
 import { useDialogStore } from "@/dialog-store";
 import { BotAvatar } from "@/bots/BotAvatar";
+import { BotModelPicker } from "@/bots/BotModelPicker";
 import { BOT_COLORS, type BotColor } from "@/bots/bot-colors";
 import { EnginePicker } from "@/bots/EnginePicker";
 import {
@@ -73,7 +74,7 @@ export function BotWizard() {
 
   return (
     <Dialog open onOpenChange={(open) => !open && askBotWizard(false)}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{text.title}</DialogTitle>
           <DialogDescription>
@@ -195,18 +196,15 @@ function EngineStep({ draft, onChange }: StepProps) {
       <StepTitle title={text.engine.title} body={text.engine.body} />
       <EnginePicker
         value={draft.provider}
-        onChange={(provider) => onChange({ provider })}
+        onChange={(provider) => {
+          if (provider !== draft.provider) onChange({ provider, model: "" });
+        }}
       />
-      <label className="grid gap-1.5 text-meta text-muted-foreground">
-        {text.engine.model}
-        <Input
-          value={draft.model}
-          maxLength={80}
-          placeholder={text.engine.modelPlaceholder}
-          onChange={(event) => onChange({ model: event.target.value })}
-        />
-        <span>{text.engine.modelHint}</span>
-      </label>
+      <BotModelPicker
+        provider={draft.provider}
+        value={draft.model}
+        onChange={(model) => onChange({ model })}
+      />
     </div>
   );
 }

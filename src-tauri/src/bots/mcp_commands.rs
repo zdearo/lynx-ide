@@ -216,12 +216,18 @@ pub async fn bots_mcp_answer(
     .await
 }
 
-/// Recognizes the literal CLI form documented in the bot skill. The captured Bash
-/// command is never executed here. Only its JSON goes to the configuration tool.
+/// A typed API call already supplies the proposal JSON. For the Claude CLI's equivalent
+/// literal command, decode the JSON without executing the captured Bash.
 fn configuration_arguments(
     request: &super::mcp_gate::PendingApproval,
 ) -> Option<serde_json::Result<serde_json::Value>> {
-    if request.server != "lynx-actions" || request.tool != "Bash" {
+    if request.server != "lynx-actions" {
+        return None;
+    }
+    if request.tool == "bot_configure" && request.arguments.is_object() {
+        return Some(Ok(request.arguments.clone()));
+    }
+    if request.tool != "Bash" {
         return None;
     }
     let executable = crate::app_image_environment::launch_executable(std::env::current_exe().ok())?;

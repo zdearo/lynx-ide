@@ -1,5 +1,4 @@
-//! Bots: assistants that Lynx runs itself. They answer through Claude's CLI for now, and the ChatGPT
-//! sign-in is in place for the next provider.
+//! Bots: assistants that Lynx runs itself, through Claude Code or the ChatGPT account connected in Lynx.
 
 pub mod app_command_host;
 pub mod base_instructions;
@@ -34,10 +33,13 @@ pub mod bots_commands;
 pub mod bots_events;
 pub mod channel;
 pub mod channel_chat;
+pub mod chatgpt_bot;
 pub mod chatgpt_credentials;
+mod chatgpt_engine;
 pub mod chatgpt_login;
 pub mod chatgpt_protocol;
 pub mod claude_cli;
+mod claude_models;
 pub mod command_permissions;
 pub mod confidential_ledger;
 pub mod conversation_key;
@@ -49,6 +51,7 @@ pub mod mcp_confidential;
 pub mod mcp_gate;
 pub mod mcp_policy;
 pub mod mcp_policy_store;
+pub mod model_catalog;
 pub mod turn_note;
 
 #[cfg(test)]

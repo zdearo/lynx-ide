@@ -291,9 +291,22 @@ impl ChannelChat {
                 Route::Off => {}
             }
         }
-        let routed = self
-            .claude
-            .ask_in(dir, ROUTER_INSTRUCTIONS, &route_prompt(context, members));
+        // A channel with ChatGPT bots only should not require Claude Code just to route a message.
+        // Keep the existing routing engine in rooms that already use Claude.
+        let router = if members.iter().any(|bot| bot.provider == "claude") {
+            None
+        } else {
+            members
+                .iter()
+                .find(|bot| bot.provider == "chatgpt")
+                .map(|bot| bot_folder::folder_of(&self.bots_dir, &bot.id))
+                .transpose()?
+        };
+        let routed = self.claude.ask_in(
+            router.as_deref().unwrap_or(dir),
+            ROUTER_INSTRUCTIONS,
+            &route_prompt(context, members),
+        );
         if !routed.ok {
             self.save(dir, ChatMessage::new(Author::Error, &routed.text), sink)?;
             Ok(Vec::new())

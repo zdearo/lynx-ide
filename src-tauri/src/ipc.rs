@@ -46,6 +46,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_chatgpt_sign_in,
             bots::bots_chatgpt_sign_out,
             bots::bots_list,
+            bots::bots_models,
             bots::bots_message_previews,
             bots::bots_create,
             bots::bots_get,

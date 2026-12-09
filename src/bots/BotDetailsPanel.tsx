@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
@@ -17,6 +17,7 @@ import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
+import { BotModelPicker } from "@/bots/BotModelPicker";
 import { ChannelDetails } from "@/bots/ChannelDetails";
 import { DetailRow } from "@/bots/DetailSection";
 import { EnginePicker } from "@/bots/EnginePicker";
@@ -275,6 +276,8 @@ function BotDetails({
   const [model, setModel] = useState("");
   const [team, setTeam] = useState("");
   const [savingSetup, setSavingSetup] = useState(false);
+  const providerChangeNoteId = useId();
+  const switchingProvider = provider !== detail.provider;
 
   function startEditingSetup() {
     setProvider(detail.provider as BotProvider);
@@ -438,22 +441,38 @@ function BotDetails({
         onClick={startEditingSetup}
       />
       <Dialog open={editingSetup} onOpenChange={setEditingSetup}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{text.usage}</DialogTitle>
             <DialogDescription>{text.usageHint}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            <EnginePicker value={provider} onChange={setProvider} />
-            <label className="grid gap-1.5 text-meta text-muted-foreground">
-              {wizard.engine.model}
-              <Input
-                value={model}
-                maxLength={80}
-                placeholder={wizard.engine.modelPlaceholder}
-                onChange={(event) => setModel(event.target.value)}
-              />
-            </label>
+            <EnginePicker
+              value={provider}
+              onChange={(next) => {
+                if (next === provider) return;
+                setProvider(next);
+                setModel("");
+              }}
+            />
+            <BotModelPicker
+              provider={provider}
+              value={model}
+              onChange={setModel}
+            />
+            {provider === "chatgpt" && (
+              <p className="text-meta text-muted-foreground">
+                {text.chatgptCapabilities}
+              </p>
+            )}
+            {switchingProvider && (
+              <p
+                id={providerChangeNoteId}
+                className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-meta text-muted-foreground"
+              >
+                {text.providerChangeNote}
+              </p>
+            )}
             <label className="grid gap-1.5 text-meta text-muted-foreground">
               {wizard.name.team}
               <Input
@@ -475,7 +494,13 @@ function BotDetails({
             <Button variant="outline" onClick={() => setEditingSetup(false)}>
               {text.cancel}
             </Button>
-            <Button disabled={savingSetup} onClick={() => void saveSetup()}>
+            <Button
+              disabled={savingSetup}
+              aria-describedby={
+                switchingProvider ? providerChangeNoteId : undefined
+              }
+              onClick={() => void saveSetup()}
+            >
               {text.save}
             </Button>
           </DialogFooter>

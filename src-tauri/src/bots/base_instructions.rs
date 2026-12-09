@@ -39,6 +39,27 @@ pub fn with_base(instructions: &str) -> String {
         .to_owned()
 }
 
+/// The same bot behavior with local, typed functions, not Claude's CLI, skills or raw project tools.
+pub fn with_api_tools(instructions: &str, has_tools: bool) -> String {
+    let base = BASE.lines().map(|line| {
+        if line.starts_with("- Você não escreve código nem altera arquivos.") {
+            "- Você não escreve código nem altera arquivos. Use somente as funções bot_* e lynx_* que este turno oferece; não há Bash, acesso direto a arquivos, skills locais nem servidores MCP de terceiros. As funções do Lynx respeitam as permissões do bot. Para um comando já aprovado que deve continuar rodando depois da resposta, use bot_start_command, bot_commands_status e bot_stop_command, se estiverem disponíveis."
+        } else if line.starts_with("- Você pode ler e pesquisar os projetos") {
+            "- Neste motor, você não lê os arquivos do projeto diretamente. Use os relatórios e a saída dos workers autorizados. Se faltar acesso a um projeto ou comando, peça pelo fluxo bot_request quando disponível, sem inventar permissões. Nunca afirme que pesquisou, verificou ou alterou algo sem ter feito isso."
+        } else {
+            line
+        }
+    }).collect::<Vec<_>>().join("\n");
+    let availability = if has_tools {
+        ""
+    } else {
+        "\n\nNenhuma ferramenta está disponível neste turno. Responda só por texto, sem fingir que executou uma ação."
+    };
+    format!("{base}{availability}\n\n{}", instructions.trim())
+        .trim_end()
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +75,15 @@ mod tests {
     #[test]
     fn a_bot_without_instructions_still_gets_the_base() {
         assert_eq!(with_base("  \n"), BASE);
+    }
+
+    #[test]
+    fn the_chatgpt_prompt_does_not_request_the_claude_skill_or_a_shell() {
+        let prompt = with_api_tools("Responda como revisor.", false);
+        assert!(!prompt.contains("Antes da primeira delas"));
+        assert!(!prompt.contains("pelo Bash"));
+        assert!(prompt.contains("Nenhuma ferramenta está disponível"));
+        assert!(prompt.ends_with("Responda como revisor."));
     }
 }
 

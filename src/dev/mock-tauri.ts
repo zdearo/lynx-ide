@@ -746,9 +746,10 @@ export function installMockTauri(scenario: string): void {
     }
     return publishUpdate({ kind: "readyToRestart", version: "0.1.1" });
   }
-  const probe: { configFileOpened: boolean; revealed: string | null } = {
+  const probe = {
     configFileOpened: false,
-    revealed: null,
+    revealed: null as string | null,
+    performanceDelayMs: 0,
   };
   const repos: Repo[] = [...seeded.repos];
   // Work > Client X, with api-server inside Client X: the shape a real user would build.
@@ -1536,6 +1537,8 @@ export function installMockTauri(scenario: string): void {
     return null;
   };
 
+  let performanceCapture = { active: false, generation: 0, hasData: false };
+
   // Named, so a command can answer through another one (the queue's sends answer as bots_chat does).
   mockIPC(
     async function mockCommand(
@@ -1574,6 +1577,24 @@ export function installMockTauri(scenario: string): void {
       };
 
       switch (command) {
+        case "performance_status":
+          return performanceCapture;
+        case "performance_set_active": {
+          const active = Boolean(args.active);
+          performanceCapture = {
+            active,
+            generation:
+              performanceCapture.generation +
+              Number(active && !performanceCapture.active),
+            hasData: active || performanceCapture.hasData,
+          };
+          return performanceCapture;
+        }
+        case "performance_ui_delay":
+          probe.performanceDelayMs = Number(args.delayMs);
+          return null;
+        case "performance_export":
+          return performanceCapture.hasData;
         case "list_directory": {
           const folder = String(args.relativePath);
           const entries = filesFor(String(args.worktreePath))[folder];

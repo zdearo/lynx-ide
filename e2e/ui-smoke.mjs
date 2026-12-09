@@ -1160,6 +1160,27 @@ await session("?mock=full", 1200, 760, async (p) => {
     await p.evaluate(() => window.__lynxMock.probe.configFileOpened),
   );
 
+  const capture = p.getByRole("region", { name: "Performance capture" });
+  await capture.getByRole("button", { name: "Start recording" }).click();
+  await settingsSection(p, "Terminal").click();
+  await settingsSection(p, "Advanced").click();
+  await p.evaluate(() => {
+    const until = performance.now() + 360;
+    while (performance.now() < until) {
+      // Block the WebView event loop long enough to miss a probe deadline.
+    }
+  });
+  await p.waitForFunction(
+    () => window.__lynxMock.probe.performanceDelayMs >= 50,
+  );
+  await capture.getByRole("button", { name: "Stop recording" }).click();
+  await capture.getByRole("button", { name: "Export report…" }).click();
+  await p.getByText("Performance report saved").waitFor();
+  check(
+    "Performance capture survives navigation and exports after stopping",
+    true,
+  );
+
   const axeConfig = await p.evaluate(async (src) => {
     window.eval(src);
     const r = await window.axe.run(

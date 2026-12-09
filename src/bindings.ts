@@ -6,6 +6,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	performanceStatus: () => __TAURI_INVOKE<PerformanceStatus>("performance_status"),
+	performanceSetActive: (active: boolean) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_set_active", { active })),
+	performanceUiDelay: (generation: number, delayMs: number) => __TAURI_INVOKE<void>("performance_ui_delay", { generation, delayMs }),
+	performanceExport: () => typedError<boolean, string>(__TAURI_INVOKE("performance_export")),
 	botsChatgptStatus: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_status"),
 	/**  Opens the browser and returns at once. The outcome comes later as an event. */
 	botsChatgptSignIn: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_sign_in"),
@@ -1454,6 +1458,12 @@ export type PendingView = {
 	fingerprint: string,
 	/**  The exact arguments the approval would run, as JSON text. */
 	argumentsText: string,
+};
+
+export type PerformanceStatus = {
+	active: boolean,
+	generation: number,
+	hasData: boolean,
 };
 
 export type PlanUsage = {

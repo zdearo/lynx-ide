@@ -421,6 +421,22 @@ export const settingsCopy = {
     },
     decrease: "Decrease",
     increase: "Increase",
+    performance: {
+      label: "Performance capture",
+      description:
+        "Record up to five minutes of UI delays and, on Linux, process and system metrics. The report stays local.",
+      ready: "Ready to record.",
+      recording:
+        "Recording. Keep using Lynx and export after you notice a slowdown.",
+      stopped: "Recording stopped. The latest capture is ready to export.",
+      start: "Start recording",
+      stop: "Stop recording",
+      export: "Export report…",
+      saved: "Performance report saved",
+      statusFailed: "Could not load performance capture status",
+      changeFailed: "Could not change performance capture",
+      exportFailed: "Could not export performance report",
+    },
     file: {
       label: "Config file",
       open: "Open config file",

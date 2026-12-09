@@ -422,6 +422,13 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   target(
     "advanced",
     undefined,
+    "settings-performance",
+    text.performance.label,
+    "diagnostics profile lag freeze slowdown desempenho captura travamento lentidão",
+  ),
+  target(
+    "advanced",
+    undefined,
     "settings-config-file",
     text.file.label,
     "configuration config.json path arquivo diretório",

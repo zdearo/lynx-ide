@@ -28,7 +28,15 @@ export function aroundMessage(
   id: string,
 ): HistoryPage | null {
   const index = messages.findIndex((message) => message.id === id);
-  if (index < 0 || index >= messages.length - PAGE) return null;
+  if (index < 0) return null;
+  // Restoring a reading anchor already in the tail must pin the start
+  // immediately. Saved replies can arrive before its scroll event is delivered.
+  if (index >= messages.length - PAGE) {
+    return {
+      first: messages[Math.max(0, messages.length - PAGE)].id,
+      last: null,
+    };
+  }
   const first = Math.max(0, index - Math.floor(PAGE / 2));
   const last = first + PAGE - 1;
   return { first: messages[first].id, last: messages[last].id };

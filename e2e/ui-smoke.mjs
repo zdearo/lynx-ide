@@ -6332,6 +6332,54 @@ await session("?mock=full", 1440, 900, async (p) => {
         (view) => view.scrollHeight - view.clientHeight - view.scrollTop < 2,
       )),
   );
+
+  // This anchor is still in the recent page. A burst that arrives before the
+  // restored viewport dispatches its scroll event must not slide the page.
+  await viewport.evaluate((view) => {
+    const row = view.querySelector('[data-message-id="history-375"]');
+    view.scrollTop +=
+      row.getBoundingClientRect().top - view.getBoundingClientRect().top + 12;
+  });
+  await settle(p, 300);
+  const beforeBurst = await anchor();
+  await projects.click();
+  await log.waitFor({ state: "detached" });
+  await p.evaluate(() => {
+    const watch = new MutationObserver(() => {
+      if (
+        !document.querySelector(
+          'main [data-chat-viewport] [data-message-id="history-375"]',
+        )
+      )
+        return;
+      watch.disconnect();
+      for (let index = 0; index < 6; index++) {
+        void window.__lynxMock.addBotMessage("lead", {
+          id: `near-tail-burst-${index}`,
+          author: "bot",
+          text: "Live update",
+          at: 1_800_000_010 + index,
+          speaker: "lead",
+        });
+      }
+    });
+    watch.observe(document.querySelector("main"), {
+      childList: true,
+      subtree: true,
+    });
+  });
+  await bots.click();
+  await log.locator('[data-message-id="near-tail-burst-5"]').waitFor();
+  await settle(p, 300);
+  const afterBurst = await anchor();
+  check(
+    "reopening near the tail keeps the saved reading position during an immediate burst",
+    beforeBurst?.id === "history-375" &&
+      afterBurst?.id === beforeBurst?.id &&
+      Math.abs(afterBurst?.offset - beforeBurst?.offset) < 2 &&
+      (await composer.inputValue()) === "Unsent draft",
+    JSON.stringify({ beforeBurst, afterBurst }),
+  );
 });
 
 // On a narrow window, the Bots sections stay in the conversation bar with the panel closed; pressing

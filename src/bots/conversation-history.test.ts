@@ -44,6 +44,13 @@ describe("conversation view history", () => {
     ).toEqual({ start: 0, end: 60 });
   });
 
+  it("pins an anchor inside the tail even as replies arrive before the scroll event", () => {
+    const page = aroundMessage(history(400), "375");
+    expect(historyRange(history(400), page)).toEqual({ start: 370, end: 400 });
+    expect(historyRange(history(406), page)).toEqual({ start: 370, end: 406 });
+    expect(historyRange(history(406), null)).toEqual({ start: 376, end: 406 });
+  });
+
   it("falls back to the live end if a saved message is no longer present", () => {
     expect(aroundMessage(history(12), "399")).toBeNull();
     expect(

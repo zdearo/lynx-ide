@@ -45,6 +45,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             app_info::app_info,
             performance::performance_status,
             performance::performance_set_active,
+            performance::performance_live_connection,
             performance::performance_ui_delay,
             performance::performance_ui_observations,
             performance::performance_export,

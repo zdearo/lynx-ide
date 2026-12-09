@@ -1161,7 +1161,45 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
 
   const capture = p.getByRole("region", { name: "Performance capture" });
+  const footerCapture = p
+    .getByLabel("Status bar")
+    .getByRole("group", { name: "Performance capture" });
+  const enableCapture = capture.getByRole("switch", {
+    name: "Enable performance capture",
+  });
+  const copyLive = capture.getByRole("button", {
+    name: "Copy live connection",
+    exact: true,
+  });
+  check(
+    "Performance capture is off by default and hidden from the footer",
+    (await enableCapture.getAttribute("aria-checked")) === "false" &&
+      (await footerCapture.count()) === 0 &&
+      (await capture
+        .getByRole("button", { name: "Start recording" })
+        .count()) === 0,
+  );
+  await enableCapture.click();
+  await capture.getByRole("button", { name: "Start recording" }).waitFor();
+  check(
+    "Enabling diagnostics does not start a live connection",
+    (await copyLive.count()) === 0,
+  );
   await capture.getByRole("button", { name: "Start recording" }).click();
+  await p.evaluate(() => {
+    navigator.clipboard.writeText = async (value) => {
+      window.__mockLiveClipboard = {
+        local: value.includes("http://127.0.0.1:49163/v1/live"),
+        authenticated: value.includes("Authorization: Bearer "),
+      };
+    };
+  });
+  await copyLive.click();
+  await p.waitForFunction(() => window.__mockLiveClipboard?.local === true);
+  check(
+    "Active capture copies a local authenticated connection for the agent",
+    await p.evaluate(() => window.__mockLiveClipboard.authenticated),
+  );
   await settingsSection(p, "Terminal").click();
   await settingsSection(p, "Advanced").click();
   await p.evaluate(() => {
@@ -1175,9 +1213,6 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
   await p.getByRole("button", { name: "Back to workspace" }).click();
   const nav = p.getByRole("navigation", { name: "Primary navigation" });
-  const footerCapture = p
-    .getByLabel("Status bar")
-    .getByRole("group", { name: "Performance capture" });
   const stopAndExport = footerCapture.getByRole("button", {
     name: "Stop and export",
     exact: true,
@@ -1268,13 +1303,22 @@ await session("?mock=full", 1200, 760, async (p) => {
     axeFooter.join(", "),
   );
   await exportCapture.click();
-  await footerCapture.waitFor({ state: "hidden" });
+  const startFromFooter = footerCapture.getByRole("button", {
+    name: "Start recording",
+    exact: true,
+  });
+  await startFromFooter.waitFor();
   const saved = p.getByText("Performance report saved", { exact: true });
   await saved.waitFor();
   check(
-    "Retrying saves the report and removes the footer control",
+    "Retrying saves the report and returns the enabled footer to idle",
     (await p.evaluate(() => window.__lynxMock.probe.performanceExports)) === 1,
   );
+  await startFromFooter.click();
+  await stopAndExport.waitFor();
+  await p.evaluate(() => window.__lynxMock.setPerformanceEnabled(false));
+  await footerCapture.waitFor({ state: "hidden" });
+  check("Disabling the setting hides the active capture control", true);
   await nav.getByRole("button", { name: "Settings", exact: true }).click();
   await settingsSection(p, "Advanced").click();
 

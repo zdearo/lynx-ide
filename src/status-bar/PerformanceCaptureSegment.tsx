@@ -8,11 +8,23 @@ import { copy } from "@/ui-copy";
 const text = copy.settings.performance;
 
 export function PerformanceCaptureSegment() {
+  const enabled = usePerformanceCaptureStore((state) => state.enabled);
   const status = usePerformanceCaptureStore((state) => state.status);
   const operation = usePerformanceCaptureStore((state) => state.operation);
-  if (!status || (!status.active && !status.hasData)) return null;
+  if (!enabled || !status) return null;
 
-  type Action = "stopAndExport" | "exportReport" | "discard";
+  const action = status.active
+    ? "stopAndExport"
+    : status.hasData
+      ? "exportReport"
+      : "start";
+  const actionLabel = status.active
+    ? text.stopAndExport
+    : status.hasData
+      ? text.exportCapture
+      : text.start;
+
+  type Action = "stopAndExport" | "exportReport" | "discard" | "start";
   async function perform(action: Action) {
     const feedback = await usePerformanceCaptureStore.getState()[action]();
     if (feedback?.detail) {
@@ -48,13 +60,11 @@ export function PerformanceCaptureSegment() {
         size="xs"
         className="h-5 px-1.5 text-meta focus-visible:ring-inset"
         disabled={Boolean(operation)}
-        onClick={() =>
-          void perform(status.active ? "stopAndExport" : "exportReport")
-        }
+        onClick={() => void perform(action)}
       >
-        {status.active ? text.stopAndExport : text.exportCapture}
+        {actionLabel}
       </Button>
-      {!status.active && (
+      {!status.active && status.hasData && (
         <Button
           variant="ghost"
           size="icon-xs"

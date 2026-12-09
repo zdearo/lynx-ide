@@ -21,6 +21,49 @@ pub(super) struct SystemSample {
     processes: Vec<Process>,
 }
 
+/// Aggregates safe for the live endpoint. Individual process identities stay
+/// in the user-exported report, not on the socket.
+#[derive(Serialize)]
+pub(super) struct LiveUsage {
+    host_cpu_total_ticks: Option<u64>,
+    host_cpu_idle_ticks: Option<u64>,
+    host_cpu_iowait_ticks: Option<u64>,
+    host_mem_available_kib: Option<u64>,
+    desktop_processes: usize,
+    desktop_cpu_ticks: u64,
+    desktop_rss_kib: u64,
+    webview_cpu_ticks: u64,
+    webview_rss_kib: u64,
+    processes_truncated: bool,
+}
+
+impl SystemSample {
+    pub(super) fn live_usage(&self) -> LiveUsage {
+        let mut live = LiveUsage {
+            host_cpu_total_ticks: self.cpu_total_ticks,
+            host_cpu_idle_ticks: self.cpu_idle_ticks,
+            host_cpu_iowait_ticks: self.cpu_iowait_ticks,
+            host_mem_available_kib: self.memory_kib.get("MemAvailable").copied(),
+            desktop_processes: self.processes.len(),
+            desktop_cpu_ticks: 0,
+            desktop_rss_kib: 0,
+            webview_cpu_ticks: 0,
+            webview_rss_kib: 0,
+            processes_truncated: self.processes_truncated,
+        };
+        for process in &self.processes {
+            let rss = process.rss_kib.unwrap_or(0);
+            live.desktop_cpu_ticks = live.desktop_cpu_ticks.saturating_add(process.cpu_ticks);
+            live.desktop_rss_kib = live.desktop_rss_kib.saturating_add(rss);
+            if matches!(process.kind, "webview" | "webview_network") {
+                live.webview_cpu_ticks = live.webview_cpu_ticks.saturating_add(process.cpu_ticks);
+                live.webview_rss_kib = live.webview_rss_kib.saturating_add(rss);
+            }
+        }
+        live
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct Process {
     pid: u32,

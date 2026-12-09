@@ -423,6 +423,9 @@ export const settingsCopy = {
     increase: "Increase",
     performance: {
       label: "Performance capture",
+      enable: "Enable performance capture",
+      enableHint:
+        "Show the capture control in the status bar. Disabling it stops recording and any live connections.",
       description:
         "Record up to five minutes of UI delays and, on Linux, process and system metrics. The report stays local.",
       ready: "Ready to record.",
@@ -443,6 +446,14 @@ export const settingsCopy = {
       changeFailed: "Could not change performance capture",
       exportFailed: "Could not export performance report",
       discardFailed: "Could not discard performance capture",
+      connectionCopy: "Copy live connection",
+      connectionHint:
+        "Gives a local agent a read-only stream while this recording runs. Share the copied command only with the intended agent on this computer.",
+      connectionWindows: "On Windows, paste it into PowerShell.",
+      connectionCopied: "Live connection command copied",
+      connectionUnavailable: "The local live stream is unavailable",
+      connectionCopyFailed: "Could not copy the live connection",
+      connectionInvalid: "The local live connection details were invalid",
     },
     file: {
       label: "Config file",

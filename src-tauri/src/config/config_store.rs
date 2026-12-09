@@ -91,6 +91,11 @@ impl ConfigStore {
         self.lock().snapshot.config.clone()
     }
 
+    /// Read the effective opt-in without cloning all settings.
+    pub fn performance_enabled(&self) -> bool {
+        self.lock().snapshot.config.performance.enabled
+    }
+
     /// The configured worktrees folder with `~` expanded, if any.
     pub fn worktrees_directory(&self) -> Option<PathBuf> {
         let config = self.config();
@@ -386,6 +391,35 @@ mod tests {
         assert_eq!(snapshot.config, AppConfig::default());
         assert!(!snapshot.file_exists && !snapshot.file_broken && snapshot.issues.is_empty());
         assert!(!store.path().exists());
+    }
+
+    #[test]
+    fn performance_capture_is_only_enabled_after_saving_the_opt_in() {
+        let (store, _dir) = setup();
+        assert!(!store.performance_enabled());
+        let mut config = store.config();
+        config.performance.enabled = true;
+        store.update(config).expect("enable performance capture");
+        assert_eq!(file_json(&store)["performance"]["enabled"], true);
+        assert!(store.performance_enabled());
+        let reopened = ConfigStore::open(store.path.clone(), store.home.clone());
+        assert!(reopened.performance_enabled());
+
+        let mut config = reopened.config();
+        config.performance.enabled = false;
+        reopened
+            .update(config)
+            .expect("disable performance capture");
+        assert!(file_json(&reopened).get("performance").is_none());
+        assert!(
+            !store
+                .reload_if_changed()
+                .unwrap()
+                .config
+                .performance
+                .enabled
+        );
+        assert!(!store.performance_enabled());
     }
 
     #[test]

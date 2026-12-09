@@ -482,6 +482,7 @@ const DEFAULT_CONFIG: AppConfig = {
   agents: { launchMode: "manual", launchArguments: {} },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
+  performance: { enabled: false },
   bots: {
     chatgpt: { enabled: false },
     decider: { enabled: false },
@@ -1545,6 +1546,10 @@ export function installMockTauri(scenario: string): void {
   };
 
   let performanceCapture = { active: false, generation: 0, hasData: false };
+  const stopPerformanceIfDisabled = () => {
+    if (!configSnapshot.config.performance.enabled && performanceCapture.active)
+      performanceCapture = { ...performanceCapture, active: false };
+  };
 
   // Named, so a command can answer through another one (the queue's sends answer as bots_chat does).
   mockIPC(
@@ -1588,6 +1593,8 @@ export function installMockTauri(scenario: string): void {
           return performanceCapture;
         case "performance_set_active": {
           const active = Boolean(args.active);
+          if (active && !configSnapshot.config.performance.enabled)
+            throw "Enable performance capture in Settings first";
           if (performanceCapture.active === active) return performanceCapture;
           if (active) {
             const generation = performanceCapture.generation + 1;
@@ -1608,6 +1615,14 @@ export function installMockTauri(scenario: string): void {
           }
           return performanceCapture;
         }
+        case "performance_live_connection":
+          return configSnapshot.config.performance.enabled &&
+            performanceCapture.active
+            ? {
+                url: "http://127.0.0.1:49163/v1/live",
+                token: "test-performance-connection-token",
+              }
+            : null;
         case "performance_ui_delay":
           if (
             performanceCapture.active &&
@@ -3434,6 +3449,7 @@ export function installMockTauri(scenario: string): void {
             config: structuredClone(next),
             fileExists: true,
           };
+          stopPerformanceIfDisabled();
           return structuredClone(configSnapshot);
         }
         case "open_config_file":
@@ -4297,6 +4313,16 @@ export function installMockTauri(scenario: string): void {
             terminal: { ...configSnapshot.config.terminal, ...patch },
           },
         };
+        void emit("config-changed", {
+          snapshot: structuredClone(configSnapshot),
+        });
+      },
+      setPerformanceEnabled(enabled: boolean) {
+        configSnapshot = {
+          ...configSnapshot,
+          config: { ...configSnapshot.config, performance: { enabled } },
+        };
+        stopPerformanceIfDisabled();
         void emit("config-changed", {
           snapshot: structuredClone(configSnapshot),
         });

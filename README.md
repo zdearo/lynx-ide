@@ -118,6 +118,22 @@ scripts/         build e publicação
 - Estado do app: `app.db` (SQLite) na pasta de dados do sistema.
 - Logs: `~/.lynx/logs/lynx.log`.
 
+### Diagnóstico de desempenho ao vivo
+
+Em **Settings → Advanced → Performance capture**, ative **Enable performance
+capture**. Isso habilita o controle à direita no rodapé, sem iniciar uma
+gravação automaticamente. Durante uma gravação, **Copy live connection** nas
+configurações copia um comando para acompanhar as métricas no terminal. Use no
+mesmo computador e compartilhe apenas com o agente que vai diagnosticar.
+
+O endpoint local SSE `GET /v1/live` usa `127.0.0.1`, uma porta temporária e um
+token Bearer da gravação. Não grave o comando em arquivos ou logs. Parar a
+captura ou desativar a opção derruba as conexões; uma nova gravação gera outro
+token. O servidor é só leitura e não expõe conversas, arquivos ou IDs de
+sessões. Ele envia a última amostra agregada aproximadamente a cada dois
+segundos (as métricas dos workers são medidas com menor frequência). Um
+cliente lento perde amostras antigas, em vez de atrasar o app.
+
 ## Licença
 
 Lynx é licenciado sob a [AGPL-3.0-only](./LICENSE). Veja também o [NOTICE](./NOTICE) (atribuição e licenças de terceiros) e a seção [Contribuir](#contribuir).

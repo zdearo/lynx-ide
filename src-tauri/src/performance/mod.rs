@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod linux;
+mod live;
 
 use std::collections::VecDeque;
 use std::io;
@@ -13,7 +14,9 @@ use specta::Type;
 use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
+use crate::config::ConfigStore;
 use crate::terminal::terminal_manager::TerminalManager;
+use live::{LiveCredentials, LiveServer};
 
 const WINDOW: Duration = Duration::from_secs(300);
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
@@ -33,6 +36,8 @@ struct Recording {
     samples: VecDeque<(Instant, NativeSample)>,
     ui_delays: VecDeque<(Instant, UiDelay)>,
     ui_observations: VecDeque<(Instant, UiObservation)>,
+    live: Option<LiveServer>,
+    live_ui: LiveUiWindow,
 }
 
 impl Recording {
@@ -71,6 +76,45 @@ struct NativeSample {
     linux: linux::SystemSample,
     #[serde(skip_serializing_if = "Option::is_none")]
     daemon_sessions: Option<lynx_pty_daemon::client::SessionUsageTotals>,
+}
+
+/// The local stream is deliberately narrower than the diagnostic file: no raw
+/// process rows, session identifiers, paths, or buffered conversation/work data.
+#[derive(Serialize)]
+struct LiveSample {
+    schema_version: u32,
+    unix_ms: i64,
+    ui: LiveUiWindow,
+    #[cfg(target_os = "linux")]
+    linux: linux::LiveUsage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daemon_sessions: Option<lynx_pty_daemon::client::SessionUsageTotals>,
+}
+
+#[derive(Default, Serialize)]
+struct LiveUiWindow {
+    max_heartbeat_delay_ms: Option<u32>,
+    max_frame_gap_ms: Option<u32>,
+    max_input_to_frame_ms: Option<u32>,
+    team_node_expanded: bool,
+    team_panned: bool,
+    bot_stream_seen: bool,
+}
+
+impl LiveUiWindow {
+    fn observe(&mut self, kind: UiObservationKind, duration_ms: u32) {
+        match kind {
+            UiObservationKind::FrameGap => {
+                self.max_frame_gap_ms = self.max_frame_gap_ms.max(Some(duration_ms));
+            }
+            UiObservationKind::InputToFrame => {
+                self.max_input_to_frame_ms = self.max_input_to_frame_ms.max(Some(duration_ms));
+            }
+            UiObservationKind::TeamNodeExpand => self.team_node_expanded = true,
+            UiObservationKind::TeamPan => self.team_panned = true,
+            UiObservationKind::BotStream => self.bot_stream_seen = true,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -132,6 +176,8 @@ struct Report {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PerformanceError {
+    #[error("Enable performance capture in Settings first")]
+    Disabled,
     #[error("Could not start performance capture")]
     Start(#[source] io::Error),
     #[error("Collect a performance sample before exporting")]
@@ -155,8 +201,12 @@ impl PerformanceCapture {
         &self,
         active: bool,
         terminals: Option<TerminalManager>,
+        allowed: impl FnOnce() -> bool,
     ) -> Result<PerformanceStatus, PerformanceError> {
         let mut recording = self.recording();
+        if active && !allowed() {
+            return Err(PerformanceError::Disabled);
+        }
         if recording.active == active {
             return Ok(recording.status());
         }
@@ -170,12 +220,44 @@ impl PerformanceCapture {
             *recording = Recording {
                 active: true,
                 generation,
+                // A busy/unavailable loopback stack should not block local JSON capture.
+                live: LiveServer::start().ok(),
                 ..Recording::default()
             };
         } else {
             recording.active = false;
+            let live = recording.live.take();
+            let status = recording.status();
+            drop(recording);
+            drop(live);
+            return Ok(status);
         }
         Ok(recording.status())
+    }
+
+    /// Native gate for both the Settings form and out-of-band config file edits.
+    /// Keep the stopped capture available if the user later re-enables diagnostics.
+    pub(crate) fn stop_if_disabled(&self, config: &ConfigStore) {
+        self.stop_if_not_allowed(|| config.performance_enabled());
+    }
+
+    fn stop_if_not_allowed(&self, allowed: impl FnOnce() -> bool) {
+        let mut recording = self.recording();
+        if allowed() {
+            return;
+        }
+        recording.active = false;
+        let live = recording.live.take();
+        drop(recording);
+        drop(live);
+    }
+
+    fn live_credentials(&self, allowed: impl FnOnce() -> bool) -> Option<LiveCredentials> {
+        let recording = self.recording();
+        if !recording.active || !allowed() {
+            return None;
+        }
+        recording.live.as_ref().map(LiveServer::credentials)
     }
 
     fn collect(&self, generation: u32, terminals: Option<TerminalManager>) {
@@ -212,6 +294,17 @@ impl PerformanceCapture {
                     return;
                 }
                 recording.trim(at);
+                let ui = std::mem::take(&mut recording.live_ui);
+                if let Some(live) = &recording.live {
+                    live.publish(&LiveSample {
+                        schema_version: 1,
+                        unix_ms: sample.unix_ms,
+                        ui,
+                        #[cfg(target_os = "linux")]
+                        linux: sample.linux.live_usage(),
+                        daemon_sessions: sample.daemon_sessions.clone(),
+                    });
+                }
                 recording.samples.push_back((at, sample));
             }
             iteration = iteration.wrapping_add(1);
@@ -226,6 +319,10 @@ impl PerformanceCapture {
         let mut recording = self.recording();
         if !recording.active || recording.generation != generation {
             return;
+        }
+        if recording.live.is_some() {
+            let previous = recording.live_ui.max_heartbeat_delay_ms;
+            recording.live_ui.max_heartbeat_delay_ms = previous.max(Some(delay_ms));
         }
         let now = Instant::now();
         if let Some((at, previous)) = recording.ui_delays.back_mut()
@@ -286,6 +383,9 @@ impl PerformanceCapture {
             let Some(at) = now.checked_sub(age) else {
                 continue;
             };
+            if recording.live.is_some() {
+                recording.live_ui.observe(kind, duration_ms);
+            }
             if recording.ui_observations.len() >= MAX_UI_OBSERVATIONS {
                 recording.ui_observations.pop_front();
             }
@@ -359,11 +459,23 @@ pub fn performance_status(capture: State<'_, PerformanceCapture>) -> Performance
 pub fn performance_set_active(
     capture: State<'_, PerformanceCapture>,
     terminals: State<'_, TerminalManager>,
+    config: State<'_, Arc<ConfigStore>>,
     active: bool,
 ) -> Result<PerformanceStatus, String> {
     capture
-        .set_active(active, active.then(|| terminals.inner().clone()))
+        .set_active(active, active.then(|| terminals.inner().clone()), || {
+            config.performance_enabled()
+        })
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn performance_live_connection(
+    capture: State<'_, PerformanceCapture>,
+    config: State<'_, Arc<ConfigStore>>,
+) -> Option<LiveCredentials> {
+    capture.live_credentials(|| config.performance_enabled())
 }
 
 #[tauri::command]
@@ -445,15 +557,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn enabling_is_explicit_and_config_disable_revokes_a_live_capture() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = folder.path().to_owned();
+        let config = ConfigStore::open(home.join("config.json"), home);
+        let capture = PerformanceCapture::default();
+        assert!(matches!(
+            capture.set_active(true, None, || config.performance_enabled()),
+            Err(PerformanceError::Disabled)
+        ));
+        assert!(
+            capture
+                .live_credentials(|| config.performance_enabled())
+                .is_none()
+        );
+        assert!(!capture.recording().status().active);
+
+        let mut enabled = config.config();
+        enabled.performance.enabled = true;
+        config.update(enabled).unwrap();
+        let generation = capture
+            .set_active(true, None, || config.performance_enabled())
+            .unwrap()
+            .generation;
+        let credentials = capture
+            .live_credentials(|| config.performance_enabled())
+            .expect("active local listener");
+        let address = credentials
+            .url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        assert!(std::net::TcpStream::connect(address).is_ok());
+        capture.record_ui_delay(generation, 160);
+
+        let mut disabled = config.config();
+        disabled.performance.enabled = false;
+        config.update(disabled).unwrap();
+        capture.stop_if_disabled(&config);
+        assert!(
+            capture
+                .live_credentials(|| config.performance_enabled())
+                .is_none()
+        );
+        assert!(std::net::TcpStream::connect(address).is_err());
+        let status = capture.recording().status();
+        assert!(!status.active && status.has_data);
+    }
+
+    #[test]
+    fn live_ui_summary_only_keeps_maxima_and_fixed_activity_flags() {
+        let mut window = LiveUiWindow::default();
+        window.observe(UiObservationKind::InputToFrame, 120);
+        window.observe(UiObservationKind::InputToFrame, 44);
+        window.observe(UiObservationKind::FrameGap, 68);
+        window.observe(UiObservationKind::TeamNodeExpand, 0);
+        assert_eq!(
+            serde_json::to_value(window).unwrap(),
+            serde_json::json!({
+                "max_heartbeat_delay_ms": null,
+                "max_frame_gap_ms": 68,
+                "max_input_to_frame_ms": 120,
+                "team_node_expanded": true,
+                "team_panned": false,
+                "bot_stream_seen": false,
+            })
+        );
+    }
+
+    #[test]
     fn discard_only_clears_the_matching_stopped_capture() {
         let capture = PerformanceCapture::default();
-        let generation = capture.set_active(true, None).unwrap().generation;
+        let generation = capture.set_active(true, None, || true).unwrap().generation;
         capture.record_ui_delay(generation, 160);
         assert!(matches!(
             capture.discard(generation),
             Err(PerformanceError::CaptureChanged)
         ));
-        capture.set_active(false, None).unwrap();
+        capture.set_active(false, None, || false).unwrap();
         assert!(matches!(
             capture.discard(generation.wrapping_add(1)),
             Err(PerformanceError::CaptureChanged)
@@ -469,18 +652,18 @@ mod tests {
     fn export_requires_a_sample_and_reports_only_the_active_generation() {
         let capture = PerformanceCapture::default();
         assert!(matches!(capture.report(), Err(PerformanceError::Empty)));
-        let first = capture.set_active(true, None).unwrap().generation;
+        let first = capture.set_active(true, None, || true).unwrap().generation;
         capture.record_ui_delay(first, 160);
-        capture.set_active(false, None).unwrap();
+        capture.set_active(false, None, || false).unwrap();
         capture.record_ui_delay(first, 900);
         assert_eq!(capture.report().unwrap().ui_delays[0].delay_ms, 160);
-        let second = capture.set_active(true, None).unwrap().generation;
+        let second = capture.set_active(true, None, || true).unwrap().generation;
         assert_ne!(first, second);
         capture.record_ui_delay(first, 800);
         capture.record_ui_delay(second, 49);
         capture.record_ui_delay(second, 200);
         assert_eq!(capture.report().unwrap().ui_delays[0].delay_ms, 200);
-        capture.set_active(false, None).unwrap();
+        capture.set_active(false, None, || false).unwrap();
     }
 
     #[test]
@@ -510,7 +693,7 @@ mod tests {
                 input(UiObservationKind::TeamNodeExpand, 0, 300_000),
             ],
         );
-        capture.set_active(false, None).unwrap();
+        capture.set_active(false, None, || false).unwrap();
         capture.record_ui_observations(2, vec![input(UiObservationKind::InputToFrame, 150, 0)]);
 
         let json = serde_json::to_value(capture.report().unwrap()).unwrap();

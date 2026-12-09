@@ -62,17 +62,38 @@ When every worker has reported and you have read the reports, close the delivery
 
 /// The skill an agent reads: the tools it has, with the app's own executable as the command.
 pub fn agent_skill(executable: &Path) -> String {
+    let local_bots = local_bot_creation(executable);
     render(
         executable,
         AGENT_PURPOSE,
         &tool_catalog::list(),
-        &format!("{}\n\n{WORKFLOW}", tool_catalog::instructions()),
+        &format!(
+            "{local_bots}\n\n{}\n\n{WORKFLOW}",
+            tool_catalog::instructions()
+        ),
+    )
+}
+
+fn local_bot_creation(executable: &Path) -> String {
+    let exe = executable.display();
+    format!(
+        r#"## Creating a local Lynx bot
+
+When the person asks for a persistent Lynx bot (not a Team worker), use the local command below. Do not go through the app or ask a bot to propose it:
+
+    "{exe}" bot create --name "PR Reviewer" --instructions reviewer.md
+
+Pass Markdown in a file, or use `--instructions -` and send the Markdown on stdin. Use `--provider claude|chatgpt` if the person asks for a provider (default: Claude) and `--model ID` only if an exact model is specified.
+
+This is a separate command, not a `--cli` tool. It works in a regular terminal with Lynx closed and writes to the local user's Lynx profile (`LYNX_HOME` if set). It does not start the bot or grant it project access. Follow the shell's normal permission rules.
+
+Check the exit status and report the `id` from the JSON on stdout. If the executable does not recognize `bot create --help`, tell the person their build does not support it. Do not edit Lynx's bot files as a fallback."#
     )
 }
 
 /// What an agent uses the skill for, in the description the harness shows.
 pub const AGENT_PURPOSE: &str =
-    "to start and follow the workers of your team, and to drive the Lynx browser";
+    "to create a local Lynx bot, start and follow Team workers, and drive the Lynx browser";
 
 /// What a bot uses the skill for. A bot has no browser, so the description does not name one.
 pub const BOT_PURPOSE: &str = "to ask the person for permissions, run the commands they allowed, keep your memory, and start and follow the workers of your team";
@@ -193,6 +214,36 @@ mod tests {
             .find(|line| line.starts_with("description:"))
             .expect("a description line");
         assert!(description.contains("--cli list"));
+    }
+
+    #[test]
+    fn the_agent_skill_documents_local_creation_before_team_tools() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let generated = agent_skill(Path::new("/opt/Lynx IDE/lynx-ide"));
+        write(root.path(), &generated).expect("install skill");
+        let text = fs::read_to_string(root.path().join("lynx/SKILL.md")).expect("installed skill");
+        let description = text.lines().nth(2).expect("description");
+        assert!(description.contains("create a local Lynx bot"));
+        let heading = text
+            .find("## Creating a local Lynx bot")
+            .expect("bot section");
+        assert!(heading < text.find("## Building a team").expect("team section"));
+        assert!(text.contains(
+            r#""/opt/Lynx IDE/lynx-ide" bot create --name "PR Reviewer" --instructions reviewer.md"#
+        ));
+        assert!(text.contains("`--instructions -`"));
+        assert!(text.contains("`bot create --help`"));
+        assert!(text.contains("the `id` from the JSON on stdout"));
+        assert!(text.contains("regular terminal with Lynx closed"));
+        assert!(text.contains("normal permission rules"));
+        assert!(!text.contains("--cli bot create"));
+    }
+
+    #[test]
+    fn the_internal_bot_skill_does_not_offer_the_local_command() {
+        let text = render(Path::new("/opt/lynx/lynx-ide"), BOT_PURPOSE, &[], "");
+        assert!(!text.contains("Creating a local Lynx bot"));
+        assert!(!text.contains("bot create"));
     }
 
     #[test]

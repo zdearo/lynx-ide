@@ -85,6 +85,18 @@ bun run browser:engine -- --bundle  # gera o pacote distribuível
 | `bun run bench <rótulo>` | benchmarks de backend e frontend                         |
 | `bun run format`         | formata com Prettier                                     |
 
+## Criar bot pelo terminal
+
+Use o executável do Lynx, inclusive fora de um terminal do app e sem deixar a janela aberta:
+
+```bash
+lynx-ide bot create --name "Revisor de PR" --instructions revisor.md --provider claude
+```
+
+Se o executável não estiver no PATH, passe o caminho para ele ou para o AppImage. Use `--instructions -` para enviar o Markdown pelo stdin. O provedor é opcional (`claude` por padrão; também aceita `chatgpt`). Com `--model ID`, o ID fica salvo sem consultar o provedor; sem a opção, vale a seleção padrão do Lynx para aquele provedor.
+
+A CLI devolve o bot criado em JSON, com o ID. O bot fica disponível na lista Bots ao abri-la, no mesmo perfil do Lynx (ou no perfil indicado por `LYNX_HOME`). Ele não recebe acesso a projetos nem começa a rodar.
+
 ## Stack
 
 Tauri 2 · Rust (edition 2024) · React 19 · TypeScript · Vite · Tailwind 4 · shadcn/ui · xterm.js · CodeMirror 6 · SQLite · CEF.

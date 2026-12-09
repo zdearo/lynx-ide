@@ -90,6 +90,14 @@ pub fn run() {
     let arguments: Vec<String> = std::env::args().collect();
     if let Some(code) = agents::hook_relay::run_if_requested(&arguments)
         .or_else(|| agents::tool_cli::run_if_requested(&arguments))
+        .or_else(|| {
+            bots::bot_cli::run_if_requested(&arguments, || {
+                let home = std::env::var_os("LYNX_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::home_dir().map(lynx_home))?;
+                Some(home.join("bots"))
+            })
+        })
         .or_else(|| terminal::daemon_host::run_if_requested(&arguments))
         .or_else(|| {
             let folder = daemon_dir(&lynx_home(std::env::home_dir()?));

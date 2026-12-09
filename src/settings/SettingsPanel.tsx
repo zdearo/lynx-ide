@@ -31,6 +31,9 @@ import { WorktreesSettings } from "@/settings/WorktreesSettings";
 import { copy } from "@/ui-copy";
 import { settingsPageCopy as text } from "@/ui-copy/settings-page";
 import { useUpdateStore } from "@/updates/update-store";
+import { useNavigationStore } from "@/navigation/navigation-store";
+import { workbenchCopy as workbench } from "@/ui-copy/workbench";
+import { useWorkbenchStore } from "@/workbench/workbench-store";
 
 type TargetAction = (target: SettingsTarget) => void;
 
@@ -115,44 +118,69 @@ function Card({ children }: { children: React.ReactNode }) {
 function Advanced() {
   const path = useConfigStore((state) => state.snapshot?.path);
   return (
-    <section aria-labelledby="settings-config-file" className="grid gap-2">
-      <h3
-        id="settings-config-file"
-        tabIndex={-1}
-        className="text-ui font-semibold outline-none"
-      >
-        {copy.settings.file.label}
-      </h3>
-      <Card>
-        <p className="text-nested text-muted-foreground">
-          {text.configDescription}
-        </p>
-        <code
-          data-selectable
-          className="rounded-md border border-hairline bg-background px-2.5 py-2 text-nested break-all text-foreground"
+    <div className="grid gap-6">
+      <section aria-labelledby="settings-config-file" className="grid gap-2">
+        <h3
+          id="settings-config-file"
+          tabIndex={-1}
+          className="text-ui font-semibold outline-none"
         >
-          {path}
-        </code>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void openConfigFile()}
+          {copy.settings.file.label}
+        </h3>
+        <Card>
+          <p className="text-nested text-muted-foreground">
+            {text.configDescription}
+          </p>
+          <code
+            data-selectable
+            className="rounded-md border border-hairline bg-background px-2.5 py-2 text-nested break-all text-foreground"
           >
-            {copy.settings.file.open}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={!path}
-            onClick={() => path && void copyConfigPath(path)}
-          >
-            <CopyIcon aria-hidden />
-            {text.copyPath}
-          </Button>
-        </div>
-      </Card>
-    </section>
+            {path}
+          </code>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void openConfigFile()}
+            >
+              {copy.settings.file.open}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!path}
+              onClick={() => path && void copyConfigPath(path)}
+            >
+              <CopyIcon aria-hidden />
+              {text.copyPath}
+            </Button>
+          </div>
+        </Card>
+      </section>
+      <section aria-labelledby="settings-lynx-next" className="grid gap-2">
+        <h3 id="settings-lynx-next" className="text-ui font-semibold">
+          {workbench.name}
+        </h3>
+        <Card>
+          <p className="text-nested text-muted-foreground">
+            {workbench.entryDescription}
+          </p>
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                useNavigationStore.getState().closeSettings();
+                useWorkbenchStore.getState().show();
+              }}
+            >
+              <SparkleIcon aria-hidden />
+              {workbench.open}
+            </Button>
+          </div>
+        </Card>
+      </section>
+    </div>
   );
 }
 

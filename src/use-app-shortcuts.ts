@@ -7,6 +7,7 @@ import {
   requestCloseTerminal,
   startShellInSelectedWorktree,
 } from "@/terminal/terminal-actions";
+import { useWorkbenchStore } from "@/workbench/workbench-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 function openNewWorktreeForSelection() {
@@ -28,6 +29,11 @@ export function useAppShortcuts(
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchShortcut(event);
       if (!action) return;
+      if (useWorkbenchStore.getState().open) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const navigation = useNavigationStore.getState();
       if (navigation.settingsOpen) {
         // Settings obscure the workspace but do not unmount it. Its shortcuts must not change the hidden session.

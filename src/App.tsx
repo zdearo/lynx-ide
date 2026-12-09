@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 
 import { commands, events } from "@/bindings";
@@ -49,9 +49,13 @@ import { useNavigationStore } from "@/navigation/navigation-store";
 import { useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
 
+import { useWorkbenchStore } from "@/workbench/workbench-store";
+
+const Workbench = lazy(() => import("@/workbench/Workbench"));
 const REFRESH_ON_FOCUS_MS = 2000;
 
 function App() {
+  const workbenchOpen = useWorkbenchStore((state) => state.open);
   const selectedWorktreePath = useWorkspaceStore(
     (state) => state.selectedWorktreePath,
   );
@@ -334,6 +338,11 @@ function App() {
       )}
 
       <DialogHost />
+      {workbenchOpen && (
+        <Suspense fallback={null}>
+          <Workbench />
+        </Suspense>
+      )}
       <Toaster position="bottom-right" />
     </TooltipProvider>
   );

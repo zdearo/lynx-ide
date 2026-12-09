@@ -6190,6 +6190,150 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 });
 
+// Long histories must not block remounting the selected chat or hide older decisions.
+await session("?mock=full", 1440, 900, async (p) => {
+  await p.evaluate(() => {
+    window.__lynxMock.setBotConversation(
+      "lead",
+      Array.from({ length: 400 }, (_, index) => ({
+        id: `history-${index}`,
+        author: "bot",
+        at: 1_700_000_000 + index,
+        text: `## History ${index}\n\nA **saved** reply with a different height.\n\n- A list item.\n- Another item.`,
+        speaker: "lead",
+        ...(index === 13
+          ? { request: { kind: "project", items: ["Example workspace"] } }
+          : {}),
+      })),
+    );
+  });
+  const bots = p.getByRole("button", { name: "Bots", exact: true });
+  const projects = p.getByRole("button", { name: "Projects", exact: true });
+  const composer = p.getByRole("textbox", { name: "Message Lead" });
+  const log = p.getByRole("log", { name: "Conversation with Lead" });
+  const messages = log.locator("[data-message-id]");
+  const hidden = p.getByRole("button", {
+    name: "1 pending request outside this view",
+  });
+  const latest = log.locator('[data-message-id="history-399"]');
+  await bots.click();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead" })
+    .click();
+  await latest.waitFor();
+  await settle(p, 300);
+  const before = await p.evaluate(() => window.__lynxMock.botHistoryReads());
+  check(
+    "a selected chat shows 30 of 400 historical messages and performs one initial history and preview read",
+    (await messages.count()) === 30 &&
+      (await hidden.isVisible()) &&
+      before.conversation === 1 &&
+      before.turns === 1 &&
+      before.previews === 1,
+    JSON.stringify(before),
+  );
+
+  const viewport = p.locator("main [data-chat-viewport]");
+  const anchor = () =>
+    viewport.evaluate((view) => {
+      const top = view.getBoundingClientRect().top;
+      for (const row of view.querySelectorAll("[data-message-id]")) {
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom > top && rect.top < top + view.clientHeight)
+          return { id: row.dataset.messageId, offset: rect.top - top };
+      }
+      return null;
+    });
+  await viewport.evaluate((view) => {
+    view.scrollTop = 0;
+  });
+  await settle(p, 300);
+  const beforePrepend = await anchor();
+  await p.getByRole("button", { name: "Load older messages" }).click();
+  await settle(p, 300);
+  const afterPrepend = await viewport.evaluate((view, id) => {
+    const row = [...view.querySelectorAll("[data-message-id]")].find(
+      (node) => node.dataset.messageId === id,
+    );
+    return row
+      ? row.getBoundingClientRect().top - view.getBoundingClientRect().top
+      : null;
+  }, beforePrepend?.id);
+  check(
+    "loading older messages holds the first previously visible row at its offset",
+    (await messages.count()) === 60 &&
+      afterPrepend !== null &&
+      Math.abs(beforePrepend?.offset - afterPrepend) < 2,
+    JSON.stringify({ beforePrepend, afterPrepend }),
+  );
+
+  await viewport.evaluate((view) => {
+    const row = view.querySelector('[data-message-id="history-354"]');
+    view.scrollTop +=
+      row.getBoundingClientRect().top - view.getBoundingClientRect().top + 10;
+  });
+  await composer.fill("Unsent draft");
+  await settle(p, 300);
+  const beforeSwitch = await anchor();
+  await projects.click();
+  await log.waitFor({ state: "detached" });
+  await p.evaluate(() =>
+    window.__lynxMock.addBotMessage("lead", {
+      id: "arrived-off-tab",
+      author: "bot",
+      text: "Arrived while away",
+      at: 1_800_000_000,
+      speaker: "lead",
+    }),
+  );
+  await bots.click();
+  await log.locator('[data-message-id="history-354"]').waitFor();
+  await settle(p, 300);
+  const reopened = await anchor();
+  const after = await p.evaluate(() => window.__lynxMock.botHistoryReads());
+  check(
+    "returning from Projects restores the earlier reading position and draft without rereading history or previews",
+    reopened?.id === beforeSwitch?.id &&
+      Math.abs(reopened?.offset - beforeSwitch?.offset) < 2 &&
+      (await composer.inputValue()) === "Unsent draft" &&
+      (await messages.count()) === 30 &&
+      JSON.stringify(before) === JSON.stringify(after),
+    JSON.stringify({ beforeSwitch, reopened, before, after }),
+  );
+
+  await hidden.press("Enter");
+  await p.getByRole("menuitem", { name: /^Request 1/ }).press("Enter");
+  const request = log.locator('[data-message-id="history-13"]');
+  await request.getByRole("button", { name: "Approve", exact: true }).waitFor();
+  const focus = await p.evaluate(
+    () => document.activeElement?.dataset.messageId,
+  );
+  check(
+    "an older pending request is keyboard reachable in its original message",
+    focus === "history-13" &&
+      (await request
+        .getByRole("button", { name: "Refuse", exact: true })
+        .isVisible()),
+    String(focus),
+  );
+  await p.getByRole("button", { name: "Load newer messages" }).click();
+  check(
+    "paging forward leaves earlier history accessible",
+    (await messages.count()) === 60,
+  );
+  await p.getByRole("button", { name: "Jump to latest" }).click();
+  await log.locator('[data-message-id="arrived-off-tab"]').waitFor();
+  await settle(p, 300);
+  check(
+    "jumping to the live end includes replies received away from Bots and still renders just the recent page",
+    (await messages.count()) === 30 &&
+      (await viewport.evaluate(
+        (view) => view.scrollHeight - view.clientHeight - view.scrollTop < 2,
+      )),
+  );
+});
+
 // On a narrow window, the Bots sections stay in the conversation bar with the panel closed; pressing
 // another section switches without closing, and pressing the active section closes.
 await session("?mock=full", 760, 800, async (p) => {

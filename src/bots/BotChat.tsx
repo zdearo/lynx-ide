@@ -62,6 +62,7 @@ export function BotChat({
       )}
       <div className="h-full min-w-0 flex-1">
         <Conversation
+          boundedHistory
           key={key}
           thread={key}
           label={text.log(bot.name)}

@@ -15,6 +15,7 @@ import {
   channelThread,
   useBotChatStore,
 } from "@/bots/bot-chat-store";
+import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { unwrap } from "@/lib/ipc-result";
 
 interface BotsState {
@@ -184,6 +185,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   async remove(id) {
     await unwrap(commands.botsDelete(id));
     useBotChatStore.getState().forgetBot(id);
+    useBotPreviewStore.getState().invalidate(id);
     set((state) => {
       const threadsByBot = { ...state.threadsByBot };
       delete threadsByBot[id];
@@ -194,6 +196,14 @@ export const useBotsStore = create<BotsState>((set, get) => ({
 
   async loadThreads(bot) {
     const threads = await unwrap(commands.botsThreads(bot));
+    const remaining = new Set(threads.map(({ id }) => id));
+    const removed =
+      get().threadsByBot[bot]?.filter(({ id }) => !remaining.has(id)) ?? [];
+    if (removed.length > 0) {
+      for (const { id } of removed)
+        useBotChatStore.getState().forget(botThread(bot, id));
+      useBotPreviewStore.getState().invalidate(bot);
+    }
     set((state) => ({
       threadsByBot: { ...state.threadsByBot, [bot]: threads },
     }));
@@ -220,7 +230,16 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   async deleteThread(bot, thread) {
     await unwrap(commands.botsThreadDelete(bot, thread));
     useBotChatStore.getState().forget(botThread(bot, thread));
-    await get().loadThreads(bot);
+    const known = get().threadsByBot[bot]?.some(({ id }) => id === thread);
+    try {
+      await get().loadThreads(bot);
+    } catch (error) {
+      // The deletion succeeded; don't keep showing the deleted preview.
+      if (known) useBotPreviewStore.getState().invalidate(bot);
+      throw error;
+    } finally {
+      if (!known) useBotPreviewStore.getState().invalidate(bot);
+    }
   },
 
   async removeChannel(id) {

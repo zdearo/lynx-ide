@@ -5,6 +5,7 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { dropStream, dropStreams } from "@/bots/use-streamed-text";
 import { isPending } from "@/bots/access-request-model";
+import { saveReadingPosition } from "@/bots/conversation-history";
 
 /** The store key of one thread of a bot. Keys keep bots and channels apart even when their ids match. */
 export const botThread = (bot: string, thread: string) =>
@@ -62,6 +63,8 @@ interface ChatState {
   threads: Record<string, Thread>;
   /** Throws when the conversation cannot be read; the screen says so. */
   load: (thread: string) => Promise<void>;
+  /** Reuses a recent successful history snapshot, not a partial stream. */
+  ensureHistory: (thread: string) => Promise<void>;
   /**
    * Sends a message. In a thread that is answering, the message waits in its queue and returns at once.
    * Resolves true when the message was accepted, false when it failed (the error is shown in the thread).
@@ -233,6 +236,8 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 interface ThreadReads {
   next: number;
   history: number;
+  lastHistoryRead?: number;
+  opening?: Promise<void>;
   turns: number;
   /** The question is only optimistic until the submission returns from the backend. */
   pending: Set<string>;
@@ -348,6 +353,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     // successful history read already included its turns (or an even newer turns-only read did).
     if (!stillHere(thread, reads) || version <= reads.history) return false;
     reads.history = version;
+    reads.lastHistoryRead = Date.now();
     const takesTurns = key !== null && version > reads.turns;
     if (takesTurns) reads.turns = version;
 
@@ -482,6 +488,23 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     async load(thread) {
       await readConversation(thread);
+    },
+
+    ensureHistory(thread) {
+      const reads = readsOf(thread);
+      if (reads.opening) return reads.opening;
+      if (
+        reads.lastHistoryRead !== undefined &&
+        Date.now() - reads.lastHistoryRead < 60_000 &&
+        threadOf(get(), thread).messages !== null
+      )
+        return Promise.resolve();
+      reads.opening = readConversation(thread)
+        .then(() => undefined)
+        .finally(() => {
+          reads.opening = undefined;
+        });
+      return reads.opening;
     },
 
     async send(thread, text) {
@@ -722,6 +745,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     },
 
     forget(thread) {
+      saveReadingPosition(thread, null);
       readsByThread.delete(thread);
       dropStreams(`${thread}#`);
       set((state) => {
@@ -734,7 +758,9 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     forgetBot(bot) {
       const prefix = `bot:${bot}:`;
       for (const key of readsByThread.keys()) {
-        if (key.startsWith(prefix)) readsByThread.delete(key);
+        if (!key.startsWith(prefix)) continue;
+        saveReadingPosition(key, null);
+        readsByThread.delete(key);
       }
       dropStreams(prefix);
       set((state) => ({

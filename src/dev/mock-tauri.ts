@@ -3925,6 +3925,7 @@ export function installMockTauri(scenario: string): void {
 
   // Lets the e2e wait for commands still in flight instead of sleeping.
   let pendingCommands = 0;
+  const botHistoryReads = { conversation: 0, previews: 0, turns: 0 };
   // Every size the page sent a process: the team's stage must send none when its modal opens or closes.
   let terminalResizes = 0;
   const internals = (
@@ -3935,6 +3936,9 @@ export function installMockTauri(scenario: string): void {
   const mockedInvoke = internals.invoke;
   internals.invoke = async (...invokeArgs) => {
     pendingCommands += 1;
+    if (invokeArgs[0] === "bots_conversation") botHistoryReads.conversation++;
+    if (invokeArgs[0] === "bots_message_previews") botHistoryReads.previews++;
+    if (invokeArgs[0] === "bots_turns") botHistoryReads.turns++;
     try {
       return await mockedInvoke(...invokeArgs);
     } finally {
@@ -3947,6 +3951,23 @@ export function installMockTauri(scenario: string): void {
     __lynxMock: {
       probe,
       pendingCommands: () => pendingCommands,
+      botHistoryReads: () => ({ ...botHistoryReads }),
+      /** Seed persisted history before first visiting the bot. */
+      setBotConversation(bot: string, messages: ChatMessage[]) {
+        const [{ id }] = threadsOfMockBot(bot);
+        mockConversations.set(id, structuredClone(messages));
+      },
+      /** Simulate a message saved while the user is on a different view. */
+      addBotMessage(bot: string, message: ChatMessage) {
+        const [{ id }] = threadsOfMockBot(bot);
+        const log = mockConversations.get(id) ?? [];
+        log.push(message);
+        mockConversations.set(id, log);
+        return emit("chat-message-added", {
+          thread: `bot:${bot}:${id}`,
+          message,
+        });
+      },
       /** Development only: how many terminals hold a WebGL context now. */
       webglHolders: () => webglBudget.holding(),
       /** Development only: every running session prints `lines` lines at once, as a command with a lot of output does. */

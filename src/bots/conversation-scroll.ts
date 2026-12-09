@@ -47,6 +47,13 @@ export function createConversationScroll() {
 
   return {
     scrolled,
+    following: () => following,
+    restore(view: ChatViewport, position: number) {
+      if (view.clientHeight === 0) return;
+      following = false;
+      view.scrollTop = Math.max(0, Math.min(position, bottomOf(view)));
+      remember(view);
+    },
     resized(view: ChatViewport) {
       if (view.clientHeight === 0) return;
       // Account for a scroll gesture before its browser event is delivered.

@@ -14,12 +14,16 @@ use super::bot_chat::{BotChat, RequestOutcome};
 use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::ChatMessage;
 use super::bot_folder::{self, BotFolder, BotSelfProfile};
+use super::bot_image::MAX_IMAGE_BYTES;
 use super::bot_mcp;
 use super::bot_processes::BotProcesses;
 use super::bot_skills;
 use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
+
+#[path = "bot_tool_image_file.rs"]
+mod image_file;
 
 /// The prefix of every tool a bot has, which the hub uses to send the call to the bots.
 pub const PREFIX: &str = "bot_";
@@ -34,6 +38,7 @@ pub const MEMORY_TOPIC: &str = "bot_memory_topic";
 pub const UI_CATALOG: &str = "bot_ui_catalog";
 pub const READ_SELF: &str = "bot_read_self";
 pub const ADJUST_SELF: &str = "bot_adjust_self";
+const ATTACH_IMAGE: &str = "bot_attach_image";
 
 /// What a bot's skill says about its own tools: how they are called, and what a refusal means.
 pub const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. bot_read_self mostra suas configurações seguras; consulte quando precisar entender seus limites. bot_adjust_self pode atualizar suas instruções, perfil e modelo, ou remover uma skill, um MCP ou um padrão de comando. Ele não pode ampliar seus acessos nem mudar o modo de aprovação. No modo Ask, a ação passa pela aprovação geral antes de rodar. bot_request pede acesso a projeto (leitura e coordenação de workers) ou padrões de comando; a pessoa aprova no chat e você retoma sozinho depois. Não altere código diretamente: delegue mudanças aos workers do team. bot_configure propõe adicionar skills e MCPs ou criar outro bot, com aprovação no chat direto. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
@@ -78,6 +83,14 @@ enum SelfAdjustment {
     RemoveCommand {
         pattern: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImageAttachment {
+    project_id: String,
+    path: String,
+    worktree: Option<String>,
 }
 
 pub struct BotTools {
@@ -416,6 +429,55 @@ impl BotTools {
         Ok("Parei o comando.".to_owned())
     }
 
+    fn attach_image(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let SessionKey::Thread { bot, thread } = session else {
+            return Err("Imagens só podem ser anexadas no chat direto.".into());
+        };
+        let request: ImageAttachment = serde_json::from_value(arguments.clone())
+            .map_err(|_| "Informe projectId e path; worktree é opcional.".to_owned())?;
+        if !self
+            .repos
+            .repos()
+            .iter()
+            .any(|repo| repo.id == request.project_id)
+        {
+            return Err("Use o id exato de um projeto registrado no Lynx.".into());
+        }
+        let has_grant = || {
+            self.chat
+                .grants(bot)
+                .map(|grants| grants.iter().any(|grant| grant.id == request.project_id))
+                .map_err(|error| error.to_string())
+        };
+        if !has_grant()? {
+            return Err("Este projeto não foi liberado para o bot.".into());
+        }
+        if self
+            .chat
+            .thread_is_confidential(bot, thread)
+            .map_err(|error| error.to_string())?
+        {
+            return Err(
+                "Não é possível anexar arquivos de projeto em uma conversa protegida.".into(),
+            );
+        }
+        let roots = self.repos.folders_of(&request.project_id);
+        let (name, bytes) = image_file::read(
+            &roots,
+            &request.path,
+            request.worktree.as_deref(),
+            MAX_IMAGE_BYTES,
+        )?;
+        // An access change during the filesystem read is not permission to publish.
+        if !has_grant()? {
+            return Err("O acesso ao projeto foi revogado.".into());
+        }
+        self.chat
+            .publish_image(bot, thread, name, "image/png", &bytes)
+            .map_err(|error| error.to_string())?;
+        Ok("Anexei a imagem PNG a este chat.".into())
+    }
+
     /// A request to access one registered project for reading and team orchestration.
     fn project_request(&self, bot: &str, items: &[String]) -> Result<Prepared, String> {
         let [query] = items else {
@@ -488,6 +550,7 @@ impl ToolHandler for BotTools {
             LIST => self.list(bot),
             READ_SELF => self.read_self(&session),
             ADJUST_SELF => self.adjust_self(&session, &arguments),
+            ATTACH_IMAGE => self.attach_image(&session, &arguments),
             REQUEST => self.request(&session, &arguments),
             CONFIGURE => self.configure(&session, &arguments),
             START_COMMAND => self.start_command(&session, &arguments),
@@ -625,6 +688,21 @@ fn own_definitions() -> Vec<Value> {
             "annotations": { "readOnlyHint": true, "openWorldHint": false },
         }),
         self_adjustment_definition(),
+        json!({
+            "name": ATTACH_IMAGE,
+            "description": "Entrega ao usuário um PNG existente de um projeto já liberado, anexado no chat direto, incluindo o nó de bot do Team. Sem URL, caminho absoluto, desenho por texto ou geração de imagens. O PNG precisa ter até 4 MiB. Use para devolver uma captura ou imagem que o usuário pediu, não para anexar arquivos por conta própria.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "projectId": { "type": "string", "description": "Id exato de bot_list_workspaces." },
+                    "path": { "type": "string", "description": "Caminho relativo do PNG no worktree, com barras normais." },
+                    "worktree": { "type": "string", "description": "Nome da pasta do worktree registrado, sem barras. Informe se o mesmo caminho existir em mais de um worktree." },
+                },
+                "required": ["projectId", "path"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": false, "openWorldHint": false },
+        }),
         json!({
             "name": UI_CATALOG,
             "description": "Descobre componentes de UI disponíveis na conversa direta. Sem query lista os componentes renderizáveis; com query retorna os esquemas e módulos do UI SDK correspondentes.",
@@ -958,6 +1036,70 @@ mod tests {
         );
         assert!(!failed);
         assert!(answer.contains("já pode ler"), "{answer}");
+    }
+
+    #[test]
+    fn the_png_attachment_tool_does_not_grant_access_or_work_in_channels() {
+        let (root, tools, bot, announced) = setup(vec![repo("r1", "lynx")]);
+        let args = json!({ "projectId": "r1", "path": "screenshots/frame.png" });
+        let (failed, denied) = call(&tools, &bot, ATTACH_IMAGE, args.clone());
+        assert!(failed);
+        assert!(denied.contains("não foi liberado"), "{denied}");
+
+        let channel = tools.call(
+            &SessionKey::of(&bot, "ch-general").to_string(),
+            "claude",
+            ATTACH_IMAGE,
+            args.clone(),
+        );
+        assert_eq!(channel["isError"], true);
+        assert!(
+            channel["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("chat direto")
+        );
+
+        bot_folder::grant(
+            &root.path().join("bots"),
+            &bot,
+            Grant {
+                id: "r1".to_owned(),
+                name: "lynx".to_owned(),
+            },
+        )
+        .expect("granted");
+        let thread = bot_thread::latest(&root.path().join("bots").join(&bot)).expect("thread");
+        let missing = tools.call(
+            &SessionKey::thread(&bot, &thread).to_string(),
+            "claude",
+            ATTACH_IMAGE,
+            args,
+        );
+        assert_eq!(missing["isError"], true);
+        assert!(
+            missing["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("não encontrado")
+        );
+
+        assert!(announced.lock().unwrap().is_empty());
+        assert!(tools.chat.history(&bot, &thread).unwrap().is_empty());
+    }
+
+    #[test]
+    fn image_delivery_schema_uses_only_a_registered_project_and_relative_path() {
+        let schema = definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == ATTACH_IMAGE)
+            .expect("bot attach is available to the provider bridge");
+        assert_eq!(
+            schema["inputSchema"]["required"],
+            json!(["projectId", "path"])
+        );
+        assert_eq!(schema["inputSchema"]["additionalProperties"], false);
+        assert_eq!(schema["annotations"]["readOnlyHint"], false);
     }
 
     #[test]

@@ -75,11 +75,34 @@ pub fn run_streaming(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<Option<ExitStatus>, BoundedError> {
+    run_streaming_input(command, None, timeout, cancel, on_line)
+}
+
+/// Like `run_streaming`, with an optional one-shot message written to the child on a separate thread.
+pub fn run_streaming_input(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<Option<ExitStatus>, BoundedError> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
     let mut child = command.spawn()?;
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
     // Nothing reads stderr here, so it is drained on its own thread, or a full pipe would stop the command.
     let _stderr = read_in_thread(child.stderr.take());
 
@@ -166,6 +189,25 @@ mod tests {
 
         assert!(status.expect("finished").success());
         assert_eq!(lines, ["one", "two"]);
+    }
+
+    #[test]
+    fn a_streaming_child_can_read_an_image_message_larger_than_a_pipe_buffer() {
+        let mut command = Command::new("/bin/cat");
+        let text = "x".repeat(160_000);
+        let mut input = text.as_bytes().to_vec();
+        input.push(b'\n');
+        let mut lines = Vec::new();
+        let status = run_streaming_input(
+            &mut command,
+            Some(input),
+            Duration::from_secs(10),
+            &AtomicBool::new(false),
+            &mut |line| lines.push(line.to_owned()),
+        )
+        .expect("run");
+        assert!(status.expect("finished").success());
+        assert_eq!(lines, [text]);
     }
 
     #[test]

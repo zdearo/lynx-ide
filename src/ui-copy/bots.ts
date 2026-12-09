@@ -420,6 +420,22 @@ export const botsCopy = {
         "This model ID was kept, but isn't verified by the current catalog.",
     },
     chat: {
+      imageAttach: "Attach image",
+      imageRemove: "Remove image",
+      imageFormats: "Choose a PNG, JPEG or WebP image.",
+      imageInputSize:
+        "Choose an image under 12 MB that Lynx can reduce to 4 MB.",
+      imageReadFailed: "Could not load the image.",
+      imageRetry: "Try again",
+      imagePreparing: "Preparing image…",
+      imageSendNotice:
+        "The image is sent to this bot’s provider with this message.",
+      imageOpen: (name: string) => `Open image: ${name}`,
+      imagePreview: "Image attachment",
+      imageSave: "Save image",
+      imageSaved: "Image saved.",
+      imageSaveFailed: "Could not save the image.",
+
       placeholder: (name: string) => `Message ${name}`,
       send: "Send",
       you: "You",

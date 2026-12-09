@@ -98,7 +98,7 @@ pub(super) fn answer(
     access_token: &str,
     model: &str,
     instructions: &str,
-    message: &str,
+    content: (&str, Option<&str>),
     cancel: &AtomicBool,
     on_text: &mut dyn FnMut(&str),
     tools: Option<&mut ResponseTools<'_>>,
@@ -108,7 +108,8 @@ pub(super) fn answer(
         &Turn {
             model,
             instructions,
-            message,
+            message: content.0,
+            image: content.1,
             cancel,
         },
         &mut reply,
@@ -138,6 +139,7 @@ struct Turn<'a> {
     model: &'a str,
     instructions: &'a str,
     message: &'a str,
+    image: Option<&'a str>,
     cancel: &'a AtomicBool,
 }
 
@@ -194,7 +196,7 @@ fn run_turn(
     let available = tools
         .as_ref()
         .map_or_else(Vec::new, |tools| namespaced_tools(&tools.definitions));
-    let mut input = vec![json!({"role": "user", "content": turn.message})];
+    let mut input = vec![user_message(turn.message, turn.image)];
     let mut invoked = HashSet::new();
     let deadline = Instant::now() + TURN_TIMEOUT;
 
@@ -208,7 +210,7 @@ fn run_turn(
         let body = request_body(turn, &input, &available);
         let payload = serde_json::to_vec(&body)
             .map_err(|_| "Could not prepare the ChatGPT request.".to_owned())?;
-        if payload.len() > MAX_REPLAY_BYTES {
+        if payload.len().saturating_sub(turn.image.map_or(0, str::len)) > MAX_REPLAY_BYTES {
             return Err("The ChatGPT turn exceeded the local context limit."
                 .to_owned()
                 .into());
@@ -265,6 +267,19 @@ fn run_turn(
     Err("The ChatGPT turn reached its local tool-call limit."
         .to_owned()
         .into())
+}
+
+fn user_message(text: &str, image: Option<&str>) -> Value {
+    match image {
+        Some(data) => json!({
+            "role": "user",
+            "content": [
+                { "type": "input_text", "text": text },
+                { "type": "input_image", "image_url": format!("data:image/png;base64,{data}"), "detail": "auto" }
+            ],
+        }),
+        None => json!({"role": "user", "content": text}),
+    }
 }
 
 fn request_body(turn: &Turn<'_>, input: &[Value], tools: &[Value]) -> Value {

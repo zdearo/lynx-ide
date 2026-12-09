@@ -16,6 +16,7 @@ use super::bot_access::{AccessRequest, AccessState, Grant};
 use super::bot_configuration::ConfigurationChange;
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotError, BotFolder, BotSettings};
+use super::bot_image::{self, ChatImage, PreparedImage, TurnImage};
 use super::bot_memory;
 use super::bot_memory_capture;
 use super::bot_recall;
@@ -106,6 +107,18 @@ pub trait Engine: Send + Sync {
         TurnPlan::sealed()
     }
 
+    /// Explicit pixels for this turn only, never relayed as text or silently dropped.
+    fn ask_image(
+        &self,
+        _session: &SessionKey,
+        _message: &str,
+        _plan: &TurnPlan,
+        _image: &TurnImage,
+        _on_text: &mut dyn FnMut(&str),
+    ) -> ClaudeAnswer {
+        image_error("This engine cannot receive images.")
+    }
+
     /// Runs a turn under `plan`. An engine that cannot keep a protected turn apart refuses it, and never runs it.
     fn ask_planned(
         &self,
@@ -147,6 +160,17 @@ impl Engine for ClaudeCli {
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
         ClaudeCli::ask_planned(self, session, message, plan, on_text)
+    }
+
+    fn ask_image(
+        &self,
+        session: &SessionKey,
+        message: &str,
+        plan: &TurnPlan,
+        image: &TurnImage,
+        on_text: &mut dyn FnMut(&str),
+    ) -> ClaudeAnswer {
+        ClaudeCli::ask_image(self, session, message, plan, image, on_text)
     }
 
     fn ask_in(&self, dir: &Path, instructions: &str, message: &str) -> ClaudeAnswer {
@@ -531,7 +555,17 @@ impl BotChat {
         text: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<BotReply, BotError> {
-        match self.admit(id, thread, turn, text, false, on_text)? {
+        match self.admit(
+            id,
+            thread,
+            Draft {
+                turn,
+                text,
+                image: None,
+            },
+            false,
+            on_text,
+        )? {
             Submitted::Answered { reply } => Ok(reply),
             Submitted::Queued => Err(BotError::Busy),
         }
@@ -547,18 +581,132 @@ impl BotChat {
         text: &str,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Submitted, BotError> {
-        self.admit(id, thread, turn, text, true, on_text)
+        self.admit(
+            id,
+            thread,
+            Draft {
+                turn,
+                text,
+                image: None,
+            },
+            true,
+            on_text,
+        )
+    }
+
+    pub(super) fn queue_image_turn(
+        &self,
+        id: &str,
+        thread: &str,
+        turn: &str,
+        text: &str,
+        image: &PreparedImage,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<Submitted, BotError> {
+        self.admit(
+            id,
+            thread,
+            Draft {
+                turn,
+                text,
+                image: Some(image),
+            },
+            true,
+            on_text,
+        )
+    }
+
+    /// Only a card previously saved in this conversation can be opened.
+    pub(super) fn read_image(
+        &self,
+        id: &str,
+        thread: &str,
+        image: &str,
+    ) -> Result<crate::files::file_image::FileImage, BotError> {
+        let (dir, card) = self.image_card(id, thread, image)?;
+        bot_image::read(&dir, &card.id)
+    }
+
+    pub(super) fn image_for_save(
+        &self,
+        id: &str,
+        thread: &str,
+        image: &str,
+    ) -> Result<(String, Vec<u8>), BotError> {
+        let (dir, card) = self.image_card(id, thread, image)?;
+        Ok((card.name, bot_image::read_bytes(&dir, &card.id)?))
+    }
+
+    fn image_card(
+        &self,
+        id: &str,
+        thread: &str,
+        image: &str,
+    ) -> Result<(PathBuf, ChatImage), BotError> {
+        let dir = self.thread_dir(id, thread)?;
+        let _guard = self.lock();
+        let card = bot_conversation::read(&dir)?
+            .into_iter()
+            .filter_map(|one| one.image)
+            .find(|card| card.id == image)
+            .ok_or(BotError::ImageUnavailable)?;
+        Ok((dir, card))
+    }
+
+    /// One local attachment per active, non-confidential turn. This is not a chat send or a
+    /// provider request, and the image never goes back into a later prompt.
+    pub(super) fn publish_image(
+        &self,
+        id: &str,
+        thread: &str,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> Result<ChatMessage, BotError> {
+        let dir = self.thread_dir(id, thread)?;
+        if bytes.len() > bot_image::MAX_IMAGE_BYTES {
+            return Err(BotError::InvalidImage);
+        }
+        let prepared = PreparedImage::new(name, mime, bytes.to_vec())?;
+        let message = {
+            let _guard = self.lock();
+            let mut turn = None;
+            self.with_run(&turn_key(id, thread), |run| {
+                if run.answering && run.asked && !run.stop {
+                    turn = run.current.clone();
+                }
+            });
+            let turn = turn.ok_or(BotError::ImagePublicationDenied)?;
+            if confidential_ledger::read(&dir)?.is_confidential()
+                || self.claude.plan_of(id).confidential
+            {
+                return Err(BotError::ImagePublicationDenied);
+            }
+            let message_id = format!("{turn}:image");
+            if bot_conversation::read(&dir)?
+                .iter()
+                .any(|message| message.id == message_id)
+            {
+                return Err(BotError::ImagePublicationDenied);
+            }
+            let image = prepared.save(&dir, None)?;
+            let mut message = ChatMessage::with_id(&message_id, Author::Bot, "");
+            let image_id = image.id.clone();
+            message.image = Some(image);
+            if let Err(error) = bot_conversation::append(&dir, std::slice::from_ref(&message)) {
+                bot_image::remove(&dir, &image_id);
+                return Err(error);
+            }
+            message
+        };
+        if let Some(announce) = self.announce.get() {
+            announce(&bot_thread::key_of(id, thread), &message);
+        }
+        Ok(message)
     }
 
     /// Whether a thread holds protected content, marked or planned to run protected. A branch or an export of
     /// it must refuse: its copy would carry what the conversation marks as protected.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the branch and export commands call it in the next window"
-        )
-    )]
     pub fn thread_is_confidential(&self, id: &str, thread: &str) -> Result<bool, BotError> {
         let folder = BotFolder::existing(&self.bots_dir, id)?;
         let dir = bot_thread::dir(folder.dir(), thread)?;
@@ -611,19 +759,23 @@ impl BotChat {
                 .iter()
                 .position(|record| record.question.id == turn && record.state == TurnState::Queued)
                 .ok_or(BotError::NotQueued)?;
+            let mut removed_image = None;
             if bot_conversation::read(&dir)?
                 .iter()
                 .any(|message| message.id == turn)
             {
                 turns[at].state = TurnState::Interrupted;
             } else {
-                turns.remove(at);
+                removed_image = turns.remove(at).question.image;
                 let mut ledger = confidential_ledger::read(&dir)?;
                 ledger.drop_plan(turn);
                 ledger.unmark(turn);
                 confidential_ledger::write(&dir, &ledger)?;
             }
             bot_turn::write(&dir, &turns)?;
+            if let Some(image) = removed_image {
+                bot_image::remove(&dir, &image.id);
+            }
         }
         self.notify(id, thread);
         Ok(())
@@ -680,13 +832,13 @@ impl BotChat {
         &self,
         id: &str,
         thread: &str,
-        turn: &str,
-        text: &str,
+        draft: Draft<'_>,
         queue: bool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<Submitted, BotError> {
+        let Draft { turn, text, image } = draft;
         let text = text.trim();
-        if text.is_empty() || text.chars().count() > MAX_MESSAGE {
+        if (text.is_empty() && image.is_none()) || text.chars().count() > MAX_MESSAGE {
             return Err(BotError::InvalidMessage);
         }
         let mut busy = lock(&self.busy);
@@ -702,7 +854,7 @@ impl BotChat {
                     Found::Queued => return Ok(Submitted::Queued),
                     Found::New if queue => {
                         self.admit_plan(id, &dir, turn)?;
-                        enqueue(&dir, &question)?;
+                        enqueue_image(&dir, &folder, &question, image)?;
                     }
                     Found::New | Found::Running => return Err(BotError::Busy),
                     Found::Interrupted => return Err(BotError::TurnInterrupted),
@@ -721,7 +873,7 @@ impl BotChat {
                 Found::Running => return Err(BotError::Busy),
                 Found::New => {
                     self.admit_plan(id, &dir, turn)?;
-                    enqueue(&dir, &question)?;
+                    enqueue_image(&dir, &folder, &question, image)?;
                 }
                 Found::Queued => {}
             }
@@ -768,8 +920,31 @@ impl BotChat {
             self.notify(id, thread);
             let (plan, ledger) = self.plan_for_turn(id, &dir, &next.turn)?;
             let history = visible(&ledger, &plan, next.before);
-            let prompt = engine_prompt(folder.dir(), &settings, &next.text, &history);
-            let answer = self.ask(id, thread, &prompt, &plan, on_text);
+            let text = if next.text.is_empty() && next.image.is_some() {
+                "Veja a imagem anexada pela pessoa."
+            } else {
+                &next.text
+            };
+            let prompt = engine_prompt(folder.dir(), &settings, text, &history);
+            let answer = match next.image {
+                None => self.ask(id, thread, &prompt, &plan, on_text),
+                Some(image) => match (image.provider, bot_image::read(&dir, &image.id)) {
+                    (Some(provider), Ok(file)) => self.ask_with_image(
+                        id,
+                        thread,
+                        &prompt,
+                        &plan,
+                        Some(&TurnImage {
+                            provider,
+                            data: file.data,
+                        }),
+                        on_text,
+                    ),
+                    _ => image_error(
+                        "The attached image is no longer available. Please attach it again.",
+                    ),
+                },
+            };
             self.record_answer(&dir, &next.turn, &answer)?;
             self.notify(id, thread);
         }
@@ -836,6 +1011,18 @@ impl BotChat {
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
+        self.ask_with_image(id, thread, prompt, plan, None, on_text)
+    }
+
+    fn ask_with_image(
+        &self,
+        id: &str,
+        thread: &str,
+        prompt: &str,
+        plan: &TurnPlan,
+        image: Option<&TurnImage>,
+        on_text: &mut dyn FnMut(&str),
+    ) -> ClaudeAnswer {
         let key = turn_key(id, thread);
         let session = SessionKey::thread(id, thread);
         if !self.enter_engine(&key) {
@@ -852,7 +1039,12 @@ impl BotChat {
                 self.claude.stop(&session);
             }
         };
-        let answer = self.claude.ask_planned(&session, prompt, plan, &mut relay);
+        let answer = match image {
+            Some(image) => self
+                .claude
+                .ask_image(&session, prompt, plan, image, &mut relay),
+            None => self.claude.ask_planned(&session, prompt, plan, &mut relay),
+        };
         self.leave_engine(&key);
         answer
     }
@@ -1214,12 +1406,18 @@ impl Claim<'_> {
         bot_turn::write(dir, &turns)?;
         bot_conversation::append(dir, std::slice::from_ref(&question))?;
         if before.is_empty() {
-            bot_thread::title_from_first_message(bot_dir, thread, &question.text);
+            let title = question
+                .image
+                .as_ref()
+                .filter(|_| question.text.is_empty())
+                .map_or(question.text.as_str(), |image| image.name.as_str());
+            bot_thread::title_from_first_message(bot_dir, thread, title);
         }
         self.answering(Some(question.id.clone()));
         Ok(Some(Dispatch {
             turn: question.id,
             text: question.text,
+            image: question.image,
             before,
         }))
     }
@@ -1234,10 +1432,25 @@ impl Drop for Claim<'_> {
     }
 }
 
+struct Draft<'a> {
+    turn: &'a str,
+    text: &'a str,
+    image: Option<&'a PreparedImage>,
+}
+
+fn image_error(text: &str) -> ClaudeAnswer {
+    ClaudeAnswer {
+        ok: false,
+        text: text.to_owned(),
+        stopped: false,
+    }
+}
+
 /// The next queued turn, now running: its id, its text, and the conversation before it.
 struct Dispatch {
     turn: String,
     text: String,
+    image: Option<ChatImage>,
     before: Vec<ChatMessage>,
 }
 
@@ -1305,6 +1518,30 @@ fn enqueue(dir: &Path, question: &ChatMessage) -> Result<(), BotError> {
         state: TurnState::Queued,
     });
     bot_turn::write(dir, &turns)
+}
+
+fn enqueue_image(
+    dir: &Path,
+    folder: &BotFolder,
+    question: &ChatMessage,
+    image: Option<&PreparedImage>,
+) -> Result<(), BotError> {
+    let Some(image) = image else {
+        return enqueue(dir, question);
+    };
+    let provider = folder.settings()?.provider;
+    if !matches!(provider.as_str(), "chatgpt" | "claude") {
+        return Err(BotError::InvalidProvider);
+    }
+    let mut question = question.clone();
+    let card = image.save(dir, Some(provider))?;
+    let id = card.id.clone();
+    question.image = Some(card);
+    if let Err(error) = enqueue(dir, &question) {
+        bot_image::remove(dir, &id);
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Puts an interrupted turn back in the queue, where it was, for the person's retry.
@@ -1430,6 +1667,141 @@ mod tests {
         assert!(
             chat.wakes.lock().unwrap().values().all(VecDeque::is_empty),
             "the trigger is used up, with no turn behind it"
+        );
+    }
+
+    struct VisionEngine {
+        received: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl Engine for VisionEngine {
+        fn ask_streaming(
+            &self,
+            _: &SessionKey,
+            prompt: &str,
+            _: &mut dyn FnMut(&str),
+        ) -> ClaudeAnswer {
+            lock(&self.received).push((prompt.to_owned(), String::new(), String::new()));
+            ClaudeAnswer {
+                ok: true,
+                text: "plain".into(),
+                stopped: false,
+            }
+        }
+
+        fn ask_in(&self, _: &Path, _: &str, _: &str) -> ClaudeAnswer {
+            image_error("not used")
+        }
+        fn stop(&self, _: &SessionKey) -> bool {
+            false
+        }
+        fn plan_of(&self, _: &str) -> TurnPlan {
+            TurnPlan::open()
+        }
+
+        fn ask_image(
+            &self,
+            _: &SessionKey,
+            prompt: &str,
+            _: &TurnPlan,
+            image: &TurnImage,
+            _: &mut dyn FnMut(&str),
+        ) -> ClaudeAnswer {
+            lock(&self.received).push((
+                prompt.to_owned(),
+                image.provider.clone(),
+                image.data.clone(),
+            ));
+            ClaudeAnswer {
+                ok: true,
+                text: "saw image".into(),
+                stopped: false,
+            }
+        }
+    }
+
+    #[test]
+    fn an_image_only_turn_sends_pixels_to_its_provider_and_keeps_only_a_card_in_history() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("bots");
+        BotFolder::open(&root, "ada").unwrap();
+        let engine = Arc::new(VisionEngine {
+            received: Mutex::new(Vec::new()),
+        });
+        let chat = BotChat::new(root, Arc::clone(&engine));
+        let thread = chat.threads("ada").unwrap().remove(0).id;
+        let png = bot_image::tests::png();
+        let image = PreparedImage::new("test.png", bot_image::MIME, png).unwrap();
+        chat.queue_image_turn("ada", &thread, "q", "", &image, &mut |_| {})
+            .unwrap();
+        let saved = chat.history("ada", &thread).unwrap();
+        let card = saved[0].image.as_ref().unwrap();
+        let data = chat.read_image("ada", &thread, &card.id).unwrap().data;
+        let (filename, bytes) = chat.image_for_save("ada", &thread, &card.id).unwrap();
+        assert_eq!(filename, "test.png");
+        assert_eq!(bytes, bot_image::tests::png());
+        assert!(!serde_json::to_string(&saved).unwrap().contains(&data));
+        assert_eq!(saved[1].text, "saw image");
+        assert_eq!(lock(&engine.received)[0].1, "claude");
+        assert_eq!(lock(&engine.received)[0].2, data);
+
+        let other = chat.create_thread("ada").unwrap().id;
+        assert!(chat.read_image("ada", &other, &card.id).is_err());
+        assert!(chat.image_for_save("ada", &other, &card.id).is_err());
+        chat.send_turn("ada", &thread, "later", "Follow up", &mut |_| {})
+            .unwrap();
+        assert!(
+            lock(&engine.received)[1].2.is_empty(),
+            "an earlier image is not retransmitted"
+        );
+    }
+
+    #[test]
+    fn a_bot_can_publish_one_image_to_its_active_thread_not_a_protected_one() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("bots");
+        BotFolder::open(&root, "ada").unwrap();
+        let engine = Arc::new(VisionEngine {
+            received: Mutex::new(Vec::new()),
+        });
+        let chat = BotChat::new(root, engine);
+        let one = chat.threads("ada").unwrap().remove(0).id;
+        let two = chat.create_thread("ada").unwrap().id;
+        let png = bot_image::tests::png();
+        assert!(
+            chat.publish_image("ada", &one, "result.png", bot_image::MIME, &png)
+                .is_err()
+        );
+        for thread in [&one, &two] {
+            lock(&chat.runs).insert(
+                turn_key("ada", thread),
+                Run {
+                    answering: true,
+                    asked: true,
+                    current: Some("q".into()),
+                    ..Run::default()
+                },
+            );
+        }
+        let protected = chat.thread_dir("ada", &two).unwrap();
+        let mut ledger = Ledger::default();
+        ledger.mark("q");
+        confidential_ledger::write(&protected, &ledger).unwrap();
+        assert!(
+            chat.publish_image("ada", &two, "result.png", bot_image::MIME, &png)
+                .is_err()
+        );
+        let sent = chat
+            .publish_image("ada", &one, "result.png", bot_image::MIME, &png)
+            .unwrap();
+        assert_eq!(sent.author, Author::Bot);
+        assert!(
+            chat.read_image("ada", &one, &sent.image.unwrap().id)
+                .is_ok()
+        );
+        assert!(
+            chat.publish_image("ada", &one, "again.png", bot_image::MIME, &png)
+                .is_err()
         );
     }
 

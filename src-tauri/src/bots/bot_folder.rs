@@ -230,6 +230,12 @@ pub enum BotError {
     Io(#[from] io::Error),
     #[error("there is no bot with that id")]
     UnknownBot,
+    #[error("attach a valid PNG up to 4 MiB and 4096 pixels per side")]
+    InvalidImage,
+    #[error("that image is not available in this conversation")]
+    ImageUnavailable,
+    #[error("images cannot be published from a protected or inactive turn")]
+    ImagePublicationDenied,
     #[error("a message needs 1 to 4000 characters")]
     InvalidMessage,
     #[error("the conversation file cannot be read, so it was left as it is: {0}")]

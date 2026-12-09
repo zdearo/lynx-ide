@@ -1,10 +1,12 @@
 //! Thin commands for the bots: their folders, their conversations, the ChatGPT sign-in and the Claude
 //! test. The work sits in the domain modules.
 
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
 use crate::error::{AppError, IpcError};
@@ -979,6 +981,86 @@ pub async fn bots_queue_send(
         let submitted = chat.queue_turn(&id, &thread, &turn, &text, &mut on_text)?;
         after_answer(&chat, &submitted, &id, &thread);
         Ok::<_, AppError>(submitted)
+    })
+    .await
+}
+
+/// Attaches an image to the user's next turn without mixing bytes into conversation history.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_send_image(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    turn: String,
+    text: String,
+    image: super::bot_image::ImageUpload,
+) -> Result<Submitted, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let image = super::bot_image::PreparedImage::upload(image)?;
+        let mut on_text = stream_to(app, id.clone(), thread.clone());
+        let submitted = chat.queue_image_turn(&id, &thread, &turn, &text, &image, &mut on_text)?;
+        after_answer(&chat, &submitted, &id, &thread);
+        Ok::<_, AppError>(submitted)
+    })
+    .await
+}
+
+/// Fetches the bytes only when the UI displays an image card belonging to this thread.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_read_image(
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    image: String,
+) -> Result<crate::files::file_image::FileImage, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || Ok::<_, AppError>(chat.read_image(&id, &thread, &image)?)).await
+}
+
+/// Saves only a persisted attachment, at the path the person chooses in the native dialog.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_save_image(
+    app: AppHandle,
+    chat: State<'_, Arc<BotChat>>,
+    id: String,
+    thread: String,
+    image: String,
+) -> Result<bool, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    run_blocking(move || {
+        let (name, data) = chat.image_for_save(&id, &thread, &image)?;
+        let basename = name.rsplit(['/', '\\']).next().unwrap_or("image.png");
+        let Some(target) = app
+            .dialog()
+            .file()
+            .set_file_name(basename)
+            .add_filter("PNG", &["png"])
+            .blocking_save_file()
+        else {
+            return Ok::<_, AppError>(false);
+        };
+        let write = || -> std::io::Result<()> {
+            let target = target
+                .into_path()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let parent = target
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .ok_or_else(|| {
+                    std::io::Error::other("The selected image destination is invalid.")
+                })?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(&data)?;
+            file.persist(target).map_err(|error| error.error)?;
+            Ok(())
+        };
+        write().map_err(BotError::Io)?;
+        Ok(true)
     })
     .await
 }

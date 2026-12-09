@@ -22,6 +22,7 @@ use crate::orchestration::tools as orchestration_tools;
 use super::base_instructions;
 use super::bot_bridge::BotBridge;
 use super::bot_folder::{ApprovalMode, BotError, BotFolder, BotSettings};
+use super::bot_image::{self, TurnImage};
 use super::bot_mcp;
 use super::bot_memory;
 use super::bot_skills;
@@ -37,7 +38,7 @@ use super::mcp_policy::{self, Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
 use crate::private_file;
 use crate::process::app_image_environment::clean_command;
-use crate::process::bounded_command::{BoundedError, run_streaming};
+use crate::process::bounded_command::{BoundedError, run_streaming, run_streaming_input};
 
 /// How long one answer may take before Lynx gives up on it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -297,6 +298,7 @@ impl ClaudeCli {
                     model: settings.model.as_deref(),
                     instructions,
                     message,
+                    image: None,
                     cancel: &AtomicBool::new(false),
                 },
                 &mut |_| {},
@@ -308,7 +310,10 @@ impl ClaudeCli {
             instructions,
             None,
             &Reach::default(),
-            message,
+            TurnPrompt {
+                text: message,
+                image: None,
+            },
             &mut |_| {},
         )
         .unwrap_or_else(|error| ClaudeAnswer {
@@ -338,24 +343,66 @@ impl ClaudeCli {
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> ClaudeAnswer {
-        self.run(session, message, plan, on_text)
-            .unwrap_or_else(|error| ClaudeAnswer {
-                ok: false,
-                text: error.to_string(),
-                stopped: false,
-            })
+        self.run(
+            session,
+            TurnPrompt {
+                text: message,
+                image: None,
+            },
+            plan,
+            on_text,
+        )
+        .unwrap_or_else(|error| ClaudeAnswer {
+            ok: false,
+            text: error.to_string(),
+            stopped: false,
+        })
+    }
+
+    pub(super) fn ask_image(
+        &self,
+        session: &SessionKey,
+        message: &str,
+        plan: &TurnPlan,
+        image: &TurnImage,
+        on_text: &mut dyn FnMut(&str),
+    ) -> ClaudeAnswer {
+        self.run(
+            session,
+            TurnPrompt {
+                text: message,
+                image: Some(image),
+            },
+            plan,
+            on_text,
+        )
+        .unwrap_or_else(|error| ClaudeAnswer {
+            ok: false,
+            text: error.to_string(),
+            stopped: false,
+        })
     }
 
     fn run(
         &self,
         session: &SessionKey,
-        message: &str,
+        message: TurnPrompt<'_>,
         plan: &TurnPlan,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ClaudeAnswer, ClaudeCliError> {
         let bot = session.bot();
         let folder = BotFolder::open(&self.bots_dir, bot)?;
         let settings = folder.settings()?;
+        if message
+            .image
+            .is_some_and(|image| image.provider != settings.provider)
+        {
+            return Ok(ClaudeAnswer {
+                ok: false,
+                text: "The bot's provider changed. Attach the image again to send it to the new provider.".to_owned(),
+                stopped: false,
+            });
+        }
         if !matches!(settings.provider.as_str(), "claude" | "chatgpt") {
             return Ok(ClaudeAnswer {
                 ok: false,
@@ -425,7 +472,7 @@ impl ClaudeCli {
         folder: &BotFolder,
         settings: &BotSettings,
         session: &SessionKey,
-        message: &str,
+        message: TurnPrompt<'_>,
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ClaudeAnswer, ClaudeCliError> {
@@ -478,7 +525,8 @@ impl ClaudeCli {
             ChatGptTurn {
                 model: settings.model.as_deref(),
                 instructions: &prompt,
-                message,
+                message: message.text,
+                image: message.image.map(|image| image.data.as_str()),
                 cancel,
             },
             on_text,
@@ -494,7 +542,7 @@ impl ClaudeCli {
         system_prompt: &str,
         model: Option<&str>,
         reach: &Reach,
-        message: &str,
+        message: TurnPrompt<'_>,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<ClaudeAnswer, ClaudeCliError> {
         let run_dir = dir.join(RUN_DIR).join(folder_name(&reach.label));
@@ -545,10 +593,19 @@ impl ClaudeCli {
         let executable =
             super::claude_models::executable().map_err(|_| ClaudeCliError::NotInstalled)?;
         let mut command = Command::new(executable);
+        let mut arguments = bot_arguments(message.text, &prompt_file, model, &launch);
+        let input = message.image.map(|image| {
+            // Print mode reads the user message from stdin, not from argv.
+            arguments.splice(
+                1..2,
+                ["--input-format".to_owned(), "stream-json".to_owned()],
+            );
+            claude_image_message(message.text, &image.data)
+        });
         command
             .current_dir(dir)
             .envs(reach.env.iter().map(|(key, value)| (key, value)))
-            .args(bot_arguments(message, &prompt_file, model, &launch));
+            .args(arguments);
         clean_command(&mut command);
         crate::git::git_command::hide_console_window(&mut command);
         let mut answer = None;
@@ -561,14 +618,23 @@ impl ClaudeCli {
             Some(StreamPart::Done(done)) => answer = Some(done),
             None => {}
         };
-        let finished = run_streaming(&mut command, ANSWER_TIMEOUT, &reach.cancel, &mut on_line)
-            .map_err(|error| match error {
-                BoundedError::TimedOut => ClaudeCliError::TimedOut,
-                BoundedError::Spawn(error) if error.kind() == ErrorKind::NotFound => {
-                    ClaudeCliError::NotInstalled
-                }
-                BoundedError::Spawn(error) => ClaudeCliError::Io(error),
-            })?;
+        let finished = match input {
+            Some(input) => run_streaming_input(
+                &mut command,
+                Some(input),
+                ANSWER_TIMEOUT,
+                &reach.cancel,
+                &mut on_line,
+            ),
+            None => run_streaming(&mut command, ANSWER_TIMEOUT, &reach.cancel, &mut on_line),
+        }
+        .map_err(|error| match error {
+            BoundedError::TimedOut => ClaudeCliError::TimedOut,
+            BoundedError::Spawn(error) if error.kind() == ErrorKind::NotFound => {
+                ClaudeCliError::NotInstalled
+            }
+            BoundedError::Spawn(error) => ClaudeCliError::Io(error),
+        })?;
         if finished.is_none() {
             return Ok(ClaudeAnswer {
                 ok: true,
@@ -582,6 +648,29 @@ impl ClaudeCli {
             stopped: false,
         }))
     }
+}
+
+struct TurnPrompt<'a> {
+    text: &'a str,
+    image: Option<&'a TurnImage>,
+}
+
+fn claude_image_message(text: &str, data: &str) -> Vec<u8> {
+    let user = json!({
+        "type": "user",
+        "session_id": "",
+        "parent_tool_use_id": null,
+        "message": {
+            "role": "user",
+            "content": [
+                { "type": "text", "text": text },
+                { "type": "image", "source": { "type": "base64", "media_type": bot_image::MIME, "data": data } }
+            ]
+        }
+    });
+    let mut jsonl = user.to_string().into_bytes();
+    jsonl.push(b'\n');
+    jsonl
 }
 
 /// The name of a turn's folder: letters, digits and dashes, so a label can never leave `.run/`.
@@ -879,6 +968,19 @@ fn answer_of(turn: Turn) -> ClaudeAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_is_a_structured_user_message_on_claude_stdin() {
+        let input = claude_image_message("Veja o print", "encoded");
+        assert_eq!(input.last(), Some(&b'\n'));
+        let user: Value = serde_json::from_slice(&input).unwrap();
+        assert_eq!(user["type"], "user");
+        assert_eq!(user["message"]["content"][0]["text"], "Veja o print");
+        let source = &user["message"]["content"][1]["source"];
+        assert_eq!(source["type"], "base64");
+        assert_eq!(source["media_type"], "image/png");
+        assert_eq!(source["data"], "encoded");
+    }
 
     #[test]
     fn a_chatgpt_bot_never_falls_back_to_claude_without_the_connected_provider() {

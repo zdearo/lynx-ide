@@ -19,6 +19,7 @@ import { CopyButton } from "@/bots/CopyButton";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotComposer } from "@/bots/BotComposer";
+import { BotMessageImage } from "@/bots/BotMessageImage";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import {
   aroundMessage,
@@ -154,6 +155,7 @@ function ConversationThread({
       {approvals}
       <ConversationStatus thread={key} botOf={botOf} />
       <BotComposer
+        key={key}
         thread={key}
         placeholder={placeholder}
         blocked={blocked}
@@ -596,6 +598,7 @@ const MessageHistory = memo(function MessageHistory({
   return messages.map((message) => (
     <Message
       key={message.id}
+      thread={thread}
       message={message}
       drainKey={
         typeof draining[message.id] === "number"
@@ -631,6 +634,7 @@ function statusText(
 
 /** One finished message: who wrote it, when, and the text. The bot's words are Markdown. */
 const Message = memo(function Message({
+  thread,
   message,
   bot,
   onDecide,
@@ -643,6 +647,7 @@ const Message = memo(function Message({
   drainKey,
   onDrained,
 }: {
+  thread: string;
   message: ChatMessage;
   bot: BotSummary;
   onDecide: (botId: string, message: ChatMessage, approve: boolean) => void;
@@ -703,7 +708,7 @@ const Message = memo(function Message({
           >
             {TIME.format(when)}
           </time>
-          {!message.request && (
+          {!message.request && message.text !== "" && (
             <CopyButton
               text={message.text}
               label={text.copyMessage}
@@ -755,6 +760,9 @@ const Message = memo(function Message({
                 )
               }
             </Paced>
+          )}
+          {message.image && (
+            <BotMessageImage thread={thread} image={message.image} />
           )}
           {message.stopped && message.text !== "" && (
             <p className="mt-1 text-meta text-muted-foreground">

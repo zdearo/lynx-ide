@@ -20,6 +20,7 @@ pub(super) struct ChatGptTurn<'a> {
     pub model: Option<&'a str>,
     pub instructions: &'a str,
     pub message: &'a str,
+    pub image: Option<&'a str>,
     pub cancel: &'a AtomicBool,
 }
 
@@ -108,7 +109,7 @@ impl ChatGptBot {
             &token,
             model,
             turn.instructions,
-            turn.message,
+            (turn.message, turn.image),
             turn.cancel,
             on_text,
             tools,

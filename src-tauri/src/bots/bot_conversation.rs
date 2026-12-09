@@ -13,6 +13,7 @@ use crate::unix_secs::UnixSecs;
 
 use super::bot_access::AccessRequest;
 use super::bot_folder::BotError;
+use super::bot_image::ChatImage;
 use crate::private_file;
 
 const CONVERSATION_FILE: &str = "conversation.json";
@@ -46,6 +47,8 @@ pub struct ChatMessage {
     /// Set on a message that asks the person for access to a repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<AccessRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ChatImage>,
     /// The person stopped this answer: its text is what had been written until then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
@@ -65,6 +68,7 @@ impl ChatMessage {
             at: UnixSecs::now(),
             speaker: None,
             request: None,
+            image: None,
             stopped: false,
         }
     }
@@ -154,7 +158,12 @@ pub fn lines(history: &[ChatMessage], label: &dyn Fn(&ChatMessage) -> String) ->
         .rev()
         .filter(|turn| turn.author != Author::Error)
     {
-        let line = format!("{}: {}", label(turn), turn.text);
+        let attachment = if turn.image.is_some() {
+            "\n[Imagem anexada antes; os pixels não fazem parte deste turno.]"
+        } else {
+            ""
+        };
+        let line = format!("{}: {}{attachment}", label(turn), turn.text);
         size += line.chars().count();
         if size > MAX_CONTEXT {
             break;

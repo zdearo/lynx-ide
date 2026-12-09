@@ -182,7 +182,13 @@ pub fn run() {
                     .join("bots")
                     .join("chatgpt.json"),
             ));
+            let plan_config = Arc::clone(&config);
+            let chatgpt_bot = Arc::new(bots::chatgpt_bot::ChatGptBot::new(
+                Arc::clone(&chatgpt_login),
+                Arc::new(move || plan_config.config().bots.chatgpt.enabled),
+            ));
             app.manage(chatgpt_login);
+            app.manage(Arc::clone(&chatgpt_bot));
 
             // Every bot has its own folder under Lynx's data. Each bot's Claude runs from there, and
             // the user's home is kept out of its memory.
@@ -192,6 +198,7 @@ pub fn run() {
                 bots_dir.clone(),
                 app.path().home_dir()?,
             ));
+            claude_cli.attach_chatgpt(chatgpt_bot);
             app.manage(Arc::clone(&claude_cli));
             let bot_chat = Arc::new(bots::bot_chat::BotChat::new(
                 bots_dir.clone(),

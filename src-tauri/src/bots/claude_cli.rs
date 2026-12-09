@@ -21,12 +21,14 @@ use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
 use super::bot_bridge::BotBridge;
-use super::bot_folder::{ApprovalMode, BotError, BotFolder};
+use super::bot_folder::{ApprovalMode, BotError, BotFolder, BotSettings};
 use super::bot_mcp;
 use super::bot_memory;
 use super::bot_skills;
 use super::bot_tools;
 use super::bot_topics;
+use super::chatgpt_bot::{ChatGptBot, ChatGptTurn};
+use super::chatgpt_engine::ResponseTools;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
 use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected};
@@ -89,6 +91,7 @@ pub struct ClaudeCli {
     home: PathBuf,
     /// How a bot's CLI reaches Lynx. Set once the app's hub is up; before that, bots have no tools.
     bridge: OnceLock<BotBridge>,
+    chatgpt: OnceLock<Arc<ChatGptBot>>,
     /// The turns being written, by session, each with the flag that stops it.
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// The approval rules, kept by Lynx. Set once at startup: without them every server is protected.
@@ -132,6 +135,7 @@ impl ClaudeCli {
             bots_dir,
             home,
             bridge: OnceLock::new(),
+            chatgpt: OnceLock::new(),
             running: Mutex::new(HashMap::new()),
             policies: OnceLock::new(),
             confidential: OnceLock::new(),
@@ -151,6 +155,10 @@ impl ClaudeCli {
     /// Connects the bots to the app: their MCP server and the repositories they may read.
     pub fn attach(&self, bridge: BotBridge) {
         let _ = self.bridge.set(bridge);
+    }
+
+    pub fn attach_chatgpt(&self, chatgpt: Arc<ChatGptBot>) {
+        let _ = self.chatgpt.set(chatgpt);
     }
 
     /// Connects the approval rules the app keeps. Until it is set, every MCP server of a bot is protected.
@@ -273,6 +281,28 @@ impl ClaudeCli {
 
     /// One question to the CLI in `dir`, with `instructions`, for the channel router. Never fails.
     pub fn ask_in(&self, dir: &Path, instructions: &str, message: &str) -> ClaudeAnswer {
+        // Memory and artifact helpers operate in a bot folder. Use that bot's provider so
+        // a ChatGPT bot does not silently spend a different subscription.
+        if dir.parent() == Some(self.bots_dir.as_path())
+            && let Some(bot) = dir.file_name().and_then(|part| part.to_str())
+            && let Ok(folder) = BotFolder::existing(&self.bots_dir, bot)
+            && let Ok(settings) = folder.settings()
+            && settings.provider == "chatgpt"
+        {
+            let Some(provider) = self.chatgpt.get() else {
+                return chatgpt_unavailable();
+            };
+            return provider.answer(
+                ChatGptTurn {
+                    model: settings.model.as_deref(),
+                    instructions,
+                    message,
+                    cancel: &AtomicBool::new(false),
+                },
+                &mut |_| {},
+                None,
+            );
+        }
         self.run_in(
             dir,
             instructions,
@@ -326,7 +356,7 @@ impl ClaudeCli {
         let bot = session.bot();
         let folder = BotFolder::open(&self.bots_dir, bot)?;
         let settings = folder.settings()?;
-        if settings.provider != "claude" {
+        if !matches!(settings.provider.as_str(), "claude" | "chatgpt") {
             return Ok(ClaudeAnswer {
                 ok: false,
                 text: format!(
@@ -336,29 +366,36 @@ impl ClaudeCli {
                 stopped: false,
             });
         }
-        let instructions = folder.instructions()?;
-        let system_prompt = system_prompt_of(folder.dir(), session, &instructions);
         // The session lives for the whole run: the bot's tool calls reach the app only while it does.
         let label = session.label();
-        let session = session.to_string();
-        let _session = self
-            .bridge
-            .get()
-            .map(|bridge| bridge.open_session(&session));
+        let origin = session.to_string();
+        let _session = self.bridge.get().map(|bridge| bridge.open_session(&origin));
         let cancel = Arc::new(AtomicBool::new(false));
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(session.clone(), Arc::clone(&cancel));
+            .insert(origin.clone(), Arc::clone(&cancel));
         let _registered = Registered {
             running: &self.running,
-            session: &session,
+            session: &origin,
         };
+        if settings.provider == "chatgpt" {
+            if plan.confidential {
+                return Ok(ClaudeAnswer {
+                    ok: false,
+                    text: "This protected turn cannot run with ChatGPT.".to_owned(),
+                    stopped: false,
+                });
+            }
+            return self.run_chatgpt(&folder, &settings, session, message, &cancel, on_text);
+        }
+        let instructions = folder.instructions()?;
+        let system_prompt = system_prompt_of(folder.dir(), session, &instructions);
         let reach = Reach {
             cancel: Arc::clone(&cancel),
             label,
             ..self.reach_of(
-                &session,
+                &origin,
                 bot,
                 folder.dir(),
                 &settings.projects,
@@ -372,7 +409,7 @@ impl ClaudeCli {
             .bridge
             .get()
             .filter(|_| !reach.gated.is_empty() || reach.protected)
-            .map(|bridge| bridge.open_turn(&session, reach.gated.clone(), reach.protected));
+            .map(|bridge| bridge.open_turn(&origin, reach.gated.clone(), reach.protected));
         self.run_in(
             folder.dir(),
             &system_prompt,
@@ -381,6 +418,72 @@ impl ClaudeCli {
             message,
             on_text,
         )
+    }
+
+    fn run_chatgpt(
+        &self,
+        folder: &BotFolder,
+        settings: &BotSettings,
+        session: &SessionKey,
+        message: &str,
+        cancel: &AtomicBool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<ClaudeAnswer, ClaudeCliError> {
+        let Some(provider) = self.chatgpt.get() else {
+            return Ok(chatgpt_unavailable());
+        };
+        let origin = session.to_string();
+        let bridge = self.bridge.get();
+        let ask = settings.approval_mode == ApprovalMode::Ask;
+        let _turn = bridge.filter(|_| ask).map(|bridge| {
+            let actions = GatedServer {
+                identity: connection_identity("lynx-actions", &json!({ "bot": session.bot() })),
+                target: "Lynx team and bot actions".to_owned(),
+                protection: Protection::All,
+                authorized: None,
+            };
+            bridge.open_turn(
+                &origin,
+                HashMap::from([("lynx-actions".to_owned(), actions)]),
+                false,
+            )
+        });
+        let mut invoke = |tool: &str, arguments: &Value| {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) || !provider.enabled() {
+                return Err("This ChatGPT turn is no longer active.".to_owned());
+            }
+            let current = folder.settings().map_err(|error| error.to_string())?;
+            if current.provider != "chatgpt" {
+                return Err("This bot's provider changed during the turn.".to_owned());
+            }
+            bridge
+                .ok_or_else(|| "Lynx tools are not available.".to_owned())?
+                .call_bot_function(
+                    &origin,
+                    tool,
+                    arguments,
+                    ask || current.approval_mode == ApprovalMode::Ask,
+                )
+        };
+        let mut tools = bridge.map(|_| ResponseTools {
+            definitions: bot_tools::definitions(),
+            invoke: &mut invoke,
+        });
+        let prompt = prompt_sections(
+            folder.dir(),
+            session,
+            base_instructions::with_api_tools(&folder.instructions()?, tools.is_some()),
+        );
+        Ok(provider.answer(
+            ChatGptTurn {
+                model: settings.model.as_deref(),
+                instructions: &prompt,
+                message,
+                cancel,
+            },
+            on_text,
+            tools.as_mut(),
+        ))
     }
 
     /// Runs the CLI in `dir` with `system_prompt` in place of its own prompt: a bot's folder, or a
@@ -439,12 +542,15 @@ impl ClaudeCli {
             cli: reach.cli.as_deref(),
             gate: gate.as_ref().map(|(cli, _)| *cli),
         };
-        let mut command = Command::new("claude");
+        let executable =
+            super::claude_models::executable().map_err(|_| ClaudeCliError::NotInstalled)?;
+        let mut command = Command::new(executable);
         command
             .current_dir(dir)
             .envs(reach.env.iter().map(|(key, value)| (key, value)))
             .args(bot_arguments(message, &prompt_file, model, &launch));
         clean_command(&mut command);
+        crate::git::git_command::hide_console_window(&mut command);
         let mut answer = None;
         let mut written = String::new();
         let mut on_line = |line: &str| match stream_part(line) {
@@ -534,7 +640,18 @@ fn guide_for(session: &SessionKey, guide: &'static str) -> Option<&'static str> 
 /// The bot's system prompt: the base, its instructions, the interface guide for a direct chat, and what
 /// it remembers.
 fn system_prompt_of(bot_dir: &Path, session: &SessionKey, instructions: &str) -> String {
-    let prompt = base_instructions::with_base(instructions);
+    prompt_sections(bot_dir, session, base_instructions::with_base(instructions))
+}
+
+fn chatgpt_unavailable() -> ClaudeAnswer {
+    ClaudeAnswer {
+        ok: false,
+        text: "ChatGPT is not available in this Lynx session.".to_owned(),
+        stopped: false,
+    }
+}
+
+fn prompt_sections(bot_dir: &Path, session: &SessionKey, prompt: String) -> String {
     let prompt = match guide_for(session, GENERATED_UI_GUIDE) {
         Some(guide) => format!("{prompt}\n\n{guide}"),
         None => prompt,
@@ -762,6 +879,32 @@ fn answer_of(turn: Turn) -> ClaudeAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chatgpt_bot_never_falls_back_to_claude_without_the_connected_provider() {
+        use crate::bots::bot_folder::{self, NewBot};
+
+        let home = tempfile::tempdir().expect("home");
+        let bots = home.path().join("bots");
+        let bot = bot_folder::create(
+            &bots,
+            NewBot {
+                name: "Sample".to_owned(),
+                color: "rose".to_owned(),
+                provider: "chatgpt".to_owned(),
+                model: Some("test-model".to_owned()),
+                instructions: "Answer briefly.".to_owned(),
+                team: None,
+            },
+        )
+        .expect("bot");
+        let cli = ClaudeCli::new(bots.clone(), home.path().to_path_buf());
+        assert_eq!(cli.ask(&bot.id, "Hello"), chatgpt_unavailable());
+        assert_eq!(
+            cli.ask_in(&bots.join(&bot.id), "Summarize", "A short note"),
+            chatgpt_unavailable()
+        );
+    }
 
     fn value_after<'a>(arguments: &'a [String], flag: &str) -> Option<&'a str> {
         arguments

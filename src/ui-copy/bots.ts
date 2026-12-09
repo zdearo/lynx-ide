@@ -332,7 +332,7 @@ export const botsCopy = {
     },
     providers: {
       claude: "Claude (CLI)",
-      chatgpt: "ChatGPT",
+      chatgpt: "ChatGPT / Codex",
       grok: "Grok",
     },
     wizard: {
@@ -365,11 +365,10 @@ export const botsCopy = {
       },
       engine: {
         title: "Which engine answers?",
-        body: "The engine is what thinks for the bot. For now, only Claude answers.",
+        body: "Choose the provider that answers, then pick a model from its catalog.",
         label: "Engine",
         model: "Model",
-        modelPlaceholder: "Default",
-        modelHint: "Leave empty to use the engine's default model.",
+        modelPlaceholder: "Engine default",
         comingSoon: "Coming soon",
       },
       instructions: {
@@ -393,6 +392,32 @@ export const botsCopy = {
       add: "Add to the team",
       cancel: "Cancel",
       createFailed: "Could not create the bot",
+    },
+    modelCatalog: {
+      loading: "Checking available models…",
+      reload: "Refresh models",
+      disabled:
+        "Enable Use the ChatGPT plan in Settings → Bots & accounts before using this provider.",
+      signedOut: {
+        claude: "Sign in with Claude Code, then refresh to load your models.",
+        chatgpt:
+          "Sign in with ChatGPT in Settings → Bots & accounts to load your models. If you're already signed in, reconnect your account.",
+        grok: "This provider does not have a model catalog in Lynx yet.",
+      },
+      unavailable: {
+        claude:
+          "Claude's model list is unavailable. Make sure Claude Code is installed and signed in, then try again.",
+        chatgpt:
+          "Couldn't read the ChatGPT model list. Check the connected account and try again.",
+        grok: "This provider does not have a model catalog in Lynx yet.",
+      },
+      unsupported: "This provider does not have a model catalog in Lynx yet.",
+      empty: "The provider didn't list any models.",
+      defaultHint: "Engine default lets the provider choose a model.",
+      chatgptDefaultHint: (model: string) =>
+        `Engine default uses the first model listed for this account: ${model}.`,
+      unlistedHint:
+        "This model ID was kept, but isn't verified by the current catalog.",
     },
     chat: {
       placeholder: (name: string) => `Message ${name}`,
@@ -439,6 +464,10 @@ export const botsCopy = {
       usage: "Usage",
       usageHint:
         "Choose the engine, model, team label and approval mode for this bot.",
+      chatgptCapabilities:
+        "Supports Lynx and Team tools with this bot's permissions. Claude Code skills, external MCP servers and direct project file access aren't available with this provider.",
+      providerChangeNote:
+        "Saving doesn't send any messages. Future replies may send the bot's instructions, memory and recent messages to the new provider. Start a new thread to keep this conversation separate.",
       provider: "Engine",
       model: "Model",
       modelDefault: "Engine default",

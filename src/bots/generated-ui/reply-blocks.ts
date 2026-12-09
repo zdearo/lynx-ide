@@ -20,6 +20,20 @@ const parser = unified().use(remarkParse);
 const OPENING_FENCE = /^ {0,3}(`{3,}|~{3,})/;
 /** A closing fence: an opening fence with nothing after it. */
 const CLOSING_FENCE = /^ {0,3}(`{3,}|~{3,})\s*$/;
+/** Candidate line only; the Markdown parser still decides which fences are real and at the root. */
+const FENCE_LINE = /^[\t \uFEFF]*(?:```|~~~)[^\r\n]*/gm;
+
+function mightContainDirectiveFence(text: string): boolean {
+  const couldNameDirective = (line: string) =>
+    line.includes("lynx-") || line.includes("\\") || line.includes("&");
+  if (!couldNameDirective(text)) return false;
+  // CommonMark decodes character references and backslash escapes in the
+  // info string. Keep those candidates even if they don't literally say lynx-.
+  for (const [line] of text.matchAll(FENCE_LINE)) {
+    if (couldNameDirective(line)) return true;
+  }
+  return false;
+}
 
 /**
  * Splits a bot's reply into its Markdown and its `lynx-ui` blocks. Only a fence at the root of the
@@ -27,6 +41,11 @@ const CLOSING_FENCE = /^ {0,3}(`{3,}|~{3,})\s*$/;
  * its JSON back. A progress block contains a short summary written for the user.
  */
 export function replyParts(text: string, state: ReplyState): ReplyPart[] {
+  // The Markdown renderer will parse ordinary replies itself. Don't build a
+  // second Markdown tree just to find out there's nothing to extract.
+  if (!mightContainDirectiveFence(text)) {
+    return text.trim() === "" ? [] : [{ kind: "markdown", text }];
+  }
   const parts: ReplyPart[] = [];
   let from = 0;
 
@@ -90,6 +109,7 @@ export interface AtomicSpan {
 }
 
 export function atomicSpans(text: string): AtomicSpan[] {
+  if (!mightContainDirectiveFence(text)) return [];
   const spans: AtomicSpan[] = [];
   for (const node of parser.parse(text).children) {
     if (node.type !== "code" || node.meta) continue;

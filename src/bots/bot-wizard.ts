@@ -37,7 +37,7 @@ export const EMPTY_DRAFT: WizardDraft = {
 
 // The same limits the backend enforces, so a bot the wizard accepts is one Lynx can make.
 const MAX_NAME = 40;
-const MAX_MODEL = 80;
+const MAX_MODEL = 256;
 const MAX_INSTRUCTIONS = 8000;
 const MAX_TEAM = 24;
 
@@ -58,7 +58,7 @@ export function canAdvance(step: WizardStep, draft: WizardDraft): boolean {
     case "engine":
       return (
         REACHABLE_PROVIDERS.includes(draft.provider) &&
-        draft.model.trim().length <= MAX_MODEL
+        [...draft.model.trim()].length <= MAX_MODEL
       );
     case "instructions": {
       const length = draft.instructions.trim().length;

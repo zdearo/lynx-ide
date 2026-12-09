@@ -513,7 +513,7 @@ export function TeamCanvas({
   const scaledSizes = useRef(new Map<string, CardSize>());
   // The open terminals, read by the render handler, which is set up once: every member in the expanded map.
   const openRef = useRef<readonly string[]>([]);
-  // The open terminals on the screen, the only ones mounted, read by the render handler.
+  // The open cards on the screen, read by the render handler.
   const onScreenRef = useRef<ReadonlySet<string>>(new Set());
   const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(new Set());
   // The map's area, measured as it changes: the newest open terminal keeps the screen's centre.
@@ -903,8 +903,7 @@ export function TeamCanvas({
           pan,
         );
       }
-      // Each open terminal stays mounted. The ones on the screen are seen now: the WebGL budget gives its contexts to the
-      // terminals seen most recently, whether they are on the screen or not.
+      // The screen tells chat cards what to draw and the WebGL budget which terminals were seen most recently.
       const seen = new Set<string>();
       for (const id of openRef.current) {
         if (focusedRef.current) {
@@ -1640,7 +1639,8 @@ export function TeamCanvas({
       >
         <div ref={surface} className="size-full" />
       </div>
-      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      {/* HTML focus and scrolling inside a card must not move the overlay independently of Cytoscape. */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden supports-[overflow:clip]:overflow-clip">
         {spot && (
           <div
             ref={ghost}

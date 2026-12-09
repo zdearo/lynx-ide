@@ -6,14 +6,15 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 /** Most streams whose position is kept for a remount. The oldest goes first. */
 const MAX_KEPT_STREAMS = 32;
+/** Leave time for input and canvas paint between expensive Markdown updates. */
+const REVEAL_INTERVAL_MS = 32;
 /**
- * How many characters of backlog one frame clears on average. Following the provider's own stream, a
- * small backlog is drawn as it arrives and a burst catches up within a fraction of a second, instead
- * of the fixed one-grapheme-per-frame that made a long reply take minutes to finish.
+ * Clear small deltas together. A larger backlog catches up a share at a time without turning
+ * one provider burst into dozens of separate Markdown renders.
  */
-const CATCH_UP_DIVISOR = 8;
-/** Most characters one frame reveals, so a large burst never freezes the page in a single repaint. */
-const MAX_REVEAL_PER_FRAME = 1024;
+const CATCH_UP_DIVISOR = 4;
+const MIN_REVEAL_PER_UPDATE = 24;
+const MAX_REVEAL_PER_UPDATE = 1024;
 /** What each stream shows, kept while its pacer is unmounted, so a remount resumes where it stopped. */
 const shownByStream = new Map<string, string>();
 
@@ -84,26 +85,25 @@ export function nextPacedText(
 ): string {
   if (!target.startsWith(shown)) return sharedPrefix(shown, target);
   if (shown === target) return shown;
-  let cursor = shown;
-  while (cursor !== target) {
-    const at = cursor.length;
-    if (at - shown.length >= budget) break;
-    const block = spans.find((span) => span.start <= at && at < span.end);
-    if (block) {
-      cursor = target.slice(0, block.end);
-      continue;
+  const start = shown.length;
+  let cursor = start;
+  // atomicSpans returns blocks in document order. Walk them once and segment
+  // each contiguous prose region once, not the remaining text for every letter.
+  let index = 0;
+  while (cursor < target.length && cursor - start < budget) {
+    while (index < spans.length && spans[index].end <= cursor) index += 1;
+    const block = spans[index];
+    if (block && block.start <= cursor) {
+      cursor = block.end;
+    } else {
+      const prose = target.slice(cursor, block?.start ?? target.length);
+      for (const { segment } of graphemes.segment(prose)) {
+        cursor += segment.length;
+        if (cursor - start >= budget) break;
+      }
     }
-    const next = spans.find((span) => span.start > at);
-    const prose = target.slice(at, next?.start ?? target.length);
-    let advanced = false;
-    for (const { segment } of graphemes.segment(prose)) {
-      cursor += segment;
-      advanced = true;
-      break;
-    }
-    if (!advanced) break;
   }
-  return cursor;
+  return target.slice(0, cursor);
 }
 
 export interface PacedOptions {
@@ -116,10 +116,9 @@ export interface PacedOptions {
 }
 
 /**
- * The text to show while `target` is drawn: it follows the stream as it arrives, clearing a growing
- * share of the backlog each frame so a burst is caught up in a fraction of a second without dumping it
- * all into one repaint. `streamKey` names the stream; a reply that finishes keeps its key, so its text
- * carries on instead of starting over.
+ * The text to show while `target` is drawn. Coalesce provider updates before revealing another
+ * piece so Markdown doesn't reparse every paint. `streamKey` names the stream; a reply that
+ * finishes keeps its key, so its text carries on instead of starting over.
  */
 export function usePacedText(
   target: string,
@@ -135,6 +134,7 @@ export function usePacedText(
   const cursor = useRef(shown);
   const latest = useRef({ target, spans, onDrained });
   const frame = useRef<number | null>(null);
+  const lastRevealAt = useRef(-Infinity);
 
   useEffect(() => {
     latest.current = { target, spans, onDrained };
@@ -150,13 +150,20 @@ export function usePacedText(
     }
     if (frame.current !== null) return;
 
-    const tick = () => {
+    const tick = (timestamp: DOMHighResTimeStamp) => {
       frame.current = null;
       const goal = latest.current;
+      if (
+        cursor.current !== goal.target &&
+        timestamp - lastRevealAt.current < REVEAL_INTERVAL_MS
+      ) {
+        frame.current = requestAnimationFrame(tick);
+        return;
+      }
       const backlog = goal.target.length - cursor.current.length;
       const budget = Math.min(
-        MAX_REVEAL_PER_FRAME,
-        Math.max(1, Math.ceil(backlog / CATCH_UP_DIVISOR)),
+        MAX_REVEAL_PER_UPDATE,
+        Math.max(MIN_REVEAL_PER_UPDATE, Math.ceil(backlog / CATCH_UP_DIVISOR)),
       );
       const next = nextPacedText(
         cursor.current,
@@ -165,6 +172,7 @@ export function usePacedText(
         budget,
       );
       if (next !== cursor.current) {
+        lastRevealAt.current = timestamp;
         cursor.current = next;
         keepShown(streamKey, next);
         setShown(next);
@@ -183,8 +191,9 @@ export function usePacedText(
     () => () => {
       if (frame.current !== null) cancelAnimationFrame(frame.current);
       frame.current = null;
+      lastRevealAt.current = -Infinity;
     },
-    [],
+    [paced, reduced, streamKey],
   );
 
   if (!paced || reduced) return target;

@@ -1,3 +1,4 @@
+import { memo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -154,14 +155,18 @@ const CHAT_COMPONENTS: Components = {
  * A chat reply's Markdown. The text a stream shows is paced by its caller, not here. By default it keeps
  * the readable prose width; a full-width chat can turn that cap off while keeping the same wrapping.
  */
-export function ChatMarkdown({
-  children,
-  wideReplies = false,
-}: {
+interface ChatMarkdownProps {
   children: string;
   /** Let paragraphs use the whole message column instead of the prose measure. */
   wideReplies?: boolean;
-}) {
+}
+
+// Draft renders and new provider deltas do not change earlier messages. Keep
+// their ReactMarkdown parse and resulting tree until the text or layout changes.
+export const ChatMarkdown = memo(function ChatMarkdown({
+  children,
+  wideReplies = false,
+}: ChatMarkdownProps) {
   if (!children) return null;
   return (
     <div
@@ -175,4 +180,4 @@ export function ChatMarkdown({
       </Markdown>
     </div>
   );
-}
+});

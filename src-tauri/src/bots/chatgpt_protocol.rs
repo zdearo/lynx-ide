@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
@@ -34,21 +34,33 @@ pub enum ChatGptError {
     Refused,
     #[error("the sign-in did not finish in time")]
     TimedOut,
-    #[error("the browser's answer does not belong to this sign-in")]
-    StateMismatch,
+    #[error("the ChatGPT sign-in was cancelled")]
+    Cancelled,
     #[error("OpenAI did not issue a client ID for Lynx")]
     RegistrationIncomplete,
     #[error("OpenAI answered for another account than the one signed in")]
     AccountChanged,
     #[error("ChatGPT plan use is not enabled for this account")]
     PlanNotEnabled,
+    #[error("sign in with ChatGPT in Settings → Bots & accounts to continue")]
+    SignInRequired,
+    #[error("finish the ChatGPT connection change first")]
+    ConnectionBusy,
+    #[error("ChatGPT did not accept this sign-in code. Start a new sign-in in Settings.")]
+    CodeNotAccepted,
+    #[error("the ChatGPT session expired or was disconnected. Sign in again in Settings.")]
+    ReconnectRequired,
+    #[error("the ChatGPT session cannot be refreshed yet. Try again shortly.")]
+    RefreshNotReady,
+    #[error("OpenAI did not return usable ChatGPT credentials")]
+    InvalidTokenResponse,
     #[error("OpenAI's ID token did not check out: {0}")]
     InvalidIdToken(&'static str),
     #[error("could not reach OpenAI: {0}")]
     Network(String),
     #[error("could not finish the sign-in on this computer: {0}")]
     Local(String),
-    /// OpenAI answered with a refusal. The full answer is in the log; this keeps only its code.
+    /// OpenAI answered with a refusal. Never retain the full response: it could contain secrets.
     #[error("OpenAI answered {status}: {}", .code.as_deref().unwrap_or("no error code"))]
     Answer { status: u16, code: Option<String> },
 }
@@ -56,7 +68,32 @@ pub enum ChatGptError {
 /// The `error` code of an OpenAI refusal, such as `invalid_grant`. None when there is none.
 pub fn error_code(answer: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(answer).ok()?;
-    value.get("error")?.as_str().map(str::to_owned)
+    machine_label(value.get("error")?.as_str()?).map(str::to_owned)
+}
+
+/// Diagnostics can contain opaque request IDs and machine codes, not arbitrary response text.
+pub fn machine_label(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 100
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+    .then_some(value)
+}
+
+impl ChatGptError {
+    /// Only a terminal response from the token service invalidates an existing refresh grant.
+    pub fn refresh_rejected(&self) -> bool {
+        matches!(self, Self::Answer { status: 400 | 401, code: Some(code) } if matches!(
+            code.as_str(),
+            "invalid_grant"
+            | "invalid_refresh_token"
+            | "token_expired"
+            | "refresh_token_expired"
+            | "refresh_token_invalidated"
+            | "refresh_token_reused"
+        ))
+    }
 }
 
 /// The PKCE pair of one attempt. The verifier stays in Lynx; the challenge goes in the link.
@@ -86,8 +123,10 @@ pub struct Authorization<'a> {
     pub state: &'a str,
     pub nonce: &'a str,
     pub challenge: &'a str,
-    /// The ID token of the last sign-in, so OpenAI skips the account picker.
-    pub id_token_hint: Option<&'a str>,
+    /// An optional verified email hint. The browser launch arguments never carry a token.
+    pub login_hint: Option<&'a str>,
+    /// Ask for plan permission again only after it was withheld from this saved registration.
+    pub reconsent: bool,
 }
 
 pub fn authorize_url(request: &Authorization<'_>) -> Result<Url, url::ParseError> {
@@ -108,8 +147,11 @@ pub fn authorize_url(request: &Authorization<'_>) -> Result<Url, url::ParseError
             .append_pair("nonce", request.nonce)
             .append_pair("code_challenge_method", "S256")
             .append_pair("code_challenge", request.challenge);
-        if let Some(hint) = request.id_token_hint {
-            query.append_pair("id_token_hint", hint);
+        if let Some(hint) = request.login_hint {
+            query.append_pair("login_hint", hint);
+        }
+        if request.reconsent {
+            query.append_pair("prompt", "consent");
         }
     }
     // Form encoding writes a space as '+', but the link is URL-encoded, where a space is %20.
@@ -127,7 +169,17 @@ pub enum Callback {
         /// Sent when OpenAI issues a client, and again on a later sign-in.
         client_id: Option<String>,
     },
-    Refused,
+    Refused {
+        state: String,
+    },
+}
+
+impl Callback {
+    pub fn state(&self) -> &str {
+        match self {
+            Self::Code { state, .. } | Self::Refused { state } => state,
+        }
+    }
 }
 
 /// Reads the request target of a browser visit (`/auth/callback?code=…`). None for any other path.
@@ -138,29 +190,71 @@ pub fn parse_callback(target: &str) -> Option<Callback> {
     if url.path() != CALLBACK_PATH {
         return None;
     }
-    let query: HashMap<String, String> = url
-        .query_pairs()
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
+    let mut query: HashMap<String, String> = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        if matches!(key.as_ref(), "code" | "state" | "client_id" | "error")
+            && query.insert(key.into_owned(), value.into_owned()).is_some()
+        {
+            return None;
+        }
+    }
+    let state = query.remove("state").filter(|state| !state.is_empty())?;
     if query.contains_key("error") {
-        return Some(Callback::Refused);
+        return Some(Callback::Refused { state });
     }
     Some(Callback::Code {
-        code: query.get("code")?.clone(),
-        state: query.get("state")?.clone(),
-        client_id: query.get("client_id").cloned(),
+        code: query.remove("code").filter(|code| !code.is_empty())?,
+        state,
+        client_id: query.remove("client_id"),
     })
 }
 
+/// The server can express the first permitted renewal time as an epoch or an RFC 3339 date.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum RefreshTime {
+    UnixSeconds(i64),
+    Date(String),
+}
+
+impl RefreshTime {
+    pub fn timestamp(&self) -> Option<i64> {
+        match self {
+            Self::UnixSeconds(seconds) => Some(*seconds),
+            Self::Date(date) => chrono::DateTime::parse_from_rfc3339(date)
+                .ok()
+                .map(|time| time.timestamp()),
+        }
+    }
+}
+
 /// What the token endpoint returns. Only the fields Lynx keeps.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct TokenResponse {
+    #[serde(default)]
     pub access_token: String,
+    #[serde(default)]
     pub refresh_token: String,
     pub id_token: String,
+    #[serde(default)]
     pub expires_in: i64,
     #[serde(default)]
+    pub token_type: String,
+    #[serde(default)]
     pub scope: String,
+    pub earliest_refresh_at: Option<RefreshTime>,
+}
+
+/// The renewable grant always rotates its refresh token. Omitted scope keeps the old grant.
+#[derive(Deserialize)]
+pub struct RefreshResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub id_token: Option<String>,
+    pub expires_in: i64,
+    pub token_type: String,
+    pub scope: Option<String>,
+    pub earliest_refresh_at: Option<RefreshTime>,
 }
 
 /// Trades the code for tokens. The verifier proves this attempt is the one that asked for it.
@@ -176,6 +270,18 @@ pub fn code_exchange_form<'a>(
         ("code", code),
         ("code_verifier", verifier),
         ("redirect_uri", redirect_uri),
+        ("resource", RESOURCE),
+    ]
+}
+
+pub fn refresh_form<'a>(
+    refresh_token: &'a str,
+    client_id: &'a str,
+) -> [(&'static str, &'a str); 4] {
+    [
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id),
+        ("refresh_token", refresh_token),
         ("resource", RESOURCE),
     ]
 }
@@ -211,7 +317,7 @@ pub struct Jwk {
 }
 
 /// Who signed in, from an ID token that passed every check.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub subject: String,
     pub email: Option<String>,
@@ -255,6 +361,26 @@ pub fn verify_id_token(
     keys: &Jwks,
     client_id: &str,
     nonce: &str,
+    now: i64,
+) -> Result<Identity, ChatGptError> {
+    verify_signed_identity(token, keys, client_id, Some(nonce), now)
+}
+
+/// A replacement identity in a refresh response must be valid, but has no new browser nonce.
+pub fn verify_refreshed_id_token(
+    token: &str,
+    keys: &Jwks,
+    client_id: &str,
+    now: i64,
+) -> Result<Identity, ChatGptError> {
+    verify_signed_identity(token, keys, client_id, None, now)
+}
+
+fn verify_signed_identity(
+    token: &str,
+    keys: &Jwks,
+    client_id: &str,
+    nonce: Option<&str>,
     now: i64,
 ) -> Result<Identity, ChatGptError> {
     let (signing_input, signature) = token
@@ -314,7 +440,7 @@ pub fn verify_id_token(
 fn check_claims(
     claims: &Claims,
     client_id: &str,
-    nonce: &str,
+    nonce: Option<&str>,
     now: i64,
 ) -> Result<(), ChatGptError> {
     if claims.iss != ISSUER {
@@ -328,7 +454,7 @@ fn check_claims(
     if claims.exp <= now {
         return Err(ChatGptError::InvalidIdToken("the token has expired"));
     }
-    if claims.nonce.as_deref() != Some(nonce) {
+    if nonce.is_some_and(|expected| claims.nonce.as_deref() != Some(expected)) {
         return Err(ChatGptError::InvalidIdToken("the nonce does not match"));
     }
     if claims.sub.is_empty() {
@@ -357,7 +483,7 @@ mod tests {
         serde_json::from_str(JWKS).expect("keys")
     }
 
-    fn link(client_id: &str, agent_name_hint: Option<&str>, id_token_hint: Option<&str>) -> Url {
+    fn link(client_id: &str, agent_name_hint: Option<&str>, login_hint: Option<&str>) -> Url {
         let request = Authorization {
             client_id,
             agent_name_hint,
@@ -366,7 +492,8 @@ mod tests {
             state: "state-1",
             nonce: "n-1",
             challenge: "challenge-1",
-            id_token_hint,
+            login_hint,
+            reconsent: false,
         };
         authorize_url(&request).expect("link")
     }
@@ -412,12 +539,14 @@ mod tests {
     }
 
     #[test]
-    fn a_later_login_sends_the_issued_client_and_the_last_id_token() {
-        let url = query(&link("oaiapp_test", None, Some("id-token")));
+    fn a_later_login_sends_the_issued_client_and_an_email_hint_not_a_token() {
+        let url = query(&link("oaiapp_test", None, Some("dev@example.com")));
 
         assert_eq!(url["client_id"], "oaiapp_test");
         assert!(!url.contains_key("agent_name_hint"));
-        assert_eq!(url["id_token_hint"], "id-token");
+        assert!(!url.contains_key("id_token_hint"));
+        assert_eq!(url["login_hint"], "dev@example.com");
+        assert!(!url.contains_key("prompt"));
     }
 
     #[test]
@@ -431,11 +560,18 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_callback("/auth/callback?error=access_denied"),
-            Some(Callback::Refused)
+            parse_callback("/auth/callback?error=access_denied&state=s1"),
+            Some(Callback::Refused {
+                state: "s1".to_owned()
+            })
         );
+        assert_eq!(parse_callback("/auth/callback?error=access_denied"), None);
         assert_eq!(parse_callback("/favicon.ico"), None);
         assert_eq!(parse_callback("/auth/callback?code=c1"), None);
+        assert_eq!(
+            parse_callback("/auth/callback?code=c1&state=s1&state=s2"),
+            None
+        );
         assert_eq!(
             parse_callback("/auth/callback?code=a+b&state=s1"),
             Some(Callback::Code {
@@ -481,16 +617,16 @@ mod tests {
             "iss": ISSUER, "aud": "oaiapp_test", "sub": "user-1", "exp": NOW + 60, "nonce": "n-1"
         });
 
-        assert!(check_claims(&claims(good.clone()), "oaiapp_test", "n-1", NOW).is_ok());
-        assert!(check_claims(&claims(good.clone()), "oaiapp_other", "n-1", NOW).is_err());
-        assert!(check_claims(&claims(good.clone()), "oaiapp_test", "n-2", NOW).is_err());
-        assert!(check_claims(&claims(good.clone()), "oaiapp_test", "n-1", NOW + 61).is_err());
+        assert!(check_claims(&claims(good.clone()), "oaiapp_test", Some("n-1"), NOW).is_ok());
+        assert!(check_claims(&claims(good.clone()), "oaiapp_other", Some("n-1"), NOW).is_err());
+        assert!(check_claims(&claims(good.clone()), "oaiapp_test", Some("n-2"), NOW).is_err());
+        assert!(check_claims(&claims(good.clone()), "oaiapp_test", Some("n-1"), NOW + 61).is_err());
         let mut many = good.clone();
         many["aud"] = serde_json::json!(["x", "oaiapp_test"]);
-        assert!(check_claims(&claims(many), "oaiapp_test", "n-1", NOW).is_ok());
+        assert!(check_claims(&claims(many), "oaiapp_test", Some("n-1"), NOW).is_ok());
         let mut wrong_issuer = good;
         wrong_issuer["iss"] = serde_json::json!("https://example.com");
-        assert!(check_claims(&claims(wrong_issuer), "oaiapp_test", "n-1", NOW).is_err());
+        assert!(check_claims(&claims(wrong_issuer), "oaiapp_test", Some("n-1"), NOW).is_err());
     }
 
     #[test]
@@ -501,6 +637,31 @@ mod tests {
         );
         assert_eq!(error_code("<html>Just a moment...</html>"), None);
         assert_eq!(error_code(r#"{"message":"no code here"}"#), None);
+        assert_eq!(error_code(r#"{"error":"untrusted free text"}"#), None);
+    }
+
+    #[test]
+    fn the_refresh_form_uses_the_issued_client_and_does_not_request_new_scopes() {
+        assert_eq!(
+            refresh_form("test-refresh-token", "oaiapp_test"),
+            [
+                ("grant_type", "refresh_token"),
+                ("client_id", "oaiapp_test"),
+                ("refresh_token", "test-refresh-token"),
+                ("resource", RESOURCE),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_refreshed_id_token_is_verified_without_repeating_the_browser_nonce() {
+        assert_eq!(
+            verify_refreshed_id_token(TOKEN, &keys(), "oaiapp_test", NOW)
+                .expect("identity")
+                .subject,
+            "user-1"
+        );
+        assert!(verify_refreshed_id_token(TOKEN, &keys(), "oaiapp_other", NOW).is_err());
     }
 
     #[test]

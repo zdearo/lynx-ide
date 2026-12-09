@@ -12,7 +12,7 @@ Versão atual: **0.4.0**.
 - **Pull requests** via `gh`: criar, ver checks e logs, discussão, merge e limpeza do worktree depois do merge.
 - **Browser embutido** (Chromium/CEF) que os agentes podem controlar por ferramentas `browser_*`.
 - **Orquestração**: um agente ou bot coordena workers em outros worktrees.
-- **Bots**: assistentes de chat com memória, threads, canais e acesso controlado a projetos.
+- **Bots**: assistentes com memória, threads e canais, usando Claude Code ou a conta ChatGPT conectada ao Lynx. O seletor lê os modelos disponíveis no provedor, e a coordenação de workers continua sujeita às permissões do bot.
 - **Limites dos planos** de Claude e Codex no rodapé.
 - **Atualização automática**.
 

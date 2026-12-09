@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import { botThread } from "@/bots/bot-chat-store";
@@ -6,8 +6,8 @@ import { useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
-import type { TeamAgent, TeamBot, TeamMember } from "@/team/team-fixtures";
-import { botOf, isSeededMember, useTeamStore } from "@/team/team-store";
+import type { TeamAgent, TeamMember } from "@/team/team-fixtures";
+import { isSeededMember, useTeamStore } from "@/team/team-store";
 import { TerminalView } from "@/terminal/TerminalView";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
@@ -27,7 +27,14 @@ export function TeamNodeBody({
   onScreen: boolean;
   resizeLive: boolean;
 }) {
-  if (member.kind === "bot") return <BotChatBody member={member} />;
+  if (member.kind === "bot")
+    return (
+      <BotChatBody
+        botId={member.botId}
+        role={member.role}
+        onScreen={onScreen}
+      />
+    );
   return (
     <AgentBody
       member={member}
@@ -126,38 +133,55 @@ function ClosedAgentBody({ member }: { member: TeamAgent }) {
  * A bot's conversation, in the same conversation view the Bots view uses. It shows the bot's most recent thread,
  * with no list of threads beside it. A bot with no thread gets its first one when its threads are read.
  */
-function BotChatBody({ member }: { member: TeamBot }) {
+const BotChatBody = memo(function BotChatBody({
+  botId,
+  role,
+  onScreen,
+}: {
+  botId: string;
+  role: string;
+  onScreen: boolean;
+}) {
   const text = copy.bots.chat;
-  const bots = useBotsStore((state) => state.bots);
-  const bot = botOf(member, bots);
-  const loadThreads = useBotsStore((state) => state.loadThreads);
-  const thread = useBotsStore(
-    (state) => state.threadsByBot[member.botId]?.[0]?.id,
+  const bot = useBotsStore(
+    (state) => state.bots?.find((candidate) => candidate.id === botId) ?? null,
   );
+  const loadThreads = useBotsStore((state) => state.loadThreads);
+  const thread = useBotsStore((state) => state.threadsByBot[botId]?.[0]?.id);
+  const [hasFocus, setHasFocus] = useState(false);
+  const resolveBot = useCallback(() => bot, [bot]);
 
   useEffect(() => {
-    loadThreads(member.botId).catch((error: unknown) =>
+    loadThreads(botId).catch((error: unknown) =>
       toast.error(copy.bots.threads.loadFailed, {
         description: errorMessage(error),
       }),
     );
-  }, [member.botId, loadThreads]);
+  }, [botId, loadThreads]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <p className="sr-only">{text.log(bot?.name ?? member.role)}</p>
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-background"
+      onFocus={() => setHasFocus(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setHasFocus(false);
+      }}
+    >
+      <p className="sr-only">{text.log(bot?.name ?? role)}</p>
       {bot && thread && (
         <Conversation
           key={thread}
-          thread={botThread(member.botId, thread)}
+          thread={botThread(botId, thread)}
           label={text.log(bot.name)}
           placeholder={text.placeholder(bot.name)}
           empty={text.empty(bot.name)}
           loadFailed={text.loadFailed}
-          botOf={() => bot}
+          botOf={resolveBot}
+          renderActive={onScreen || hasFocus}
           wideReplies
         />
       )}
     </div>
   );
-}
+});

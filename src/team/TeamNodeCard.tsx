@@ -71,7 +71,7 @@ function TeamNodeCardBase({
   // Closing the terminal leaves the focus on the card, which stays where it is.
   const close = () => {
     onClose();
-    rootRef.current?.focus();
+    rootRef.current?.focus({ preventScroll: true });
   };
   // Only the selected card can take focus when opening a batch of terminals.
   useEffect(() => {
@@ -81,7 +81,7 @@ function TeamNodeCardBase({
       open &&
       !rootRef.current?.contains(document.activeElement)
     ) {
-      rootRef.current?.focus();
+      rootRef.current?.focus({ preventScroll: true });
     }
   }, [active, selected, open]);
   const status = copy.team.status[member.status];

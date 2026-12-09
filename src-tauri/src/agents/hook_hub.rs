@@ -271,6 +271,16 @@ impl HookHub {
             .unwrap_or_else(PoisonError::into_inner) = Some(handler);
     }
 
+    /// An in-process caller already owns the live session, so no socket token is involved.
+    pub(crate) fn call_registered_tool(
+        &self,
+        session: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<Value, &'static str> {
+        call_registered_tool(&self.routes, session, "", tool, arguments)
+    }
+
     /// Sets who decides the gated tool calls. Until then every gate request is refused.
     pub fn set_gate_handler(&self, handler: Arc<dyn GateHandler>) {
         *self
@@ -531,13 +541,35 @@ fn route_tool(body: &[u8], routes: &Routes) -> Reply {
     let Ok(call) = serde_json::from_slice::<ToolCall>(body) else {
         return Reply::status("400 Bad Request");
     };
+    match call_registered_tool(
+        routes,
+        &call.session_id,
+        call.agent.as_deref().unwrap_or_default(),
+        &call.tool,
+        call.arguments,
+    ) {
+        Ok(result) => Reply {
+            status: "200 OK",
+            body: Some(result.to_string()),
+        },
+        Err(status) => Reply::status(status),
+    }
+}
+
+fn call_registered_tool(
+    routes: &Routes,
+    session: &str,
+    agent: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, &'static str> {
     let known = routes
         .sessions
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .contains_key(&call.session_id);
+        .contains_key(session);
     if !known {
-        return Reply::status("404 Not Found");
+        return Err("404 Not Found");
     }
     let handler = routes
         .tools
@@ -545,21 +577,12 @@ fn route_tool(body: &[u8], routes: &Routes) -> Reply {
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let Some(handler) = handler else {
-        return Reply::status("503 Service Unavailable");
+        return Err("503 Service Unavailable");
     };
     // The lock is released: a tool can take many seconds, and other sessions keep reporting.
     // Dropped even if the tool panics, so the session is never left marked busy.
-    let _running = ToolRun::start(routes, &call.session_id);
-    let result = handler.call(
-        &call.session_id,
-        call.agent.as_deref().unwrap_or_default(),
-        &call.tool,
-        call.arguments,
-    );
-    Reply {
-        status: "200 OK",
-        body: Some(result.to_string()),
-    }
+    let _running = ToolRun::start(routes, session);
+    Ok(handler.call(session, agent, tool, arguments))
 }
 
 #[cfg(test)]

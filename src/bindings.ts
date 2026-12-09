@@ -13,6 +13,8 @@ export const commands = {
 	botsChatgptSignOut: () => typedError<ChatGptStatus, IpcError>(__TAURI_INVOKE("bots_chatgpt_sign_out")),
 	/**  Every bot in the bots folder, by name. */
 	botsList: () => typedError<BotSummary[], IpcError>(__TAURI_INVOKE("bots_list")),
+	/**  Loads the current provider's own catalog without sending a chat message. */
+	botsModels: (provider: string) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider })),
 	/**  Reads the sidebar previews without opening or creating any threads. */
 	botsMessagePreviews: () => typedError<BotMessagePreview[], IpcError>(__TAURI_INVOKE("bots_message_previews")),
 	/**  Makes a bot from the form. Its folder and files are written before the answer comes back. */
@@ -645,6 +647,12 @@ export type BotMessagePreview = {
 	author: Author,
 	text: string,
 	at: UnixSecs,
+};
+
+export type BotModelCatalog = {
+	models: ModelOption[],
+	state: ModelCatalogState,
+	detail: string | null,
 };
 
 /**  The identity fields edited at the top of the bot details form. */
@@ -1340,6 +1348,14 @@ export type MergeState =
 "conflicting" | 
 /**  A draft, or checks are still running or failing. */
 "unstable" | "unknown";
+
+export type ModelCatalogState = "ready" | "disabled" | "signedOut" | "unavailable" | "unsupported";
+
+export type ModelOption = {
+	id: string,
+	name: string,
+	description: string | null,
+};
 
 /**  What the form asks for when a bot is created. */
 export type NewBot = {

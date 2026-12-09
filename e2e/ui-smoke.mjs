@@ -5224,6 +5224,139 @@ await session("?mock=full", 1400, 800, async (p) => {
   check("turning the plan on sticks", await plan.isChecked());
 });
 
+// Models come from the selected provider, both when creating and editing a bot.
+await session("?mock=full", 1380, 820, async (p) => {
+  await p.keyboard.press("Control+,");
+  await settingsSection(p, "Bots & accounts").click();
+  await p.getByRole("switch", { name: "Use the ChatGPT plan" }).click();
+  await p.getByRole("button", { name: "Continue with ChatGPT" }).click();
+  await p.getByText("Signed in as dev@example.com.", { exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+
+  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await p.getByRole("button", { name: "New bot", exact: true }).click();
+  const wizard = p.getByRole("dialog", { name: "Create a bot", exact: true });
+  const next = wizard.getByRole("button", { name: "Next", exact: true });
+  const model = (dialog) =>
+    dialog.getByRole("combobox", { name: "Model", exact: true });
+  const refresh = (dialog) =>
+    dialog
+      .getByRole("button", { name: "Refresh models", exact: true })
+      .and(p.locator('button:not([aria-disabled="true"])'));
+  const choose = async (dialog, name) => {
+    await refresh(dialog).waitFor();
+    await model(dialog).click();
+    await p.getByRole("option", { name, exact: true }).click();
+  };
+  await wizard.getByRole("textbox", { name: "Name", exact: true }).fill("Nora");
+  await next.click();
+  await choose(wizard, "Claude Haiku");
+  await wizard.getByRole("radio", { name: "ChatGPT / Codex" }).click();
+  await refresh(wizard).waitFor();
+  check(
+    "changing providers resets the previous model to Engine default",
+    (await model(wizard).textContent())?.includes("Engine default"),
+  );
+  await choose(wizard, "Codex (test catalog)");
+  check(
+    "the wizard displays the model name returned by ChatGPT",
+    (await model(wizard).textContent())?.includes("Codex (test catalog)"),
+  );
+
+  // A previous account's response can arrive after sign-out. It must not repopulate the picker.
+  await p.evaluate(() => {
+    window.__lynxMock.setBotModelCatalog(
+      "chatgpt",
+      {
+        state: "ready",
+        models: [
+          { id: "old-session", name: "Old session only", description: null },
+        ],
+        detail: null,
+      },
+      500,
+    );
+  });
+  await refresh(wizard).click();
+  await p.waitForFunction(() => window.__lynxMock.pendingCommands() > 0);
+  await p.evaluate(() => window.__lynxMock.setBotModelAccount(null));
+  await wizard.getByText(/^Sign in with ChatGPT in Settings/).waitFor();
+  await p.waitForFunction(() => window.__lynxMock.pendingCommands() === 0);
+  await model(wizard).click();
+  check(
+    "a reply from the previous account can't recreate its model options",
+    (await p.getByRole("option", { name: "Old session only" }).count()) === 0 &&
+      (await p
+        .getByRole("option", { name: "ChatGPT (test catalog)" })
+        .count()) === 0,
+  );
+  await p.keyboard.press("Escape");
+
+  await p.evaluate(() => {
+    window.__lynxMock.setBotModelCatalog("chatgpt", {
+      state: "ready",
+      models: [
+        { id: "other-model", name: "New account model", description: null },
+      ],
+      detail: null,
+    });
+    window.__lynxMock.setBotModelAccount("other@example.com");
+  });
+  await choose(wizard, "New account model");
+  await next.click();
+  await wizard
+    .getByRole("textbox", { name: /^Instructions/ })
+    .fill("Help the team.");
+  await next.click();
+  await wizard
+    .getByRole("button", { name: "Add to the team", exact: true })
+    .click();
+  await wizard.waitFor({ state: "detached" });
+
+  await p.getByRole("button", { name: "Bot details", exact: true }).click();
+  await p.getByRole("button", { name: /^Usage/ }).click();
+  const usage = p.getByRole("dialog", { name: "Usage", exact: true });
+  await refresh(usage).waitFor();
+  check(
+    "the edit dialog shows the saved model's catalog name",
+    (await model(usage).textContent())?.includes("New account model"),
+  );
+  check(
+    "the Usage dialog explains which tools remain available with ChatGPT",
+    await usage
+      .getByText(/^Supports Lynx and Team tools with this bot's permissions/)
+      .isVisible(),
+  );
+  await p.evaluate(() =>
+    window.__lynxMock.setBotModelCatalog("chatgpt", {
+      state: "unavailable",
+      models: [],
+      detail: null,
+    }),
+  );
+  await refresh(usage).click();
+  await usage.getByText(/^Couldn't read the ChatGPT model list/).waitFor();
+  check(
+    "an unavailable catalog does not delete the bot's existing model",
+    (await model(usage).textContent())?.includes("other-model"),
+  );
+  await usage.getByRole("radio", { name: "Claude (CLI)", exact: true }).click();
+  const providerWarning = usage.getByText(/^Saving doesn't send any messages/);
+  check(
+    "changing the engine warns which context future replies may share before saving",
+    (await providerWarning.isVisible()) &&
+      (await usage
+        .getByRole("button", { name: "Save" })
+        .getAttribute("aria-describedby")) ===
+        (await providerWarning.getAttribute("id")),
+  );
+  await usage.getByRole("radio", { name: "ChatGPT / Codex" }).click();
+  check(
+    "the provider migration warning clears if the bot keeps its engine",
+    (await providerWarning.count()) === 0,
+  );
+});
+
 // Bots: with no bot the Bots view says so and offers the wizard. The wizard makes a bot in steps, and
 // the new bot is picked, so the main area becomes its chat: a reply comes back after the bot's status
 // says it is thinking. The side panel then shows the bot's own tabs, not the worktree's.
@@ -5257,12 +5390,20 @@ await session("?mock=empty", 1400, 800, async (p) => {
   await next.click();
 
   check(
-    "the engine step offers Claude, and the other engines wait",
+    "the engine step offers Claude and ChatGPT / Codex, with Grok still disabled",
     (await wizard
       .getByRole("radio", { name: "Claude (CLI)", exact: true })
       .getAttribute("aria-checked")) === "true" &&
-      (await wizard.getByRole("radio", { name: /ChatGPT/ }).isDisabled()),
+      !(await wizard
+        .getByRole("radio", { name: "ChatGPT / Codex" })
+        .isDisabled()) &&
+      (await wizard.getByRole("radio", { name: /^Grok/ }).isDisabled()),
   );
+  await wizard.getByRole("radio", { name: "ChatGPT / Codex" }).click();
+  await wizard.getByText(/^Enable Use the ChatGPT plan in Settings/).waitFor();
+  await wizard
+    .getByRole("radio", { name: "Claude (CLI)", exact: true })
+    .click();
   await next.click();
 
   // The label wraps a hint, so its accessible name starts with "Instructions".
@@ -6319,6 +6460,17 @@ await session("?mock=full", 1480, 860, async (p) => {
       wide.width > normal.width + 100 &&
       narrow.width < wide.width - 80,
     JSON.stringify({ normal, wide, narrow }),
+  );
+
+  await composer.fill("This draft has not been sent.");
+  await bot.getByRole("button", { name: "Close chat", exact: true }).click();
+  await composer.waitFor({ state: "detached" });
+  await bot.press("Enter");
+  await composer.waitFor();
+  await reply.waitFor();
+  check(
+    "a Team bot keeps the unsent draft and the saved reply after reopening",
+    (await composer.inputValue()) === "This draft has not been sent.",
   );
 });
 

@@ -11,6 +11,7 @@ import type {
   AgentStatus,
   AppConfig,
   BotDetail,
+  BotModelCatalog,
   BotProfile,
   BotSetup,
   BotSummary,
@@ -685,6 +686,24 @@ export function installMockTauri(scenario: string): void {
     phase: "signedOut",
     email: null,
     detail: null,
+  };
+  const botModelCatalogs = new Map<
+    string,
+    { catalog: BotModelCatalog; delayMs: number }
+  >();
+  const sampleBotModels: Record<string, BotModelCatalog["models"]> = {
+    claude: [
+      {
+        id: "sonnet",
+        name: "Claude Sonnet",
+        description: "Balanced assistant",
+      },
+      { id: "haiku", name: "Claude Haiku", description: null },
+    ],
+    chatgpt: [
+      { id: "demo-codex", name: "Codex (test catalog)", description: null },
+      { id: "demo-chatgpt", name: "ChatGPT (test catalog)", description: null },
+    ],
   };
   async function finishMockSignIn() {
     await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -2417,6 +2436,25 @@ export function installMockTauri(scenario: string): void {
         case "bots_chatgpt_sign_out":
           chatGptStatus = { phase: "signedOut", email: null, detail: null };
           return structuredClone(chatGptStatus);
+        case "bots_models": {
+          const provider = String(args.provider);
+          if (provider === "chatgpt") {
+            if (!configSnapshot.config.bots.chatgpt.enabled)
+              return { state: "disabled", models: [], detail: null };
+            if (chatGptStatus.phase !== "signedIn")
+              return { state: "signedOut", models: [], detail: null };
+          }
+          const alternate = botModelCatalogs.get(provider);
+          if (alternate) {
+            const result = structuredClone(alternate.catalog);
+            await delay(alternate.delayMs);
+            return result;
+          }
+          const models = sampleBotModels[provider];
+          return models
+            ? { state: "ready", models: structuredClone(models), detail: null }
+            : { state: "unsupported", models: [], detail: null };
+        }
         case "bots_list":
           return structuredClone(mockBots);
         case "bots_message_previews":
@@ -3926,6 +3964,23 @@ export function installMockTauri(scenario: string): void {
         }
       },
       resizes: () => terminalResizes,
+      /** Change what the next catalog lookup sees, without changing an in-flight lookup. */
+      setBotModelCatalog(
+        provider: string,
+        catalog: BotModelCatalog,
+        delayMs = 0,
+      ) {
+        botModelCatalogs.set(provider, { catalog, delayMs });
+      },
+      /** Change accounts from outside the model picker, as a backend auth event. */
+      setBotModelAccount(email: string | null) {
+        chatGptStatus = {
+          phase: email === null ? "signedOut" : "signedIn",
+          email,
+          detail: null,
+        };
+        void emit("chat-gpt-auth-changed", { status: chatGptStatus });
+      },
       /** Simulate a bot starting workers while its chat is open. */
       setBotWorkers: (bot: string, rows: WorkerRow[]) => {
         mockBotWorkers.set(bot, structuredClone(rows));

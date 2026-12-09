@@ -33,11 +33,13 @@ use super::bot_turn::TurnRecord;
 use super::bots_events::{BotReplyDelta, ChannelStatus, ChatMessageAdded};
 use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::{ChannelChat, ChannelSink};
+use super::chatgpt_bot::ChatGptBot;
 use super::chatgpt_login::{ChatGptLogin, ChatGptStatus};
 use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey};
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
+use super::model_catalog::{self, BotModelCatalog};
 
 /// Every bot in the bots folder, by name.
 #[tauri::command]
@@ -45,6 +47,17 @@ use super::jev_key;
 pub async fn bots_list(root: State<'_, Arc<BotsRoot>>) -> Result<Vec<BotSummary>, IpcError> {
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::list(&root.0)?)).await
+}
+
+/// Loads the current provider's own catalog without sending a chat message.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_models(
+    chatgpt: State<'_, Arc<ChatGptBot>>,
+    provider: String,
+) -> Result<BotModelCatalog, IpcError> {
+    let chatgpt = Arc::clone(chatgpt.inner());
+    run_blocking(move || Ok(model_catalog::read(&provider, &chatgpt))).await
 }
 
 /// Reads the sidebar previews without opening or creating any threads.

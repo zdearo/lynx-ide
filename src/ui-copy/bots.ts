@@ -429,6 +429,15 @@ export const botsCopy = {
       empty: (name: string) => `Say hello to ${name}.`,
       failed: "The answer did not come",
       loadFailed: "Could not load the conversation",
+      olderMessages: "Load older messages",
+      newerMessages: "Load newer messages",
+      latestMessage: "Jump to latest",
+      hiddenRequests: (count: number) =>
+        count === 1
+          ? "1 pending request outside this view"
+          : `${count} pending requests outside this view`,
+      hiddenRequest: (index: number, time: string) =>
+        `Request ${index} · ${time}`,
       sendFailed: "Could not send the message",
       uiCut: "This part of the answer was cut short, so it could not be shown.",
       uiInvalid: "This part of the answer could not be shown.",

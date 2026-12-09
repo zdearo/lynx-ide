@@ -13,13 +13,22 @@ import {
 import { toast } from "sonner";
 
 import type { BotSummary, ChatMessage } from "@/bindings";
-import { refreshesBotsAfter } from "@/bots/access-request-model";
+import { isPending, refreshesBotsAfter } from "@/bots/access-request-model";
 import { useBotsStore } from "@/bots/bots-store";
 import { CopyButton } from "@/bots/CopyButton";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotComposer } from "@/bots/BotComposer";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
+import {
+  aroundMessage,
+  extendHistory,
+  historyRange,
+  savedReadingPosition,
+  saveReadingPosition,
+  type HistoryPage,
+  type ReadingPosition,
+} from "@/bots/conversation-history";
 import { createConversationScroll } from "@/bots/conversation-scroll";
 import { BotReplyContent } from "@/bots/generated-ui/BotReplyContent";
 import { atomicSpans, type AtomicSpan } from "@/bots/generated-ui/reply-blocks";
@@ -34,7 +43,14 @@ import {
 } from "@/bots/bot-chat-store";
 import { InterruptedNotice, QueuedTurns } from "@/bots/TurnNotices";
 import { turnErrorText } from "@/bots/turn-errors";
-import { usePacedText } from "@/bots/use-streamed-text";
+import { dropStream, usePacedText } from "@/bots/use-streamed-text";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
 
@@ -69,6 +85,8 @@ interface ConversationProps {
   wideReplies?: boolean;
   /** Team skips presentation for an off-screen node, without pausing the bot. */
   renderActive?: boolean;
+  /** The main view pages history and remembers where the person was reading. */
+  boundedHistory?: boolean;
 }
 
 export function Conversation(props: ConversationProps) {
@@ -87,16 +105,23 @@ function ConversationThread({
   approvals,
   wideReplies = false,
   renderActive = true,
+  boundedHistory = false,
 }: ConversationProps) {
-  const load = useBotChatStore((state) => state.load);
+  const load = useBotChatStore((state) =>
+    boundedHistory ? state.ensureHistory : state.load,
+  );
   const viewport = useRef<HTMLDivElement>(null);
   const [scroll] = useState(createConversationScroll);
   const [hasOpened, setHasOpened] = useState(renderActive);
   if (renderActive && !hasOpened) setHasOpened(true);
-  const followLatest = useCallback(
-    () => scroll.follow(viewport.current),
-    [scroll],
-  );
+  const jumpToTailRef = useRef<(() => void) | null>(null);
+  const registerTail = useCallback((callback: (() => void) | null) => {
+    jumpToTailRef.current = callback;
+  }, []);
+  const followLatest = useCallback(() => {
+    jumpToTailRef.current?.();
+    scroll.follow(viewport.current);
+  }, [scroll]);
 
   useEffect(() => {
     load(key).catch((error: unknown) =>
@@ -120,6 +145,8 @@ function ConversationThread({
               scroll={scroll}
               viewport={viewport}
               followLatest={followLatest}
+              boundedHistory={boundedHistory}
+              registerTail={registerTail}
             />
           )}
         </Activity>
@@ -165,6 +192,8 @@ interface ConversationLogProps extends Pick<
   scroll: ReturnType<typeof createConversationScroll>;
   viewport: RefObject<HTMLDivElement | null>;
   followLatest: () => void;
+  boundedHistory: boolean;
+  registerTail: (callback: (() => void) | null) => void;
 }
 
 const ConversationLog = memo(function ConversationLog({
@@ -178,8 +207,11 @@ const ConversationLog = memo(function ConversationLog({
   scroll,
   viewport,
   followLatest,
+  boundedHistory,
+  registerTail,
 }: ConversationLogProps) {
   const log = useRef<HTMLDivElement>(null);
+  const jumpFromMenu = useRef(false);
   // While hidden, keep the last snapshot instead of reacting to incoming
   // deltas. Activity also pauses effects (including the live reply's pacer).
   const selectThread = useMemo(() => {
@@ -188,6 +220,35 @@ const ConversationLog = memo(function ConversationLog({
       active ? threadOf(state, key) : frozen;
   }, [active, key]);
   const thread = useBotChatStore(selectThread);
+  const all = thread.messages ?? NO_MESSAGES;
+  const [initialPosition] = useState(() =>
+    boundedHistory ? savedReadingPosition(key) : undefined,
+  );
+  const [page, setPage] = useState<HistoryPage | null>(() =>
+    initialPosition ? aroundMessage(all, initialPosition.id) : null,
+  );
+  const restore = useRef<(ReadingPosition & { focus?: boolean }) | null>(
+    initialPosition ?? null,
+  );
+  const { range, rows, requests } = useMemo(() => {
+    const range = boundedHistory
+      ? historyRange(all, page)
+      : { start: 0, end: all.length };
+    return {
+      range,
+      rows: boundedHistory ? all.slice(range.start, range.end) : all,
+      requests: boundedHistory
+        ? all.filter(
+            (message, index) =>
+              (index < range.start || index >= range.end) &&
+              message.request &&
+              isPending(message.request),
+          )
+        : NO_MESSAGES,
+    };
+  }, [all, boundedHistory, page]);
+  const browseEarlier = range.end < all.length;
+  const older = range.start > 0;
   const status = thread.status;
   const writer = thread.streamingAuthor ?? status?.author ?? null;
   const replying =
@@ -212,6 +273,77 @@ const ConversationLog = memo(function ConversationLog({
     observer.observe(element);
     return () => observer.disconnect();
   }, [active, scroll, viewport]);
+
+  useLayoutEffect(() => {
+    if (!active || !boundedHistory) return;
+    const anchor = restore.current;
+    const element = viewport.current;
+    const row = anchor && log.current && findHistoryRow(log.current, anchor.id);
+    if (!anchor || !element || !row) return;
+    restore.current = null;
+    scroll.restore(
+      element,
+      element.scrollTop +
+        row.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        anchor.offset,
+    );
+    if (anchor.focus) row.focus({ preventScroll: true });
+  }, [active, boundedHistory, page, rows, scroll, viewport]);
+
+  useLayoutEffect(() => {
+    if (!boundedHistory || !active) return;
+    const element = viewport.current;
+    const content = log.current;
+    const tail = () => {
+      restore.current = null;
+      setPage(null);
+    };
+    registerTail(tail);
+    return () => {
+      registerTail(null);
+      if (element && content && element.clientHeight !== 0) {
+        saveReadingPosition(
+          key,
+          !browseEarlier && scroll.following()
+            ? null
+            : firstVisibleRow(element, content),
+        );
+      }
+    };
+  }, [
+    active,
+    boundedHistory,
+    browseEarlier,
+    registerTail,
+    key,
+    scroll,
+    viewport,
+  ]);
+
+  useEffect(() => {
+    if (!active || !boundedHistory) return;
+    const rendered = new Set(rows.map(({ id }) => id));
+    for (const [id, streamId] of Object.entries(thread.draining)) {
+      if (rendered.has(id)) continue;
+      // These rows have no pacer to report completion. Show the finished text
+      // when paging back instead of retaining an invisible stream indefinitely.
+      dropStream(streamKeyOf(key, streamId));
+      useBotChatStore.getState().settled(key, id);
+    }
+  }, [active, boundedHistory, key, rows, thread.draining]);
+
+  function loadMore(direction: "older" | "newer") {
+    if (!viewport.current || !log.current) return;
+    restore.current = firstVisibleRow(viewport.current, log.current);
+    setPage(extendHistory(all, range, direction));
+  }
+
+  function jumpToMessage(id: string) {
+    jumpFromMenu.current = true;
+    restore.current = { id, offset: 8, focus: true };
+    setPage(aroundMessage(all, id));
+  }
 
   const drain = useCallback(
     (id: string) => useBotChatStore.getState().settled(key, id),
@@ -286,56 +418,138 @@ const ConversationLog = memo(function ConversationLog({
   );
 
   return (
-    <div
-      ref={viewport}
-      data-chat-viewport=""
-      className="h-full min-h-0 overflow-y-auto [overflow-anchor:none]"
-      onScroll={(event) => scroll.scrolled(event.currentTarget)}
-    >
-      <div className="flex min-h-full flex-col justify-end">
-        <div
-          ref={log}
-          role="log"
-          aria-label={label}
-          className="flex flex-col gap-5 px-6 py-6"
-        >
-          <MessageHistory
-            messages={thread.messages}
-            turns={thread.turns}
-            draining={thread.draining}
-            deciding={thread.deciding}
-            thread={key}
-            empty={empty}
-            botOf={botOf}
-            generative={isBot}
-            wideReplies={wideReplies}
-            onDrained={drain}
-            onDecide={decide}
-            onRetry={retry}
-            onRespond={isBot && allowRespond ? respond : undefined}
-          />
-          {replying && (
-            <Reply
-              bot={botOf(writer)}
-              streaming={thread.streaming}
-              streamKey={streamKeyOf(key, thread.streamId)}
+    <div className="flex h-full min-h-0 flex-col">
+      {requests.length > 0 && (
+        <div className="flex justify-center border-b border-border/50 px-3 py-1">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost">
+                {text.hiddenRequests(requests.length)}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              onCloseAutoFocus={(event) => {
+                if (jumpFromMenu.current) event.preventDefault();
+                jumpFromMenu.current = false;
+              }}
+            >
+              {requests.map((message, index) => (
+                <DropdownMenuItem
+                  key={message.id}
+                  onSelect={() => jumpToMessage(message.id)}
+                >
+                  {text.hiddenRequest(
+                    index + 1,
+                    TIME.format(new Date(message.at * 1000)),
+                  )}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+      <div
+        ref={viewport}
+        data-chat-viewport=""
+        className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+        onScroll={(event) => {
+          scroll.scrolled(event.currentTarget);
+          if (boundedHistory && !page && !scroll.following() && older) {
+            // Don't slide the tail under somebody reading earlier messages
+            // while the bot or other channel members append new ones.
+            setPage({ first: all[range.start].id, last: null });
+          }
+        }}
+      >
+        <div className="flex min-h-full flex-col justify-end">
+          {older && (
+            <div className="flex justify-center px-3 pt-3">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => loadMore("older")}
+              >
+                {text.olderMessages}
+              </Button>
+            </div>
+          )}
+          <div
+            ref={log}
+            role="log"
+            aria-label={label}
+            className="flex flex-col gap-5 px-6 py-6"
+          >
+            <MessageHistory
+              messages={thread.messages === null ? null : rows}
+              turns={thread.turns}
+              draining={thread.draining}
+              deciding={thread.deciding}
+              thread={key}
+              empty={empty}
+              botOf={botOf}
               generative={isBot}
               wideReplies={wideReplies}
+              onDrained={drain}
+              onDecide={decide}
+              onRetry={retry}
+              onRespond={isBot && allowRespond ? respond : undefined}
             />
-          )}
-          {isBot && queued.length > 0 && (
-            <QueuedTurns
-              turns={queued}
-              canSend={!writing}
-              onCancel={cancel}
-              onSend={sendQueued}
-            />
+            {replying && !browseEarlier && (
+              <Reply
+                bot={botOf(writer)}
+                streaming={thread.streaming}
+                streamKey={streamKeyOf(key, thread.streamId)}
+                generative={isBot}
+                wideReplies={wideReplies}
+              />
+            )}
+            {isBot && queued.length > 0 && (
+              <QueuedTurns
+                turns={queued}
+                canSend={!writing}
+                onCancel={cancel}
+                onSend={sendQueued}
+              />
+            )}
+          </div>
+          {browseEarlier && (
+            <div className="flex flex-wrap justify-center gap-2 px-3 pb-3">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => loadMore("newer")}
+              >
+                {text.newerMessages}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={followLatest}>
+                {text.latestMessage}
+              </Button>
+            </div>
           )}
         </div>
       </div>
     </div>
   );
 });
+
+const NO_MESSAGES: ChatMessage[] = [];
+
+function findHistoryRow(log: HTMLElement, id: string) {
+  for (const row of log.children) {
+    if (row instanceof HTMLElement && row.dataset.messageId === id) return row;
+  }
+}
+
+function firstVisibleRow(view: HTMLElement, log: HTMLElement) {
+  const top = view.getBoundingClientRect().top;
+  for (const row of log.children) {
+    if (!(row instanceof HTMLElement) || !row.dataset.messageId) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top && rect.top < top + view.clientHeight)
+      return { id: row.dataset.messageId, offset: rect.top - top };
+  }
+  return null;
+}
 
 interface MessageHistoryProps extends Pick<
   Thread,
@@ -450,7 +664,12 @@ const Message = memo(function Message({
   const text = copy.bots.chat;
   if (message.author === "error") {
     return (
-      <p role="alert" className="pl-9 text-meta text-destructive">
+      <p
+        data-message-id={message.id}
+        tabIndex={-1}
+        role="alert"
+        className="pl-9 text-meta text-destructive"
+      >
         {text.failed}: {message.text}
       </p>
     );
@@ -458,7 +677,11 @@ const Message = memo(function Message({
   const mine = message.author === "user";
   const when = new Date(message.at * 1000);
   return (
-    <article className="group flex items-start gap-3">
+    <article
+      data-message-id={message.id}
+      tabIndex={-1}
+      className="group flex items-start gap-3"
+    >
       {mine ? (
         <span
           aria-hidden="true"

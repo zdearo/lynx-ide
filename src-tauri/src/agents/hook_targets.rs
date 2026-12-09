@@ -11,7 +11,7 @@ use super::harness::{HarnessId, executable_name, supported};
 use super::hook_install::{HookInstallError, HookInstallState, HookInstallStatus, probe_version};
 use super::hook_ownership::OwnershipBook;
 use super::omp_hooks;
-use super::opencode_hooks;
+use super::opencode_hooks::{self, OpencodeHookTarget};
 use super::plugin_file::PluginFileTarget;
 use super::skill_file;
 
@@ -22,6 +22,7 @@ pub enum HookTarget {
     Claude(ClaudeHookTarget),
     /// Codex's hooks file and its trust list in `config.toml`.
     Codex(CodexHookTarget),
+    Opencode(OpencodeHookTarget),
     /// A plugin file the agent loads from its own folder.
     Plugin(PluginFileTarget),
 }
@@ -96,7 +97,7 @@ impl HookTargets {
                 book,
                 executable,
             )),
-            opencode: HookTarget::Plugin(opencode_hooks::target(opencode, executable)),
+            opencode: HookTarget::Opencode(opencode_hooks::target(opencode, executable)),
             omp: HookTarget::Plugin(omp_hooks::target(
                 user_home.join(".omp").join("agent"),
                 executable,
@@ -117,6 +118,7 @@ impl HookTargets {
         match self.target(harness) {
             HookTarget::Claude(target) => target.status(probe_version(executable_name(harness))),
             HookTarget::Codex(target) => target.status(probe_version(executable_name(harness))),
+            HookTarget::Opencode(target) => target.status(),
             HookTarget::Plugin(target) => target.status(),
         }
     }
@@ -127,6 +129,7 @@ impl HookTargets {
         let mut status = match self.target(harness) {
             HookTarget::Claude(target) => target.install(probe_version(executable_name(harness))),
             HookTarget::Codex(target) => target.install(probe_version(executable_name(harness))),
+            HookTarget::Opencode(target) => target.install(),
             HookTarget::Plugin(target) => target.install(),
         }?;
         if let Err(error) = self.write_skill(harness) {
@@ -170,6 +173,7 @@ impl HookTargets {
         let mut status = match self.target(harness) {
             HookTarget::Claude(target) => target.remove(probe_version(executable_name(harness))),
             HookTarget::Codex(target) => target.remove(probe_version(executable_name(harness))),
+            HookTarget::Opencode(target) => target.remove(),
             HookTarget::Plugin(target) => target.remove(),
         }?;
         if let Err(error) = skill_file::remove(self.skills.of(harness)) {

@@ -23,6 +23,7 @@ export function ChannelChat({
     <>
       <BotWorkerProgress rows={progress} />
       <Conversation
+        boundedHistory
         thread={channelThread(channel.id)}
         label={text.log(channel.name)}
         placeholder={text.placeholder(channel.name)}

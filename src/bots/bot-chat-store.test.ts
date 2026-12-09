@@ -1187,3 +1187,43 @@ describe("deciding an access request", () => {
     expect(current().thinking).toBe(true);
   });
 });
+
+describe("reopening the history", () => {
+  beforeEach(() => {
+    useBotChatStore.getState().forget(THREAD);
+    resetMocks();
+  });
+
+  it("starts one request across concurrent opens and reuses it on a warm return", async () => {
+    const read = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    mocks.botsConversation.mockReturnValue(read.promise);
+    const store = useBotChatStore.getState();
+    const opening = store.ensureHistory(THREAD);
+    expect(store.ensureHistory(THREAD)).toBe(opening);
+    read.resolve(ok([saved("one", "Primeira", "user")]));
+    await opening;
+    store.added(THREAD, saved("two", "Mais recente", "user"));
+    await store.ensureHistory(THREAD);
+    expect(texts()).toEqual(["Primeira", "Mais recente"]);
+    expect(mocks.botsConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.botsTurns).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads saved history when events have only supplied a partial snapshot", async () => {
+    const store = useBotChatStore.getState();
+    store.added(THREAD, saved("live", "Mensagem ao vivo", "user"));
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("first", "Histórico", "user")]),
+    );
+    await store.ensureHistory(THREAD);
+    expect(texts()).toEqual(["Histórico", "Mensagem ao vivo"]);
+  });
+
+  it("retries if the first read failed", async () => {
+    mocks.botsConversation.mockRejectedValueOnce(new Error("bad disk"));
+    const store = useBotChatStore.getState();
+    await expect(store.ensureHistory(THREAD)).rejects.toThrow("bad disk");
+    await store.ensureHistory(THREAD);
+    expect(mocks.botsConversation).toHaveBeenCalledTimes(2);
+  });
+});

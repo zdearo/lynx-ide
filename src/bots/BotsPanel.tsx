@@ -1,18 +1,18 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { commands, type BotMessagePreview, type BotSummary } from "@/bindings";
+import type { BotMessagePreview, BotSummary } from "@/bindings";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { ChannelDialog } from "@/bots/ChannelDialog";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
+import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { useBotsStore } from "@/bots/bots-store";
 import { PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
-import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
@@ -34,7 +34,12 @@ export function BotsPanel() {
   const loadChannels = useBotsStore((state) => state.loadChannels);
   const askBotWizard = useDialogStore((state) => state.askBotWizard);
   const [creating, setCreating] = useState(false);
-  const [previews, setPreviews] = useState<BotMessagePreview[] | null>(null);
+  const previews = useBotPreviewStore((state) => state.previews);
+  const loadPreviews = useBotPreviewStore((state) => state.load);
+  const previewRevision = useBotPreviewStore((state) => state.revision);
+  const botsForPreview = bots?.length
+    ? JSON.stringify(bots.map(({ id }) => id).sort())
+    : null;
   const text = copy.bots;
   const channelText = text.channels;
 
@@ -51,35 +56,11 @@ export function BotsPanel() {
   }, [loadChannels, channelText.loadFailed]);
 
   useEffect(() => {
-    if (!bots?.length) return;
-    let active = true;
-    let version = 0;
-    const read = () => {
-      const request = ++version;
-      void unwrap(commands.botsMessagePreviews())
-        .then((found) => {
-          if (active && request === version) setPreviews(found);
-        })
-        .catch(() => {
-          // The live conversation still supplies a preview if the saved read fails.
-        });
-    };
-    read();
-    const unsubscribe = useBotsStore.subscribe((state, previous) => {
-      if (
-        bots.some(
-          ({ id }) =>
-            (previous.threadsByBot[id]?.length ?? 0) >
-            (state.threadsByBot[id]?.length ?? 0),
-        )
-      )
-        read();
+    if (botsForPreview === null) return;
+    void loadPreviews(botsForPreview).catch(() => {
+      // Live messages still supply previews if a saved read fails.
     });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, [bots]);
+  }, [botsForPreview, loadPreviews, previewRevision]);
 
   // Bots of one team sit together; a bot with no team comes first.
   const sorted = bots

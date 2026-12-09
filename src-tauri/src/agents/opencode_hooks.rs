@@ -1,20 +1,23 @@
-//! OpenCode status: a plugin file in OpenCode's config folder. OpenCode loads every plugin there
-//! when it starts, and the plugin hands each session event that matters to Lynx's relay. Nothing
-//! needs trusting, so the file is the whole integration.
+//! OpenCode 1 loads a server plugin. OpenCode 2 discovers a TUI entry point, which
+//! owns the correct terminal even when several terminals share one OpenCode server.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::activity::HookEvent;
+use super::hook_install::{HookInstallError, HookInstallState, HookInstallStatus};
 use super::plugin_file::PluginFileTarget;
 
 /// The plugin's file name. Its first line marks it as Lynx's, so removal never touches another.
 const FILE_NAME: &str = "lynx-agent-status.js";
+const TUI_DIR: &str = "lynx-agent-status-tui";
+const STATUS_EVENT: &str = "lynx.session.status";
+const PLUGIN: &str = include_str!("opencode_status.js");
 const MARKER: &str = "// Installed by Lynx: OpenCode status plugin.";
 
-/// The OpenCode events the plugin forwards. Everything else would cost a process per event.
-const FORWARDED_EVENTS: &[&str] = &[
+/// OpenCode status signals shown in Settings. The plugin coalesces them before relaying.
+const STATUS_SIGNALS: &[&str] = &[
     "session.created",
     "session.status",
     "session.idle",
@@ -22,11 +25,23 @@ const FORWARDED_EVENTS: &[&str] = &[
     "session.deleted",
     "permission.asked",
     "permission.replied",
+    "session.execution.started",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
 ];
 
 /// The event a forwarded OpenCode event stands for, or None when Lynx does not track it.
 pub fn event_from_payload(payload: &Value) -> Option<HookEvent> {
     match payload.get("type")?.as_str()? {
+        STATUS_EVENT => match payload.pointer("/properties/state")?.as_str()? {
+            "ready" => Some(HookEvent::Started),
+            "working" => Some(HookEvent::Working),
+            "needsYou" => Some(HookEvent::NeedsYou),
+            "finished" => Some(HookEvent::Finished),
+            "unknown" => Some(HookEvent::Unconfirmed),
+            _ => None,
+        },
         "session.created" => Some(HookEvent::Started),
         "session.status" => {
             let kind = payload
@@ -37,8 +52,9 @@ pub fn event_from_payload(payload: &Value) -> Option<HookEvent> {
                         .pointer("/properties/status")
                         .and_then(Value::as_str)
                 })?;
-            // Idle is left to session.idle, which says when the turn finished.
+            // Accept canonical idle from a still-installed legacy plugin as well.
             match kind {
+                "idle" => Some(HookEvent::Finished),
                 "busy" | "retry" | "pending" | "running" | "working" | "streaming" | "active" => {
                     Some(HookEvent::Working)
                 }
@@ -53,55 +69,79 @@ pub fn event_from_payload(payload: &Value) -> Option<HookEvent> {
     }
 }
 
-/// The plugin source for this app build. The relay path is baked in, as a JSON string so any
-/// character in the path is safe.
-pub fn plugin_source(executable: &Path) -> String {
-    let relay = serde_json::to_string(&executable.to_string_lossy()).unwrap_or_default();
-    let forwarded = serde_json::to_string(FORWARDED_EVENTS).unwrap_or_default();
-    format!(
-        r#"{MARKER}
-// Rewritten when Lynx's settings reconnect OpenCode; editing it by hand is undone that way.
-import {{ spawn }} from "node:child_process";
-
-const RELAY = {relay};
-const FORWARDED = new Set({forwarded});
-
-// Outside a Lynx terminal there is nobody to tell, so nothing is started.
-function forward(event) {{
-  if (!process.env.LYNX_SESSION_ID) return;
-  try {{
-    const child = spawn(RELAY, ["--agent-hook", "opencode"], {{
-      stdio: ["pipe", "ignore", "ignore"],
-    }});
-    child.on("error", () => {{}});
-    child.stdin.on("error", () => {{}});
-    child.stdin.end(JSON.stringify(event));
-  }} catch {{
-    // A status report must never break the agent.
-  }}
-}}
-
-export default {{
-  id: "lynx.agent-status",
-  server: async () => ({{
-    event: async ({{ event }}) => {{
-      if (FORWARDED.has(event?.type)) forward(event);
-    }},
-  }}),
-  setup() {{}},
-}};
-"#
-    )
+/// Session identity from the pane-local reporter; the legacy format names it at creation.
+pub fn session_id(payload: &Value) -> Option<&str> {
+    if payload.get("type").and_then(Value::as_str) == Some(STATUS_EVENT) {
+        payload.pointer("/properties/sessionID")?.as_str()
+    } else {
+        payload.pointer("/properties/info/id")?.as_str()
+    }
 }
 
-/// OpenCode's plugin: a file in the plugins folder of its config folder.
-pub fn target(config_dir: PathBuf, executable: Option<&Path>) -> PluginFileTarget {
-    PluginFileTarget::new(
-        config_dir.join("plugins").join(FILE_NAME),
-        MARKER.to_owned(),
-        executable.map(plugin_source),
-        FORWARDED_EVENTS,
-    )
+pub fn plugin_source(executable: &Path) -> String {
+    let relay = serde_json::to_string(&executable.to_string_lossy()).unwrap_or_default();
+    PLUGIN.replace("\"__LYNX_RELAY_PATH__\"", &relay)
+}
+
+/// Separate entry points let V1 keep discovering its file and V2 run status
+/// inside each terminal's TUI without editing the user's OpenCode configuration.
+#[derive(Clone)]
+pub struct OpencodeHookTarget {
+    legacy: PluginFileTarget,
+    tui: PluginFileTarget,
+    plugins: PathBuf,
+}
+
+impl OpencodeHookTarget {
+    pub fn status(&self) -> HookInstallStatus {
+        let mut legacy = self.legacy.status();
+        let tui = self.tui.status();
+        if tui.state == HookInstallState::Error {
+            return tui;
+        }
+        if legacy.state == HookInstallState::Error || legacy.state == tui.state {
+            return legacy;
+        }
+        legacy.state = HookInstallState::Partial;
+        legacy.detail =
+            Some("Repair the connection to update both OpenCode status plugins.".to_owned());
+        legacy
+    }
+
+    pub fn install(&self) -> Result<HookInstallStatus, HookInstallError> {
+        // Check both paths before writing either, so an unrelated existing
+        // file with the reserved name is never overwritten.
+        self.tui.check_install()?;
+        self.legacy.check_install()?;
+        self.tui.install()?;
+        self.legacy.install()?;
+        Ok(self.status())
+    }
+
+    pub fn remove(&self) -> Result<HookInstallStatus, HookInstallError> {
+        self.legacy.remove()?;
+        let owned = matches!(
+            self.tui.status().state,
+            HookInstallState::Installed | HookInstallState::Partial
+        );
+        self.tui.remove()?;
+        if owned {
+            // Never remove other files from the user's plugin directory.
+            let _ = std::fs::remove_dir(self.plugins.join(TUI_DIR));
+        }
+        Ok(self.status())
+    }
+}
+
+pub fn target(config_dir: PathBuf, executable: Option<&Path>) -> OpencodeHookTarget {
+    let plugins = config_dir.join("plugins");
+    let source = executable.map(plugin_source);
+    let entry = |file, code| PluginFileTarget::new(file, MARKER.to_owned(), code, STATUS_SIGNALS);
+    OpencodeHookTarget {
+        legacy: entry(plugins.join(FILE_NAME), source.clone()),
+        tui: entry(plugins.join(TUI_DIR).join("tui.js"), source),
+        plugins,
+    }
 }
 
 #[cfg(test)]
@@ -111,7 +151,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::agents::activity::{AgentActivity, AgentStatus};
     use crate::agents::hook_install::HookInstallState;
+    use crate::orchestration::agent_wake::free_to_type;
 
     const EXE: &str = "/opt/lynx/lynx-ide";
 
@@ -146,20 +188,77 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_session_is_working_and_an_idle_one_waits_for_session_idle() {
+    fn canonical_idle_and_legacy_idle_both_end_a_turn() {
         let status = |kind: &str| json!({ "type": "session.status", "properties": { "status": { "type": kind } } });
         assert_eq!(
             event_from_payload(&status("busy")),
             Some(HookEvent::Working)
         );
-        assert_eq!(event_from_payload(&status("idle")), None);
+        assert_eq!(
+            event_from_payload(&status("idle")),
+            Some(HookEvent::Finished)
+        );
+        assert_eq!(
+            event_from_payload(
+                &json!({"type": "session.status", "properties": {"status": "idle"}})
+            ),
+            Some(HookEvent::Finished)
+        );
+    }
+
+    #[test]
+    fn the_same_worker_can_take_new_input_only_after_confirmed_idle() {
+        let mut activity = AgentActivity::default();
+        let mut on_status = |status: &str| {
+            let event = json!({
+                "type": "session.status",
+                "properties": { "status": { "type": status } }
+            });
+            activity.on_hook(event_from_payload(&event).expect("known status"))
+        };
+        let busy = on_status("busy");
+        assert_eq!(busy, Some(AgentStatus::Working));
+        assert!(!free_to_type(busy, false));
+        let done = on_status("idle");
+        assert_eq!(done, Some(AgentStatus::Done));
+        assert!(free_to_type(done, false));
+        assert!(!free_to_type(done, true));
+        assert_eq!(
+            activity.on_hook(HookEvent::Unconfirmed),
+            Some(AgentStatus::Unknown)
+        );
+        assert!(!free_to_type(Some(AgentStatus::Unknown), false));
+    }
+
+    #[test]
+    fn pane_reports_only_valid_state_and_its_own_session() {
+        let report = |state: &str| {
+            json!({
+                "type": STATUS_EVENT,
+                "properties": { "state": state, "sessionID": "ses_pane" }
+            })
+        };
+        assert_eq!(
+            event_from_payload(&report("finished")),
+            Some(HookEvent::Finished)
+        );
+        assert_eq!(
+            event_from_payload(&report("ready")),
+            Some(HookEvent::Started)
+        );
+        assert_eq!(
+            event_from_payload(&report("unknown")),
+            Some(HookEvent::Unconfirmed)
+        );
+        assert_eq!(event_from_payload(&report("bogus")), None);
+        assert_eq!(session_id(&report("finished")), Some("ses_pane"));
     }
 
     #[test]
     fn the_plugin_names_the_relay_and_the_forwarded_events() {
         let source = plugin_source(Path::new(EXE));
         assert!(source.starts_with(MARKER));
-        assert!(source.contains("const RELAY = \"/opt/lynx/lynx-ide\";"));
+        assert!(source.contains("const relay = \"/opt/lynx/lynx-ide\";"));
         assert!(source.contains("\"permission.asked\""));
         assert!(source.contains("--agent-hook"));
     }
@@ -174,6 +273,44 @@ mod tests {
 
         assert_eq!(target.status().state, HookInstallState::Installed);
         assert!(dir.path().join("plugins").join(FILE_NAME).exists());
+        assert!(
+            dir.path()
+                .join("plugins")
+                .join(TUI_DIR)
+                .join("tui.js")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn an_existing_legacy_only_install_can_be_repaired_without_touching_config() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("opencode.jsonc");
+        let contents = "{ /* a user config comment */ }";
+        fs::write(&config, contents).expect("config");
+        let plugin = target(dir.path().to_path_buf(), Some(Path::new(EXE)));
+        plugin.legacy.install().expect("legacy only");
+        assert_eq!(plugin.status().state, HookInstallState::Partial);
+
+        plugin.install().expect("repair");
+        assert_eq!(plugin.status().state, HookInstallState::Installed);
+        assert_eq!(fs::read_to_string(config).expect("config"), contents);
+    }
+
+    #[test]
+    fn an_unrelated_tui_entry_does_not_get_overwritten() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let plugins = dir.path().join("plugins");
+        let tui = plugins.join(TUI_DIR);
+        fs::create_dir_all(&tui).expect("tui dir");
+        fs::write(tui.join("tui.js"), "// not ours").expect("external plugin");
+        let plugin = target(dir.path().to_path_buf(), Some(Path::new(EXE)));
+        assert!(plugin.install().is_err());
+        assert!(!plugins.join(FILE_NAME).exists());
+        assert_eq!(
+            fs::read_to_string(tui.join("tui.js")).expect("external plugin"),
+            "// not ours"
+        );
     }
 
     #[test]

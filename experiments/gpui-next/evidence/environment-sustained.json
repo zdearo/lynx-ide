@@ -1,0 +1,23 @@
+{
+  "scope": "Lynx GPUI Next PTY/ANSI parser/viewport snapshots; no UI or model requests",
+  "binary_sha256": "94525b69ee2cec186b352170d07afec5c44de406e2cd478c8c761ea6befa3bfb",
+  "os": "Linux",
+  "kernel": "6.18.64",
+  "architecture": "x86_64",
+  "cpu_model": "AMD EPYC 9V74 80-Core Processor",
+  "logical_cpus_available": 9,
+  "display_isolated": true,
+  "runs": 3,
+  "seconds": 10,
+  "counts": [
+    100
+  ],
+  "rates_hz": [
+    20
+  ],
+  "source_sha256": {
+    "src/terminal.rs": "2b033f0e2ba9c5208a1c9497381a743d4e71c344d8a7413994124ecf8c060bbb",
+    "examples/pty_stress.rs": "450f8b6b33ac9ae476cfe03df1063154a016147a1874ccfc46e8f7bb89347892",
+    "Cargo.lock": "3e390f4879cabfec916fec04b6959807aa72dc11cbe4e238383a0b5f554bde97"
+  }
+}

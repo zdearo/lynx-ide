@@ -1,0 +1,33 @@
+[package]
+name = "lynx-gpui-next"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui"]
+
+[[bin]]
+name = "lynx-gpui-next"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+anyhow = "1"
+gpui = { version = "=0.2.2", default-features = false, features = ["x11", "font-kit"], optional = true }
+portable-pty = "0.9"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+uuid = { version = "1", features = ["v5"] }
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+vt100 = "0.16"
+
+tempfile = "3"
+unicode-segmentation = "1"
+async-channel = "2"
+
+# GPUI -> Zed util -> xattr 0.2 uses the libc ENOATTR alias removed on Linux.
+[patch.crates-io]
+xattr = { path = "vendor/xattr-0.2.3" }

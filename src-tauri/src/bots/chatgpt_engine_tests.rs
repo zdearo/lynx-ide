@@ -81,6 +81,51 @@ fn catalog_contains_only_listed_unique_slugs_in_provider_order() {
 }
 
 #[test]
+fn catalog_can_include_large_model_metadata_without_losing_listed_models() {
+    let catalog = json!({"models": [
+        {"slug":"first","display_name":"First","visibility":"list","base_instructions":"x".repeat(600 * 1024)},
+        {"slug":"second","display_name":"Second","visibility":"list"},
+    ]});
+    let bytes = serde_json::to_vec(&catalog).expect("fixture");
+    assert!(bytes.len() > 512 * 1024);
+    let models = read_model_catalog(Cursor::new(bytes)).expect("catalog fits");
+    assert_eq!(
+        models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["first", "second"]
+    );
+}
+
+#[test]
+fn catalog_limit_still_bounds_the_read_and_has_its_own_error() {
+    let error = read_model_catalog(io::repeat(b'x')).unwrap_err();
+    assert!(error.contains("4 MiB limit"));
+}
+
+#[test]
+fn catalog_transport_errors_are_distinct_and_do_not_surface_body_details() {
+    struct FailedRead(io::ErrorKind);
+
+    impl Read for FailedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(self.0, "private response details"))
+        }
+    }
+
+    for (kind, hint) in [
+        (io::ErrorKind::TimedOut, "timed out"),
+        (io::ErrorKind::UnexpectedEof, "interrupted"),
+        (io::ErrorKind::InvalidData, "could not finish reading"),
+    ] {
+        let message = read_model_catalog(FailedRead(kind)).unwrap_err();
+        assert!(message.contains(hint));
+        assert!(!message.contains("private response details"));
+    }
+}
+
+#[test]
 fn stream_handles_crlf_comments_multiline_frames_and_only_exposes_reply_text() {
     let input = concat!(
         ": keepalive\r\n\r\n",

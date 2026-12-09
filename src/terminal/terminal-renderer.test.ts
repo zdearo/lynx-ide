@@ -208,6 +208,26 @@ describe("WebglBudget", () => {
     expect(fake.created).toHaveLength(0);
   });
 
+  it("does not take a hidden context when the requesting view changes during import", async () => {
+    const budget = new WebglBudget(1);
+    const first = slotIn(budget, "first");
+    const next = slotIn(budget, "next");
+    budget.markSeen("first", 1);
+    budget.markSeen("next", 2);
+    await first.show();
+    let allowed = true;
+    const pending = next.show(() => allowed);
+    allowed = false;
+    await pending;
+
+    expect(first.attached).toBe(true);
+    expect(next.attached).toBe(false);
+    expect(fake.created).toHaveLength(1);
+    allowed = true;
+    await next.show(() => allowed);
+    expect(next.attached).toBe(true);
+  });
+
   it("refits the terminal when the context is lost, because the DOM renderer measures a cell differently", async () => {
     const onRenderer = vi.fn();
     const { terminal } = fakeTerminal();

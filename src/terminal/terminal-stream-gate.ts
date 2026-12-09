@@ -34,7 +34,7 @@ function sliceReplay(data: string): string[] {
 
 /** Where the gate writes: the terminal's queue, which writes one piece at a time, in order. */
 export interface GateOutput {
-  push(data: string | Uint8Array, done?: () => void): void;
+  push(data: string | Uint8Array, done?: () => void, replay?: boolean): void;
 }
 
 /**
@@ -74,6 +74,7 @@ export class TerminalStreamGate {
       this.output.push(
         slice,
         index === slices.length - 1 ? onReplayed : undefined,
+        true,
       );
     });
     this.lastSeq = snapshot.lastSeq;

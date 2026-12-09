@@ -8,6 +8,7 @@ export type WriteData = string | Uint8Array;
 interface Pending {
   data: WriteData;
   done?: () => void;
+  replay: boolean;
 }
 
 export class TerminalWriteQueue {
@@ -19,11 +20,14 @@ export class TerminalWriteQueue {
   constructor(
     /** Writes to the terminal; `done` is called once the terminal has parsed the data. */
     private readonly write: (data: WriteData, done: () => void) => void,
-    private readonly schedule: (run: () => void) => () => void = nextFrame,
+    private readonly schedule: (
+      run: () => void,
+    ) => () => void = nextTerminalWriteFrame,
+    private readonly scheduleReplay = schedule,
   ) {}
 
-  push(data: WriteData, done?: () => void): void {
-    this.pending.push({ data, done });
+  push(data: WriteData, done?: () => void, replay = false): void {
+    this.pending.push({ data, done, replay });
     this.kick();
   }
 
@@ -39,7 +43,10 @@ export class TerminalWriteQueue {
   private kick(): void {
     if (this.scheduled || this.busy || this.pending.length === 0) return;
     this.scheduled = true;
-    this.cancelRun = this.schedule(() => {
+    const schedule = this.pending[0].replay
+      ? this.scheduleReplay
+      : this.schedule;
+    this.cancelRun = schedule(() => {
       this.scheduled = false;
       this.pump();
     });
@@ -59,7 +66,7 @@ export class TerminalWriteQueue {
   }
 }
 
-function nextFrame(run: () => void): () => void {
+export function nextTerminalWriteFrame(run: () => void): () => void {
   const frame = requestAnimationFrame(run);
   return () => cancelAnimationFrame(frame);
 }

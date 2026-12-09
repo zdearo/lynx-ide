@@ -7,7 +7,7 @@ import type { Terminal } from "@xterm/xterm";
  * context keeps running and keeps its scrollback, and it gets a context back when it is asked for again.
  */
 export class WebglBudget {
-  /** Slots holding a context, or loading one. */
+  /** Slots holding a context. */
   private readonly holders: WebglRendererSlot[] = [];
   /** When each terminal was last on a screen; the one seen least recently gives its context up first. */
   private readonly seen = new Map<string, number>();
@@ -90,7 +90,7 @@ function disposeAddon(addon: WebglAddon): void {
 export class WebglRendererSlot {
   /** Whether the terminal is on a screen now. Set by the view; a visible terminal keeps its context. */
   visible = false;
-  private state: "none" | "loading" | "attached" = "none";
+  private loading: object | null = null;
   private addon: WebglAddon | null = null;
   private disposed = false;
 
@@ -102,20 +102,22 @@ export class WebglRendererSlot {
     private readonly onRenderer: () => void,
   ) {}
 
-  /** Asks for a context. A terminal that holds one keeps it; otherwise it takes one when the budget gives it one. */
-  async show(): Promise<void> {
-    if (this.disposed) return;
-    if (this.state !== "none") {
-      this.budget.claim(this);
+  /** Waits for the addon before taking budget from another terminal. */
+  async show(canAttach: () => boolean = () => true): Promise<void> {
+    if (this.disposed || this.addon || this.loading || !canAttach()) return;
+    const ticket = {};
+    this.loading = ticket;
+    let Addon: typeof WebglAddon;
+    try {
+      ({ WebglAddon: Addon } = await import("@xterm/addon-webgl"));
+    } catch {
+      if (this.loading === ticket) this.loading = null;
       return;
     }
-    if (!this.budget.claim(this)) return;
-    this.state = "loading";
-
-    // Loaded on first use, so the startup bundle does not carry the addon.
-    const { WebglAddon: Addon } = await import("@xterm/addon-webgl");
-    // Released while the module was loading, so there is nothing to attach.
-    if (this.state !== "loading") return;
+    if (this.loading !== ticket) return;
+    this.loading = null;
+    // The view may have moved or lost focus while the module was loading.
+    if (!canAttach() || !this.budget.claim(this)) return;
 
     let addon: WebglAddon | undefined;
     try {
@@ -136,13 +138,12 @@ export class WebglRendererSlot {
       this.onRenderer();
     });
     this.addon = loaded;
-    this.state = "attached";
     this.onRenderer();
   }
 
   /** Whether the terminal holds its context now: a context it holds comes back without waiting its turn. */
   get attached(): boolean {
-    return this.state === "attached";
+    return this.addon !== null;
   }
 
   setVisible(visible: boolean): void {
@@ -167,7 +168,7 @@ export class WebglRendererSlot {
   }
 
   private forget(): void {
-    this.state = "none";
+    this.loading = null;
     this.budget.forget(this);
   }
 }

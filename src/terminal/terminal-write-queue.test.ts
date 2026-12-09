@@ -87,6 +87,26 @@ describe("TerminalWriteQueue", () => {
     expect(terminal.written).toEqual(["a", "b"]);
   });
 
+  it("can schedule replay globally without throttling subsequent live writes", () => {
+    const terminal = parsingTerminal();
+    const live = framesByHand();
+    const replay = framesByHand();
+    const queue = new TerminalWriteQueue(
+      terminal.write,
+      live.schedule,
+      replay.schedule,
+    );
+    queue.push("history", undefined, true);
+    queue.push("live");
+    expect(live.frames).toHaveLength(0);
+
+    replay.frames.shift()?.();
+    expect(terminal.written).toEqual(["history"]);
+    terminal.parsed.shift()?.();
+    live.frames.shift()?.();
+    expect(terminal.written).toEqual(["history", "live"]);
+  });
+
   it("writes in order, one per frame, each once the terminal has parsed the one before", () => {
     const terminal = parsingTerminal();
     const frames = framesByHand();

@@ -70,6 +70,30 @@ describe("nextPacedText", () => {
     expect(nextPacedText(head, target, spans, 1)).toBe(`${head}${UI}`);
   });
 
+  it("uses one budget across multiple prose regions without cutting a block or a grapheme", () => {
+    const head = "é.\n\n";
+    const between = "\n\n👩🏽‍💻 texto.\n\n";
+    const tail = "\n\nFim.";
+    const target = `${head}${UI}${between}${UI}${tail}`;
+    const spans = atomicSpans(target);
+    const throughFirst = `${head}${UI}`;
+    expect(nextPacedText("", target, spans, head.length)).toBe(head);
+    expect(nextPacedText("", target, spans, head.length + 1)).toBe(
+      throughFirst,
+    );
+    expect(nextPacedText(throughFirst, target, spans, 3)).toBe(
+      `${throughFirst}\n\n👩🏽‍💻`,
+    );
+    expect(
+      nextPacedText(
+        throughFirst,
+        target,
+        spans,
+        between.length + UI.length + 1,
+      ),
+    ).toBe(`${throughFirst}${between}${UI}\n`);
+  });
+
   it("takes a closed UI block in one step, so its JSON costs no frames", () => {
     const head = "Veja abaixo.\n\n";
     const tail = "\n\nFim.";

@@ -6461,6 +6461,17 @@ await session("?mock=full", 1480, 860, async (p) => {
       narrow.width < wide.width - 80,
     JSON.stringify({ normal, wide, narrow }),
   );
+
+  await composer.fill("This draft has not been sent.");
+  await bot.getByRole("button", { name: "Close chat", exact: true }).click();
+  await composer.waitFor({ state: "detached" });
+  await bot.press("Enter");
+  await composer.waitFor();
+  await reply.waitFor();
+  check(
+    "a Team bot keeps the unsent draft and the saved reply after reopening",
+    (await composer.inputValue()) === "This draft has not been sent.",
+  );
 });
 
 // A card's corner, from its transform, in model units: the zoom is taken out, so differences are card widths and rows.

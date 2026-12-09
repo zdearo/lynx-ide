@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import { GeneratedBotUi } from "@/bots/generated-ui/GeneratedBotUi";
@@ -17,7 +17,7 @@ interface BotReplyContentProps {
 }
 
 /** A bot's reply in a 1:1 chat: its Markdown, and each `lynx-ui` block as a UI or a readable notice. */
-export function BotReplyContent({
+export const BotReplyContent = memo(function BotReplyContent({
   text,
   state,
   onRespond,
@@ -53,14 +53,10 @@ export function BotReplyContent({
         if (part.kind === "cut") {
           return <UiNotice key={index}>{copy.bots.chat.uiCut}</UiNotice>;
         }
-        const spec = parseGeneratedUiSpec(part.raw);
-        if (spec === null) {
-          return <UiNotice key={index}>{copy.bots.chat.uiInvalid}</UiNotice>;
-        }
         return (
-          <GeneratedBotUi
+          <ReplyWidget
             key={index}
-            spec={spec}
+            raw={part.raw}
             interactive={state === "complete"}
             onRespond={state === "complete" ? onRespond : undefined}
           />
@@ -68,7 +64,28 @@ export function BotReplyContent({
       })}
     </>
   );
-}
+});
+
+/** A closed block stays the same as the prose after it streams in. */
+const ReplyWidget = memo(function ReplyWidget({
+  raw,
+  interactive,
+  onRespond,
+}: {
+  raw: string;
+  interactive: boolean;
+  onRespond?: (response: string) => Promise<void>;
+}) {
+  const spec = useMemo(() => parseGeneratedUiSpec(raw), [raw]);
+  if (spec === null) return <UiNotice>{copy.bots.chat.uiInvalid}</UiNotice>;
+  return (
+    <GeneratedBotUi
+      spec={spec}
+      interactive={interactive}
+      onRespond={onRespond}
+    />
+  );
+});
 
 function UiNotice({ children }: { children: string }) {
   return <p className="my-1.5 text-meta text-muted-foreground">{children}</p>;

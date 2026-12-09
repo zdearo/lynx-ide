@@ -41,6 +41,14 @@ import {
 const THREAD = botThread("ada", "t1");
 const ok = <T>(data: T) => ({ status: "ok" as const, data });
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+
 /** A message the backend saved, with its real id. */
 function saved(
   id: string,
@@ -146,6 +154,259 @@ describe("loading a conversation that is already on screen", () => {
 
     expect(queuedOf(current())).toEqual([turn("q1", "queued", "E depois?")]);
     expect(texts()).toEqual(["Olá"]);
+  });
+});
+
+describe("conversation reads that overlap", () => {
+  beforeEach(() => {
+    useBotChatStore.setState({ threads: {} });
+    resetMocks();
+  });
+
+  it("does not bring back Stop after an older running snapshot follows the completed one", async () => {
+    const question = saved("r1", "Primeira", "user");
+    const reply = saved("r1-reply", "Tudo certo.", "bot");
+    const staleHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    showing([question], {
+      turns: [turn("r1", "running", question.text)],
+      thinking: true,
+      streaming: "Tudo",
+      streamingAuthor: "ada",
+      streamId: 3,
+    });
+    mocks.botsConversation.mockReturnValueOnce(staleHistory.promise);
+    mocks.botsTurns.mockResolvedValueOnce(ok([turn("r1", "running")]));
+    const reopen = useBotChatStore.getState().load(THREAD);
+
+    mocks.botsConversation.mockResolvedValue(ok([question, reply]));
+    await useBotChatStore.getState().turnsChanged(THREAD);
+    expect(isWriting(current())).toBe(false);
+
+    staleHistory.resolve(ok([question]));
+    await reopen;
+
+    expect(current().turns).toEqual([]);
+    expect(isWriting(current())).toBe(false);
+    expect(current().draining).toEqual({ "r1-reply": 3 });
+    expect(texts()).toEqual(["Primeira", "Tudo certo."]);
+  });
+
+  it("does not let an older turns-only refresh restore a finished or cancelled turn", async () => {
+    const staleTurns = deferred<ReturnType<typeof ok<TurnRecord[]>>>();
+    const readStarted = deferred<void>();
+    showing([], { turns: [turn("run", "running"), turn("later", "queued")] });
+    mocks.botsQueueCancel.mockResolvedValue(ok(null));
+    mocks.botsTurns.mockImplementationOnce(() => {
+      readStarted.resolve();
+      return staleTurns.promise;
+    });
+    const cancellation = useBotChatStore
+      .getState()
+      .cancelQueued(THREAD, "later");
+    await readStarted.promise;
+
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved("run-reply", "Acabou.", "bot")]),
+    );
+    await useBotChatStore.getState().turnsChanged(THREAD);
+    staleTurns.resolve(ok([turn("run", "running")]));
+    await cancellation;
+
+    expect(isWriting(current())).toBe(false);
+    expect(texts()).toEqual(["Acabou."]);
+  });
+
+  it("merges history without rewinding newer turns or stopping their live reply", async () => {
+    const olderHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const latestTurn = turn("t2", "running");
+    showing([saved("u1", "oi", "user")], {
+      thinking: true,
+      streaming: "Resposta da segunda",
+      streamingAuthor: "ada",
+      streamId: 6,
+      turns: [latestTurn, turn("later", "queued")],
+    });
+    mocks.botsConversation.mockReturnValueOnce(olderHistory.promise);
+    mocks.botsTurns.mockResolvedValueOnce(ok([turn("u1", "running")]));
+    const reopen = useBotChatStore.getState().load(THREAD);
+
+    mocks.botsQueueCancel.mockResolvedValue(ok(null));
+    mocks.botsTurns.mockResolvedValue(ok([latestTurn]));
+    await useBotChatStore.getState().cancelQueued(THREAD, "later");
+
+    olderHistory.resolve(
+      ok([
+        saved("u1", "oi", "user"),
+        saved("u1-reply", "Primeira resposta", "bot"),
+      ]),
+    );
+    await reopen;
+
+    expect(current().turns).toEqual([latestTurn]);
+    expect(current().streaming).toBe("Resposta da segunda");
+    expect(current().streamId).toBe(6);
+    expect(texts()).toEqual(["oi", "Primeira resposta"]);
+  });
+
+  it("versions channels independently, keeping newer history and concurrent chat events", async () => {
+    const OLD = channelThread("old");
+    const OTHER = channelThread("other");
+    const staleHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const otherHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    mocks.channelsConversation
+      .mockReturnValueOnce(staleHistory.promise)
+      .mockReturnValueOnce(otherHistory.promise)
+      .mockResolvedValueOnce(ok([saved("newer", "atualizada", "bot")]));
+    const stale = useBotChatStore.getState().load(OLD);
+    const other = useBotChatStore.getState().load(OTHER);
+    useBotChatStore
+      .getState()
+      .added(OLD, saved("event", "chegou por evento", "user"));
+    await useBotChatStore.getState().load(OLD);
+    staleHistory.resolve(ok([saved("older", "versão antiga", "bot")]));
+    otherHistory.resolve(ok([saved("other", "outra conversa", "bot")]));
+    await Promise.all([stale, other]);
+
+    const { threads } = useBotChatStore.getState();
+    expect(threads[OLD]?.messages?.map((m) => m.text)).toEqual([
+      "atualizada",
+      "chegou por evento",
+    ]);
+    expect(threads[OTHER]?.messages?.map((m) => m.text)).toEqual([
+      "outra conversa",
+    ]);
+  });
+
+  it("does not resurrect deleted conversations and allows a fresh load", async () => {
+    const staleBot = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const staleChannel = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const channel = channelThread("remove");
+    mocks.botsConversation
+      .mockReturnValueOnce(staleBot.promise)
+      .mockResolvedValue(ok([saved("new", "novo", "user")]));
+    mocks.channelsConversation.mockReturnValueOnce(staleChannel.promise);
+    const readBot = useBotChatStore.getState().turnsChanged(THREAD);
+    const readChannel = useBotChatStore.getState().load(channel);
+    useBotChatStore.getState().forgetBot("ada");
+    useBotChatStore.getState().forget(channel);
+    await useBotChatStore.getState().load(THREAD);
+
+    staleBot.resolve(ok([saved("old", "antigo", "user")]));
+    staleChannel.resolve(ok([saved("old", "canal antigo", "user")]));
+    await Promise.all([readBot, readChannel]);
+
+    expect(texts()).toEqual(["novo"]);
+    expect(useBotChatStore.getState().threads[channel]).toBeUndefined();
+  });
+
+  it("does not bring back a forgotten thread when a submission finishes", async () => {
+    const submitted = deferred<ReturnType<typeof ok<{ status: "queued" }>>>();
+    mocks.botsQueueSend.mockReturnValue(submitted.promise);
+    const send = useBotChatStore.getState().send(THREAD, "Mensagem nova");
+    useBotChatStore.getState().forget(THREAD);
+    submitted.resolve(ok({ status: "queued" }));
+    await send;
+
+    expect(useBotChatStore.getState().threads[THREAD]).toBeUndefined();
+    expect(mocks.botsConversation).not.toHaveBeenCalled();
+  });
+
+  it("does not settle a new wake that started while a turn read was pending", async () => {
+    const history = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const store = useBotChatStore.getState();
+    showing([]);
+    mocks.botsConversation.mockReturnValueOnce(history.promise);
+    const completed = store.turnsChanged(THREAD);
+    store.delta(THREAD, "ada", "Novo aviso");
+    history.resolve(ok([]));
+    await completed;
+
+    expect(current().thinking).toBe(true);
+    expect(current().streaming).toBe("Novo aviso");
+  });
+
+  it("does not restore a cancelled turn before the cancellation refresh arrives", async () => {
+    const olderHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
+    const currentTurns = deferred<ReturnType<typeof ok<TurnRecord[]>>>();
+    const refreshStarted = deferred<void>();
+    const cancelled = turn("q1", "queued");
+    showing([], { turns: [cancelled] });
+    mocks.botsConversation.mockReturnValueOnce(olderHistory.promise);
+    mocks.botsTurns.mockResolvedValueOnce(ok([cancelled]));
+    const reopen = useBotChatStore.getState().load(THREAD);
+
+    mocks.botsQueueCancel.mockResolvedValue(ok(null));
+    mocks.botsTurns.mockImplementationOnce(() => {
+      refreshStarted.resolve();
+      return currentTurns.promise;
+    });
+    const cancel = useBotChatStore.getState().cancelQueued(THREAD, "q1");
+    await refreshStarted.promise;
+    olderHistory.resolve(ok([]));
+    await reopen;
+    expect(queuedOf(current())).toEqual([]);
+
+    currentTurns.resolve(ok([]));
+    await cancel;
+  });
+
+  it("does not show a locally queued turn again after cancellation is acknowledged", async () => {
+    const submitted = deferred<ReturnType<typeof ok<{ status: "queued" }>>>();
+    const currentTurn = turn("run", "running");
+    showing([], { turns: [currentTurn], thinking: true });
+    mocks.botsQueueSend.mockReturnValue(submitted.promise);
+    mocks.botsTurns.mockResolvedValue(ok([currentTurn]));
+    mocks.botsQueueCancel.mockResolvedValue(ok(null));
+    const send = useBotChatStore.getState().send(THREAD, "Cancelar esta");
+    const queued = queuedOf(current());
+    expect(queued).toHaveLength(1);
+
+    await useBotChatStore
+      .getState()
+      .cancelQueued(THREAD, queued[0].question.id);
+    expect(queuedOf(current())).toEqual([]);
+    submitted.resolve(ok({ status: "queued" }));
+    await send;
+    expect(queuedOf(current())).toEqual([]);
+  });
+
+  it("does not erase an optimistic message before IPC acknowledges its submission", async () => {
+    const submitted = deferred<ReturnType<typeof ok<{ status: "queued" }>>>();
+    let turnId = "";
+    mocks.botsQueueSend.mockImplementation((_bot, _thread, id: string) => {
+      turnId = id;
+      return submitted.promise;
+    });
+    const send = useBotChatStore.getState().send(THREAD, "Mensagem nova");
+    await useBotChatStore.getState().load(THREAD);
+    expect(texts()).toEqual(["Mensagem nova"]);
+
+    mocks.botsConversation.mockResolvedValue(
+      ok([saved(turnId, "Mensagem nova", "user")]),
+    );
+    submitted.resolve(ok({ status: "queued" }));
+    await send;
+
+    expect(texts()).toEqual(["Mensagem nova"]);
+    expect(current().messages?.[0]?.id).toBe(turnId);
+  });
+
+  it("does not erase an optimistically queued follow-up before it is acknowledged", async () => {
+    const submitted = deferred<ReturnType<typeof ok<{ status: "queued" }>>>();
+    const currentTurn = turn("run", "running");
+    showing([], { turns: [currentTurn], thinking: true });
+    mocks.botsQueueSend.mockReturnValue(submitted.promise);
+    mocks.botsTurns.mockResolvedValue(ok([currentTurn]));
+    const send = useBotChatStore.getState().send(THREAD, "Em seguida");
+    await useBotChatStore.getState().load(THREAD);
+    const queued = queuedOf(current());
+    expect(queued.map(({ question }) => question.text)).toEqual(["Em seguida"]);
+    expect(texts()).toEqual([]);
+
+    mocks.botsTurns.mockResolvedValue(ok([currentTurn, ...queued]));
+    submitted.resolve(ok({ status: "queued" }));
+    await send;
+    expect(queuedOf(current())).toEqual(queued);
   });
 });
 

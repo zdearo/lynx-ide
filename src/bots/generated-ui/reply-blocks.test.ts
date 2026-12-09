@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { replyParts } from "@/bots/generated-ui/reply-blocks";
+import { atomicSpans, replyParts } from "@/bots/generated-ui/reply-blocks";
 
 const SPEC =
   '{"root":"a","elements":{"a":{"type":"Text","props":{},"children":[]}}}';
@@ -10,6 +10,23 @@ describe("replyParts", () => {
     expect(replyParts("Olá, **mundo**.", "complete")).toEqual([
       { kind: "markdown", text: "Olá, **mundo**." },
     ]);
+  });
+
+  it("keeps ordinary fences, mentions and incomplete info strings as Markdown", () => {
+    const text =
+      "Uma menção a lynx-ui.\n\n```ts\nconst text = 'lynx-ui';\n```\n\n```lynx-u";
+    expect(replyParts(text, "streaming")).toEqual([{ kind: "markdown", text }]);
+    expect(atomicSpans(text)).toEqual([]);
+  });
+
+  it("lets Markdown interpret escaped and encoded fence info strings", () => {
+    for (const info of ["lynx\\-ui", "lynx&#45;ui", "l&#121;nx-ui"]) {
+      const text = `  ~~~${info}\n  ${SPEC}\n  ~~~`;
+      expect(
+        replyParts(text, "complete").find((part) => part.kind === "ui"),
+      ).toEqual({ kind: "ui", raw: SPEC });
+      expect(atomicSpans(text)).toHaveLength(1);
+    }
   });
 
   it("splits a closed root lynx-ui fence out, keeping the text around it in order", () => {

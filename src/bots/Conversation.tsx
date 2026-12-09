@@ -1,10 +1,14 @@
 import {
+  Activity,
+  memo,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { toast } from "sonner";
 
@@ -14,7 +18,9 @@ import { useBotsStore } from "@/bots/bots-store";
 import { CopyButton } from "@/bots/CopyButton";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
 import { BotAvatar } from "@/bots/BotAvatar";
+import { BotComposer } from "@/bots/BotComposer";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
+import { createConversationScroll } from "@/bots/conversation-scroll";
 import { BotReplyContent } from "@/bots/generated-ui/BotReplyContent";
 import { atomicSpans, type AtomicSpan } from "@/bots/generated-ui/reply-blocks";
 import {
@@ -22,29 +28,21 @@ import {
   streamKeyOf,
   queuedOf,
   threadOf,
-  turnStateOf,
   useBotChatStore,
   type AnswerStatus,
+  type Thread,
 } from "@/bots/bot-chat-store";
 import { InterruptedNotice, QueuedTurns } from "@/bots/TurnNotices";
 import { turnErrorText } from "@/bots/turn-errors";
 import { usePacedText } from "@/bots/use-streamed-text";
-import { ArrowUpIcon, StopIcon } from "@phosphor-icons/react";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
-
-/** How close to the bottom, in pixels, still counts as reading the newest messages. */
-const AT_BOTTOM_PX = 32;
 
 const TIME = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",
 });
 
-/** Stands in for a speaker the sidebar no longer lists, so its messages still read. */
 const UNKNOWN_BOT: BotSummary = {
   id: "",
   name: copy.bots.chat.bot,
@@ -67,18 +65,18 @@ interface ConversationProps {
   blocked?: string;
   /** Cards for decisions the person still owes the bot, shown just above the box. */
   approvals?: ReactNode;
-  /**
-   * Let direct bot replies use the full message column, including in resizable Team cards.
-   * Channels keep the default prose measure.
-   */
+  /** Let direct bot replies use the full column; channels keep the prose measure. */
   wideReplies?: boolean;
+  /** Team skips presentation for an off-screen node, without pausing the bot. */
+  renderActive?: boolean;
 }
 
-/**
- * A conversation across the main area: what was said, the reply being written, and the box to write
- * in. The newest message sits just above the box, and older ones scroll up.
- */
-export function Conversation({
+export function Conversation(props: ConversationProps) {
+  return <ConversationThread key={props.thread} {...props} />;
+}
+
+/** The composer and the log have separate render budgets and subscriptions. */
+function ConversationThread({
   thread: key,
   label,
   placeholder,
@@ -88,37 +86,17 @@ export function Conversation({
   blocked,
   approvals,
   wideReplies = false,
+  renderActive = true,
 }: ConversationProps) {
-  const thread = useBotChatStore((state) => threadOf(state, key));
   const load = useBotChatStore((state) => state.load);
-  const send = useBotChatStore((state) => state.send);
-  const decideAccess = useBotChatStore((state) => state.decideAccess);
-  const stop = useBotChatStore((state) => state.stop);
-  const stopAndSend = useBotChatStore((state) => state.stopAndSend);
-  const settled = useBotChatStore((state) => state.settled);
-  const cancelQueued = useBotChatStore((state) => state.cancelQueued);
-  const retry = useBotChatStore((state) => state.retry);
-  const runQueue = useBotChatStore((state) => state.runQueue);
-  const [draft, setDraft] = useState("");
-  const endRef = useRef<HTMLDivElement>(null);
-  const logRef = useRef<HTMLDivElement>(null);
-  // Whether the view sits at the bottom. A reply follows only then, so older messages are not pulled away.
-  const followRef = useRef(true);
-  const text = copy.bots.chat;
-  const messages = thread.messages ?? [];
-  const status = thread.status;
-  // The member writing the reply in progress. A channel that is still choosing has none yet.
-  const writer = thread.streamingAuthor ?? status?.author ?? null;
-  const replying =
-    thread.thinking &&
-    (status === null ||
-      status.phase === "answering" ||
-      thread.streaming !== "");
-  const statusLine = thread.thinking && status ? statusText(status, botOf) : "";
-  // A bot's chat queues what is sent while it answers; a channel answers one message at a time.
-  const isBot = key.startsWith("bot:");
-  const writing = isWriting(thread);
-  const queued = queuedOf(thread);
+  const viewport = useRef<HTMLDivElement>(null);
+  const [scroll] = useState(createConversationScroll);
+  const [hasOpened, setHasOpened] = useState(renderActive);
+  if (renderActive && !hasOpened) setHasOpened(true);
+  const followLatest = useCallback(
+    () => scroll.follow(viewport.current),
+    [scroll],
+  );
 
   useEffect(() => {
     load(key).catch((error: unknown) =>
@@ -126,244 +104,302 @@ export function Conversation({
     );
   }, [key, load, loadFailed]);
 
-  // The visible text grows between provider events. Follow the content's actual height.
-  useEffect(() => {
-    const log = logRef.current;
-    if (!log) return;
-    const observer = new ResizeObserver(() => {
-      if (followRef.current) endRef.current?.scrollIntoView({ block: "end" });
-    });
-    observer.observe(log);
-    return () => observer.disconnect();
-  }, []);
-
-  // A channel shows its reply row only once a member is answering, so the row's appearance counts too.
-  useEffect(() => {
-    if (followRef.current) endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages.length, replying, thread.streaming.length]);
-
-  function submit() {
-    const message = draft.trim();
-    if (!message || blocked || (thread.thinking && !isBot)) return;
-    // Sending shows the new message, even when the view had been scrolled up.
-    followRef.current = true;
-    setDraft("");
-    void send(key, message);
-  }
-
-  function stopAnswer() {
-    stop(key).catch((error: unknown) =>
-      toast.error(text.stopFailed, { description: errorMessage(error) }),
-    );
-  }
-
-  /** Parar e enviar: the answer being written stops, and the draft is sent behind the queue, or now. */
-  function stopAndSendDraft() {
-    const message = draft.trim();
-    if (!message || blocked) return;
-    followRef.current = true;
-    setDraft("");
-    void stopAndSend(key, message);
-  }
-
-  function cancel(turn: string) {
-    cancelQueued(key, turn).catch((error: unknown) =>
-      toast.error(turnErrorText(error, text.cancelFailed), {
-        description: errorMessage(error),
-      }),
-    );
-  }
-
-  function retryTurn(turn: string) {
-    retry(key, turn).catch((error: unknown) =>
-      toast.error(turnErrorText(error, text.retryFailed), {
-        description: errorMessage(error),
-      }),
-    );
-  }
-
-  function sendQueued() {
-    runQueue(key).catch((error: unknown) =>
-      toast.error(text.sendQueuedFailed, { description: errorMessage(error) }),
-    );
-  }
-
-  /**
-   * A reply the person picked in a generated UI: it goes through the same send as the box, in this
-   * conversation. A failure rejects, so the form keeps what the person chose.
-   */
-  async function respond(response: string): Promise<void> {
-    followRef.current = true;
-    if (!(await send(key, response))) throw new Error(text.sendFailed);
-  }
-
-  function decide(bot: string, messageId: string, approve: boolean) {
-    const request = messages.find(
-      (message) => message.id === messageId,
-    )?.request;
-    void decideAccess(key, bot, messageId, approve)
-      .catch((error: unknown) =>
-        toast.error(copy.bots.access.failed, {
-          description: errorMessage(error),
-        }),
-      )
-      // A bot created by an approval is listed even when the conversation could not be read again.
-      .finally(() => {
-        if (refreshesBotsAfter(request, approve))
-          void useBotsStore
-            .getState()
-            .load()
-            .catch(() => undefined);
-      });
-  }
-
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    // Enter sends; Shift+Enter starts a new line, and Enter during an IME composition is not a send.
-    if (
-      event.key === "Enter" &&
-      !event.shiftKey &&
-      !event.nativeEvent.isComposing
-    ) {
-      event.preventDefault();
-      submit();
-    }
-  }
-
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div
-        className="min-h-0 flex-1 overflow-y-auto"
-        onScroll={(event) => {
-          const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
-          followRef.current =
-            scrollHeight - scrollTop - clientHeight < AT_BOTTOM_PX;
-        }}
-      >
-        <div className="flex min-h-full flex-col justify-end">
-          <div
-            ref={logRef}
-            role="log"
-            aria-label={label}
-            className="flex flex-col gap-5 px-6 py-6"
-          >
-            {thread.messages !== null && messages.length === 0 && (
-              <p className="py-10 text-center text-ui text-muted-foreground">
-                {empty}
-              </p>
-            )}
-            {messages.map((message) => {
-              const bot = botOf(message.speaker ?? null) ?? UNKNOWN_BOT;
-              const drained = thread.draining[message.id];
-              return (
-                <Message
-                  key={message.id}
-                  message={message}
-                  drainKey={
-                    typeof drained === "number"
-                      ? streamKeyOf(key, drained)
-                      : undefined
-                  }
-                  onDrained={() => settled(key, message.id)}
-                  bot={bot}
-                  onDecide={(messageId, approve) =>
-                    decide(bot.id, messageId, approve)
-                  }
-                  deciding={thread.deciding[message.id] === true}
-                  interrupted={
-                    turnStateOf(thread, message.id) === "interrupted"
-                  }
-                  onRetry={() => retryTurn(message.id)}
-                  generative={isBot}
-                  wideReplies={wideReplies}
-                  onRespond={
-                    isBot && blocked === undefined ? respond : undefined
-                  }
-                />
-              );
-            })}
-            {replying && (
-              <Reply
-                bot={botOf(writer)}
-                streaming={thread.streaming}
-                streamKey={streamKeyOf(key, thread.streamId)}
-                generative={isBot}
-                wideReplies={wideReplies}
-              />
-            )}
-            {isBot && queued.length > 0 && (
-              <QueuedTurns
-                turns={queued}
-                canSend={!writing}
-                onCancel={cancel}
-                onSend={sendQueued}
-              />
-            )}
-          </div>
-        </div>
-        <div ref={endRef} />
+      <div className="min-h-0 flex-1">
+        <Activity mode={renderActive ? "visible" : "hidden"}>
+          {hasOpened && (
+            <ConversationLog
+              thread={key}
+              label={label}
+              empty={empty}
+              botOf={botOf}
+              allowRespond={blocked === undefined}
+              wideReplies={wideReplies}
+              active={renderActive}
+              scroll={scroll}
+              viewport={viewport}
+              followLatest={followLatest}
+            />
+          )}
+        </Activity>
       </div>
-
       {approvals}
-
-      <div
-        role="status"
-        aria-live="polite"
-        className="min-h-5 px-6 text-meta text-muted-foreground"
-      >
-        {statusLine}
-      </div>
-
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          submit();
-        }}
-        className="px-6 pt-2 pb-4"
-      >
-        <div className="flex items-end gap-2 rounded-lg border border-input bg-muted/40 p-2 focus-within:ring-2 focus-within:ring-ring">
-          <Textarea
-            value={draft}
-            rows={1}
-            aria-label={placeholder}
-            placeholder={blocked ?? placeholder}
-            disabled={blocked !== undefined}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={onKeyDown}
-            className="max-h-40 min-h-8 flex-1 resize-none border-0 bg-transparent px-2 py-1.5 shadow-none focus-visible:ring-0 dark:bg-transparent"
-          />
-          {writing && (
-            <TooltipIconButton
-              label={text.stop}
-              variant="default"
-              size="icon-sm"
-              className="rounded-full"
-              onClick={stopAnswer}
-            >
-              <StopIcon />
-            </TooltipIconButton>
-          )}
-          {writing && isBot && draft.trim() !== "" && (
-            <Button size="sm" variant="outline" onClick={stopAndSendDraft}>
-              {text.stopAndSend}
-            </Button>
-          )}
-          <TooltipIconButton
-            label={text.send}
-            variant="default"
-            size="icon-sm"
-            className="rounded-full"
-            disabled={
-              !draft.trim() || blocked !== undefined || (writing && !isBot)
-            }
-            onClick={submit}
-          >
-            <ArrowUpIcon />
-          </TooltipIconButton>
-        </div>
-      </form>
+      <ConversationStatus thread={key} botOf={botOf} />
+      <BotComposer
+        thread={key}
+        placeholder={placeholder}
+        blocked={blocked}
+        onSend={followLatest}
+      />
     </div>
   );
 }
+
+function ConversationStatus({
+  thread,
+  botOf,
+}: Pick<ConversationProps, "thread" | "botOf">) {
+  const status = useBotChatStore((state) => {
+    const chat = threadOf(state, thread);
+    return chat.thinking ? chat.status : null;
+  });
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="min-h-5 px-6 text-meta text-muted-foreground"
+    >
+      {status ? statusText(status, botOf) : ""}
+    </div>
+  );
+}
+
+interface ConversationLogProps extends Pick<
+  ConversationProps,
+  "thread" | "label" | "empty" | "botOf"
+> {
+  active: boolean;
+  allowRespond: boolean;
+  wideReplies: boolean;
+  scroll: ReturnType<typeof createConversationScroll>;
+  viewport: RefObject<HTMLDivElement | null>;
+  followLatest: () => void;
+}
+
+const ConversationLog = memo(function ConversationLog({
+  thread: key,
+  label,
+  empty,
+  botOf,
+  allowRespond,
+  wideReplies,
+  active,
+  scroll,
+  viewport,
+  followLatest,
+}: ConversationLogProps) {
+  const log = useRef<HTMLDivElement>(null);
+  // While hidden, keep the last snapshot instead of reacting to incoming
+  // deltas. Activity also pauses effects (including the live reply's pacer).
+  const selectThread = useMemo(() => {
+    const frozen = threadOf(useBotChatStore.getState(), key);
+    return (state: ReturnType<typeof useBotChatStore.getState>) =>
+      active ? threadOf(state, key) : frozen;
+  }, [active, key]);
+  const thread = useBotChatStore(selectThread);
+  const status = thread.status;
+  const writer = thread.streamingAuthor ?? status?.author ?? null;
+  const replying =
+    thread.thinking &&
+    (status === null ||
+      status.phase === "answering" ||
+      thread.streaming !== "");
+  const isBot = key.startsWith("bot:");
+  const writing = isWriting(thread);
+  const queued = queuedOf(thread);
+  const text = copy.bots.chat;
+
+  // The local viewport is the only scroll target. The content can grow after
+  // an IPC event, and resizing a canvas node or the composer changes the view.
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    const content = log.current;
+    if (!active || !element || !content) return;
+    scroll.revealed(element);
+    const observer = new ResizeObserver(() => scroll.resized(element));
+    observer.observe(content);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [active, scroll, viewport]);
+
+  const drain = useCallback(
+    (id: string) => useBotChatStore.getState().settled(key, id),
+    [key],
+  );
+
+  function cancel(turn: string) {
+    useBotChatStore
+      .getState()
+      .cancelQueued(key, turn)
+      .catch((error: unknown) =>
+        toast.error(turnErrorText(error, text.cancelFailed), {
+          description: errorMessage(error),
+        }),
+      );
+  }
+
+  const retry = useCallback(
+    (turn: string) => {
+      useBotChatStore
+        .getState()
+        .retry(key, turn)
+        .catch((error: unknown) =>
+          toast.error(turnErrorText(error, text.retryFailed), {
+            description: errorMessage(error),
+          }),
+        );
+    },
+    [key, text.retryFailed],
+  );
+
+  function sendQueued() {
+    useBotChatStore
+      .getState()
+      .runQueue(key)
+      .catch((error: unknown) =>
+        toast.error(text.sendQueuedFailed, {
+          description: errorMessage(error),
+        }),
+      );
+  }
+
+  /** Generated form replies use the same send path; failure leaves the form intact. */
+  const respond = useCallback(
+    async (response: string) => {
+      followLatest();
+      if (!(await useBotChatStore.getState().send(key, response)))
+        throw new Error(text.sendFailed);
+    },
+    [key, followLatest, text.sendFailed],
+  );
+
+  const decide = useCallback(
+    (botId: string, message: ChatMessage, approve: boolean) => {
+      void useBotChatStore
+        .getState()
+        .decideAccess(key, botId, message.id, approve)
+        .catch((error: unknown) =>
+          toast.error(copy.bots.access.failed, {
+            description: errorMessage(error),
+          }),
+        )
+        .finally(() => {
+          if (refreshesBotsAfter(message.request, approve))
+            void useBotsStore
+              .getState()
+              .load()
+              .catch(() => undefined);
+        });
+    },
+    [key],
+  );
+
+  return (
+    <div
+      ref={viewport}
+      data-chat-viewport=""
+      className="h-full min-h-0 overflow-y-auto [overflow-anchor:none]"
+      onScroll={(event) => scroll.scrolled(event.currentTarget)}
+    >
+      <div className="flex min-h-full flex-col justify-end">
+        <div
+          ref={log}
+          role="log"
+          aria-label={label}
+          className="flex flex-col gap-5 px-6 py-6"
+        >
+          <MessageHistory
+            messages={thread.messages}
+            turns={thread.turns}
+            draining={thread.draining}
+            deciding={thread.deciding}
+            thread={key}
+            empty={empty}
+            botOf={botOf}
+            generative={isBot}
+            wideReplies={wideReplies}
+            onDrained={drain}
+            onDecide={decide}
+            onRetry={retry}
+            onRespond={isBot && allowRespond ? respond : undefined}
+          />
+          {replying && (
+            <Reply
+              bot={botOf(writer)}
+              streaming={thread.streaming}
+              streamKey={streamKeyOf(key, thread.streamId)}
+              generative={isBot}
+              wideReplies={wideReplies}
+            />
+          )}
+          {isBot && queued.length > 0 && (
+            <QueuedTurns
+              turns={queued}
+              canSend={!writing}
+              onCancel={cancel}
+              onSend={sendQueued}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface MessageHistoryProps extends Pick<
+  Thread,
+  "messages" | "turns" | "draining" | "deciding"
+> {
+  thread: string;
+  empty: string;
+  botOf: ConversationProps["botOf"];
+  generative: boolean;
+  wideReplies: boolean;
+  onDrained: (id: string) => void;
+  onDecide: (botId: string, message: ChatMessage, approve: boolean) => void;
+  onRetry: (id: string) => void;
+  onRespond?: (response: string) => Promise<void>;
+}
+
+/** Streaming deltas do not remap or reparse the finished conversation. */
+const MessageHistory = memo(function MessageHistory({
+  messages,
+  turns,
+  draining,
+  deciding,
+  thread,
+  empty,
+  botOf,
+  generative,
+  wideReplies,
+  onDrained,
+  onDecide,
+  onRetry,
+  onRespond,
+}: MessageHistoryProps) {
+  if (messages === null) return null;
+  if (messages.length === 0) {
+    return (
+      <p className="py-10 text-center text-ui text-muted-foreground">{empty}</p>
+    );
+  }
+  const interrupted = new Set(
+    turns
+      .filter((turn) => turn.state === "interrupted")
+      .map((turn) => turn.question.id),
+  );
+  return messages.map((message) => (
+    <Message
+      key={message.id}
+      message={message}
+      drainKey={
+        typeof draining[message.id] === "number"
+          ? streamKeyOf(thread, draining[message.id])
+          : undefined
+      }
+      onDrained={onDrained}
+      bot={botOf(message.speaker ?? null) ?? UNKNOWN_BOT}
+      onDecide={onDecide}
+      deciding={deciding[message.id] === true}
+      interrupted={interrupted.has(message.id)}
+      onRetry={onRetry}
+      generative={generative}
+      wideReplies={wideReplies}
+      onRespond={onRespond}
+    />
+  ));
+});
 
 /** What the status line says while a channel answers: who is choosing, who is writing, who is next. */
 function statusText(
@@ -380,7 +416,7 @@ function statusText(
 }
 
 /** One finished message: who wrote it, when, and the text. The bot's words are Markdown. */
-function Message({
+const Message = memo(function Message({
   message,
   bot,
   onDecide,
@@ -395,12 +431,12 @@ function Message({
 }: {
   message: ChatMessage;
   bot: BotSummary;
-  onDecide: (messageId: string, approve: boolean) => void;
+  onDecide: (botId: string, message: ChatMessage, approve: boolean) => void;
   /** This request's decision is on its way: its buttons wait. */
   deciding: boolean;
   /** The answer to this message was cut short: it says so, and offers to ask again. */
   interrupted: boolean;
-  onRetry: () => void;
+  onRetry: (id: string) => void;
   /** A 1:1 bot's reply, whose `lynx-ui` blocks are drawn. A channel keeps plain Markdown. */
   generative: boolean;
   /** Let this reply's Markdown use the whole column; widgets keep their own limits. */
@@ -409,7 +445,7 @@ function Message({
   onRespond?: (response: string) => Promise<void>;
   /** Set while this saved reply still draws its text: the stream it was written in. */
   drainKey?: string;
-  onDrained: () => void;
+  onDrained: (id: string) => void;
 }) {
   const text = copy.bots.chat;
   if (message.author === "error") {
@@ -460,7 +496,7 @@ function Message({
               request={message.request}
               reason={message.text}
               busy={deciding}
-              onDecide={(approve) => onDecide(message.id, approve)}
+              onDecide={(approve) => onDecide(bot.id, message, approve)}
             />
           ) : message.stopped && message.text === "" ? (
             <p className="text-meta text-muted-foreground">
@@ -473,7 +509,7 @@ function Message({
               streamKey={drainKey ?? ""}
               paced={drainKey !== undefined}
               atomic={generative}
-              onDrained={onDrained}
+              onDrained={() => onDrained(message.id)}
             >
               {(visible) =>
                 generative ? (
@@ -502,22 +538,16 @@ function Message({
               {text.stopped}
             </p>
           )}
-          {interrupted && <InterruptedNotice onRetry={onRetry} />}
+          {interrupted && (
+            <InterruptedNotice onRetry={() => onRetry(message.id)} />
+          )}
         </div>
       </div>
     </article>
   );
-}
+});
 
-/** Draws `target` letter by letter while `paced`; `children` gets the text shown so far. */
-function Paced({
-  target,
-  streamKey,
-  paced,
-  atomic,
-  onDrained,
-  children,
-}: {
+interface PaceProps {
   target: string;
   streamKey: string;
   paced: boolean;
@@ -525,13 +555,28 @@ function Paced({
   atomic: boolean;
   onDrained?: () => void;
   children: (visible: string) => ReactNode;
-}) {
+}
+
+/** Finished history has no animation hook or per-message motion listener. */
+function Paced({ paced, ...props }: PaceProps) {
+  if (!paced) return <>{props.children(props.target)}</>;
+  return <ActivePace {...props} />;
+}
+
+/** Only an in-progress reply needs a growing prefix and a drain callback. */
+function ActivePace({
+  target,
+  streamKey,
+  atomic,
+  onDrained,
+  children,
+}: Omit<PaceProps, "paced">) {
   const spans = useMemo(
     () => (atomic ? atomicSpans(target) : NO_SPANS),
     [atomic, target],
   );
   const visible = usePacedText(target, streamKey, {
-    paced,
+    paced: true,
     spans,
     onDrained,
   });

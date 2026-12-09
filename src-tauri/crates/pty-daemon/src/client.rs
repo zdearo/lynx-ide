@@ -4,11 +4,11 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lynx_browser_protocol::transport::Connection;
 
-use crate::message::{Message, Request};
+use crate::message::{Message, Request, SessionUsage};
 use crate::server::{ADDRESS_FILE, TOKEN_FILE};
 
 /// The variable a session's process gets with the folder of the daemon that runs it, so an agent's
@@ -59,6 +59,154 @@ pub fn connect(dir: &Path) -> io::Result<Connection> {
     }
 }
 
+/// Aggregate of the currently live terminal trees. RSS includes shared pages per process;
+/// cumulative CPU time may fall when a session or one of its children exits.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SessionUsageTotals {
+    pub running_sessions: usize,
+    pub rss_kib: u64,
+    pub live_process_cpu_time_ms: u64,
+}
+
+impl SessionUsageTotals {
+    fn from_sessions(sessions: &[SessionUsage]) -> Self {
+        sessions.iter().fold(
+            Self {
+                running_sessions: sessions.len(),
+                rss_kib: 0,
+                live_process_cpu_time_ms: 0,
+            },
+            |mut total, session| {
+                total.rss_kib = total.rss_kib.saturating_add(session.memory_kib);
+                total.live_process_cpu_time_ms = total
+                    .live_process_cpu_time_ms
+                    .saturating_add(session.cpu_millis);
+                total
+            },
+        )
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinuxDaemonPeer {
+    pub pid: u32,
+    pub start_ticks: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxDaemonPeer {
+    fn from_connection(connection: &Connection) -> Option<Self> {
+        let pid = connection.peer_pid()?;
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, fields) = stat.rsplit_once(')')?;
+        let start_ticks = fields.split_whitespace().nth(19)?.parse().ok()?;
+        Some(Self { pid, start_ticks })
+    }
+}
+
+pub struct UsageSnapshot {
+    pub totals: SessionUsageTotals,
+    #[cfg(target_os = "linux")]
+    pub linux_peer: Option<LinuxDaemonPeer>,
+}
+
+/// Samples the existing Usage protocol without a background reader or a daemon restart.
+/// A previous release answers the same Request::Usage; Linux identifies it by the socket peer.
+pub fn request_usage(dir: &Path, timeout: Duration) -> io::Result<UsageSnapshot> {
+    let deadline = Instant::now() + timeout;
+    let address = std::fs::read_to_string(dir.join(ADDRESS_FILE))?;
+    let token = std::fs::read_to_string(dir.join(TOKEN_FILE))?;
+    let connection = Connection::connect_nonblocking(
+        address.trim(),
+        deadline.saturating_duration_since(Instant::now()),
+    )?;
+    #[cfg(target_os = "linux")]
+    let linux_peer = LinuxDaemonPeer::from_connection(&connection);
+    let io = BufReader::new(DeadlineIo {
+        connection,
+        deadline,
+    });
+    Ok(UsageSnapshot {
+        totals: usage_exchange(io, token.trim())?,
+        #[cfg(target_os = "linux")]
+        linux_peer,
+    })
+}
+
+fn usage_exchange<T: Read + Write>(
+    mut io: BufReader<T>,
+    token: &str,
+) -> io::Result<SessionUsageTotals> {
+    write_request(
+        io.get_mut(),
+        &Request::Hello {
+            token: token.to_owned(),
+        },
+    )?;
+    if !matches!(read_usage_message(&mut io)?, Message::Ok) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    write_request(io.get_mut(), &Request::Usage)?;
+    let Message::Usage { sessions } = read_usage_message(&mut io)? else {
+        return Err(io::ErrorKind::InvalidData.into());
+    };
+    Ok(SessionUsageTotals::from_sessions(&sessions))
+}
+
+const MAX_USAGE_REPLY_BYTES: u64 = 1024 * 1024;
+
+fn read_usage_message(reader: &mut impl BufRead) -> io::Result<Message> {
+    let mut response = String::new();
+    let size = reader
+        .take(MAX_USAGE_REPLY_BYTES + 1)
+        .read_line(&mut response)?;
+    if size as u64 > MAX_USAGE_REPLY_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if !response.ends_with('\n') {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(serde_json::from_str(&response)?)
+}
+
+struct DeadlineIo {
+    connection: Connection,
+    deadline: Instant,
+}
+
+fn until<T>(deadline: Instant, mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match operation() {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(remaining.min(Duration::from_millis(4)));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            result => return result,
+        }
+    }
+}
+
+impl Read for DeadlineIo {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        until(self.deadline, || self.connection.read(bytes))
+    }
+}
+
+impl Write for DeadlineIo {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        until(self.deadline, || self.connection.write(bytes))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        until(self.deadline, || self.connection.flush())
+    }
+}
+
 /// One line, read a byte at a time so nothing after it is taken. The daemon sends nothing more
 /// until it is asked, so no byte is lost by stopping at the line's end.
 fn read_line(connection: &mut Connection) -> io::Result<String> {
@@ -98,5 +246,94 @@ impl Client {
     /// The next message, or None when none came in time or the daemon went away.
     pub fn next(&self, within: Duration) -> Option<Message> {
         self.messages.recv_timeout(within).ok()
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn reads_existing_wire_format_without_reporting_ids_and_drops_connection() {
+        struct ConnectionFixture<'a> {
+            replies: io::Cursor<&'static [u8]>,
+            requests: &'a mut Vec<u8>,
+            dropped: &'a mut bool,
+        }
+
+        impl Read for ConnectionFixture<'_> {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                self.replies.read(bytes)
+            }
+        }
+
+        impl Write for ConnectionFixture<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.requests.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Drop for ConnectionFixture<'_> {
+            fn drop(&mut self) {
+                *self.dropped = true;
+            }
+        }
+
+        let mut requests = Vec::new();
+        let mut dropped = false;
+        let connection = ConnectionFixture {
+            // This is the unchanged Usage protocol an already running daemon knows.
+            replies: io::Cursor::new(
+                br#"{"type":"ok"}
+{"type":"usage","sessions":[{"id":"private-1","memory_kib":1024,"cpu_millis":110},{"id":"private-2","memory_kib":2048,"cpu_millis":220}]}
+"#,
+            ),
+            requests: &mut requests,
+            dropped: &mut dropped,
+        };
+        let totals = usage_exchange(BufReader::new(connection), "test-token").unwrap();
+        assert!(dropped);
+        let requests: Vec<Request> = BufReader::new(requests.as_slice())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            requests,
+            [
+                Request::Hello {
+                    token: "test-token".into()
+                },
+                Request::Usage
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(totals).unwrap(),
+            serde_json::json!({
+                "running_sessions": 2,
+                "rss_kib": 3072,
+                "live_process_cpu_time_ms": 330
+            })
+        );
+    }
+
+    #[test]
+    fn a_partial_reply_and_an_expired_io_deadline_fail_closed() {
+        let mut partial = BufReader::new(br#"{"type":"ok"}"#.as_slice());
+        assert_eq!(
+            read_usage_message(&mut partial).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            until::<()>(Instant::now(), || panic!(
+                "expired request must not try I/O"
+            ))
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 }

@@ -750,6 +750,13 @@ export function installMockTauri(scenario: string): void {
     configFileOpened: false,
     revealed: null as string | null,
     performanceDelayMs: 0,
+    performanceObservations: [] as {
+      kind: string;
+      durationMs: number;
+      ageMs: number;
+    }[],
+    performanceExportCancel: false,
+    performanceExports: 0,
   };
   const repos: Repo[] = [...seeded.repos];
   // Work > Client X, with api-server inside Client X: the shape a real user would build.
@@ -1581,20 +1588,72 @@ export function installMockTauri(scenario: string): void {
           return performanceCapture;
         case "performance_set_active": {
           const active = Boolean(args.active);
-          performanceCapture = {
-            active,
-            generation:
-              performanceCapture.generation +
-              Number(active && !performanceCapture.active),
-            hasData: active || performanceCapture.hasData,
-          };
+          if (performanceCapture.active === active) return performanceCapture;
+          if (active) {
+            const generation = performanceCapture.generation + 1;
+            performanceCapture = { active, generation, hasData: false };
+            probe.performanceDelayMs = 0;
+            probe.performanceObservations = [];
+            // The real backend collects a native sample soon after starting.
+            setTimeout(() => {
+              if (
+                performanceCapture.active &&
+                performanceCapture.generation === generation
+              ) {
+                performanceCapture = { ...performanceCapture, hasData: true };
+              }
+            }, 60);
+          } else {
+            performanceCapture = { ...performanceCapture, active };
+          }
           return performanceCapture;
         }
         case "performance_ui_delay":
-          probe.performanceDelayMs = Number(args.delayMs);
+          if (
+            performanceCapture.active &&
+            args.generation === performanceCapture.generation
+          ) {
+            probe.performanceDelayMs = Number(args.delayMs);
+            performanceCapture = { ...performanceCapture, hasData: true };
+          }
+          return null;
+        case "performance_ui_observations":
+          if (
+            performanceCapture.active &&
+            args.generation === performanceCapture.generation &&
+            Array.isArray(args.observations)
+          ) {
+            for (const item of args.observations) {
+              probe.performanceObservations.push({
+                kind: String(item.kind),
+                durationMs: Number(item.durationMs),
+                ageMs: Number(item.ageMs),
+              });
+            }
+            performanceCapture = { ...performanceCapture, hasData: true };
+          }
           return null;
         case "performance_export":
-          return performanceCapture.hasData;
+          if (!performanceCapture.hasData)
+            throw "Collect a performance sample before exporting";
+          if (probe.performanceExportCancel) {
+            probe.performanceExportCancel = false;
+            return false;
+          }
+          probe.performanceExports++;
+          if (!performanceCapture.active) {
+            performanceCapture = { ...performanceCapture, hasData: false };
+          }
+          return true;
+        case "performance_discard":
+          if (
+            performanceCapture.active ||
+            args.generation !== performanceCapture.generation
+          ) {
+            throw "Stop recording before discarding, or reload the current capture";
+          }
+          performanceCapture = { ...performanceCapture, hasData: false };
+          return performanceCapture;
         case "list_directory": {
           const folder = String(args.relativePath);
           const entries = filesFor(String(args.worktreePath))[folder];

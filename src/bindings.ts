@@ -9,7 +9,9 @@ export const commands = {
 	performanceStatus: () => __TAURI_INVOKE<PerformanceStatus>("performance_status"),
 	performanceSetActive: (active: boolean) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_set_active", { active })),
 	performanceUiDelay: (generation: number, delayMs: number) => __TAURI_INVOKE<void>("performance_ui_delay", { generation, delayMs }),
+	performanceUiObservations: (generation: number, observations: UiObservationInput[]) => __TAURI_INVOKE<void>("performance_ui_observations", { generation, observations }),
 	performanceExport: () => typedError<boolean, string>(__TAURI_INVOKE("performance_export")),
+	performanceDiscard: (generation: number) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_discard", { generation })),
 	botsChatgptStatus: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_status"),
 	/**  Opens the browser and returns at once. The outcome comes later as an event. */
 	botsChatgptSignIn: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_sign_in"),
@@ -1961,6 +1963,14 @@ export type TurnState =
 "running" | 
 /**  The answer was not written. Only the person's retry runs the turn again. */
 "interrupted";
+
+export type UiObservationInput = {
+	kind: UiObservationKind,
+	durationMs: number,
+	ageMs: number,
+};
+
+export type UiObservationKind = "frameGap" | "inputToFrame" | "teamNodeExpand" | "teamPan" | "botStream";
 
 export type UnixSecs = number;
 

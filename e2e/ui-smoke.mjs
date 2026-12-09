@@ -1173,18 +1173,115 @@ await session("?mock=full", 1200, 760, async (p) => {
   await p.waitForFunction(
     () => window.__lynxMock.probe.performanceDelayMs >= 50,
   );
-  await capture.getByRole("button", { name: "Stop recording" }).click();
-  await capture.getByRole("button", { name: "Export report…" }).click();
-  await p.getByText("Performance report saved").waitFor();
-  check(
-    "Performance capture survives navigation and exports after stopping",
-    true,
+  await p.getByRole("button", { name: "Back to workspace" }).click();
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  const footerCapture = p
+    .getByLabel("Status bar")
+    .getByRole("group", { name: "Performance capture" });
+  const stopAndExport = footerCapture.getByRole("button", {
+    name: "Stop and export",
+    exact: true,
+  });
+  const exportCapture = footerCapture.getByRole("button", {
+    name: "Export capture",
+    exact: true,
+  });
+  await stopAndExport.waitFor();
+  await nav.getByRole("button", { name: "Bots", exact: true }).click();
+  await stopAndExport.waitFor();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.evaluate((field) => {
+    field.addEventListener(
+      "keydown",
+      () => {
+        const until = performance.now() + 120;
+        while (performance.now() < until) {
+          // Simulate a short UI block during a real composer key event.
+        }
+      },
+      { once: true },
+    );
+  });
+  await composer.press("p");
+  await p.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const until = performance.now() + 120;
+            while (performance.now() < until) {
+              // Delay a frame while the composer probe is watching.
+            }
+            done();
+          }),
+        ),
+      ),
   );
+  await p.waitForFunction(() =>
+    ["inputToFrame", "frameGap"].every((kind) =>
+      window.__lynxMock.probe.performanceObservations.some(
+        (sample) => sample.kind === kind && sample.durationMs >= 90,
+      ),
+    ),
+  );
+  check("Capture detects short composer and frame delays", true);
+  await composer.fill("");
+  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  const captureBox = await footerCapture.boundingBox();
+  check(
+    "Performance capture stays at the right end of the app footer",
+    captureBox !== null && captureBox.x > 600 && captureBox.y > 710,
+    JSON.stringify(captureBox),
+  );
+  await p.evaluate(() => {
+    window.__lynxMock.probe.performanceExportCancel = true;
+  });
+  await stopAndExport.click();
+  await exportCapture.waitFor();
+  check(
+    "Canceling the save dialog leaves a stopped capture available",
+    (await p.evaluate(() => window.__lynxMock.probe.performanceExports)) ===
+      0 &&
+      (await footerCapture
+        .getByRole("button", {
+          name: "Discard capture",
+        })
+        .count()) === 1,
+  );
+  const axeFooter = await footerCapture.evaluate(async (group, axeCode) => {
+    window.eval(axeCode);
+    const result = await window.axe.run(group, {
+      runOnly: ["wcag2a", "wcag2aa"],
+    });
+    return result.violations.map((violation) => violation.id);
+  }, axeSource);
+  check(
+    "axe: no WCAG A/AA violations on the capture footer",
+    axeFooter.length === 0,
+    axeFooter.join(", "),
+  );
+  await exportCapture.click();
+  await footerCapture.waitFor({ state: "hidden" });
+  const saved = p.getByText("Performance report saved", { exact: true });
+  await saved.waitFor();
+  check(
+    "Retrying saves the report and removes the footer control",
+    (await p.evaluate(() => window.__lynxMock.probe.performanceExports)) === 1,
+  );
+  await nav.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsSection(p, "Advanced").click();
 
   const axeConfig = await p.evaluate(async (src) => {
     window.eval(src);
     const r = await window.axe.run(
-      { exclude: [".xterm"] },
+      { exclude: [".xterm", "[data-sonner-toaster]"] },
       {
         runOnly: ["wcag2a", "wcag2aa"],
       },

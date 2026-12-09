@@ -1,72 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
-import { commands, type PerformanceStatus } from "@/bindings";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/error-message";
-import { syncPerformanceProbe } from "@/settings/performance-probe";
+import { usePerformanceCaptureStore } from "@/settings/performance-capture-store";
 import { copy } from "@/ui-copy";
 
 const text = copy.settings.performance;
 
 export function PerformanceSettings() {
-  const [status, setStatus] = useState<PerformanceStatus>();
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    message: string;
-    detail?: string;
-  }>();
+  const status = usePerformanceCaptureStore((state) => state.status);
+  const operation = usePerformanceCaptureStore((state) => state.operation);
+  const feedback = usePerformanceCaptureStore((state) => state.feedback);
+  const initialize = usePerformanceCaptureStore((state) => state.initialize);
+  const start = usePerformanceCaptureStore((state) => state.start);
+  const stop = usePerformanceCaptureStore((state) => state.stop);
+  const exportReport = usePerformanceCaptureStore(
+    (state) => state.exportReport,
+  );
+  const discard = usePerformanceCaptureStore((state) => state.discard);
+  const pending = status && !status.active && status.hasData;
 
   useEffect(() => {
-    let mounted = true;
-    void commands
-      .performanceStatus()
-      .then((next) => {
-        if (mounted) {
-          syncPerformanceProbe(next);
-          setStatus(next);
-        }
-      })
-      .catch((error: unknown) => {
-        if (mounted) {
-          setFeedback({
-            message: text.statusFailed,
-            detail: errorMessage(error),
-          });
-        }
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  async function setActive(active: boolean) {
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      const result = await commands.performanceSetActive(active);
-      if (result.status === "error") throw result.error;
-      syncPerformanceProbe(result.data);
-      setStatus(result.data);
-    } catch (error) {
-      setFeedback({ message: text.changeFailed, detail: errorMessage(error) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function exportReport() {
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      const result = await commands.performanceExport();
-      if (result.status === "error") throw result.error;
-      if (result.data) setFeedback({ message: text.saved });
-    } catch (error) {
-      setFeedback({ message: text.exportFailed, detail: errorMessage(error) });
-    } finally {
-      setBusy(false);
-    }
-  }
+    void initialize();
+  }, [initialize]);
 
   return (
     <>
@@ -74,7 +29,7 @@ export function PerformanceSettings() {
       <p role="status" className="text-nested">
         {status?.active
           ? text.recording
-          : status?.hasData
+          : pending
             ? text.stopped
             : status
               ? text.ready
@@ -84,19 +39,34 @@ export function PerformanceSettings() {
         <Button
           variant="outline"
           size="sm"
-          disabled={!status || busy}
-          onClick={() => void setActive(!status?.active)}
+          disabled={!status || Boolean(operation) || Boolean(pending)}
+          onClick={() => void (status?.active ? stop() : start())}
         >
           {status?.active ? text.stop : text.start}
         </Button>
         <Button
-          variant={status?.active || status?.hasData ? "default" : "outline"}
+          variant={status?.active || pending ? "default" : "outline"}
           size="sm"
-          disabled={(!status?.active && !status?.hasData) || busy}
+          disabled={(!status?.active && !pending) || Boolean(operation)}
           onClick={() => void exportReport()}
         >
           {text.export}
         </Button>
+        {pending && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={Boolean(operation)}
+            onClick={() => void discard()}
+          >
+            {text.discard}
+          </Button>
+        )}
+        {!status && feedback?.detail && (
+          <Button variant="ghost" size="sm" onClick={() => void initialize()}>
+            {text.retry}
+          </Button>
+        )}
       </div>
       {feedback && (
         <p role={feedback.detail ? "alert" : "status"} className="text-nested">

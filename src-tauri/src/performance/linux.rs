@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::process;
 
+use lynx_pty_daemon::client::LinuxDaemonPeer;
 use serde::Serialize;
 
 const MAX_PROCESSES: usize = 256;
@@ -12,6 +13,10 @@ pub(super) struct SystemSample {
     memory_kib: BTreeMap<&'static str, u64>,
     pressure_total_us: BTreeMap<&'static str, u64>,
     cpu_total_ticks: Option<u64>,
+    cpu_idle_ticks: Option<u64>,
+    cpu_iowait_ticks: Option<u64>,
+    /// A known daemon branch was left out of the desktop tree to avoid counting it twice.
+    daemon_subtree_excluded: bool,
     processes_truncated: bool,
     processes: Vec<Process>,
 }
@@ -65,11 +70,18 @@ fn read_stat(pid: u32, raw: &str) -> Option<Process> {
     })
 }
 
-pub(super) fn sample(with_pss: bool) -> SystemSample {
-    let proc = Path::new("/proc");
+pub(super) fn sample(with_pss: bool, daemon: Option<LinuxDaemonPeer>) -> SystemSample {
+    sample_in(Path::new("/proc"), process::id(), with_pss, daemon)
+}
+
+fn sample_in(
+    proc: &Path,
+    self_pid: u32,
+    with_pss: bool,
+    daemon: Option<LinuxDaemonPeer>,
+) -> SystemSample {
     let mut children: HashMap<u32, Vec<Process>> = HashMap::new();
     let mut root = None;
-    let self_pid = process::id();
     for entry in fs::read_dir(proc).into_iter().flatten().flatten() {
         let Some(pid) = entry
             .file_name()
@@ -96,10 +108,18 @@ pub(super) fn sample(with_pss: bool) -> SystemSample {
 
     let mut processes = Vec::new();
     let mut pending: VecDeque<_> = root.into_iter().collect();
+    let mut daemon_subtree_excluded = false;
     while processes.len() < MAX_PROCESSES {
         let Some(mut row) = pending.pop_front() else {
             break;
         };
+        // Verify the start tick, not just the PID, in case the daemon exited and Linux reused it.
+        if row.pid != self_pid
+            && daemon.is_some_and(|peer| peer.pid == row.pid && peer.start_ticks == row.start_ticks)
+        {
+            daemon_subtree_excluded = true;
+            continue;
+        }
         let path = proc.join(row.pid.to_string());
         row.rss_kib = numeric_lines(&path.join("status"), &["VmRSS"]).remove("VmRSS");
         if with_pss {
@@ -122,13 +142,12 @@ pub(super) fn sample(with_pss: bool) -> SystemSample {
             Some((resource, total.parse().ok()?))
         })
         .collect();
-    let cpu_total_ticks = fs::read_to_string(proc.join("stat")).ok().and_then(|text| {
-        let values = text.lines().next()?.strip_prefix("cpu ")?;
-        values
-            .split_whitespace()
-            .take(8)
-            .try_fold(0u64, |total, value| total.checked_add(value.parse().ok()?))
-    });
+    let (cpu_total_ticks, cpu_idle_ticks, cpu_iowait_ticks) = fs::read_to_string(proc.join("stat"))
+        .ok()
+        .and_then(|text| read_cpu_ticks(&text))
+        .map_or((None, None, None), |(total, idle, iowait)| {
+            (Some(total), Some(idle), iowait)
+        });
     SystemSample {
         memory_kib: numeric_lines(
             &proc.join("meminfo"),
@@ -136,9 +155,29 @@ pub(super) fn sample(with_pss: bool) -> SystemSample {
         ),
         pressure_total_us,
         cpu_total_ticks,
+        cpu_idle_ticks,
+        cpu_iowait_ticks,
+        daemon_subtree_excluded,
         processes_truncated: !pending.is_empty(),
         processes,
     }
+}
+
+/// Skip guest counters: the kernel already includes those in the user and nice fields.
+fn read_cpu_ticks(text: &str) -> Option<(u64, u64, Option<u64>)> {
+    let values: Vec<u64> = text
+        .lines()
+        .next()?
+        .strip_prefix("cpu ")?
+        .split_whitespace()
+        .take(8)
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let total = values
+        .iter()
+        .try_fold(0u64, |total, value| total.checked_add(*value))?;
+    Some((total, *values.get(3)?, values.get(4).copied()))
 }
 
 #[cfg(test)]
@@ -158,10 +197,63 @@ mod tests {
 
     #[test]
     fn reads_metrics_from_the_current_linux_process() {
-        let sample = sample(true);
+        let sample = sample(true, None);
         let root = &sample.processes[0];
         assert_eq!(root.pid, process::id());
         assert!(root.rss_kib.is_some_and(|rss| rss > 0));
         assert!(sample.cpu_total_ticks.is_some_and(|ticks| ticks > 0));
+        assert!(sample.cpu_idle_ticks.is_some());
+    }
+
+    #[test]
+    fn host_cpu_has_separate_idle_and_io_wait_and_does_not_double_count_guest_time() {
+        assert_eq!(
+            read_cpu_ticks("cpu 1 2 3 40 5 6 7 8 100 200\ncpu0 1 2 3 40 5 6 7 8"),
+            Some((72, 40, Some(5)))
+        );
+        assert_eq!(read_cpu_ticks("cpu 1 2 3 4"), Some((10, 4, None)));
+        assert_eq!(read_cpu_ticks("cpu 1 2 3"), None);
+    }
+
+    #[test]
+    fn known_daemon_subtree_is_separate_but_a_reused_pid_is_not_excluded() {
+        let fixture = tempfile::tempdir().unwrap();
+        let proc = fixture.path();
+        for (pid, parent, start) in [(41, 1, 100), (42, 41, 200), (43, 42, 300), (44, 41, 400)] {
+            let folder = proc.join(pid.to_string());
+            fs::create_dir(&folder).unwrap();
+            fs::write(
+                folder.join("stat"),
+                format!("{pid} (lynx-ide) S {parent} 0 0 0 0 0 0 0 0 0 13 17 0 0 0 0 1 0 {start}"),
+            )
+            .unwrap();
+        }
+        let known = LinuxDaemonPeer {
+            pid: 42,
+            start_ticks: 200,
+        };
+        let sample = sample_in(proc, 41, false, Some(known));
+        assert!(sample.daemon_subtree_excluded);
+        assert_eq!(
+            sample
+                .processes
+                .iter()
+                .map(|row| row.pid)
+                .collect::<Vec<_>>(),
+            [41, 44]
+        );
+
+        let stale = LinuxDaemonPeer {
+            start_ticks: 201,
+            ..known
+        };
+        let sample = sample_in(proc, 41, false, Some(stale));
+        assert!(!sample.daemon_subtree_excluded);
+        assert_eq!(sample.processes.len(), 4);
+
+        // When the daemon was launched by a previous app, the desktop tree is already disjoint.
+        let sample = sample_in(proc, 44, false, Some(known));
+        assert!(!sample.daemon_subtree_excluded);
+        assert_eq!(sample.processes.len(), 1);
     }
 }

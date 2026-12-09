@@ -11,6 +11,7 @@ import { unwrap } from "@/lib/ipc-result";
 import { dropStream, dropStreams } from "@/bots/use-streamed-text";
 import { isPending } from "@/bots/access-request-model";
 import { saveReadingPosition } from "@/bots/conversation-history";
+import { markPerformanceActivity } from "@/settings/performance-probe";
 
 /** The store key of one thread of a bot. Keys keep bots and channels apart even when their ids match. */
 export const botThread = (bot: string, thread: string) =>
@@ -705,6 +706,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
         current.thinking &&
         current.streaming !== "" &&
         current.streamingAuthor === author;
+      markPerformanceActivity("botStream");
       patch(thread, {
         thinking: true,
         streaming: continues ? current.streaming + piece : piece,

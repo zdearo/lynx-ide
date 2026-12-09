@@ -77,6 +77,7 @@ import { waitEdgesOf } from "@/team/team-waits";
 import { shouldFollowTerminalOpen, useTeamStore } from "@/team/team-store";
 import { useGlidedPositions } from "@/team/use-glided-positions";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import { markPerformanceActivity } from "@/settings/performance-probe";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 
@@ -971,6 +972,7 @@ export function TeamCanvas({
     viewportChanged();
     cy.on("viewport", viewportChanged);
     cy.on("render", place);
+    cy.on("dragpan", () => markPerformanceActivity("teamPan"));
     cy.on("tap", (event) => {
       if (event.target === cy) useTeamStore.getState().select(null);
     });

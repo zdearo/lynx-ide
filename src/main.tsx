@@ -4,8 +4,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { DetachedBrowserApp } from "@/browser/DetachedBrowserApp";
 import { isBrowserWindow } from "@/browser/browser-window";
-import { commands } from "@/bindings";
-import { syncPerformanceProbe } from "@/settings/performance-probe";
+import { usePerformanceCaptureStore } from "@/settings/performance-capture-store";
 import "./index.css";
 
 // Right-click never opens the web view's own menu. Views that have one of their
@@ -24,10 +23,7 @@ async function installDevBackend() {
 void installDevBackend().then(() => {
   const detached = isBrowserWindow();
   if (!detached) {
-    void commands
-      .performanceStatus()
-      .then(syncPerformanceProbe)
-      .catch(() => {});
+    void usePerformanceCaptureStore.getState().initialize();
   }
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use lynx_pty_daemon::client::{DIR_ENV, receive, write_request};
-use lynx_pty_daemon::message::{Message, OutsideSession, PendingEvent, Request, SessionUsage};
+use lynx_pty_daemon::message::{Message, OutsideSession, PendingEvent, Request};
 use lynx_pty_daemon::server::{DaemonError, Options, VERSION_FILE, is_running, serve};
 use serde::Serialize;
 use specta::Type;
@@ -148,11 +148,8 @@ impl DaemonHost {
 
     /// What the running daemon's sessions cost, or None when no daemon answers, or an older one that
     /// does not know the question. Never starts one.
-    pub fn usage(&self) -> Option<Vec<SessionUsage>> {
-        self.ask(&Request::Usage, |message| match message {
-            Message::Usage { sessions } => Some(sessions),
-            _ => None,
-        })
+    pub fn usage(&self) -> Option<lynx_pty_daemon::client::UsageSnapshot> {
+        lynx_pty_daemon::client::request_usage(&self.dir, ANSWER_WAIT).ok()
     }
 
     /// The sessions a command line started that still run and the app has not shown yet.

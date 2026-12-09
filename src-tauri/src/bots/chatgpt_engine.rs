@@ -17,7 +17,9 @@ const RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
 const TURN_TIMEOUT: Duration = Duration::from_secs(180);
 const CANCEL_POLL: Duration = Duration::from_millis(50);
-const MAX_CATALOG_BYTES: usize = 512 * 1024;
+// The account catalog can include large per-model metadata even though Lynx
+// displays only the slug, name and description. Still bound decompressed bytes.
+const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 8 * 1024;
 const MAX_STREAM_BYTES: usize = 8 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -49,8 +51,15 @@ fn list_models_at(url: &str, access_token: &str) -> Result<Vec<ModelOption>, Str
         .call()
         .map_err(network_error)?;
     let mut response = checked(response)?;
-    let bytes = read_limited(response.body_mut().as_reader(), MAX_CATALOG_BYTES)
-        .map_err(|_| "Could not read the ChatGPT model catalog.".to_owned())?;
+    let request_id = safe_request_id(response.headers()).map(str::to_owned);
+    read_model_catalog(response.body_mut().as_reader()).map_err(|error| match request_id {
+        Some(id) => format!("{error} (request {id})"),
+        None => error,
+    })
+}
+
+fn read_model_catalog(reader: impl Read) -> Result<Vec<ModelOption>, String> {
+    let bytes = read_limited(reader, MAX_CATALOG_BYTES).map_err(catalog_read_error)?;
     let payload = serde_json::from_slice(&bytes)
         .map_err(|_| "ChatGPT returned an unreadable model catalog.".to_owned())?;
     parse_models(&payload)
@@ -569,16 +578,7 @@ fn checked(
     if status.is_success() {
         return Ok(response);
     }
-    let request_id = response
-        .headers()
-        .get("x-request-id")
-        .and_then(|header| header.to_str().ok())
-        .filter(|id| {
-            id.starts_with("req_")
-                && id.len() <= 96
-                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        })
-        .map(str::to_owned);
+    let request_id = safe_request_id(response.headers()).map(str::to_owned);
     let payload = read_limited(response.body_mut().as_reader(), MAX_ERROR_BYTES)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
@@ -591,13 +591,49 @@ fn checked(
     Err(format!("{message} (HTTP {status}{details})"))
 }
 
-fn read_limited(reader: impl Read, limit: usize) -> io::Result<Vec<u8>> {
+fn safe_request_id(headers: &ureq::http::HeaderMap) -> Option<&str> {
+    headers
+        .get("x-request-id")
+        .and_then(|header| header.to_str().ok())
+        .filter(|id| {
+            id.starts_with("req_")
+                && id.len() <= 96
+                && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+
+#[derive(Debug)]
+enum BodyReadError {
+    TooLarge,
+    Read(io::ErrorKind),
+}
+
+fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>, BodyReadError> {
     let mut bytes = Vec::new();
-    reader.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    reader
+        .take((limit + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| BodyReadError::Read(error.kind()))?;
     if bytes.len() > limit {
-        return Err(io::Error::other("response body exceeds limit"));
+        return Err(BodyReadError::TooLarge);
     }
     Ok(bytes)
+}
+
+fn catalog_read_error(error: BodyReadError) -> String {
+    match error {
+        BodyReadError::TooLarge => "The ChatGPT model catalog exceeded Lynx's 4 MiB limit.",
+        BodyReadError::Read(io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+            "The ChatGPT model catalog download timed out. Try Refresh models."
+        }
+        BodyReadError::Read(
+            io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted,
+        ) => "The ChatGPT model catalog download was interrupted. Try Refresh models.",
+        BodyReadError::Read(_) => "Lynx could not finish reading the ChatGPT model catalog.",
+    }
+    .to_owned()
 }
 
 fn network_error(error: ureq::Error) -> String {

@@ -42,12 +42,6 @@ enum Request<'a> {
         runtime_source: &'a str,
         plugin_source: &'a str,
     },
-    WorkerPoll {
-        run: &'a str,
-        checkout: &'a RemoteCheckout,
-        ack: u64,
-        restore: bool,
-    },
     WorkerRemove {
         run: &'a str,
     },
@@ -71,13 +65,6 @@ enum Request<'a> {
 pub(crate) struct RemoteWorker {
     pub run: String,
     pub command: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct WorkerPoll {
-    pub events: Vec<Sequenced>,
-    pub latest_hook: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -211,37 +198,6 @@ pub(crate) fn recorded_run(command: &str, harness: HarnessId) -> Option<String> 
         return None;
     }
     run_for_path(&path, harness).map(str::to_owned)
-}
-
-pub(crate) fn poll(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    run: &str,
-    ack: u64,
-    restore: bool,
-) -> Result<WorkerPoll, String> {
-    let batch: WorkerPoll = project::request_with(
-        alias,
-        HELPER,
-        &Request::WorkerPoll {
-            run,
-            checkout,
-            ack,
-            restore,
-        },
-        REQUEST_TIMEOUT,
-    )?;
-    let mut previous = ack;
-    if batch.events.len() > 32
-        || batch.events.iter().any(|entry| {
-            let unordered = entry.id <= previous;
-            previous = entry.id;
-            unordered
-        })
-    {
-        return Err("The SSH host returned an invalid worker event sequence.".to_owned());
-    }
-    Ok(batch)
 }
 
 pub(crate) fn remove(alias: &str, run: &str) {

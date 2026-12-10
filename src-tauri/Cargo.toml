@@ -60,6 +60,7 @@ ring = "0.17"
 image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
 lynx-pty-daemon = { version = "0.1.0", path = "crates/pty-daemon" }
+tokio = { version = "1", features = ["io-util", "process", "sync", "time"] }
 
 # Line tables keep backtraces readable. Full debug info makes linking the test binary slow on Windows.
 [profile.test]

@@ -116,7 +116,7 @@ def worker_prepare(request):
         worker_settings(harness, request, folder, relay, flags)
         worker_file(folder, "launch.json", json.dumps({
             "harness": harness, "cli": cli, "flags": flags,
-            "checkout": request["checkout"],
+            "checkout": request["checkout"], "eventStream": 1,
         }))
         # Claude/Codex receive the text as the initial prompt. OpenCode's TUI only
         # fills the input, so the local AppWorkers uses the existing submit detector.
@@ -124,6 +124,7 @@ def worker_prepare(request):
         with contextlib.closing(sqlite3.connect(os.path.join(folder, "events.sqlite3"))) as database:
             database.execute("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL)")
             database.execute("CREATE TABLE latest_hook(slot INTEGER PRIMARY KEY CHECK(slot=1), payload TEXT NOT NULL)")
+        os.mkfifo(os.path.join(folder, "event-wake"), 0o600)
         return {"run": os.path.basename(folder), "command": command}
     except BaseException:
         shutil.rmtree(folder)
@@ -132,7 +133,7 @@ def worker_prepare(request):
         os.umask(previous_umask)
 
 
-def worker_poll(request):
+def worker_event_directory(request):
     folder = worker_dir(request["run"])
     with open(os.path.join(folder, "launch.json"), encoding="utf-8") as launch:
         saved = json.load(launch)
@@ -140,24 +141,8 @@ def worker_poll(request):
     if any(saved["checkout"][key] != checkout[key]
            for key in ("path", "gitCommonDir", "gitIdentity")):
         reject("The SSH worker belongs to a different worktree.")
-    ack = request["ack"]
-    if type(ack) is not int or ack < 0:
-        reject("Invalid SSH worker event cursor.")
-    deadline = time.monotonic() + 10
-    with contextlib.closing(sqlite3.connect(os.path.join(folder, "events.sqlite3"), timeout=2)) as database:
-        database.execute("DELETE FROM events WHERE id <= ?", (ack,))
-        database.commit()
-        while True:
-            rows = database.execute(
-                "SELECT id,data FROM events WHERE id > ? ORDER BY id LIMIT 32", (ack,)
-            ).fetchall()
-            events = [{"id": sequence, **json.loads(data)} for sequence, data in rows]
-            latest = None
-            if request["restore"] and not any(item["kind"] == "hook" for item in events):
-                latest = database.execute("SELECT payload FROM latest_hook WHERE slot=1").fetchone()
-            if events or latest is not None or time.monotonic() >= deadline:
-                return {"events": events, "latestHook": json.loads(latest[0]) if latest else None}
-            time.sleep(0.2)
+    bound_path(checkout)
+    return folder, saved.get("eventStream") == 1
 
 
 def worker_remove(request):
@@ -176,8 +161,6 @@ def worker_dispatch(request):
         return None
     if operation == "workerPrepare":
         return worker_prepare(request)
-    if operation == "workerPoll":
-        return worker_poll(request)
     if operation == "workerRemove":
         return worker_remove(request)
     if operation == "workerNewWorktree":

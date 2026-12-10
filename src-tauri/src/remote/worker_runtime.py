@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -45,6 +46,20 @@ def enqueue(data):
         if count >= (512 if data["kind"] == "hook" else 528 if data["kind"] == "report" else 529):
             raise RuntimeError("The Lynx worker's status queue is full.")
         connection.execute("INSERT INTO events(data) VALUES (?)", (new,))
+    # Only notify after the transaction committed. One byte means "read the
+    # journal": it carries neither an event nor permission to acknowledge one.
+    try:
+        pipe = os.open(HERE / "event-wake", os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            metadata = os.fstat(pipe)
+            if stat.S_ISFIFO(metadata.st_mode) and metadata.st_uid == os.getuid() and not metadata.st_mode & 0o077:
+                os.write(pipe, b"!")
+        finally:
+            os.close(pipe)
+    except OSError:
+        # No subscriber during disconnection (or an already queued wake).
+        # The journal is sufficient to replay everything on reconnect.
+        pass
 
 
 def hook(harness):

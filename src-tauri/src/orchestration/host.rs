@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -22,6 +22,7 @@ use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
 use crate::git::git_command::git;
+use crate::remote::worker_stream::{Update, WorkerStreams};
 use crate::remote::workspace_view::{info as remote_worktree, worktree_id_for_key};
 use crate::remote::{RemoteState, RemoteWorkspace, hosts::RemoteHost, worker};
 use crate::team::team_events::TeamChanged;
@@ -46,6 +47,7 @@ pub struct AppWorkers {
     app: AppHandle,
     config: Arc<ConfigStore>,
     remote_workers: Arc<Mutex<HashMap<String, ConnectedWorker>>>,
+    worker_streams: Arc<WorkerStreams>,
 }
 
 #[derive(Clone)]
@@ -65,6 +67,7 @@ impl AppWorkers {
             app,
             config,
             remote_workers: Default::default(),
+            worker_streams: Default::default(),
         }
     }
 
@@ -86,13 +89,29 @@ fn remote_target(
 }
 
 fn relay_worker(
-    app: AppHandle,
-    sessions: Arc<Mutex<HashMap<String, ConnectedWorker>>>,
-    connection: ConnectedWorker,
-    session: String,
+    app: &AppHandle,
+    sessions: &Mutex<HashMap<String, ConnectedWorker>>,
+    streams: &WorkerStreams,
+    connection: &ConnectedWorker,
+    session: &str,
 ) {
-    let mut ack = 0;
-    let mut restore = true;
+    use super::service::OrchestrationError;
+
+    let Ok(Some((host, workspace))) = remote_target(app, &connection.worktree) else {
+        return;
+    };
+    if host.id != connection.host_id || host.alias != connection.alias {
+        return;
+    }
+    let subscription =
+        match streams.subscribe(&host.id, &host.alias, &connection.run, workspace.checkout) {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                log::warn!("could not subscribe to SSH worker events: {error}");
+                return;
+            }
+        };
+    let mut cleanup = false;
     'relay: while let Some(terminals) = app.try_state::<TerminalManager>() {
         let Some(orchestration) = app.try_state::<Arc<Orchestration>>() else {
             break;
@@ -101,21 +120,30 @@ fn relay_worker(
             sessions
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(&session)
+                .contains_key(session)
                 && terminals
-                    .info(&session)
+                    .info(session)
                     .is_ok_and(|info| info.worktree_path == connection.worktree)
-                && orchestration.owns_worker_session(&session, &connection.worktree)
+                && orchestration.owns_worker_session(session, &connection.worktree)
+                && remote_target(app, &connection.worktree).is_ok_and(|target| {
+                    target.is_some_and(|(host, _)| {
+                        host.id == connection.host_id && host.alias == connection.alias
+                    })
+                })
         };
         if !active() {
             break;
         }
-        // Revalidate the saved host/worktree association on each reconnect.
-        // Never consume an event after the target was forgotten or replaced.
-        let Ok(Some((host, workspace))) = remote_target(&app, &connection.worktree) else {
-            break;
+        let mut batch = match subscription.recv_timeout(Duration::from_secs(4)) {
+            Ok(Update::Batch(batch)) => batch,
+            Ok(Update::Rejected) => {
+                log::warn!("the SSH host rejected the worker event subscription");
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if host.id != connection.host_id || host.alias != connection.alias {
+        if !active() {
             break;
         }
         let deliver = |payload: serde_json::Value| {
@@ -124,70 +152,53 @@ fn relay_worker(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             *latest = Some(payload.clone());
-            let _ = terminals.remote_agent_event(&session, connection.harness, payload);
+            let _ = terminals.remote_agent_event(session, connection.harness, payload);
         };
-        match worker::poll(
-            &connection.alias,
-            &workspace.checkout,
-            &connection.run,
-            ack,
-            restore,
-        ) {
-            Ok(batch) => {
-                restore = false;
-                if !active() {
-                    break;
-                }
-                if let Some(payload) = batch.latest_hook {
-                    deliver(payload);
-                }
-                for frame in batch.events {
-                    if !active() {
-                        break 'relay;
-                    }
-                    match frame.event {
-                        worker::WorkerEvent::Hook { payload } => deliver(payload),
-                        worker::WorkerEvent::Report { outcome, summary } => {
-                            if let Some(outcome) = Outcome::parse(&outcome) {
-                                // A stopped/replaced/revoked worker cannot stand in for the new session.
-                                if let Err(error) = orchestration
-                                    .report_ssh_worker(&session, outcome, &summary, frame.id)
-                                {
-                                    use super::service::OrchestrationError as Error;
-                                    match error {
-                                        Error::Disabled | Error::Database(_) | Error::Team(_) => {
-                                            // Keep the event pending for a durable, idempotent retry.
-                                            std::thread::sleep(Duration::from_secs(2));
-                                            continue 'relay;
-                                        }
-                                        _ => {
-                                            log::warn!("an SSH worker report was refused: {error}")
-                                        }
-                                    }
-                                }
+        if let Some(payload) = batch.latest_hook.take() {
+            deliver(payload);
+        }
+        for frame in std::mem::take(&mut batch.events) {
+            if !active() {
+                break 'relay;
+            }
+            match frame.event {
+                worker::WorkerEvent::Hook { payload } => deliver(payload),
+                worker::WorkerEvent::Report { outcome, summary } => {
+                    if let Some(outcome) = Outcome::parse(&outcome)
+                        && let Err(error) =
+                            orchestration.report_ssh_worker(session, outcome, &summary, frame.id)
+                    {
+                        match error {
+                            OrchestrationError::Disabled
+                            | OrchestrationError::Database(_)
+                            | OrchestrationError::Team(_) => {
+                                // Dropping the batch returns only the cursor
+                                // we durably applied, so this event can retry.
+                                std::thread::sleep(Duration::from_secs(2));
+                                continue 'relay;
                             }
-                        }
-                        worker::WorkerEvent::Exit { code } => {
-                            if let Err(error) = orchestration.remote_worker_exited(&session, code) {
-                                log::warn!("could not record an SSH worker exit: {error}");
-                            }
-                            deliver(worker::exit_hook(connection.harness));
-                            worker::remove(&connection.alias, &connection.run);
-                            break 'relay;
+                            _ => log::warn!("an SSH worker report was refused: {error}"),
                         }
                     }
-                    ack = frame.id;
+                }
+                worker::WorkerEvent::Exit { code } => {
+                    if let Err(error) = orchestration.remote_worker_exited(session, code) {
+                        log::warn!("could not record an SSH worker exit: {error}");
+                        std::thread::sleep(Duration::from_secs(2));
+                        continue 'relay;
+                    }
+                    deliver(worker::exit_hook(connection.harness));
+                    cleanup = true;
+                    break 'relay;
                 }
             }
-            // An unanswered SSH poll does not tell us whether the agent is
-            // working or done. Retry the same cursor to receive missed events.
-            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+            batch.acknowledge(frame.id);
         }
     }
-    sessions
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&session);
+    drop(subscription);
+    if cleanup {
+        worker::remove(&connection.alias, &connection.run);
+    }
 }
 
 impl WorkerHost for AppWorkers {
@@ -447,7 +458,14 @@ impl WorkerHost for AppWorkers {
         if let Some(connection) = connection {
             let app = self.app.clone();
             let session = session.to_owned();
-            std::thread::spawn(move || relay_worker(app, workers, connection, session));
+            let streams = Arc::clone(&self.worker_streams);
+            std::thread::spawn(move || {
+                relay_worker(&app, &workers, &streams, &connection, &session);
+                workers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&session);
+            });
         }
     }
 

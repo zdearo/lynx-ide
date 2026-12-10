@@ -751,6 +751,7 @@ export function installMockTauri(scenario: string): void {
     configFileOpened: false,
     revealed: null as string | null,
     performanceDelayMs: 0,
+    performanceClipboardCopied: false,
     performanceObservations: [] as {
       kind: string;
       durationMs: number;
@@ -1629,6 +1630,12 @@ export function installMockTauri(scenario: string): void {
                 token: "test-performance-connection-token",
               }
             : null;
+        case "performance_copy_live_connection":
+          probe.performanceClipboardCopied =
+            configSnapshot.config.performance.enabled &&
+            performanceCapture.active &&
+            args.generation === performanceCapture.generation;
+          return probe.performanceClipboardCopied;
         case "performance_ui_delay":
           if (
             performanceCapture.active &&

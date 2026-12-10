@@ -317,7 +317,10 @@ function App() {
             </div>
             {remoteOpen && (
               <Suspense fallback={null}>
-                <RemoteWorkbench onToggleSidebar={toggleSidebar} />
+                <RemoteWorkbench
+                  onToggleSidebar={toggleSidebar}
+                  hostsVisible={panelVisible || (!wide && drawerOpen)}
+                />
               </Suspense>
             )}
           </div>

@@ -6,7 +6,6 @@ import {
   attachRemoteShell,
   connectRemoteHostShell,
   connectRemoteShell,
-  disconnectRemoteShell,
   remoteHostShellId,
   useRemoteShells,
 } from "@/remote/remote-terminal";
@@ -23,6 +22,10 @@ export function RemoteTerminalPane(
   const slot = useRef<HTMLDivElement>(null);
   const shell = useRemoteShells((s) => s.status[id]);
   const [version, setVersion] = useState(0);
+  const pending =
+    shell?.phase === "connecting" || shell?.phase === "stopping"
+      ? copy.shellPhase[shell.phase]
+      : null;
 
   useEffect(() => {
     if (slot.current) return attachRemoteShell(id, slot.current);
@@ -30,38 +33,29 @@ export function RemoteTerminalPane(
 
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-sidebar px-3 py-2">
-        <span role="status" className="text-meta text-muted-foreground">
-          {shell
-            ? copy.shellPhase[shell.phase]
-            : hostId
-              ? copy.hostShellHint
-              : copy.shellHint}
-        </span>
-        {shell?.mayDisconnect ? (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void disconnectRemoteShell(id)}
-          >
-            {copy.closeShell}
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            disabled={shell?.phase === "stopping"}
-            onClick={() => {
-              if (!slot.current) return;
-              if (hostId) connectRemoteHostShell(hostId, slot.current);
-              else connectRemoteShell(id, slot.current);
-              setVersion((value) => value + 1);
-            }}
-          >
-            <TerminalWindowIcon aria-hidden="true" />
-            {shell ? copy.reconnectShell : copy.openShell}
-          </Button>
-        )}
-      </header>
+      {shell?.phase !== "connected" && (
+        <div className="flex shrink-0 justify-end px-3 py-2">
+          {pending ? (
+            <span role="status" className="text-meta text-muted-foreground">
+              {pending}
+            </span>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => {
+                if (!slot.current) return;
+                const open = hostId
+                  ? connectRemoteHostShell(hostId, slot.current)
+                  : connectRemoteShell(id, slot.current);
+                void open.then(() => setVersion((value) => value + 1));
+              }}
+            >
+              <TerminalWindowIcon aria-hidden="true" />
+              {shell ? copy.reconnectShell : copy.openShell}
+            </Button>
+          )}
+        </div>
+      )}
       {shell?.error && (
         <p role="alert" className="px-3 py-2 text-ui text-destructive">
           {shell.error}

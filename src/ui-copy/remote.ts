@@ -91,21 +91,13 @@ export const remoteCopy = {
   noDiff: "There is no text diff for this selection.",
   openShell: "Connect shell",
   reconnectShell: "Reconnect shell",
-  closeShell: "Disconnect shell",
-  shellHint:
-    "Use the shell on this host to run builds, tests or coding agents. Switching tabs or hosts does not disconnect the shell.",
-  hostShellHint:
-    "This SSH shell is independent of projects. New sessions start in the host’s home folder.",
   shellTransportExit: (code: number | null) =>
     code === null
       ? "The SSH transport ended. Check the terminal output before reconnecting."
       : `The SSH transport exited with code ${code}. Check the terminal output before reconnecting.`,
   shellPhase: {
     connecting: "Connecting…",
-    connected: "Shell attached",
     stopping: "Disconnecting…",
-    ended: "Disconnected",
-    failed: "Shell unavailable",
   },
   forward: "Forward port",
   port: "Remote port",

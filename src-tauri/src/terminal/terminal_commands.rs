@@ -165,10 +165,14 @@ pub async fn close_terminal(
     channels: State<'_, Arc<OutputChannels>>,
     id: String,
 ) -> Result<(), IpcError> {
-    channels.detach(&id);
-    manager
-        .close(&id)
-        .map_err(|error| AppError::from(error).into())
+    let manager = manager.inner().clone();
+    let channels = Arc::clone(channels.inner());
+    run_blocking(move || {
+        manager.close(&id)?;
+        channels.detach(&id);
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(all(test, unix))]

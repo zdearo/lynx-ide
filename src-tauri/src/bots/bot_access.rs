@@ -19,6 +19,10 @@ pub trait RegisteredRepos: Send + Sync {
     fn repos(&self) -> Vec<RepoRef>;
     /// The main folder of a repository and the folder of each worktree. Empty for an unknown id.
     fn folders_of(&self, repo_id: &str) -> Vec<PathBuf>;
+    /// Worktree identities used only by Team, never for a local subprocess.
+    fn team_worktrees(&self, _repo_id: &str) -> Result<Vec<(String, bool)>, String> {
+        Ok(vec![])
+    }
 }
 
 /// A repository the person let a bot read. The name is kept from the approval, for the screen.

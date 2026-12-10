@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lynx_pty_daemon::message::PendingEvent;
@@ -21,7 +21,10 @@ use crate::agents::launch_line::launch_line;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::config::app_config::LaunchMode;
 use crate::persistence::{AppDatabase, TerminalSessionRecord};
-use crate::remote::RemoteState;
+use crate::remote::{
+    RemoteState,
+    persistent_terminal::{CreateFailure, PersistentTerminal},
+};
 
 use super::daemon_host::{DaemonHost, DaemonState, DaemonStatus};
 use super::session_members::{Owner, SessionMembers};
@@ -50,6 +53,8 @@ struct Inner {
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
     remote: OnceLock<Arc<RemoteState>>,
+    /// Serialize create/reconnect/close and exit for the same SSH transport ID.
+    ssh_lifecycle: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
     codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
     /// The team, which holds each session's member. Set once the app builds the team.
     members: Arc<OnceLock<Arc<dyn SessionMembers>>>,
@@ -88,6 +93,7 @@ impl TerminalManager {
                 sink,
                 hooks,
                 remote: OnceLock::new(),
+                ssh_lifecycle: Mutex::new(BTreeMap::new()),
                 codex_runtime,
                 members: Arc::new(OnceLock::new()),
                 owners,
@@ -122,42 +128,140 @@ impl TerminalManager {
         rows: u16,
         owner: Owner,
     ) -> Result<TerminalInfo, TerminalError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let _workspace_lease = self.reserve_ssh_worktree(worktree_path)?;
         let target = ssh_workspace::resolve(
             self.inner.remote.get().map(Arc::as_ref),
             worktree_path,
+            &id,
             || (self.inner.shell)(),
         )?;
         let command = command.map(str::trim).filter(|command| !command.is_empty());
-        if matches!(target, LaunchTarget::Ssh(_)) && command.is_some_and(|line| line.len() > 2048) {
-            return Err(TerminalError::Refused(
-                "Open the SSH shell first to run a command longer than 2048 bytes".to_owned(),
-            ));
-        }
-        let id = uuid::Uuid::new_v4().to_string();
+        let gate = self.ssh_lifecycle(&id);
+        let _ssh_lifecycle = if matches!(target, LaunchTarget::Ssh(_)) {
+            if owner == Owner::None {
+                return Err(TerminalError::Refused(
+                    "An SSH terminal must belong to a persistent Team member".to_owned(),
+                ));
+            }
+            if !(1..=4096).contains(&cols) || !(1..=4096).contains(&rows) {
+                return Err(TerminalError::InvalidSize);
+            }
+            if command.is_some_and(|line| line.len() > 2048 || line.chars().any(char::is_control)) {
+                return Err(TerminalError::Refused(
+                    "Run commands longer than 2048 bytes or containing control characters in the SSH shell"
+                        .to_owned(),
+                ));
+            }
+            Some(gate.lock().unwrap_or_else(PoisonError::into_inner))
+        } else {
+            None
+        };
         let harness = command.and_then(harness_for_command);
         // A bot's command is kept in the bot's own registry, which the app forgets at quit, so it is not recorded.
         if owner != Owner::None {
             // Recorded before the process starts, so an agent that names its conversation at once finds it.
-            self.record_new(
-                &id,
-                worktree_path,
-                harness,
-                command,
-                &target.shell().program,
-            );
+            self.record_new(&id, worktree_path, harness, command, target.shell_name());
+            if matches!(target, LaunchTarget::Ssh(_)) && self.read_record(&id).is_none() {
+                return Err(TerminalError::Refused(
+                    "Could not save the SSH terminal identity; nothing was started.".to_owned(),
+                ));
+            }
         }
         if let Err(error) = self.claim(&id, worktree_path, harness, &owner) {
             self.record_ended(&id);
             return Err(error);
         }
-        self.launch(&id, worktree_path, command, &target, (cols, rows), None)
-            .inspect_err(|_| {
-                // A member made for this session has nothing to show without it.
-                if owner == Owner::Loose {
-                    self.dismiss_holder(&id);
-                }
-                self.record_ended(&id);
-            })
+        let result = match &target {
+            LaunchTarget::Local(_) => {
+                self.launch(&id, worktree_path, command, &target, (cols, rows), None)
+            }
+            LaunchTarget::Ssh(ssh) => {
+                self.create_over_ssh(&id, worktree_path, command, ssh, (cols, rows))
+            }
+        };
+        result.inspect_err(|_| {
+            // A member made for this session has nothing to show without it.
+            if owner == Owner::Loose {
+                self.dismiss_holder(&id);
+            }
+            self.record_ended(&id);
+        })
+    }
+
+    fn reserve_ssh_worktree(
+        &self,
+        key: &str,
+    ) -> Result<Option<crate::remote::workspace_view::SshTerminalReservation<'_>>, TerminalError>
+    {
+        if crate::remote::workspace_view::worktree_id_for_key(key)
+            .map_err(TerminalError::Refused)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let remote =
+            self.inner.remote.get().ok_or_else(|| {
+                TerminalError::Refused("SSH worktrees are not available".to_owned())
+            })?;
+        remote
+            .reserve_ssh_terminal(key)
+            .map(Some)
+            .map_err(TerminalError::Refused)
+    }
+
+    fn ssh_lifecycle(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .inner
+            .ssh_lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(gate) = gates.get(id).and_then(Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, previous| previous.strong_count() != 0);
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(id.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+
+    fn create_over_ssh(
+        &self,
+        id: &str,
+        worktree_path: &str,
+        command: Option<&str>,
+        ssh: &PersistentTerminal,
+        (cols, rows): (u16, u16),
+    ) -> Result<TerminalInfo, TerminalError> {
+        match ssh.create(cols, rows, command) {
+            Ok(()) => {}
+            Err(CreateFailure::Refused(message)) => return Err(TerminalError::Refused(message)),
+            Err(CreateFailure::Uncertain(message)) => match ssh.exists() {
+                Ok(true) => {}
+                Ok(false) => return Err(TerminalError::Refused(message)),
+                Err(_) => return self.keep_ssh_identity(id, TerminalError::Refused(message)),
+            },
+        }
+        self.launch_over_ssh(id, worktree_path, command, ssh, cols, rows)
+            .or_else(|error| self.keep_ssh_identity(id, error))
+    }
+
+    fn keep_ssh_identity(
+        &self,
+        id: &str,
+        error: TerminalError,
+    ) -> Result<TerminalInfo, TerminalError> {
+        // Creation may have reached tmux before SSH dropped. Keep the
+        // reserved ID so any recovery is attach-only rather than a replay.
+        self.record_stopped_open(id);
+        let Some(record) = self.read_record(id) else {
+            return Err(error);
+        };
+        log::warn!("SSH terminal {id} could not attach: {error}");
+        let info = restorable_info(&record);
+        self.restorable().insert(id.to_owned(), record);
+        self.inner.sink.created(&info);
+        Ok(info)
     }
 
     /// Gives the session to its member before its process starts, so a refused member starts nothing.
@@ -222,10 +326,11 @@ impl TerminalManager {
         (cols, rows): (u16, u16),
         resume_id: Option<&str>,
     ) -> Result<TerminalInfo, TerminalError> {
-        if let LaunchTarget::Ssh(shell) = target {
-            return self.launch_over_ssh(id, worktree_path, command, shell, cols, rows);
-        }
-        let shell = target.shell();
+        let LaunchTarget::Local(shell) = target else {
+            return Err(TerminalError::Refused(
+                "Expected a local terminal".to_owned(),
+            ));
+        };
         let harness = command.and_then(harness_for_command);
         // Set before anything below can fail, so each error path must remove it again.
         self.inner.owners.set(
@@ -317,10 +422,15 @@ impl TerminalManager {
         id: &str,
         worktree_path: &str,
         command: Option<&str>,
-        shell: &Shell,
+        target: &PersistentTerminal,
         cols: u16,
         rows: u16,
     ) -> Result<TerminalInfo, TerminalError> {
+        let invocation = target.attach().map_err(TerminalError::Refused)?;
+        let shell = Shell {
+            program: invocation.executable,
+            args: invocation.args,
+        };
         let monitor = agent_monitor::start(
             id,
             command.and_then(harness_for_command),
@@ -329,9 +439,9 @@ impl TerminalManager {
         let transport_directory = std::env::temp_dir();
         let request = SpawnRequest {
             cwd: &transport_directory,
-            shell,
+            shell: &shell,
             command,
-            initial_input: command,
+            initial_input: None,
             cols,
             rows,
             env: &[],
@@ -344,6 +454,8 @@ impl TerminalManager {
             &request,
             Arc::clone(&self.inner.sink),
             monitor,
+            target.clone(),
+            self.ssh_lifecycle(id),
         )?;
         let info = session.info();
         self.sessions().insert(info.id.clone(), Arc::new(session));
@@ -367,8 +479,8 @@ impl TerminalManager {
             .and_then(DaemonHost::live_sessions)
             .unwrap_or_default();
         for record in &open {
-            // The app owns SSH transports, not the local PTY daemon. A restart
-            // may offer a reconnect, but it never joins a foreign local process.
+            // Never launch anything over SSH at app startup. List the stable
+            // identity for an explicit attach-only reconnect on the canvas.
             if record.worktree_path.starts_with("lynx-ssh:") {
                 self.record_stopped_open(&record.id);
             } else if live.contains(&record.id) {
@@ -523,45 +635,127 @@ impl TerminalManager {
         mode: LaunchMode,
         arguments: &BTreeMap<HarnessId, String>,
     ) -> Result<TerminalInfo, TerminalError> {
-        let record =
-            self.restorable().get(id).cloned().ok_or_else(|| {
-                TerminalError::Refused(format!("terminal {id} cannot be restored"))
-            })?;
+        let gate = self.ssh_lifecycle(id);
+        let _lifecycle = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let live = self.sessions().get(id).cloned();
+        let record = if let Some(live) = live.as_ref() {
+            let info = live.info();
+            if !info.restorable {
+                return Err(TerminalError::Refused(format!(
+                    "terminal {id} cannot be restored"
+                )));
+            }
+            self.read_record(id)
+        } else {
+            self.restorable().get(id).cloned()
+        }
+        .ok_or_else(|| TerminalError::Refused(format!("terminal {id} cannot be restored")))?;
+        let _workspace_lease = self.reserve_ssh_worktree(&record.worktree_path)?;
         let target = ssh_workspace::resolve(
             self.inner.remote.get().map(Arc::as_ref),
             &record.worktree_path,
+            id,
             || Shell {
                 program: record.shell.clone(),
                 args: Vec::new(),
             },
         )?;
-        // Reconnecting the SSH terminal only opens a blank shell at this
-        // checkout. The earlier command may have changed the remote project or
-        // even outlived its connection; never start it or replay a prompt here.
-        let command = if matches!(target, LaunchTarget::Ssh(_)) {
-            None
-        } else {
-            record
-                .harness
-                .as_deref()
-                .and_then(harness_named)
-                .map(|harness| relaunch_line(harness, mode, arguments, record.resume_id.as_deref()))
+        let info = match &target {
+            LaunchTarget::Ssh(ssh) => {
+                if !ssh.exists().map_err(TerminalError::Refused)? {
+                    return Err(TerminalError::Refused(
+                        "The remote terminal no longer exists. Close this tab and open a new terminal."
+                            .to_owned(),
+                    ));
+                }
+                // The original command is metadata only. Attach never sends
+                // input or creates a shell, even if the pane disappears here.
+                let size = live
+                    .as_ref()
+                    .map(|session| {
+                        let snapshot = session.snapshot();
+                        (snapshot.cols, snapshot.rows)
+                    })
+                    .unwrap_or((80, 24));
+                self.launch_over_ssh(
+                    id,
+                    &record.worktree_path,
+                    record.command.as_deref(),
+                    ssh,
+                    size.0,
+                    size.1,
+                )?
+            }
+            LaunchTarget::Local(_) => {
+                let command = record
+                    .harness
+                    .as_deref()
+                    .and_then(harness_named)
+                    .map(|harness| {
+                        relaunch_line(harness, mode, arguments, record.resume_id.as_deref())
+                    });
+                self.launch(
+                    id,
+                    &record.worktree_path,
+                    command.as_deref(),
+                    &target,
+                    (80, 24),
+                    record.resume_id.as_deref(),
+                )?
+            }
         };
-        let info = self.launch(
-            id,
-            &record.worktree_path,
-            command.as_deref(),
-            &target,
-            (80, 24),
-            record.resume_id.as_deref(),
-        )?;
-        // Reopened after the start, so a failed start leaves the record as it was.
+        // The SSH transport's exit waiter shares our lifecycle lock: even an
+        // immediate exit cannot update the record before it is reopened.
         if let Some(database) = self.inner.database.as_ref() {
             let _ = database.reopen_terminal_session(id);
         }
         self.restorable().remove(id);
         self.ensure_member(id, &record.worktree_path, record.harness.as_deref());
         Ok(info)
+    }
+
+    fn read_record(&self, id: &str) -> Option<TerminalSessionRecord> {
+        self.inner
+            .database
+            .as_ref()?
+            .terminal_session(id)
+            .ok()
+            .flatten()
+    }
+
+    /// Whether forgetting this SSH worktree would leave an unidentified pane
+    /// on the remote machine. The record is reserved before dialing SSH.
+    pub(crate) fn has_open_ssh_in(&self, worktree: &str) -> bool {
+        if crate::remote::workspace_view::worktree_id_for_key(worktree)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return false;
+        }
+        self.sessions().values().any(|session| {
+            let info = session.info();
+            info.worktree_path == worktree && (info.running || info.restorable)
+        }) || self
+            .restorable()
+            .values()
+            .any(|record| record.worktree_path == worktree)
+            || self.inner.database.as_ref().is_some_and(|database| {
+                database.open_terminal_sessions().map_or(true, |records| {
+                    records
+                        .iter()
+                        .any(|record| record.worktree_path == worktree)
+                })
+            })
+    }
+
+    pub(crate) fn remote_agent_event(
+        &self,
+        id: &str,
+        harness: HarnessId,
+        payload: serde_json::Value,
+    ) -> Result<(), TerminalError> {
+        self.session(id)?.remote_agent_event(harness, payload)
     }
 
     /// Chooses what closing the app does with the daemon's sessions: left running, or ended.
@@ -769,13 +963,52 @@ impl TerminalManager {
     /// Stops the process if it is still running and forgets the session. A session that waits to be
     /// restored has no process: closing it forgets its record. The member is left as it is.
     fn end(&self, id: &str) -> Result<(), TerminalError> {
-        let session = self.sessions().remove(id);
-        let Some(session) = session else {
-            return self.close_restorable(id);
-        };
-        self.inner.hooks.unregister(id);
-        self.inner.owners.remove(id);
-        session.terminate();
+        let gate = self.ssh_lifecycle(id);
+        let _lifecycle = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let session = self.sessions().get(id).cloned();
+        if let Some(session) = &session {
+            if let Some(ssh) = session.ssh_target() {
+                let info = session.info();
+                if info.running || info.restorable {
+                    // Closing actually stops the remote pane. If the host
+                    // cannot confirm it, leave the card and member retryable.
+                    ssh.close().map_err(TerminalError::Refused)?;
+                }
+                self.forget_ssh_record(id)?;
+                session.mark_ssh_closed();
+            }
+            self.sessions().remove(id);
+            self.inner.hooks.unregister(id);
+            self.inner.owners.remove(id);
+            session.terminate();
+            return Ok(());
+        }
+        let waiting = self.restorable().get(id).cloned();
+        if let Some(record) = waiting.filter(|record| record.worktree_path.starts_with("lynx-ssh:"))
+        {
+            let LaunchTarget::Ssh(ssh) = ssh_workspace::resolve(
+                self.inner.remote.get().map(Arc::as_ref),
+                &record.worktree_path,
+                id,
+                || unreachable!("SSH terminal cannot resolve to a local target"),
+            )?
+            else {
+                unreachable!("SSH terminal cannot resolve to a local target")
+            };
+            ssh.close().map_err(TerminalError::Refused)?;
+            self.forget_ssh_record(id)?;
+            self.restorable().remove(id);
+            return Ok(());
+        }
+        self.close_restorable(id)
+    }
+
+    fn forget_ssh_record(&self, id: &str) -> Result<(), TerminalError> {
+        if let Some(database) = self.inner.database.as_ref() {
+            database
+                .finish_ssh_terminal(id)
+                .map_err(|error| TerminalError::Refused(error.to_string()))?;
+        }
         Ok(())
     }
 

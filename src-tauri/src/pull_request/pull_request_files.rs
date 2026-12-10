@@ -47,7 +47,7 @@ fn matches(pr: Option<&PullRequest>, number: u32, head: &str) -> bool {
     !head.is_empty() && pr.is_some_and(|pr| pr.number == number && pr.head_sha == head)
 }
 
-fn parse_page(json: &str, page: u32) -> Result<PullRequestFilePage, AppError> {
+pub(super) fn parse_page(json: &str, page: u32) -> Result<PullRequestFilePage, AppError> {
     let mut files: Vec<PullRequestFile> = serde_json::from_str(json).map_err(|_| {
         AppError::ChangeRefused("GitHub returned an invalid pull request file list")
     })?;

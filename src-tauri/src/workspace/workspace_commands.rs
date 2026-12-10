@@ -9,6 +9,7 @@ use crate::remote::{
     RemoteState, project,
     workspace_view::{self, PROJECT_PREFIX, worktree_id_for_key},
 };
+use crate::terminal::terminal_manager::TerminalManager;
 
 use super::linked_folders::LinkedFolderPreview;
 use super::workspace_models::{Folder, RemoveWorktreeResult, Repo, WorktreeInfo};
@@ -61,15 +62,17 @@ pub async fn create_project(
 pub async fn remove_repo(
     service: State<'_, WorkspaceService>,
     remote: State<'_, Arc<RemoteState>>,
+    terminals: State<'_, TerminalManager>,
     repo_id: String,
 ) -> Result<(), IpcError> {
     let service = service.inner().clone();
     let remote = Arc::clone(remote.inner());
+    let terminals = terminals.inner().clone();
     run_blocking(move || {
         if repo_id.starts_with(PROJECT_PREFIX) {
             let local = service.list_repos()?;
             return remote
-                .forget_project(&repo_id, &local)
+                .forget_project(&repo_id, &local, &terminals)
                 .map_err(AppError::TaskFailed);
         }
         service.remove_repo(&repo_id)
@@ -179,12 +182,14 @@ pub async fn create_worktree(
 pub async fn remove_worktree(
     service: State<'_, WorkspaceService>,
     remote: State<'_, Arc<RemoteState>>,
+    terminals: State<'_, TerminalManager>,
     repo_id: String,
     worktree_path: String,
     force: bool,
 ) -> Result<RemoveWorktreeResult, IpcError> {
     let service = service.inner().clone();
     let remote = Arc::clone(remote.inner());
+    let terminals = terminals.inner().clone();
     run_blocking(move || {
         if let Some(id) = worktree_id_for_key(&worktree_path).map_err(AppError::TaskFailed)? {
             let local = service.list_repos()?;
@@ -198,7 +203,7 @@ pub async fn remove_worktree(
                 return Err(AppError::CannotRemoveMainWorktree);
             }
             remote
-                .forget_worktree_key(id)
+                .forget_worktree_key(id, &terminals)
                 .map_err(AppError::TaskFailed)?;
             return Ok(RemoveWorktreeResult {
                 branch: item.branch.clone(),

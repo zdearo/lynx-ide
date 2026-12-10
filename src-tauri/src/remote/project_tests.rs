@@ -552,3 +552,87 @@ fn normal_worktree_views_use_ssh_and_conflicts_never_overwrite() {
             .is_array()
     );
 }
+
+#[test]
+#[ignore = "requires the disposable two-host SSH fixture with --allow-git-write"]
+fn desktop_git_transport_commits_with_ssh_identity_and_publishes_one_branch() {
+    use crate::changes::branch_sync::BranchSync;
+    use serde_json::{Value, json};
+
+    let fixture_file = std::env::var_os("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path");
+    let fixture: Value = serde_json::from_slice(&fs::read(fixture_file).unwrap()).unwrap();
+    let origin = &fixture["gitOrigin"];
+    assert_eq!(origin["writable"], true);
+    let url = origin["url"].as_str().unwrap();
+    assert!(url.starts_with("fixture@lynx-fixture-origin:"));
+    let origin_path = Path::new(origin["root"].as_str().unwrap());
+    let alpha = fixture["hosts"]["alpha"]["alias"].as_str().unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let root = local.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["remote", "add", "origin", url]);
+    let original = git(origin_path, &["rev-parse", "refs/heads/main"]);
+    let branch = "feature/native-ssh-git";
+    let remote = super::super::bootstrap::create_worktree(alpha, root, "origin/main", branch)
+        .expect("remote bootstrap uses the disposable Git origin");
+    let dry: BranchSync = super::git(alpha, &remote, "branch", json!({})).unwrap();
+    assert_eq!(dry.branch.as_deref(), Some(branch));
+    assert!(dry.upstream.is_none());
+    fs::write(
+        Path::new(&remote.path).join("from-remote.txt"),
+        "remote file\n",
+    )
+    .unwrap();
+    super::ui::<()>(
+        alpha,
+        &remote,
+        "stage",
+        json!({ "paths": ["from-remote.txt"] }),
+    )
+    .unwrap();
+    super::git::<()>(
+        alpha,
+        &remote,
+        "commit",
+        json!({"message": "Git panel\n", "amend": false, "allowPushed": false}),
+    )
+    .unwrap();
+    let head = git(Path::new(&remote.path), &["rev-parse", "HEAD"]);
+    assert_ne!(head, original);
+    assert_eq!(
+        git(Path::new(&remote.path), &["log", "-1", "--format=%an"]),
+        "SSH Fixture alpha"
+    );
+    super::git::<()>(alpha, &remote, "push", json!({})).expect("push exact registered branch");
+    let published: BranchSync = super::git(alpha, &remote, "branch", json!({})).unwrap();
+    assert_eq!(
+        published.upstream.as_deref(),
+        Some("origin/feature/native-ssh-git")
+    );
+    assert_eq!((published.ahead, published.behind), (0, 0));
+    assert_eq!(
+        git(origin_path, &["rev-parse", "refs/heads/main"]),
+        original
+    );
+    assert_eq!(
+        git(
+            origin_path,
+            &["rev-parse", "refs/heads/feature/native-ssh-git"]
+        ),
+        head
+    );
+    let error = super::git::<()>(
+        alpha,
+        &remote,
+        "commit",
+        json!({"message": "Unsafe rewrite\n", "amend": true, "allowPushed": false}),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::error::AppError::RemoteWorktree {
+            kind: crate::error::IpcErrorKind::ChangeRefused,
+            ..
+        }
+    ));
+}

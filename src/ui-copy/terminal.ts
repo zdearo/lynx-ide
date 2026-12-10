@@ -4,6 +4,7 @@ export const terminalCopy = {
     shell: "Shell",
     customCommand: "Custom command…",
     close: "Close terminal",
+    closeFailed: "Could not close the remote terminal",
     exited: (code: number | null) =>
       code === null ? "exited" : `exited ${code}`,
     createFailed: "Could not start the terminal",
@@ -16,6 +17,11 @@ export const terminalCopy = {
       hint: "Restoring starts it again in its worktree. An agent picks up its conversation.",
       button: "Restore",
       failed: "Could not restore the terminal",
+    },
+    reconnect: {
+      notice: "The connection to this SSH terminal was lost.",
+      hint: "Reconnect to the same terminal on the host without restarting what was running.",
+      button: "Reconnect",
     },
     closeDialog: {
       title: "Close this terminal?",

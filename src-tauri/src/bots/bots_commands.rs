@@ -15,7 +15,6 @@ use crate::process::blocking_task::run_blocking;
 use crate::team::team_events::TeamChanged;
 use crate::team::team_model::NewTeamMember;
 use crate::team::team_service::TeamService;
-use crate::workspace::workspace_service::WorkspaceService;
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_chat::{BotChat, BotReply, Submitted};
@@ -507,7 +506,6 @@ pub async fn bots_approve_access(
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
     team: State<'_, Arc<TeamService>>,
-    workspace: State<'_, WorkspaceService>,
     id: String,
     thread: String,
     message_id: String,
@@ -516,7 +514,6 @@ pub async fn bots_approve_access(
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     let team = Arc::clone(team.inner());
-    let workspace = workspace.inner().clone();
     run_blocking(move || {
         let (note, configuration) =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
@@ -527,7 +524,6 @@ pub async fn bots_approve_access(
                         &message_id,
                         repos.as_ref(),
                         team.as_ref(),
-                        &workspace,
                         asked,
                     )?,
                     asked.kind == RequestKind::Configuration,
@@ -568,7 +564,6 @@ fn apply_access(
     message_id: &str,
     repos: &dyn RegisteredRepos,
     team: &TeamService,
-    workspace: &WorkspaceService,
     asked: &AccessRequest,
 ) -> Result<String, BotError> {
     Ok(match asked.kind {
@@ -589,7 +584,7 @@ fn apply_access(
                     name: name.clone(),
                 },
             )?;
-            if let Err(error) = ensure_bot_project_team(root, workspace, team, id, &repo_id) {
+            if let Err(error) = ensure_bot_project_team(root, repos, team, id, &repo_id) {
                 if !had_access {
                     let _ = bot_folder::revoke(root, id, &repo_id);
                 }
@@ -617,22 +612,22 @@ fn apply_access(
 /// Project access includes the bot's coordinator membership in the project's main worktree team.
 pub fn ensure_bot_project_team(
     bots_dir: &Path,
-    workspace: &WorkspaceService,
+    repos: &dyn RegisteredRepos,
     team: &TeamService,
     bot: &str,
     repo_id: &str,
 ) -> Result<(), BotError> {
-    let worktree = workspace
-        .list_worktrees(repo_id)
+    let (worktree, _) = repos
+        .team_worktrees(repo_id)
         .map_err(|error| BotError::ProjectTeam(error.to_string()))?
         .into_iter()
-        .find(|worktree| worktree.is_main)
+        .find(|(_, is_main)| *is_main)
         .ok_or_else(|| BotError::ProjectTeam("the project has no main worktree".to_owned()))?;
     if team
         .members()
         .map_err(|error| BotError::ProjectTeam(error.to_string()))?
         .iter()
-        .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree.path)
+        .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree)
     {
         return Ok(());
     }
@@ -640,13 +635,13 @@ pub fn ensure_bot_project_team(
     match team.add_member(NewTeamMember::Bot {
         bot_id: bot.to_owned(),
         role,
-        worktree: worktree.path.clone(),
+        worktree: worktree.clone(),
     }) {
         Ok(_) => Ok(()),
         Err(error)
             if team.members().is_ok_and(|members| {
                 members.iter().any(|member| {
-                    member.bot_id.as_deref() == Some(bot) && member.worktree == worktree.path
+                    member.bot_id.as_deref() == Some(bot) && member.worktree == worktree
                 })
             }) =>
         {
@@ -658,7 +653,7 @@ pub fn ensure_bot_project_team(
 }
 
 /// Brings existing project grants into the unified project/team model when Lynx starts.
-pub fn reconcile_project_teams(bots_dir: &Path, workspace: &WorkspaceService, team: &TeamService) {
+pub fn reconcile_project_teams(bots_dir: &Path, repos: &dyn RegisteredRepos, team: &TeamService) {
     let bots = match bot_folder::list(bots_dir) {
         Ok(bots) => bots,
         Err(error) => {
@@ -674,8 +669,7 @@ pub fn reconcile_project_teams(bots_dir: &Path, workspace: &WorkspaceService, te
             continue;
         };
         for project in settings.projects {
-            if let Err(error) =
-                ensure_bot_project_team(bots_dir, workspace, team, &bot.id, &project.id)
+            if let Err(error) = ensure_bot_project_team(bots_dir, repos, team, &bot.id, &project.id)
             {
                 log::error!(
                     "could not add bot {} to project {} team: {error}",
@@ -746,25 +740,22 @@ pub async fn bots_revoke_access(
     app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     orchestration: State<'_, Arc<Orchestration>>,
-    workspace: State<'_, WorkspaceService>,
+    repos: State<'_, Arc<dyn RegisteredRepos>>,
     id: String,
     repo_id: String,
 ) -> Result<Vec<Grant>, IpcError> {
     let root = Arc::clone(root.inner());
     let orchestration = Arc::clone(orchestration.inner());
-    let workspace = workspace.inner().clone();
+    let repos = Arc::clone(repos.inner());
     let grants = run_blocking(move || {
+        let worktrees = repos.team_worktrees(&repo_id).map_err(BotError::ProjectTeam)?;
         let previous = bot_folder::grants(&root.0, &id)?
             .into_iter()
             .find(|grant| grant.id == repo_id);
         bot_folder::revoke(&root.0, &id, &repo_id)?;
         let cleanup = (|| {
-            let worktrees = workspace
-                .list_worktrees(&repo_id)
-                .map_err(|error| BotError::ProjectTeam(error.to_string()))?;
-            if let Some(main) = worktrees.into_iter().find(|worktree| worktree.is_main) {
-                orchestration
-                    .remove_bot_members_from_worktree(&id, &main.path)
+            for (worktree, _) in worktrees {
+                orchestration.remove_bot_members_from_worktree(&id, &worktree)
                     .map_err(|error| BotError::ProjectTeam(error.to_string()))?;
             }
             Ok::<_, BotError>(())

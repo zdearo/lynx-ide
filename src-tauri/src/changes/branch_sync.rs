@@ -173,7 +173,7 @@ pub fn fetch(root: &Path) -> Result<(), AppError> {
 }
 
 /// How a pull joins the remote's commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum PullKind {
     /// Only moves forward: refused when the branch has commits of its own.

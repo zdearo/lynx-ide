@@ -358,7 +358,7 @@ pub fn run() {
             }
             bots::bots_commands::reconcile_project_teams(
                 &bots_dir,
-                app.state::<WorkspaceService>().inner(),
+                registered.as_ref(),
                 team.as_ref(),
             );
             let announce = bots::bots_commands::announce_message(app.handle().clone());

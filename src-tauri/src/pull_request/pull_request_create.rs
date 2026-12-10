@@ -38,7 +38,7 @@ pub enum CreatePullRequestError {
 }
 
 /// What the form starts from: where the branch can go, and what to call it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestForm {
     pub head_branch: String,
@@ -60,7 +60,7 @@ pub struct CreatePullRequestRequest {
     pub draft: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedPullRequest {
     pub url: String,

@@ -18,7 +18,9 @@ use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_events::TerminalEventSink;
 use crate::terminal::terminal_manager::TerminalManager;
 
-use super::{RemoteState, project, workspace_view::WORKTREE_PREFIX};
+use super::{
+    RemoteState, persistent_terminal::PersistentTerminal, project, workspace_view::WORKTREE_PREFIX,
+};
 
 struct Sink;
 
@@ -100,10 +102,12 @@ fn wait_output(terminals: &TerminalManager, id: &str, wanted: &str) {
 
 #[test]
 #[ignore = "requires the disposable two-host fixture via LYNX_REMOTE_SSH_FIXTURE"]
-fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
-    let fixture_path = std::env::var("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path");
+fn team_terminal_shell_and_agent_use_ssh_and_rejoin_same_remote_process() {
+    let fixture_path =
+        Path::new(&std::env::var("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path")).to_owned();
+    let fixture_directory = fixture_path.parent().unwrap();
     let fixture: serde_json::Value =
-        serde_json::from_slice(&fs::read(fixture_path).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
     let fallback = tempfile::tempdir().unwrap();
     let remote = Arc::new(RemoteState::new(fallback.path().join("profile")));
     let database = Arc::new(AppDatabase::open(&fallback.path().join("pty.sqlite")).unwrap());
@@ -116,7 +120,20 @@ fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
     let fake_claude = root.join("claude");
     fs::write(
         &fake_claude,
-        "#!/bin/sh\nprintf 'active-test-agent:%s:%s\\n' \"$LYNX_FIXTURE_HOST\" \"$PWD\"\nprintf x >> .lynx-agent-starts\n",
+        r#"#!/bin/sh
+printf 'active-test-agent:%s:%s\n' "$LYNX_FIXTURE_HOST" "$PWD"
+printf x >> .lynx-agent-starts
+printf '%s' "$$" > .lynx-agent-pid
+while IFS= read -r message; do
+    if [ "$message" = 'arm' ]; then
+        printf 'agent-armed\n'
+        sleep 1
+        printf 'agent-output-while-detached:%s\n' "$$"
+    else
+        printf 'agent-reply:%s:%s\n' "$message" "$$"
+    fi
+done
+"#,
     )
     .unwrap();
     fs::set_permissions(&fake_claude, fs::Permissions::from_mode(0o700)).unwrap();
@@ -164,12 +181,11 @@ fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
     assert_eq!(agent.worktree_path, beta.key);
     assert_eq!(agent.harness, Some(HarnessId::Claude));
 
-    // The fixture uses pipes behind its authenticated SSH channel rather
-    // than a second OS PTY, so write newlines explicitly for its shell.
+    // The fixture's --host-pty mode allocates a real remote terminal. Enter goes to the pane.
     terminals
         .write(
             &shell.id,
-            "printf 'host-%s:%s\\n' \"$LYNX_FIXTURE_HOST\" \"$PWD\"\n",
+            "printf 'host-%s:%s\\n' \"$LYNX_FIXTURE_HOST\" \"$PWD\"\r",
         )
         .expect("write over ordinary terminal transport");
     wait_output(&terminals, &shell.id, &format!("host-alpha:{}", alpha.path));
@@ -180,7 +196,7 @@ fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
     );
     assert!(terminals.info(&shell.id).unwrap().running);
     terminals
-        .write(&shell.id, "printf 'still-%s\n' \"$LYNX_FIXTURE_HOST\"\n")
+        .write(&shell.id, "printf 'still-%s\\n' \"$LYNX_FIXTURE_HOST\"\r")
         .expect("shell accepts another command without reconnecting");
     wait_output(&terminals, &shell.id, "still-alpha");
     assert_eq!(fs::read(root.join(".lynx-agent-starts")).unwrap(), b"x");
@@ -203,11 +219,63 @@ fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
     assert_eq!(holder.id, waiting_member.id);
     let holder_id = holder.id.clone();
 
-    terminals.close(&shell.id).expect("close SSH shell");
+    let pid = fs::read_to_string(root.join(".lynx-agent-pid")).unwrap();
+    let offline = fixture_directory.join("beta.offline");
+    let status = fixture_directory.join("beta.state");
+    terminals.write(&agent.id, "arm\r").unwrap();
+    wait_output(&terminals, &agent.id, "agent-armed");
+    fs::write(&offline, "").unwrap();
+    wait_for("network interruption", || {
+        fs::read_to_string(&status).is_ok_and(|state| state.trim() == "offline")
+            && terminals
+                .info(&agent.id)
+                .is_ok_and(|info| info.restorable && !info.running)
+    });
+    assert!(terminals.info(&shell.id).unwrap().running);
+    assert!(terminals.has_open_ssh_in(&beta.key));
+    assert!(
+        terminals.close(&agent.id).is_err(),
+        "offline Close must not forget the job"
+    );
+    assert!(terminals.info(&agent.id).unwrap().restorable);
+    assert!(
+        terminals
+            .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
+            .is_err()
+    );
+    std::thread::sleep(Duration::from_millis(1050));
+    fs::remove_file(&offline).unwrap();
+    wait_for("host back online", || {
+        fs::read_to_string(&status).is_ok_and(|state| state.trim() == "online")
+    });
+    let rejoined = terminals
+        .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
+        .expect("reconnect existing CLI after network failure");
+    assert_eq!(rejoined.id, agent.id);
+    assert_eq!(rejoined.command.as_deref(), Some("./claude"));
+    wait_output(
+        &terminals,
+        &rejoined.id,
+        &format!("agent-output-while-detached:{pid}"),
+    );
+    terminals.write(&rejoined.id, "network-restored\r").unwrap();
+    wait_output(
+        &terminals,
+        &rejoined.id,
+        &format!("agent-reply:network-restored:{pid}"),
+    );
+    assert_eq!(fs::read(root.join(".lynx-agent-starts")).unwrap(), b"x");
+
+    terminals
+        .close(&shell.id)
+        .expect("explicitly stop just the other host's SSH pane");
     assert!(terminals.info(&agent.id).unwrap().running);
+    assert!(!terminals.has_open_ssh_in(&alpha.key));
     terminals.quit();
-    wait_for("transport to terminate on quit", || {
-        terminals.info(&agent.id).is_ok_and(|info| !info.running)
+    wait_for("local SSH client to detach on quit", || {
+        terminals
+            .info(&agent.id)
+            .is_ok_and(|info| info.restorable && !info.running)
     });
     drop(terminals);
 
@@ -216,29 +284,44 @@ fn team_terminal_shell_and_agent_use_ssh_and_restore_without_reexecuting() {
     let ended = restarted
         .info(&agent.id)
         .expect("disconnected terminal listed");
-    assert!(!ended.running);
-    assert!(ended.restorable);
-    assert_eq!(fs::read(root.join(".lynx-agent-starts")).unwrap(), b"x");
+    assert!(!ended.running && ended.restorable);
     let fresh = restarted
         .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
-        .expect("explicit blank reconnect");
+        .expect("explicit attach-only reconnect");
     assert_eq!(fresh.id, agent.id);
     assert_eq!(fresh.worktree_path, beta.key);
-    assert!(fresh.command.is_none(), "reconnect must not rerun commands");
-    assert!(
-        fresh.harness.is_none(),
-        "reconnect must not restart an agent"
+    assert_eq!(
+        fresh.command.as_deref(),
+        Some("./claude"),
+        "original line is metadata only"
     );
-    restarted
-        .write(
-            &fresh.id,
-            "printf 'restored-%s\\n' \"$LYNX_FIXTURE_HOST\"\n",
-        )
-        .unwrap();
-    wait_output(&restarted, &fresh.id, "restored-beta");
+    assert_eq!(fresh.harness, Some(HarnessId::Claude));
+    restarted.write(&fresh.id, "restored-app\r").unwrap();
+    wait_output(
+        &restarted,
+        &fresh.id,
+        &format!("agent-reply:restored-app:{pid}"),
+    );
     assert_eq!(fs::read(root.join(".lynx-agent-starts")).unwrap(), b"x");
     assert!(team.snapshot().unwrap().members.into_iter().any(|member| {
         member.id == holder_id && member.session_id.as_deref() == Some(fresh.id.as_str())
     }));
-    restarted.close(&fresh.id).unwrap();
+    restarted
+        .close(&fresh.id)
+        .expect("confirm remote Close before forgetting the terminal");
+    let (host, saved) = remote.workspace_for_key(&beta.key).unwrap().unwrap();
+    assert!(
+        !PersistentTerminal::new(&host, &saved, &fresh.id)
+            .unwrap()
+            .exists()
+            .unwrap()
+    );
+    assert!(!restarted.has_open_ssh_in(&beta.key));
+    assert!(restarted.info(&fresh.id).is_err());
+    let third_run = manager(&remote, &database, &team);
+    third_run.restore();
+    assert!(
+        third_run.info(&fresh.id).is_err(),
+        "Close must not resurrect a pane on restart"
+    );
 }

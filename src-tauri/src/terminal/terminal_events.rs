@@ -19,6 +19,8 @@ use super::terminal_session::TerminalInfo;
 pub struct TerminalExit {
     pub id: String,
     pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub reconnectable: bool,
 }
 
 /// What a session is running now: a harness and its status, or nothing for a plain shell.
@@ -58,6 +60,10 @@ pub struct TerminalTitleChanged {
 pub trait TerminalEventSink: Send + Sync + 'static {
     fn output(&self, id: &str, seq: u32, data: String);
     fn exit(&self, id: &str, exit_code: Option<i32>);
+    /// The SSH link ended, not necessarily the program in its pane.
+    fn disconnected(&self, id: &str, exit_code: Option<i32>) {
+        self.exit(id, exit_code);
+    }
     /// Most sinks do not show agent state, so the default ignores it.
     fn agent_state(&self, _id: &str, _harness: Option<HarnessId>, _status: Option<AgentStatus>) {}
     /// The agent named its conversation, which is what resumes it later.
@@ -101,6 +107,16 @@ impl TerminalEventSink for TauriEventSink {
         let _ = TerminalExit {
             id: id.to_owned(),
             exit_code,
+            reconnectable: false,
+        }
+        .emit(&self.app);
+    }
+
+    fn disconnected(&self, id: &str, exit_code: Option<i32>) {
+        let _ = TerminalExit {
+            id: id.to_owned(),
+            exit_code,
+            reconnectable: true,
         }
         .emit(&self.app);
     }
@@ -110,6 +126,14 @@ impl TerminalEventSink for TauriEventSink {
             session: session.clone(),
         }
         .emit(&self.app);
+        if session.running
+            && session.worktree_path.starts_with("lynx-ssh:")
+            && let Some(orchestration) = self.app.try_state::<Arc<Orchestration>>()
+        {
+            let orchestration = Arc::clone(&*orchestration);
+            let session = session.clone();
+            std::thread::spawn(move || orchestration.remote_terminal_attached(&session));
+        }
     }
 
     fn closed(&self, id: &str) {

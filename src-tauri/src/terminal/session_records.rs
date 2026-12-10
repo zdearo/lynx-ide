@@ -93,6 +93,13 @@ impl TerminalEventSink for SessionRecordSink {
         self.inner.exit(id, exit_code);
     }
 
+    fn disconnected(&self, id: &str, exit_code: Option<i32>) {
+        let _ = self.database.mark_open_at_quit(id);
+        let _ = self.database.end_terminal_session(id, exit_code);
+        self.forget_title(id);
+        self.inner.disconnected(id, exit_code);
+    }
+
     fn agent_state(&self, id: &str, harness: Option<HarnessId>, status: Option<AgentStatus>) {
         if let Some(harness) = harness {
             let _ = self

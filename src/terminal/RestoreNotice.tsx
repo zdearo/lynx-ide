@@ -9,11 +9,14 @@ import { cn } from "@/lib/utils";
 export function RestoreNotice({
   terminalId,
   className,
+  remote = false,
 }: {
   terminalId: string;
   className?: string;
+  remote?: boolean;
 }) {
   const [restoring, setRestoring] = useState(false);
+  const strings = remote ? copy.terminal.reconnect : copy.terminal.restore;
 
   const restore = () => {
     setRestoring(true);
@@ -27,12 +30,10 @@ export function RestoreNotice({
         className,
       )}
     >
-      <p className="text-ui text-foreground">{copy.terminal.restore.notice}</p>
-      <p className="text-meta text-muted-foreground">
-        {copy.terminal.restore.hint}
-      </p>
+      <p className="text-ui text-foreground">{strings.notice}</p>
+      <p className="text-meta text-muted-foreground">{strings.hint}</p>
       <Button size="sm" disabled={restoring} onClick={restore}>
-        {copy.terminal.restore.button}
+        {strings.button}
       </Button>
     </div>
   );

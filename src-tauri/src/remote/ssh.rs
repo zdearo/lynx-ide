@@ -2,11 +2,37 @@
 
 use crate::git::git_command::hide_console_window;
 use crate::process::app_image_environment::clean_command;
+use std::env;
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+// Used by OpenSSH locally: enough for host keys, the account's SSH config and
+// the local auth agent. A user's SendEnv wildcard cannot export app/provider
+// tokens because they are absent from the client process to begin with.
+const CLIENT_ENVIRONMENT: &[&str] = &[
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "PROGRAMDATA",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "SSH_AUTH_SOCK",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+];
 
 const CONNECT_TIMEOUT_SECONDS: &str = "ConnectTimeout=6";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -33,7 +59,25 @@ pub fn command(alias: &str) -> Result<Command, String> {
     }
 
     let mut command = Command::new(if cfg!(windows) { "ssh.exe" } else { "ssh" });
-    clean_command(&mut command);
+    command.env_clear();
+    for name in CLIENT_ENVIRONMENT {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    // AppImage may scrub its packaged paths from PATH, but its cleanup cannot
+    // add arbitrary environment keys back to the client.
+    let mut cleanup = Command::new("ssh");
+    clean_command(&mut cleanup);
+    for (name, value) in cleanup.get_envs() {
+        if CLIENT_ENVIRONMENT.iter().any(|allowed| name == *allowed) {
+            if let Some(value) = value {
+                command.env(name, value);
+            } else {
+                command.env_remove(name);
+            }
+        }
+    }
     hide_console_window(&mut command);
     command
         .env("SSH_ASKPASS_REQUIRE", "never")
@@ -227,6 +271,23 @@ mod tests {
             !args
                 .iter()
                 .any(|arg| arg.starts_with("UserKnownHostsFile="))
+        );
+    }
+
+    #[test]
+    fn ssh_only_inherits_transport_environment() {
+        let cmd = command("build-pc").unwrap();
+        for (name, _) in cmd.get_envs() {
+            assert!(
+                name == "SSH_ASKPASS_REQUIRE" || CLIENT_ENVIRONMENT.iter().any(|key| name == *key)
+            );
+        }
+        assert!(
+            !CLIENT_ENVIRONMENT
+                .iter()
+                .any(|name| name.starts_with("LYNX_")
+                    || name.ends_with("_KEY")
+                    || name.ends_with("_TOKEN"))
         );
     }
 

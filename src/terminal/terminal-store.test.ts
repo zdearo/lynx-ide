@@ -9,6 +9,7 @@ vi.mock("@/bindings", () => ({
     listTerminals: vi.fn(),
     createTerminal: vi.fn(),
     closeTerminal: vi.fn(),
+    restoreTerminal: vi.fn(),
   },
 }));
 
@@ -187,6 +188,66 @@ describe("markExited", () => {
     const [a, b] = useTerminalStore.getState().sessions;
     expect(a).toMatchObject({ running: false, exitCode: 7 });
     expect(b).toMatchObject({ running: true, exitCode: null });
+  });
+});
+
+describe("SSH transport", () => {
+  const remote = "lynx-ssh://f716e3ab-5309-4b7c-9cfd-b4a4707f99b9";
+
+  beforeEach(() => {
+    useTerminalStore.setState({
+      sessions: [session("ssh", remote), session("local", wt)],
+      activeByWorktree: { [remote]: "ssh" },
+    });
+  });
+
+  it("marks a detached SSH transport reconnectable and keeps its active tab", () => {
+    useTerminalStore.getState().markExited("ssh", null, true);
+    const [ssh, local] = useTerminalStore.getState().sessions;
+    expect(ssh).toMatchObject({ id: "ssh", running: false, restorable: true });
+    expect(local).toMatchObject({
+      id: "local",
+      running: true,
+      restorable: false,
+    });
+    expect(useTerminalStore.getState().activeByWorktree[remote]).toBe("ssh");
+  });
+
+  it("keeps the user-visible SSH tab until the host confirms the close", async () => {
+    api.closeTerminal.mockResolvedValueOnce(
+      failure("terminal", "SSH host is offline"),
+    );
+    await useTerminalStore.getState().close("ssh");
+    expect(useTerminalStore.getState().sessions.map(({ id }) => id)).toEqual([
+      "ssh",
+      "local",
+    ]);
+    await useTerminalStore.getState().close("ssh");
+    expect(useTerminalStore.getState().sessions.map(({ id }) => id)).toEqual([
+      "local",
+    ]);
+  });
+
+  it("does not let a slow attach reply overwrite a newer transport exit", async () => {
+    type Reply = Awaited<ReturnType<typeof commands.restoreTerminal>>;
+    let resolveReply!: (reply: Reply) => void;
+    api.restoreTerminal.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveReply = resolve;
+      }),
+    );
+    useTerminalStore.getState().markExited("ssh", null, true);
+    const attaching = useTerminalStore.getState().restore("ssh");
+    useTerminalStore.getState().markExited("ssh", 255, true);
+    resolveReply(ok(session("ssh", remote)));
+    await attaching;
+    expect(useTerminalStore.getState().sessions[0]).toMatchObject({
+      id: "ssh",
+      running: false,
+      restorable: true,
+      exitCode: 255,
+    });
+    expect(api.restoreTerminal).toHaveBeenCalledWith("ssh");
   });
 });
 

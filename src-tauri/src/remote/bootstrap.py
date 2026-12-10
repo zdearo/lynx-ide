@@ -14,7 +14,9 @@ CONFIG_KEYS = {
     "core.repositoryformatversion",
     "extensions.objectformat",
     "remote.origin.url",
+    "remote.origin.fetch",
 }
+ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*"
 NETWORK_OPTIONS = (
     "-c", "protocol.https.allow=always",
     "-c", "protocol.ssh.allow=always",
@@ -141,7 +143,7 @@ def repository_config(repo, origin):
         fd = os.open("config", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=repo_fd)
         with os.fdopen(fd, "rb") as file:
             st = os.fstat(file.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 8192:
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 64 * 1024:
                 reject("The managed remote repository configuration is no longer trusted.")
         # Refuse configured object alternates before running Git operations.
         with os.fdopen(os.open("HEAD", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=repo_fd), "rb") as head:
@@ -163,8 +165,20 @@ def repository_config(repo, origin):
         if not line:
             continue
         key, sep, value = line.partition("\n")
-        if not sep or key not in CONFIG_KEYS or key in keys:
+        if not sep or key in keys:
             reject("The managed remote repository configuration changed. Open it manually rather than reusing this cache.")
+        if key not in CONFIG_KEYS:
+            # Publishing from the normal Changes panel records only same-name
+            # tracking on origin. No other section can install hooks/helpers.
+            tracking = re.fullmatch(r"branch\.(.+)\.(remote|merge)", key)
+            if tracking is None:
+                reject("The managed remote repository configuration changed. Open it manually rather than reusing this cache.")
+            name = branch_name(repo, tracking[1])
+            expected = "origin" if tracking[2] == "remote" else "refs/heads/" + name
+            if value != expected:
+                reject("The managed remote repository changed upstream settings. Open it manually rather than reusing this cache.")
+        if key == "remote.origin.fetch" and value != ORIGIN_FETCH:
+            reject("The managed remote repository changed its origin fetch scope.")
         keys[key] = value
     if keys.get("core.bare") != "true" or keys.get("remote.origin.url") != origin:
         reject("The managed remote repository no longer belongs to the configured origin.")
@@ -182,6 +196,7 @@ def prepare_repository(workspace, origin, object_size):
             pending = os.path.join(temporary, "repo.git")
             git_run(temporary, [*args, pending])
             git_run(pending, ["config", "--local", "remote.origin.url", origin])
+            git_run(pending, ["config", "--local", "remote.origin.fetch", ORIGIN_FETCH])
             repository_config(pending, origin)
             os.rename(pending, repo)
     repository_config(repo, origin)
@@ -292,4 +307,10 @@ def bootstrap_dispatch(request):
             repo, ["worktree", "add", "--no-track", "-b", branch, "--", target, start],
             overrides=no_filters(repo), timeout=35,
         )
+        if clone:
+            # A cloned default branch already exists on origin; opening it
+            # must not show an invitation to publish it again as a new branch.
+            git_run(repo, ["config", "--local", f"branch.{branch}.remote", "origin"])
+            git_run(repo, ["config", "--local", f"branch.{branch}.merge", f"refs/heads/{branch}"])
+            git_run(repo, ["symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}"])
         return previous_worktree(target, repo, branch)

@@ -71,7 +71,12 @@ export function PullRequestActions({
     setError(null);
     try {
       await unwrap(
-        commands.runPullRequestAction(worktreePath, pullRequest.number, action),
+        commands.runPullRequestAction(
+          worktreePath,
+          pullRequest.number,
+          action,
+          pullRequest.headSha,
+        ),
       );
       toast.success(done);
       await Promise.all([

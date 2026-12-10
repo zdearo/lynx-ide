@@ -2,6 +2,7 @@ import { PlugsConnectedIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { AddHostDialog } from "@/remote/RemoteForms";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
@@ -11,6 +12,7 @@ export function HostStatus({ phase }: { phase: HostPhase }) {
   return (
     <span
       role="status"
+      title={copy.hostCheck}
       className="inline-flex shrink-0 items-center gap-1.5 text-meta text-muted-foreground"
     >
       <span
@@ -34,8 +36,11 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-sidebar">
-      <h2 className="shrink-0 px-3 py-3 text-ui font-semibold">{copy.hosts}</h2>
-      <ul className="min-h-0 space-y-1.5 overflow-y-auto px-2 pb-3">
+      <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 px-3">
+        <h2 className="text-ui font-semibold">{copy.hosts}</h2>
+        <AddHostDialog compact />
+      </header>
+      <ul className="min-h-0 space-y-1 overflow-y-auto px-2 pb-3">
         {hosts.map((host) => (
           <li key={host.id}>
             <Button
@@ -51,7 +56,10 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
               }}
             >
               <PlugsConnectedIcon aria-hidden="true" />
-              <span className="min-w-0 flex-1 truncate text-left">
+              <span
+                title={host.label}
+                className="min-w-0 flex-1 truncate text-left"
+              >
                 {host.label}
               </span>
               <HostStatus phase={probes[host.id]?.phase ?? "unknown"} />

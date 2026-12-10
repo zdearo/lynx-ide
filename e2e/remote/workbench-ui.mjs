@@ -61,9 +61,19 @@ try {
   const workspace = () => page.getByRole("main");
   const button = (label) =>
     workspace().getByRole("button", { name: label, exact: true });
+  const sidebar = () => role("complementary", "Remote");
   const selectHost = async (label) => {
-    await role("combobox", "Host").click();
-    await role("option", label).click();
+    await sidebar()
+      .getByRole("button", { name: new RegExp(`^${label}(?: |$)`) })
+      .click();
+  };
+  const remoteAction = async (label) => {
+    await button("Remote actions").click();
+    await role("menuitem", label).click();
+  };
+  const previewAction = async (label) => {
+    await button("Actions for port 5173").click();
+    await role("menuitem", label).click();
   };
   const capture = async (name) => {
     const dir = process.env.REMOTE_CAPTURE_DIR;
@@ -286,15 +296,36 @@ try {
   assert.deepEqual(await page.evaluate(() => window.remoteFixtures.calls), []);
   await role("button", "Remote").click();
   await role("heading", "Remote").waitFor();
-  await button("Check connection").click();
-  await workspace().getByText("Reachable", { exact: true }).waitFor();
+  await remoteAction("Check connection");
+  await sidebar().getByText("Check passed", { exact: true }).waitFor();
   await button("app.ts").click();
   await page.locator(".cm-content").waitFor();
+  assert.equal(await role("combobox", "Host").count(), 0);
+  assert.equal(await role("button", "Add host").count(), 1);
+  await remoteAction("Forget checkout");
+  await role("alertdialog", "Forget this checkout?").waitFor();
+  await role("button", "Cancel").click();
+  await page.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("aria-label") === "Remote actions",
+  );
   await page.locator(".cm-content").press("End");
   await page.keyboard.insertText(" // desktop draft");
   await workspace().getByText("Unsaved", { exact: true }).waitFor();
 
-  await button("Add host").click();
+  await button("Remote actions").click();
+  assert.equal(
+    await role("menuitem", "Forget checkout").getAttribute("aria-disabled"),
+    "true",
+  );
+  assert.equal(
+    await role("menuitem", "Forget host").getAttribute("aria-disabled"),
+    "true",
+  );
+  await page.keyboard.press("Escape");
+  await sidebar()
+    .getByRole("button", { name: "Add host", exact: true })
+    .click();
   const hostForm = role("dialog", "Add host");
   await hostForm.getByLabel("Display name").fill("Test server");
   await hostForm.getByLabel("SSH alias").fill("server");
@@ -346,7 +377,7 @@ try {
     .getByRole("button", { name: "Create worktree", exact: true })
     .click();
   await role("combobox", "Choose checkout")
-    .getByText("/home/dev/preview", { exact: true })
+    .getByText("preview", { exact: true })
     .waitFor();
   await role("combobox", "Choose checkout").click();
   await role("option", "/home/dev/web").click();
@@ -415,6 +446,7 @@ try {
   await workspace()
     .getByText("http://127.0.0.1:15173", { exact: true })
     .waitFor();
+  await workspace().getByText("Active", { exact: true }).waitFor();
   await capture("05-remote-preview-active");
   await page.evaluate(() => {
     window.remoteFixtures.desktopOffline = true;
@@ -424,8 +456,8 @@ try {
     item.state = "disconnected";
     item.detail = "SSH was disconnected";
   });
-  await button("Check connection").click();
-  await workspace().getByText("Unavailable", { exact: true }).waitFor();
+  await remoteAction("Check connection");
+  await sidebar().getByText("Check failed", { exact: true }).waitFor();
   await workspace().getByText("Disconnected", { exact: true }).waitFor();
   await page.evaluate(() => {
     window.remoteFixtures.desktopOffline = false;
@@ -439,7 +471,7 @@ try {
     .getByText("http://127.0.0.1:25173", { exact: true })
     .waitFor();
   await capture("06-remote-preview-second-host");
-  await button("Open in browser").click();
+  await previewAction("Open in browser");
   await page.waitForFunction(() =>
     window.remoteFixtures.calls.some(
       ([cmd, args]) =>
@@ -449,7 +481,7 @@ try {
     ),
   );
   await selectHost("Build desktop");
-  await button("Close tunnel").click();
+  await previewAction("Close tunnel");
   await workspace()
     .getByText("This host has no forwarded ports.", { exact: true })
     .waitFor();
@@ -510,19 +542,47 @@ try {
   await page.addScriptTag({
     content: readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"),
   });
-  const violations = await page.evaluate(async () => {
-    const { violations } = await window.axe.run(
-      document.querySelector("main"),
-      {
-        runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
-      },
-    );
+  const violations = await workspace().evaluate(async (main) => {
+    const { violations } = await window.axe.run(main, {
+      runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+    });
     return violations.map(({ id, nodes }) => [
       id,
       nodes.map(({ target }) => target),
     ]);
   });
   assert.deepEqual(violations, []);
+
+  await button("Hide hosts").click();
+  await role("combobox", "Host").waitFor();
+  assert.equal(await sidebar().count(), 0);
+  assert.equal(await role("button", "Add host").count(), 1);
+  await role("combobox", "Host").click();
+  await role("option", "Build desktop").click();
+  await workspace()
+    .getByText("This host has no forwarded ports.", { exact: true })
+    .waitFor();
+  await button("Show hosts").click();
+  await sidebar().waitFor();
+  assert.equal(await role("combobox", "Host").count(), 0);
+
+  await page.setViewportSize({ width: 860, height: 620 });
+  await button("Show hosts").click();
+  await sidebar().waitFor();
+  await selectHost("Test server");
+  await sidebar().waitFor({ state: "hidden" });
+  await workspace()
+    .getByText("http://127.0.0.1:25173", { exact: true })
+    .waitFor();
+  await page.setViewportSize({ width: 440, height: 620 });
+  assert.ok(
+    await workspace()
+      .locator("header")
+      .first()
+      .evaluate((header) => header.scrollWidth <= header.clientWidth),
+  );
+  await capture("07-remote-compact");
+  await page.setViewportSize({ width: 1370, height: 860 });
   await role("button", "Projects").click();
   await page.waitForFunction(
     () =>
@@ -531,7 +591,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Remote UI smoke: host registration, checkout, isolated drafts, conflict review, Git diff and worktree creation, persistent terminal attachment + early ACK, same-port previews, offline peer, scoped stop, integrated preview routing and return, and WCAG smoke passed.",
+    "Remote UI smoke: host registration, checkout, isolated drafts, conflict review, Git diff and worktree creation, persistent terminal attachment + early ACK, same-port previews, offline peer, scoped stop, integrated preview routing and return, docked and compact host pickers, menu focus and draft guards, and WCAG smoke passed.",
   );
 } finally {
   await browser?.close();

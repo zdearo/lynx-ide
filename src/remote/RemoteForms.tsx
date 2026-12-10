@@ -12,6 +12,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,7 +29,7 @@ import { errorMessage } from "@/lib/error-message";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
-export function AddHostDialog() {
+export function AddHostDialog({ compact = false }: { compact?: boolean }) {
   const labelId = useId();
   const aliasId = useId();
   const [label, setLabel] = useState("");
@@ -44,10 +45,16 @@ export function AddHostDialog() {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline" size="sm">
-          <PlusIcon aria-hidden="true" />
-          {copy.addHost}
-        </Button>
+        {compact ? (
+          <TooltipIconButton label={copy.addHost} size="icon-sm">
+            <PlusIcon aria-hidden="true" />
+          </TooltipIconButton>
+        ) : (
+          <Button variant="outline" size="sm">
+            <PlusIcon aria-hidden="true" />
+            {copy.addHost}
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
@@ -121,16 +128,26 @@ export function AddHostDialog() {
   );
 }
 
+export interface RemoteDialogControl {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  onCloseAutoFocus(event: Event): void;
+}
+
 export function OpenCheckoutDialog({
   hostId,
   hostLabel,
+  control,
 }: {
   hostId: string;
   hostLabel: string;
+  control?: RemoteDialogControl;
 }) {
   const inputId = useId();
   const [path, setPath] = useState("");
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = control?.open ?? localOpen;
+  const setOpen = control?.onOpenChange ?? setLocalOpen;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   return (
@@ -140,13 +157,15 @@ export function OpenCheckoutDialog({
         if (!pending) setOpen(value);
       }}
     >
-      <DialogTrigger asChild>
-        <Button variant="outline" size="sm">
-          <FolderOpenIcon aria-hidden="true" />
-          {copy.openCheckout}
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
+      {!control && (
+        <DialogTrigger asChild>
+          <Button variant="outline" size="sm">
+            <FolderOpenIcon aria-hidden="true" />
+            {copy.openCheckout}
+          </Button>
+        </DialogTrigger>
+      )}
+      <DialogContent onCloseAutoFocus={control?.onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{copy.openCheckout}</DialogTitle>
           <DialogDescription>
@@ -314,28 +333,36 @@ export function ConfirmRemoteAction({
   description,
   disabled,
   onAction,
+  control,
 }: {
   label: string;
   title: string;
   description: string;
   disabled?: boolean;
   onAction: () => void;
+  control?: RemoteDialogControl;
 }) {
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button size="xs" variant="ghost" disabled={disabled}>
-          {label}
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
+    <AlertDialog open={control?.open} onOpenChange={control?.onOpenChange}>
+      {!control && (
+        <AlertDialogTrigger asChild>
+          <Button size="xs" variant="ghost" disabled={disabled}>
+            {label}
+          </Button>
+        </AlertDialogTrigger>
+      )}
+      <AlertDialogContent onCloseAutoFocus={control?.onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{copy.cancel}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={onAction}>
+          <AlertDialogAction
+            variant="destructive"
+            disabled={disabled}
+            onClick={onAction}
+          >
             {label}
           </AlertDialogAction>
         </AlertDialogFooter>

@@ -135,7 +135,9 @@ def persistent_terminal_attach(socket, name):
         tty.setraw(0, termios.TCSANOW)
         try:
             result = subprocess.run(
-                base + ["-N", "set-option", "-t", "=" + name, "status", "off",
+                # set-option parses a pane target: the colon identifies the
+                # exact session. attach-session accepts a bare exact name.
+                base + ["-N", "set-option", "-t", "=" + name + ":", "status", "off",
                         ";", "attach-session", "-d", "-t", "=" + name],
                 env=env, check=False,
             )

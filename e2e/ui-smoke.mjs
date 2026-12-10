@@ -7035,8 +7035,8 @@ await session("?mock=full", 1480, 860, async (p) => {
   await settle(p, 400);
   await untilAnimationsEnd(p);
   const normal = await markdownBox(reply);
-  const edge = p.locator('[data-owner="docs-lead"] [data-resize="right"]');
-  const dragEdge = async (dx) => {
+  const dragEdge = async (side, dx) => {
+    const edge = p.locator(`[data-owner="docs-lead"] [data-resize="${side}"]`);
     const box = await edge.boundingBox();
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 4;
@@ -7048,8 +7048,8 @@ await session("?mock=full", 1480, 860, async (p) => {
     await untilAnimationsEnd(p);
     return markdownBox(reply);
   };
-  const wide = await dragEdge(300);
-  const narrow = await dragEdge(-180);
+  const wide = await dragEdge("right", 160);
+  const narrow = await dragEdge("left", 130);
   check(
     "saved bot Markdown follows the Team card through real resize drags",
     [normal, wide, narrow].every(fillsColumn) &&
@@ -7059,7 +7059,7 @@ await session("?mock=full", 1480, 860, async (p) => {
   );
 
   await composer.fill("This draft has not been sent.");
-  await bot.getByRole("button", { name: "Close chat", exact: true }).click();
+  await composer.press("Shift+Escape");
   await composer.waitFor({ state: "detached" });
   await bot.press("Enter");
   await composer.waitFor();

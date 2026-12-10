@@ -3153,7 +3153,10 @@ export function installMockTauri(scenario: string): void {
             after >= 0
               ? Math.min(history.length, after + limit + 1)
               : around >= 0
-                ? Math.min(history.length, around + Math.ceil(limit / 2))
+                ? Math.min(
+                    history.length,
+                    Math.max(0, around - Math.floor(limit / 2)) + limit,
+                  )
                 : before >= 0
                   ? before
                   : history.length;

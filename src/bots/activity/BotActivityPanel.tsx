@@ -42,8 +42,8 @@ export function BotActivityPanel() {
               className="px-3 pb-2"
             />
           )}
-          <BotWorkList key={bot.id} bot={bot} />
-          <BackgroundCommands key={bot.id} botId={bot.id} />
+          <BotWorkList key={`work:${bot.id}`} bot={bot} />
+          <BackgroundCommands key={`commands:${bot.id}`} botId={bot.id} />
         </>
       )}
       {channel &&

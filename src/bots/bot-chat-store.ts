@@ -394,6 +394,11 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     const overlap = paged
       ? shown.findIndex((message) => loadedIds.has(message.id))
       : -1;
+    const notReplaced = ({ id }: ChatMessage) => {
+      if (!id.startsWith("local-")) return !loadedIds.has(id);
+      const turn = id.slice("local-".length);
+      return reads.pending.has(turn) && !loadedIds.has(turn);
+    };
     const pendingById = new Map(
       page.pendingRequests.map((message) => [message.id, message]),
     );
@@ -405,7 +410,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
             .slice(0, overlap)
             .filter(
               (message) =>
-                !loadedIds.has(message.id) &&
+                notReplaced(message) &&
                 !(
                   message.request &&
                   isPending(message.request) &&
@@ -421,11 +426,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
             ({ id }) => id.startsWith("local-") || !presentBefore.has(id),
           )
         : shown.slice(Math.max(0, overlap));
-    const extra = candidates.filter((message) => {
-      if (!message.id.startsWith("local-")) return !loadedIds.has(message.id);
-      const turn = message.id.slice("local-".length);
-      return reads.pending.has(turn) && !loadedIds.has(turn);
-    });
+    const extra = candidates.filter(notReplaced);
     const messages = [...prefix, ...loaded, ...extra];
     const turns = takesTurns
       ? withPendingTurns(readTurns, state, reads, messages)

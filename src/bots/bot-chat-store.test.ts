@@ -1301,6 +1301,27 @@ describe("reopening the history", () => {
     expect(texts()).toEqual(["Histórico", "Mensagem ao vivo"]);
   });
 
+  it("replaces an optimistic caption before a reply that arrived during the save", async () => {
+    const store = useBotChatStore.getState();
+    await store.ensureHistory(THREAD);
+    const accepted = deferred<ReturnType<typeof ok<{ status: string }>>>();
+    mocks.botsSendImage.mockReturnValue(accepted.promise);
+    const sending = store.send(THREAD, "Review screenshot", {
+      name: "test.png",
+      data: "data",
+    });
+    const turn = mocks.botsSendImage.mock.calls[0][2] as string;
+    const reply = saved("image-from-bot", "", "bot");
+    store.added(THREAD, reply);
+    mocks.botsConversationPage.mockResolvedValue(
+      historyPage([saved(turn, "Review screenshot", "user"), reply]),
+    );
+    await store.turnsChanged(THREAD);
+    expect(texts()).toEqual(["Review screenshot", ""]);
+    accepted.resolve(ok({ status: "answered" }));
+    await sending;
+  });
+
   it("retries if the first read failed", async () => {
     mocks.botsConversationPage.mockRejectedValueOnce(new Error("bad disk"));
     const store = useBotChatStore.getState();

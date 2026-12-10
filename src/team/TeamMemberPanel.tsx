@@ -108,7 +108,7 @@ export function TeamMemberPanel({
         <TeamQueryList views={queries} roleOf={roleOf} />
         {isBot && bot && (
           <BotWorkList
-            key={member.id}
+            key={`work:${member.id}`}
             bot={bot}
             worktree={member.worktree}
             compact

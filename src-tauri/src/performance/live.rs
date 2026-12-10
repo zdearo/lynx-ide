@@ -2,7 +2,7 @@
 //! redacted samples; this listener cannot read files or perform app actions.
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -138,10 +138,13 @@ fn event_frame<T: Serialize>(sample: &T) -> Option<Arc<[u8]>> {
 fn serve(listener: TcpListener, addr: SocketAddr, token: &str, shared: &Shared) {
     let host = addr.to_string();
     let mut clients = Vec::with_capacity(MAX_CLIENTS);
+    // One bounded extra socket can read a complete request before returning
+    // 503. Closing a socket with unread request bytes can reset it on Windows.
+    let mut overflow: Option<Client> = None;
     while !shared.stopping.load(Ordering::Acquire) {
         let now = Instant::now();
         for _ in 0..MAX_ACCEPTS_PER_TICK {
-            let (mut socket, peer) = match listener.accept() {
+            let (socket, peer) = match listener.accept() {
                 Ok(connection) => connection,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -149,18 +152,11 @@ fn serve(listener: TcpListener, addr: SocketAddr, token: &str, shared: &Shared) 
             if !peer.ip().is_loopback() || socket.set_nonblocking(true).is_err() {
                 continue;
             }
-            if clients.len() == MAX_CLIENTS {
-                let _ = socket.write(BUSY);
-            } else {
-                let _ = socket.set_nodelay(true);
-                clients.push(Client {
-                    socket,
-                    state: Connection::Request {
-                        bytes: Vec::new(),
-                        expires: now + REQUEST_TIMEOUT,
-                    },
-                });
-            }
+            if clients.len() < MAX_CLIENTS {
+                clients.push(Client::new(socket, now));
+            } else if overflow.is_none() {
+                overflow = Some(Client::new(socket, now));
+            } // Drop excess immediately; no waiting queue or streaming slot.
         }
 
         if !clients.is_empty() {
@@ -170,7 +166,12 @@ fn serve(listener: TcpListener, addr: SocketAddr, token: &str, shared: &Shared) 
                 .unwrap_or_else(|err| err.into_inner())
                 .as_ref()
                 .map(|sample| (sample.sequence, Arc::clone(&sample.frame)));
-            clients.retain_mut(|client| client.tick(now, &host, token, latest.as_ref()));
+            clients.retain_mut(|client| client.tick(now, &host, token, latest.as_ref(), true));
+        }
+        if let Some(client) = &mut overflow
+            && !client.tick(now, &host, token, None, false)
+        {
+            overflow = None;
         }
         thread::park_timeout(TICK);
     }
@@ -184,6 +185,7 @@ struct Client {
 enum Connection {
     Request { bytes: Vec<u8>, expires: Instant },
     Stream(Stream),
+    Refusal(WriteFrame),
 }
 
 struct Stream {
@@ -220,40 +222,80 @@ impl WriteFrame {
             expires: now + WRITE_TIMEOUT,
         }
     }
+
+    fn write(&mut self, socket: &mut TcpStream, now: Instant) -> io::Result<bool> {
+        if now >= self.expires {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let bytes = self.payload.bytes();
+        match socket.write(&bytes[self.offset..]) {
+            Ok(0) => Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                self.offset += written;
+                Ok(self.offset == bytes.len())
+            }
+            Err(error) if is_pending(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl Client {
+    fn new(socket: TcpStream, now: Instant) -> Self {
+        let _ = socket.set_nodelay(true);
+        Self {
+            socket,
+            state: Connection::Request {
+                bytes: Vec::new(),
+                expires: now + REQUEST_TIMEOUT,
+            },
+        }
+    }
+
     fn tick(
         &mut self,
         now: Instant,
         host: &str,
         token: &str,
         latest: Option<&(u64, Arc<[u8]>)>,
+        may_stream: bool,
     ) -> bool {
         if let Connection::Request { bytes, expires } = &mut self.state {
             if now >= *expires || bytes.len() >= MAX_REQUEST {
-                let _ = self.socket.write(REJECT);
-                return false;
+                self.state = Connection::Refusal(WriteFrame::new(Payload::Static(REJECT), now));
+            } else {
+                let mut chunk = [0; MAX_REQUEST];
+                match self.socket.read(&mut chunk[..MAX_REQUEST - bytes.len()]) {
+                    Ok(0) => return false,
+                    Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+                    Err(err) if is_pending(&err) => return true,
+                    Err(_) => return false,
+                }
+                let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
+                    return true;
+                };
+                self.state = if end + 4 != bytes.len() || !authorized(&bytes[..end], host, token) {
+                    Connection::Refusal(WriteFrame::new(Payload::Static(REJECT), now))
+                } else if !may_stream {
+                    Connection::Refusal(WriteFrame::new(Payload::Static(BUSY), now))
+                } else {
+                    Connection::Stream(Stream {
+                        output: Some(WriteFrame::new(Payload::Static(STREAM_HEADERS), now)),
+                        last_seen: None,
+                        last_written: now,
+                    })
+                };
             }
-            let mut chunk = [0; MAX_REQUEST];
-            match self.socket.read(&mut chunk[..MAX_REQUEST - bytes.len()]) {
-                Ok(0) => return false,
-                Ok(n) => bytes.extend_from_slice(&chunk[..n]),
-                Err(err) if is_pending(&err) => return true,
-                Err(_) => return false,
-            }
-            let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") else {
-                return true;
+        }
+        if let Connection::Refusal(frame) = &mut self.state {
+            return match frame.write(&mut self.socket, now) {
+                Ok(false) => true,
+                Ok(true) => {
+                    let _ = self.socket.shutdown(Shutdown::Write);
+                    false
+                }
+                Err(_) => false,
             };
-            if end + 4 != bytes.len() || !authorized(&bytes[..end], host, token) {
-                let _ = self.socket.write(REJECT);
-                return false;
-            }
-            self.state = Connection::Stream(Stream {
-                output: Some(WriteFrame::new(Payload::Static(STREAM_HEADERS), now)),
-                last_seen: None,
-                last_written: now,
-            });
         }
 
         let Connection::Stream(stream) = &mut self.state else {
@@ -282,21 +324,14 @@ impl Client {
         let Some(frame) = &mut stream.output else {
             return true;
         };
-        if now >= frame.expires {
-            return false;
-        }
-        let bytes = frame.payload.bytes();
-        match self.socket.write(&bytes[frame.offset..]) {
-            Ok(0) => false,
-            Ok(n) => {
-                frame.offset += n;
-                if frame.offset == bytes.len() {
-                    stream.output = None;
-                    stream.last_written = now;
-                }
+        match frame.write(&mut self.socket, now) {
+            Ok(true) => {
+                stream.output = None;
+                stream.last_written = now;
                 true
             }
-            Err(err) => is_pending(&err),
+            Ok(false) => true,
+            Err(_) => false,
         }
     }
 }
@@ -435,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_browser_origin_wrong_token_and_more_than_two_readers() {
+    fn rejects_browser_origin_and_wrong_token() {
         let server = LiveServer::start().unwrap();
         let credentials = server.credentials();
         let mut wrong = credentials.clone();
@@ -447,13 +482,32 @@ mod tests {
             b"\r\n\r\n",
         );
         assert!(failure.starts_with("HTTP/1.1 403"));
+    }
 
+    #[test]
+    fn a_third_reader_receives_503_after_its_complete_request() {
+        let server = LiveServer::start().unwrap();
+        let credentials = server.credentials();
         let mut first = open(&credentials, "");
         let mut second = open(&credentials, "");
         through(&mut first, b": ready\n\n");
         through(&mut second, b": ready\n\n");
-        let failure = through(&mut open(&credentials, ""), b"\r\n\r\n");
+        let addr = address(&credentials);
+        let mut third = TcpStream::connect(addr).unwrap();
+        third.set_read_timeout(Some(TICK * 3)).unwrap();
+        write!(third, "GET {PATH} HTTP/1.1\r\nHost: {addr}\r\n").unwrap();
+        let error = third.read(&mut [0]).expect_err("request is not complete");
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        third
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(third, "Authorization: Bearer {}\r\n\r\n", credentials.token).unwrap();
+        let failure = through(&mut third, b"\r\n\r\n");
         assert!(failure.starts_with("HTTP/1.1 503"));
+        assert_eq!(third.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]

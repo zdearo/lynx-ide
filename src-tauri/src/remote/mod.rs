@@ -10,6 +10,7 @@ pub mod project;
 pub mod ssh;
 pub mod terminal;
 pub(crate) mod worker;
+pub(crate) mod worker_stream;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;

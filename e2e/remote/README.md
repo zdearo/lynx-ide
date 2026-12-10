@@ -100,7 +100,16 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib \
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib orchestration::service_tests
 ```
 
-O teste SSH usa CLIs simulados e verifica lançamento, aprovação, relatório,
-alterações Git no checkout correto e recuperação após uma desconexão. O teste
-separado do orquestrador cobre o vínculo do bot com a tarefa, a entrega do
-relatório e a recusa de relatórios repetidos após uma nova atribuição.
+O teste SSH usa CLIs simulados em terminais persistentes. Confere que dois
+workers no mesmo host usam uma conexão de eventos, que um consumidor atrasado
+não bloqueia o outro, que outro host continua recebendo eventos durante a queda
+e que os relatórios produzidos offline chegam depois da reconexão. As
+confirmações só são enviadas após o processamento e o orquestrador deduplica
+relatórios reentregues. Um segundo teste cobre um worker aberto antes do novo
+protocolo.
+
+O relay espera notificações de uma fila local (FIFO), sem abrir porta adicional.
+Há uma varredura local infrequente de recuperação caso o processo grave no
+SQLite e caia antes de sinalizar. Workers criados na versão anterior não
+sinalizam; até serem reiniciados, só esses workers são verificados localmente
+pelo relay, pelo mesmo canal SSH.

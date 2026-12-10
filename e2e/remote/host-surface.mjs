@@ -61,6 +61,20 @@ try {
       .getByRole("button", { name: new RegExp(`^${name}(?: |$)`) })
       .click();
   const tab = (name) => exact("tab", name).click();
+  const terminal = () => exact("tabpanel", "Terminal").locator(".xterm");
+  const expectUnclutteredShell = async () => {
+    await terminal().waitFor();
+    await button("Connect shell").waitFor({ state: "hidden" });
+    await button("Reconnect shell").waitFor({ state: "hidden" });
+    assert.equal(await button("Disconnect shell").count(), 0);
+    assert.equal(
+      await root().getByText("Shell attached", { exact: true }).count(),
+      0,
+    );
+    const panel = await exact("tabpanel", "Terminal").boundingBox();
+    const shell = await terminal().boundingBox();
+    assert.ok(shell.y - panel.y <= 12, "no empty terminal toolbar");
+  };
   const expectPreviewWidth = async (child) => {
     const panel = exact("tabpanel", "Previews");
     await panel.waitFor();
@@ -98,6 +112,9 @@ try {
       tunnels: [],
       pages: [],
       placements: [],
+      shellChannels: {},
+      shellAttempts: {},
+      failNextWrite: false,
     };
     window.hostTools = tests;
     tauri.invoke = async (command, args, ...rest) => {
@@ -137,13 +154,21 @@ try {
           if (!tests.hosts.some((host) => host.id === args.hostId)) {
             throw "Host not found";
           }
+          tests.shellChannels[args.hostId] = args.onOutput;
+          tests.shellAttempts[args.hostId] =
+            (tests.shellAttempts[args.hostId] ?? 0) + 1;
           args.onOutput.onmessage({
             kind: "data",
             seq: 1,
-            bytes: [...new TextEncoder().encode(`/home/${args.hostId}\r\n$ `)],
+            bytes: [...new TextEncoder().encode("$ ")],
           });
-          return `${args.hostId}-machine-shell`;
+          return `${args.hostId}-machine-shell-${tests.shellAttempts[args.hostId]}`;
         case "remote_terminal_write":
+          if (tests.failNextWrite) {
+            tests.failNextWrite = false;
+            throw "Test SSH write failed";
+          }
+          return null;
         case "remote_terminal_ack":
         case "remote_terminal_resize":
         case "remote_terminal_close":
@@ -211,19 +236,23 @@ try {
     "Previews",
   ]);
   assert.equal(await exact("combobox", "Choose checkout").count(), 0);
+  assert.equal(
+    await root().getByText("This SSH shell", { exact: false }).count(),
+    0,
+  );
 
   await button("Connect shell").click();
-  await root().getByText("Shell attached").waitFor();
+  await expectUnclutteredShell();
   await capture("01-machine-terminal.png");
   await selectHost("Test laptop");
   await button("Connect shell").click();
-  await root().getByText("Shell attached").waitFor();
+  await expectUnclutteredShell();
   await page.keyboard.type("pwd");
   await page.waitForFunction(() =>
     window.hostTools.calls.some(
       ([command, args]) =>
         command === "remote_terminal_write" &&
-        args.sessionId === "laptop-machine-shell",
+        args.sessionId === "laptop-machine-shell-1",
     ),
   );
 
@@ -272,14 +301,42 @@ try {
   await root().getByText("This host has no forwarded ports.").waitFor();
 
   await tab("Terminal");
-  await button("Disconnect shell").waitFor();
+  await expectUnclutteredShell();
+  await page.evaluate(() => {
+    window.hostTools.shellChannels.desktop.onmessage({
+      kind: "exit",
+      code: 255,
+    });
+  });
+  await button("Reconnect shell").click();
+  await expectUnclutteredShell();
   await button("Remote actions").click();
   await exact("menuitem", "Forget host").click();
   const confirm = exact("alertdialog", "Forget this SSH host?");
   await confirm
     .getByRole("button", { name: "Forget host", exact: true })
     .click();
-  await button("Disconnect shell").waitFor();
+  await expectUnclutteredShell();
+  assert.equal(
+    await page.evaluate(() =>
+      window.hostTools.calls.some(
+        ([command, args]) =>
+          command === "remote_terminal_close" &&
+          args.sessionId === "laptop-machine-shell-1",
+      ),
+    ),
+    false,
+  );
+  // If a failed write leaves the old transport attached, retry must close
+  // that transport before starting a new one, without exposing Disconnect.
+  await page.evaluate(() => {
+    window.hostTools.failNextWrite = true;
+  });
+  await terminal().locator("textarea").focus();
+  await page.keyboard.type("x");
+  await root().getByText("Test SSH write failed", { exact: true }).waitFor();
+  await button("Reconnect shell").click();
+  await expectUnclutteredShell();
   await tab("Previews");
   await root().getByText("http://127.0.0.1:25173/", { exact: true }).waitFor();
 
@@ -288,7 +345,7 @@ try {
     calls
       .filter(([command]) => command === "remote_host_terminal_open")
       .map(([, args]) => args.hostId),
-    ["desktop", "laptop"],
+    ["desktop", "laptop", "desktop", "laptop"],
   );
   assert.deepEqual(
     calls.filter(([command]) => command.startsWith("remote_host_preview_open")),
@@ -301,12 +358,18 @@ try {
     ],
   );
   assert.ok(!calls.some(([command]) => command === "remote_checkout_open"));
+  const laptopClose = calls.findIndex(
+    ([command, args]) =>
+      command === "remote_terminal_close" &&
+      args.sessionId === "laptop-machine-shell-1",
+  );
+  assert.ok(laptopClose >= 0);
   assert.ok(
-    !calls.some(
-      ([command, args]) =>
-        command === "remote_terminal_close" &&
-        args.sessionId === "laptop-machine-shell",
-    ),
+    laptopClose <
+      calls.findLastIndex(
+        ([command, args]) =>
+          command === "remote_host_terminal_open" && args.hostId === "laptop",
+      ),
   );
   assert.deepEqual(errors, []);
   console.log(

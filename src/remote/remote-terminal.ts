@@ -26,7 +26,7 @@ interface ShellState {
 
 interface Session {
   attach: (parent: HTMLDivElement) => () => void;
-  disconnect: () => Promise<void>;
+  disconnect: () => Promise<boolean>;
   dispose: () => void;
 }
 
@@ -178,14 +178,16 @@ function createSession(
   });
 
   const disconnect = async () => {
-    if (closing || disposed || ended) return;
+    if (disposed || ended) return true;
+    if (closing) return false;
     closing = true;
     report(id, { phase: "stopping", mayDisconnect: false });
-    if (!sessionId) return;
+    if (!sessionId) return false;
     try {
       await unwrapRemote(commands.remoteTerminalClose(sessionId));
       ended = true;
       if (!disposed) report(id, { phase: "ended", mayDisconnect: false });
+      return true;
     } catch (error) {
       closing = false;
       if (!disposed && !ended) {
@@ -196,6 +198,7 @@ function createSession(
         });
         void ack();
       }
+      return false;
     }
   };
 
@@ -258,36 +261,44 @@ function createSession(
   };
 }
 
-function connectShell(
+async function connectShell(
   id: string,
   parent: HTMLDivElement,
   openShell: OpenShell,
 ) {
   const prior = sessions.get(id);
   const status = useRemoteShells.getState().status[id];
-  if (status?.mayDisconnect || status?.phase === "stopping") return;
+  if (
+    status?.phase === "connecting" ||
+    status?.phase === "connected" ||
+    status?.phase === "stopping"
+  ) {
+    return;
+  }
+  // A write/ACK failure can leave the transport attached. Reconnect owns
+  // this cleanup now that the pane does not expose a separate detach action.
+  if (prior && status?.mayDisconnect) {
+    if (!(await prior.disconnect()) || sessions.get(id) !== prior) return;
+  }
+  if (!parent.isConnected) return;
   prior?.dispose();
   sessions.set(id, createSession(id, parent, openShell));
 }
 
 export function connectRemoteShell(id: string, parent: HTMLDivElement) {
-  connectShell(id, parent, (cols, rows, output) =>
+  return connectShell(id, parent, (cols, rows, output) =>
     commands.remoteTerminalOpen(id, cols, rows, output),
   );
 }
 
 export function connectRemoteHostShell(hostId: string, parent: HTMLDivElement) {
-  connectShell(remoteHostShellId(hostId), parent, (cols, rows, output) =>
+  return connectShell(remoteHostShellId(hostId), parent, (cols, rows, output) =>
     commands.remoteHostTerminalOpen(hostId, cols, rows, output),
   );
 }
 
 export function attachRemoteShell(id: string, parent: HTMLDivElement) {
   return sessions.get(id)?.attach(parent);
-}
-
-export function disconnectRemoteShell(id: string) {
-  return sessions.get(id)?.disconnect();
 }
 
 export function forgetRemoteShell(id: string) {

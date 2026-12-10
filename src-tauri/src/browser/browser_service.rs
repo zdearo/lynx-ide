@@ -635,6 +635,23 @@ impl BrowserService {
         self.page_info(page).ok_or(BrowserError::NotRunning)
     }
 
+    /// Prepare a page without changing the visible page. A remote preview
+    /// request can finish after the user has switched hosts or workbenches.
+    pub fn new_background_page(
+        self: &Arc<Self>,
+        owner: PageOwner,
+        url: &str,
+    ) -> Result<BrowserPageInfo, BrowserError> {
+        let address = normalize(url)?;
+        self.ensure_running()?;
+        let page = self.make_page(owner, false)?;
+        if let Err(error) = self.send(page, PageCommand::Navigate { url: address }) {
+            let _ = self.close_page(page);
+            return Err(error);
+        }
+        self.page_info(page).ok_or(BrowserError::NotRunning)
+    }
+
     /// The registry's view of one page.
     pub fn page_info(&self, page: PageId) -> Option<BrowserPageInfo> {
         self.lock()

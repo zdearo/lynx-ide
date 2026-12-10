@@ -6,6 +6,30 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
+	remoteHostSave: (id: string | null, label: string, alias: string) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias })),
+	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
+	remoteHostProbe: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_probe", { id })),
+	remoteCheckouts: () => typedError<RemoteWorkspace[], string>(__TAURI_INVOKE("remote_checkouts")),
+	remoteCheckoutOpen: (hostId: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_checkout_open", { hostId, path })),
+	remoteCheckoutRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_checkout_remove", { id })),
+	remoteFiles: (id: string, path: string) => typedError<RemoteFileEntry[], string>(__TAURI_INVOKE("remote_files", { id, path })),
+	remoteRead: (id: string, path: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_read", { id, path })),
+	remoteSave: (id: string, path: string, expectedRevision: string, content: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_save", { id, path, expectedRevision, content })),
+	remoteGitStatus: (id: string) => typedError<RemoteGitFile[], string>(__TAURI_INVOKE("remote_git_status", { id })),
+	remoteGitDiff: (id: string, path: string | null, staged: boolean) => typedError<string, string>(__TAURI_INVOKE("remote_git_diff", { id, path, staged })),
+	remoteWorktrees: (id: string) => typedError<RemoteWorktree[], string>(__TAURI_INVOKE("remote_worktrees", { id })),
+	remoteCreateWorktree: (id: string, path: string, branch: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_create_worktree", { id, path, branch })),
+	remotePreviewStart: (hostId: string, remotePort: number) => typedError<RemotePreview, string>(__TAURI_INVOKE("remote_preview_start", { hostId, remotePort })),
+	remotePreviews: () => typedError<RemotePreview[], string>(__TAURI_INVOKE("remote_previews")),
+	remotePreviewStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_stop", { id })),
+	remotePreviewOpen: (id: string, checkoutId: string) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_preview_open", { id, checkoutId })),
+	remotePreviewOpenExternal: (id: string, checkoutId: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_open_external", { id, checkoutId })),
+	remoteTerminalOpen: (id: string, cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_terminal_open", { id, cols, rows, onOutput })),
+	remoteTerminalWrite: (sessionId: string, data: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_write", { sessionId, data })),
+	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),
+	remoteTerminalResize: (sessionId: string, cols: number, rows: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_resize", { sessionId, cols, rows })),
+	remoteTerminalClose: (sessionId: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_close", { sessionId })),
 	performanceStatus: () => __TAURI_INVOKE<PerformanceStatus>("performance_status"),
 	performanceSetActive: (active: boolean) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_set_active", { active })),
 	performanceLiveConnection: () => __TAURI_INVOKE<{
@@ -1628,6 +1652,70 @@ export type RecordingState = {
 
 /**  Where a person's recording of a tab stands. */
 export type RecordingStatus = "idle" | "recording" | "draft";
+
+export type RemoteCheckout = {
+	path: string,
+	gitCommonDir: string,
+	gitIdentity: string,
+	branch: string | null,
+	head: string,
+};
+
+export type RemoteFileDocument = {
+	path: string,
+	content: string,
+	revision: string,
+};
+
+export type RemoteFileEntry = {
+	name: string,
+	path: string,
+	kind: RemoteFileKind,
+};
+
+export type RemoteFileKind = "directory" | "file" | "symlink";
+
+export type RemoteGitFile = {
+	path: string,
+	originalPath: string | null,
+	indexStatus: string,
+	worktreeStatus: string,
+};
+
+export type RemoteHost = {
+	id: string,
+	label: string,
+	alias: string,
+};
+
+export type RemotePreview = {
+	id: string,
+	hostId: string,
+	remotePort: number,
+	localPort: number,
+	url: string,
+	state: RemotePreviewState,
+	detail: string | null,
+};
+
+export type RemotePreviewState = "connecting" | "ready" | "disconnected";
+
+export type RemoteTerminalEvent = { kind: "data"; seq: number; bytes: number[] } | { kind: "exit"; code: number | null };
+
+export type RemoteWorkspace = {
+	id: string,
+	hostId: string,
+	checkout: RemoteCheckout,
+};
+
+export type RemoteWorktree = {
+	path: string,
+	branch: string | null,
+	head: string,
+	bare: boolean,
+	locked: boolean,
+	prunable: boolean,
+};
 
 export type RemoveWorktreeResult = {
 	branch: string | null,

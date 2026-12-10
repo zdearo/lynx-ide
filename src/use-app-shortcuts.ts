@@ -42,6 +42,17 @@ export function useAppShortcuts(
         event.stopPropagation();
         return;
       }
+      if (navigation.activeView === "remote") {
+        // The selected local worktree still exists behind Remote, but none
+        // of its terminal or file shortcuts may operate on that hidden view.
+        if (action === "openSettings" || action === "toggleSidebar") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (action === "openSettings") navigation.openSettings();
+          else toggleSidebar();
+        }
+        return;
+      }
       const team = useTeamStore.getState();
       if (action === "toggleTerminalFocus") {
         const target = event.target;

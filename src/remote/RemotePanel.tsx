@@ -1,0 +1,69 @@
+import { PlugsConnectedIcon } from "@phosphor-icons/react";
+
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useRemoteStore } from "@/remote/remote-ipc";
+import { remoteCopy as copy } from "@/ui-copy/remote";
+
+type HostPhase = keyof typeof copy.hostPhase;
+
+export function HostStatus({ phase }: { phase: HostPhase }) {
+  return (
+    <span
+      role="status"
+      className="inline-flex shrink-0 items-center gap-1.5 text-meta text-muted-foreground"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "size-1.5 rounded-full border border-current",
+          phase === "reachable" && "border-live bg-live",
+          phase === "offline" && "border-destructive bg-destructive",
+          phase === "checking" && "motion-safe:animate-pulse",
+        )}
+      />
+      {copy.hostPhase[phase]}
+    </span>
+  );
+}
+
+export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
+  const hosts = useRemoteStore((s) => s.hosts);
+  const selected = useRemoteStore((s) => s.hostId);
+  const probes = useRemoteStore((s) => s.probes);
+
+  return (
+    <section className="flex h-full min-h-0 flex-col bg-sidebar">
+      <h2 className="shrink-0 px-3 py-3 text-ui font-semibold">{copy.hosts}</h2>
+      <ul className="min-h-0 space-y-1.5 overflow-y-auto px-2 pb-3">
+        {hosts.map((host) => (
+          <li key={host.id}>
+            <Button
+              variant="ghost"
+              aria-current={selected === host.id}
+              className={cn(
+                "h-auto min-h-10 w-full justify-start gap-2 px-2 py-1.5",
+                selected === host.id && "border-hairline bg-card",
+              )}
+              onClick={() => {
+                useRemoteStore.getState().selectHost(host.id);
+                onNavigate?.();
+              }}
+            >
+              <PlugsConnectedIcon aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate text-left">
+                {host.label}
+              </span>
+              <HostStatus phase={probes[host.id]?.phase ?? "unknown"} />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {hosts.length === 0 && (
+        <p className="px-3 pb-3 text-meta text-muted-foreground">
+          {copy.noHosts}
+        </p>
+      )}
+    </section>
+  );
+}

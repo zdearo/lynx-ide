@@ -27,7 +27,7 @@ const checkout: Checkout = {
 };
 
 describe("Background remote project preparation", () => {
-  it("publishes the ready checkout without changing the current selection", async () => {
+  it("runs one operation and stays pending until the worktree is published", async () => {
     let complete!: (entry: Checkout) => void;
     const run = vi.fn(
       () =>
@@ -35,21 +35,28 @@ describe("Background remote project preparation", () => {
           complete = resolve;
         }),
     );
-    const record = vi.fn(() => true);
+    let published!: (value: boolean) => void;
+    const record = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          published = resolve;
+        }),
+    );
     const state = createRemoteProjectState(run, record);
-    state.getState().select("earlier");
     state.getState().start(request);
     state.getState().start({ ...request });
     expect(state.getState().tasks).toHaveLength(1);
     expect(state.getState().tasks[0].status).toBe("preparing");
-    state.getState().select("later");
     await vi.waitFor(() =>
       expect(run).toHaveBeenCalledExactlyOnceWith(request),
     );
     complete(checkout);
+    await vi.waitFor(() =>
+      expect(record).toHaveBeenCalledExactlyOnceWith(checkout, request),
+    );
+    expect(state.getState().tasks[0].status).toBe("preparing");
+    published(true);
     await vi.waitFor(() => expect(state.getState().tasks).toHaveLength(0));
-    expect(record).toHaveBeenCalledExactlyOnceWith(checkout);
-    expect(state.getState().selectedId).toBe("later");
   });
 
   it("keeps a failure next to its task and retries that exact request", async () => {
@@ -67,7 +74,7 @@ describe("Background remote project preparation", () => {
     state.getState().retry(state.getState().tasks[0].id);
     await vi.waitFor(() => expect(state.getState().tasks).toHaveLength(0));
     expect(run.mock.calls).toEqual([[request], [request]]);
-    expect(record).toHaveBeenCalledExactlyOnceWith(checkout);
+    expect(record).toHaveBeenCalledExactlyOnceWith(checkout, request);
   });
 
   it("does not store a result returned for another SSH host", async () => {

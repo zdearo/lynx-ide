@@ -20,7 +20,7 @@ import { shortcutLabel } from "@/platform-shortcuts";
 import { tabTitles } from "@/terminal/terminal-tab-title";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import type { AgentItem } from "@/agents/AgentGroup";
-import { LinkedRemoteProjectRows } from "@/remote/RemoteProjectRows";
+import { LinkedRemotePreparationRows } from "@/remote/RemoteProjectRows";
 import { copy } from "@/ui-copy";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { CollapsedSummary } from "@/workspace/projects/CollapsedSummary";
@@ -40,9 +40,6 @@ interface RepoSectionProps {
   searching: boolean;
   selectedPath: string | null;
   onSelectWorktree: (path: string) => void;
-  onSelectRemote: (id: string) => void;
-  query: string;
-  activeOnly: boolean;
 }
 
 function RepoSectionView({
@@ -54,9 +51,6 @@ function RepoSectionView({
   searching,
   selectedPath,
   onSelectWorktree,
-  onSelectRemote,
-  query,
-  activeOnly,
 }: RepoSectionProps) {
   const toggleRepo = useWorkspaceStore((state) => state.toggleRepo);
   const openNewWorktree = useWorkspaceStore((state) => state.openNewWorktree);
@@ -225,16 +219,7 @@ function RepoSectionView({
               onSelect={() => onSelectWorktree(worktree.path)}
             />
           ))}
-          <LinkedRemoteProjectRows
-            repoId={repo.id}
-            onOpen={onSelectRemote}
-            query={
-              repo.name.toLowerCase().includes(query.trim().toLowerCase())
-                ? ""
-                : query
-            }
-            activeOnly={activeOnly}
-          />
+          <LinkedRemotePreparationRows repoId={repo.id} />
           {pending.map((item) => (
             <li
               key={item.id}
@@ -262,9 +247,6 @@ export const RepoSection = memo(RepoSectionView, (before, after) => {
     before.collapsed === after.collapsed &&
     before.selectedPath === after.selectedPath &&
     before.onSelectWorktree === after.onSelectWorktree &&
-    before.onSelectRemote === after.onSelectRemote &&
-    before.query === after.query &&
-    before.activeOnly === after.activeOnly &&
     same(before.pending, after.pending) &&
     before.summary.projects === after.summary.projects &&
     before.summary.worktrees === after.summary.worktrees &&

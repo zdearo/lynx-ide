@@ -23,6 +23,7 @@ import { useEditorStore } from "@/editor/editor-store";
 import { FilterStrip } from "@/components/SegmentedControl";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 
@@ -69,7 +70,8 @@ export function ChangesPanel({
   const collapsed = useCollapsedChangeSections((state) => state.collapsed);
   const toggleSection = useCollapsedChangeSections((state) => state.toggle);
 
-  useRemoteFetch(worktreePath);
+  const remote = isSshWorktreeKey(worktreePath);
+  useRemoteFetch(remote ? null : worktreePath);
 
   if (!selected || !worktreePath) {
     return (
@@ -288,7 +290,7 @@ export function ChangesPanel({
                           </span>
                         )}
                       </h3>
-                      {STAGE_ALL.has(section.id) && (
+                      {!remote && STAGE_ALL.has(section.id) && (
                         <TooltipIconButton
                           label={copy.changes.discard.all(
                             copy.changes.sections[section.id],
@@ -342,7 +344,7 @@ export function ChangesPanel({
                             }
                             index={indexActionFor(section.id, entry)}
                             onDiscard={
-                              STAGE_ALL.has(section.id)
+                              !remote && STAGE_ALL.has(section.id)
                                 ? () =>
                                     useDialogStore.getState().askDiscard({
                                       worktreePath: path,
@@ -363,7 +365,13 @@ export function ChangesPanel({
           </div>
         )}
       </div>
-      <CommitArea worktreePath={path} stagedCount={stagedCount} />
+      {remote ? (
+        <p className="border-t border-sidebar-border px-3 py-2 text-meta text-muted-foreground">
+          {copy.changes.sshActions}
+        </p>
+      ) : (
+        <CommitArea worktreePath={path} stagedCount={stagedCount} />
+      )}
     </div>
   );
 }

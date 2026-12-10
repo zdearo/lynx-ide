@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use serde_json::json;
 use tauri::State;
 
 use crate::config::ConfigStore;
-use crate::error::IpcError;
+use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::{RemoteState, project};
 use crate::workspace::workspace_service::WorkspaceService;
 
 use super::branch_sync::{
@@ -24,13 +26,26 @@ use super::file_diff::{DiffSource, FileDiff, read_diff};
 #[specta::specta]
 pub async fn read_file_diff(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
     original_path: Option<String>,
     source: DiffSource,
 ) -> Result<FileDiff, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "diff",
+                json!({ "path": relative_path, "originalPath": original_path, "source": source }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         read_diff(&root, &relative_path, original_path.as_deref(), &source)
     })
@@ -42,11 +57,24 @@ pub async fn read_file_diff(
 #[specta::specta]
 pub async fn stage_change(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "stage",
+                json!({ "paths": [relative_path] }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         stage(&root, &relative_path)
     })
@@ -58,12 +86,28 @@ pub async fn stage_change(
 #[specta::specta]
 pub async fn unstage_change(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
     original_path: Option<String>,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            let paths = std::iter::once(relative_path)
+                .chain(original_path)
+                .collect::<Vec<_>>();
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "unstage",
+                json!({ "paths": paths }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         unstage(&root, &relative_path, original_path.as_deref())
     })
@@ -76,6 +120,7 @@ pub async fn unstage_change(
 #[specta::specta]
 pub async fn commit_changes(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     summary: String,
     description: String,
@@ -83,12 +128,16 @@ pub async fn commit_changes(
     allow_pushed: bool,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     let mode = if amend {
         CommitMode::Amend { allow_pushed }
     } else {
         CommitMode::New
     };
     run_blocking(move || {
+        if remote.workspace_for_key(&worktree_path).map_err(AppError::TaskFailed)?.is_some() {
+            return Err(AppError::ChangeRefused("Use the terminal in this SSH worktree to commit or amend, with your remote Git configuration and hooks."));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         commit(&root, &summary, &description, mode)
     })
@@ -100,10 +149,21 @@ pub async fn commit_changes(
 #[specta::specta]
 pub async fn get_last_commit_message(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
 ) -> Result<LastCommitMessage, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Use the terminal in this SSH worktree to amend a commit.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         let (summary, description) = last_message(&root)?;
         Ok(LastCommitMessage {
@@ -127,10 +187,12 @@ pub struct LastCommitMessage {
 #[specta::specta]
 pub async fn draft_commit_message(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     store: State<'_, Arc<ConfigStore>>,
     worktree_path: String,
 ) -> Result<DraftedMessage, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     let git = store.config().git;
     let style = style_text(
         git.commit_message_style,
@@ -138,6 +200,15 @@ pub async fn draft_commit_message(
     )
     .to_owned();
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Remote commit-message drafting is not available in Lynx yet.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         draft_message(&root, git.commit_message_agent, &style).map_err(crate::error::AppError::from)
     })
@@ -149,11 +220,24 @@ pub async fn draft_commit_message(
 #[specta::specta]
 pub async fn stage_changes(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_paths: Vec<String>,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "stage",
+                json!({ "paths": relative_paths }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         stage_many(&root, &relative_paths)
     })
@@ -165,10 +249,18 @@ pub async fn stage_changes(
 #[specta::specta]
 pub async fn get_branch_sync(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
 ) -> Result<BranchSync, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(&host.alias, &entry.checkout, "branch", json!({}));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         read_branch_sync(&root)
     })
@@ -180,10 +272,21 @@ pub async fn get_branch_sync(
 #[specta::specta]
 pub async fn push_branch(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Use the terminal in this SSH worktree to push with the host’s Git configuration.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         push(&root)
     })
@@ -195,11 +298,24 @@ pub async fn push_branch(
 #[specta::specta]
 pub async fn list_commits(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     limit: u32,
 ) -> Result<Vec<CommitEntry>, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "history",
+                json!({ "limit": limit }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         list_history(&root, limit)
     })
@@ -212,11 +328,22 @@ pub async fn list_commits(
 #[specta::specta]
 pub async fn discard_changes(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_paths: Vec<String>,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Discard through the terminal on the SSH host. Lynx did not alter these files.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         discard(&root, &relative_paths)
     })
@@ -228,11 +355,24 @@ pub async fn discard_changes(
 #[specta::specta]
 pub async fn list_commit_files(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     hash: String,
 ) -> Result<Vec<CommitFile>, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "commitFiles",
+                json!({ "hash": hash }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         list_files(&root, &hash)
     })
@@ -244,10 +384,19 @@ pub async fn list_commit_files(
 #[specta::specta]
 pub async fn fetch_remote(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Ok(()); // Do not run automatic Git network operations on the SSH host.
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         fetch(&root)
     })
@@ -259,11 +408,22 @@ pub async fn fetch_remote(
 #[specta::specta]
 pub async fn pull_branch(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     kind: PullKind,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Use the terminal in this SSH worktree to pull with the host’s Git configuration.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         pull(&root, kind)
     })
@@ -276,10 +436,21 @@ pub async fn pull_branch(
 #[specta::specta]
 pub async fn force_push_branch(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "Force push from the Lynx Git panel is not available for SSH worktrees.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         force_push_with_lease(&root)
     })

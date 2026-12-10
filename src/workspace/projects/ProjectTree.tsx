@@ -21,9 +21,6 @@ export interface ProjectContext {
   selectedPath: string | null;
   searching: boolean;
   onSelectWorktree: (path: string) => void;
-  onSelectRemote: (id: string) => void;
-  query: string;
-  activeOnly: boolean;
 }
 
 /** Renders one level of the project tree; folders render this same component for their contents. */
@@ -80,9 +77,6 @@ export function ProjectTree({
               searching={context.searching}
               selectedPath={context.selectedPath}
               onSelectWorktree={context.onSelectWorktree}
-              onSelectRemote={context.onSelectRemote}
-              query={context.query}
-              activeOnly={context.activeOnly}
             />
           </Fragment>
         ),

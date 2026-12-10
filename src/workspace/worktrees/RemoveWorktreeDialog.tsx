@@ -55,6 +55,7 @@ function RemoveWorktreeBody({
   const [phase, setPhase] = useState<"confirm" | "changes">("confirm");
   const [busy, setBusy] = useState(false);
   const label = worktreeLabel(target.worktree).text;
+  const remote = !!target.worktree.destination;
 
   async function remove(force: boolean) {
     setBusy(true);
@@ -63,7 +64,7 @@ function RemoveWorktreeBody({
         .getState()
         .removeWorktree(target.repoId, target.worktree.path, force);
       await useTerminalStore.getState().closeAllIn(target.worktree.path);
-      if (result.branch && !result.branchDeleted) {
+      if (!remote && result.branch && !result.branchDeleted) {
         toast.info(
           copy.removeWorktree.branchKept(
             result.branch,
@@ -95,14 +96,18 @@ function RemoveWorktreeBody({
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>
-          {needsForce
-            ? copy.removeWorktree.changesTitle
-            : copy.removeWorktree.title(label)}
+          {remote
+            ? `Forget ${label}?`
+            : needsForce
+              ? copy.removeWorktree.changesTitle
+              : copy.removeWorktree.title(label)}
         </AlertDialogTitle>
         <AlertDialogDescription>
-          {needsForce
-            ? copy.removeWorktree.changesBody
-            : copy.removeWorktree.body}
+          {remote
+            ? "The worktree and its branch stay on the SSH host. Lynx removes the shortcut and disconnects its terminals."
+            : needsForce
+              ? copy.removeWorktree.changesBody
+              : copy.removeWorktree.body}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
@@ -118,9 +123,11 @@ function RemoveWorktreeBody({
             void remove(needsForce);
           }}
         >
-          {needsForce
-            ? copy.removeWorktree.confirmForce
-            : copy.removeWorktree.confirm}
+          {remote
+            ? "Forget worktree"
+            : needsForce
+              ? copy.removeWorktree.confirmForce
+              : copy.removeWorktree.confirm}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

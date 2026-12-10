@@ -9,6 +9,7 @@ import {
   type Repo,
   type WorktreeInfo,
 } from "@/bindings";
+import { isSshProjectId } from "@/remote/worktree-key";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { forEachBounded } from "@/workspace/projects/bounded-concurrency";
 import {
@@ -463,7 +464,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
           commands.createWorktree(draft.repoId, draft.name, draft.baseRef),
         );
         await get().refreshWorktrees(draft.repoId);
-        select(created.path);
+        if (!isSshProjectId(draft.repoId)) select(created.path);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         set({ draft: { ...draft, error: message } });

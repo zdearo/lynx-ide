@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 TEXT_LIMIT = 2 * 1024 * 1024
@@ -64,12 +65,12 @@ def git_environment():
     return env
 
 
-def git_run(path, args, *, overrides=(), ok=(0,), timeout=12):
+def git_run(path, args, *, overrides=(), ok=(0,), timeout=12, input_data=None, literal=True):
     command = [
         "git",
         "--no-pager",
         "--no-optional-locks",
-        "--literal-pathspecs",
+        *(["--literal-pathspecs"] if literal else []),
         "-c", "core.fsmonitor=false",
         "-c", "core.untrackedCache=false",
         "-c", "core.hooksPath=" + os.devnull,
@@ -78,14 +79,21 @@ def git_run(path, args, *, overrides=(), ok=(0,), timeout=12):
         "-C", path,
         *args,
     ]
-    with subprocess.Popen(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=git_environment(),
-        start_new_session=True,
-    ) as child, selectors.DefaultSelector() as selector:
+    with contextlib.ExitStack() as resources:
+        stdin = subprocess.DEVNULL
+        if input_data is not None:
+            stdin = resources.enter_context(tempfile.TemporaryFile())
+            stdin.write(input_data)
+            stdin.seek(0)
+        child = resources.enter_context(subprocess.Popen(
+            command,
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=git_environment(),
+            start_new_session=True,
+        ))
+        selector = resources.enter_context(selectors.DefaultSelector())
         stdout, stderr = bytearray(), bytearray()
         selector.register(child.stdout, selectors.EVENT_READ, (stdout, GIT_LIMIT))
         selector.register(child.stderr, selectors.EVENT_READ, (stderr, 16 * 1024))
@@ -420,6 +428,19 @@ def terminal(request):
     os.execv(tmux, [tmux, "-L", "lynx-ide", "-f", os.devnull, "new-session", "-A", "-s", session])
 
 
+def canvas_terminal(checkout):
+    import pwd
+    path = bound_path(checkout)
+    # Use the SSH account's shell, never a local user setting or a shell string
+    # from the renderer. Keep the validated directory open until fchdir.
+    shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+    if not os.path.isabs(shell) or not os.path.isfile(shell) or not os.access(shell, os.X_OK):
+        reject("The SSH account does not have an executable login shell.")
+    with directory(path, []) as folder:
+        os.fchdir(folder)
+    os.execv(shell, ["-" + os.path.basename(shell), "-i"])
+
+
 def dispatch(request):
     operation = request["operation"]
     if operation == "inspectCheckout":
@@ -427,6 +448,9 @@ def dispatch(request):
     # The transport supplies this extension only for the bootstrap commands.
     extension = globals().get("bootstrap_dispatch")
     if extension is not None and operation in ("bootstrapWorktree", "cloneProject"):
+        return extension(request)
+    extension = globals().get("ui_dispatch")
+    if extension is not None and operation == "worktreeUi":
         return extension(request)
     root = bound_path(request["checkout"])
     if operation == "listDirectory":
@@ -447,10 +471,14 @@ def dispatch(request):
 
 
 def main():
-    interactive = len(sys.argv) == 3 and sys.argv[1] == "--terminal"
+    interactive = len(sys.argv) == 3 and sys.argv[1] in ("--terminal", "--canvas-terminal")
     try:
         if interactive:
-            terminal(json.loads(sys.argv[2]))
+            data = json.loads(sys.argv[2])
+            if sys.argv[1] == "--canvas-terminal":
+                canvas_terminal(data)
+            else:
+                terminal(data)
             return
         raw = sys.stdin.buffer.read(WIRE_LIMIT + 1)
         if len(raw) > WIRE_LIMIT:

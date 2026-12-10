@@ -6,7 +6,7 @@ pub mod linked_projection;
 pub mod registered_repos;
 pub mod workspace_commands;
 pub mod workspace_events;
-pub mod workspace_models;
+pub(crate) mod workspace_models;
 pub mod workspace_service;
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::thread;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::error::AppError;
@@ -21,7 +21,7 @@ const UNPUSHED_LOOKBACK: u32 = 500;
 /// Unit separator: git prints it between fields, and no subject or name can contain it.
 const SEP: char = '\u{1f}';
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitEntry {
     pub hash: String,
@@ -57,7 +57,7 @@ fn parse_log(text: &str) -> Vec<CommitEntry> {
 }
 
 /// One file a commit touched, with the lines it added and removed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CommitFile {
     pub path: String,

@@ -1,5 +1,6 @@
 mod output_coalescer;
 mod shell_resolution;
+mod ssh_workspace;
 mod terminal_error;
 
 pub mod daemon_host;

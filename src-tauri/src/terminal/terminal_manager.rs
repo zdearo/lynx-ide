@@ -21,11 +21,13 @@ use crate::agents::launch_line::launch_line;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::config::app_config::LaunchMode;
 use crate::persistence::{AppDatabase, TerminalSessionRecord};
+use crate::remote::RemoteState;
 
 use super::daemon_host::{DaemonHost, DaemonState, DaemonStatus};
 use super::session_members::{Owner, SessionMembers};
 use super::session_records::SessionRecordSink;
 use super::shell_resolution::Shell;
+use super::ssh_workspace::{self, LaunchTarget};
 use super::terminal_error::TerminalError;
 use super::terminal_events::TerminalEventSink;
 use super::terminal_session::{
@@ -47,6 +49,7 @@ struct Inner {
     /// Where events go: straight to the screen, or through the database record first.
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
+    remote: OnceLock<Arc<RemoteState>>,
     codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
     /// The team, which holds each session's member. Set once the app builds the team.
     members: Arc<OnceLock<Arc<dyn SessionMembers>>>,
@@ -84,6 +87,7 @@ impl TerminalManager {
                 shell,
                 sink,
                 hooks,
+                remote: OnceLock::new(),
                 codex_runtime,
                 members: Arc::new(OnceLock::new()),
                 owners,
@@ -94,6 +98,11 @@ impl TerminalManager {
                 restorable: Mutex::new(BTreeMap::new()),
             }),
         }
+    }
+
+    /// Resolve SSH worktree identities before the first session is created/restored.
+    pub fn enable_remote_workspaces(&self, state: Arc<RemoteState>) {
+        let _ = self.inner.remote.set(state);
     }
 
     pub fn enable_codex_app_server(&self, runtime: codex_app_server::Runtime) {
@@ -113,20 +122,35 @@ impl TerminalManager {
         rows: u16,
         owner: Owner,
     ) -> Result<TerminalInfo, TerminalError> {
-        let shell = (self.inner.shell)();
+        let target = ssh_workspace::resolve(
+            self.inner.remote.get().map(Arc::as_ref),
+            worktree_path,
+            || (self.inner.shell)(),
+        )?;
         let command = command.map(str::trim).filter(|command| !command.is_empty());
+        if matches!(target, LaunchTarget::Ssh(_)) && command.is_some_and(|line| line.len() > 2048) {
+            return Err(TerminalError::Refused(
+                "Open the SSH shell first to run a command longer than 2048 bytes".to_owned(),
+            ));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let harness = command.and_then(harness_for_command);
         // A bot's command is kept in the bot's own registry, which the app forgets at quit, so it is not recorded.
         if owner != Owner::None {
             // Recorded before the process starts, so an agent that names its conversation at once finds it.
-            self.record_new(&id, worktree_path, harness, command, &shell.program);
+            self.record_new(
+                &id,
+                worktree_path,
+                harness,
+                command,
+                &target.shell().program,
+            );
         }
         if let Err(error) = self.claim(&id, worktree_path, harness, &owner) {
             self.record_ended(&id);
             return Err(error);
         }
-        self.launch(&id, worktree_path, command, &shell, (cols, rows), None)
+        self.launch(&id, worktree_path, command, &target, (cols, rows), None)
             .inspect_err(|_| {
                 // A member made for this session has nothing to show without it.
                 if owner == Owner::Loose {
@@ -152,9 +176,15 @@ impl TerminalManager {
         };
         match owner {
             Owner::None => Ok(()),
-            Owner::Member(member) => members()?
-                .attach(member, id)
-                .map_err(TerminalError::Refused),
+            Owner::Member(member) => {
+                let members = members()?;
+                if worktree_path.starts_with("lynx-ssh:") {
+                    members.attach_in_ssh_worktree(member, id, worktree_path)
+                } else {
+                    members.attach(member, id)
+                }
+                .map_err(TerminalError::Refused)
+            }
             Owner::Loose => members()?
                 .adopt(id, worktree_path, harness)
                 .map_err(TerminalError::Refused),
@@ -188,10 +218,14 @@ impl TerminalManager {
         id: &str,
         worktree_path: &str,
         command: Option<&str>,
-        shell: &Shell,
+        target: &LaunchTarget,
         (cols, rows): (u16, u16),
         resume_id: Option<&str>,
     ) -> Result<TerminalInfo, TerminalError> {
+        if let LaunchTarget::Ssh(shell) = target {
+            return self.launch_over_ssh(id, worktree_path, command, shell, cols, rows);
+        }
+        let shell = target.shell();
         let harness = command.and_then(harness_for_command);
         // Set before anything below can fail, so each error path must remove it again.
         self.inner.owners.set(
@@ -278,6 +312,45 @@ impl TerminalManager {
         Ok(info)
     }
 
+    fn launch_over_ssh(
+        &self,
+        id: &str,
+        worktree_path: &str,
+        command: Option<&str>,
+        shell: &Shell,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalInfo, TerminalError> {
+        let monitor = agent_monitor::start(
+            id,
+            command.and_then(harness_for_command),
+            Arc::clone(&self.inner.sink),
+        )?;
+        let transport_directory = std::env::temp_dir();
+        let request = SpawnRequest {
+            cwd: &transport_directory,
+            shell,
+            command,
+            initial_input: command,
+            cols,
+            rows,
+            env: &[],
+        };
+        // No local hook endpoint, provider bridge or daemon config is added to
+        // an SSH shell. The worktree is a logical key, not the launch cwd.
+        let session = TerminalSession::spawn_ssh(
+            id.to_owned(),
+            worktree_path,
+            &request,
+            Arc::clone(&self.inner.sink),
+            monitor,
+        )?;
+        let info = session.info();
+        self.sessions().insert(info.id.clone(), Arc::new(session));
+        self.inner.sink.created(&info);
+        Ok(info)
+    }
+
     /// Brings back what the last run of the app left: sessions the daemon still runs are joined,
     /// the ones it lost are recorded as ended, and the daemon's sessions the app does not know are
     /// ended. Called once, before the screen opens.
@@ -294,7 +367,11 @@ impl TerminalManager {
             .and_then(DaemonHost::live_sessions)
             .unwrap_or_default();
         for record in &open {
-            if live.contains(&record.id) {
+            // The app owns SSH transports, not the local PTY daemon. A restart
+            // may offer a reconnect, but it never joins a foreign local process.
+            if record.worktree_path.starts_with("lynx-ssh:") {
+                self.record_stopped_open(&record.id);
+            } else if live.contains(&record.id) {
                 if let Err(error) = self.reattach(record) {
                     eprintln!("lynx: could not rejoin session {}: {error}", record.id);
                     self.record_ended(&record.id);
@@ -450,20 +527,31 @@ impl TerminalManager {
             self.restorable().get(id).cloned().ok_or_else(|| {
                 TerminalError::Refused(format!("terminal {id} cannot be restored"))
             })?;
-        let command = record
-            .harness
-            .as_deref()
-            .and_then(harness_named)
-            .map(|harness| relaunch_line(harness, mode, arguments, record.resume_id.as_deref()));
-        let shell = Shell {
-            program: record.shell.clone(),
-            args: Vec::new(),
+        let target = ssh_workspace::resolve(
+            self.inner.remote.get().map(Arc::as_ref),
+            &record.worktree_path,
+            || Shell {
+                program: record.shell.clone(),
+                args: Vec::new(),
+            },
+        )?;
+        // Reconnecting the SSH terminal only opens a blank shell at this
+        // checkout. The earlier command may have changed the remote project or
+        // even outlived its connection; never start it or replay a prompt here.
+        let command = if matches!(target, LaunchTarget::Ssh(_)) {
+            None
+        } else {
+            record
+                .harness
+                .as_deref()
+                .and_then(harness_named)
+                .map(|harness| relaunch_line(harness, mode, arguments, record.resume_id.as_deref()))
         };
         let info = self.launch(
             id,
             &record.worktree_path,
             command.as_deref(),
-            &shell,
+            &target,
             (80, 24),
             record.resume_id.as_deref(),
         )?;

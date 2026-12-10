@@ -35,6 +35,19 @@ impl SessionMembers for TeamSessionMembers {
         Ok(())
     }
 
+    fn attach_in_ssh_worktree(
+        &self,
+        member_id: &str,
+        session: &str,
+        worktree: &str,
+    ) -> Result<(), String> {
+        self.service
+            .set_session_for_worktree(member_id, Some(session), Some(worktree))
+            .map_err(|error| error.to_string())?;
+        self.changed();
+        Ok(())
+    }
+
     fn adopt(
         &self,
         session: &str,

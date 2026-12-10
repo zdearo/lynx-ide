@@ -11,8 +11,10 @@ use crate::changes::change_tracker::{
 };
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::RemoteState;
 use crate::workspace::workspace_service::WorkspaceService;
 
+use super::worktree_events::WorktreeChanged;
 use super::worktree_watcher::{ChangeSink, WorktreeWatcher};
 
 /// How often the changes are read again when no native watch runs: the only way to notice them.
@@ -52,10 +54,12 @@ impl WatchState {
 pub async fn watch_worktree(
     app: AppHandle,
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     state: State<'_, WatchState>,
     worktree_path: Option<String>,
 ) -> Result<Option<WorktreeChangesChanged>, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     let state = state.inner().clone();
     run_blocking(move || {
         let mut active = state.active.lock().unwrap_or_else(PoisonError::into_inner);
@@ -64,13 +68,59 @@ pub async fn watch_worktree(
             *active = None;
             return Ok(None);
         };
-        let root: PathBuf = workspace.resolve_worktree(&reported)?;
+        let is_remote = remote
+            .workspace_for_key(&reported)
+            .map_err(AppError::TaskFailed)?
+            .is_some();
         if active
             .as_ref()
             .is_some_and(|watching| watching.reported == reported)
         {
             return Ok(None);
         }
+        if is_remote {
+            *active = None;
+            let changes_app = app.clone();
+            let file_status = Mutex::new(Vec::new());
+            let tracker = Arc::new(ChangeTracker::new_remote(
+                remote,
+                reported.clone(),
+                Arc::new(move |change| {
+                    // Refresh normal Files listings only when Git detects changed paths.
+                    // Polling alone does not cause a directory reload every few seconds.
+                    let mut paths = file_status.lock().unwrap_or_else(PoisonError::into_inner);
+                    let current: Vec<_> = change
+                        .files
+                        .iter()
+                        .map(|file| (file.path.clone(), file.staged, file.unstaged))
+                        .collect();
+                    if current != *paths {
+                        *paths = current;
+                        let _ = (WorktreeChanged {
+                            worktree_path: change.worktree_path.clone(),
+                            directories: Vec::new(),
+                            everything: true,
+                            git: change.git,
+                        })
+                        .emit(&changes_app);
+                    }
+                    let _ = change.emit(&changes_app);
+                }),
+                state.versions.clone(),
+            ));
+            let timer = keep_reading(Arc::clone(&tracker), UNWATCHED_INTERVAL, true);
+            *active = Some(Watching {
+                reported,
+                tracker: Arc::clone(&tracker),
+                _timer: timer,
+                _watcher: None,
+            });
+            // SSH latency must not hold the selection lock and stall switching to another worktree.
+            drop(active);
+            return tracker.read(false);
+        }
+
+        let root: PathBuf = workspace.resolve_worktree(&reported)?;
         // Stop the old watch first: two native watchers on one worktree would report twice.
         *active = None;
 
@@ -103,7 +153,7 @@ pub async fn watch_worktree(
 
         // The first version is returned, not sent: the screen takes it before it listens for events.
         // A failure is reported, and the timer retries.
-        let first = tracker.read(false).map_err(AppError::from);
+        let first = tracker.read(false);
         *active = Some(Watching {
             reported,
             tracker,
@@ -128,7 +178,7 @@ pub async fn refresh_changes(
     let state = state.inner().clone();
     run_blocking(move || {
         if let Some(tracker) = state.tracker_of(&worktree_path) {
-            tracker.publish(true).map_err(AppError::from)?;
+            tracker.publish(true)?;
         }
         Ok(())
     })

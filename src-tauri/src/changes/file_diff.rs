@@ -16,7 +16,7 @@ use super::branch_sync;
 use crate::git::git_command::git;
 
 /// A side that is `None` does not exist there: a new file has no original, a deleted one no modified.
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileDiff {
     pub original: Option<String>,
@@ -51,7 +51,7 @@ fn text_of(bytes: Vec<u8>, relative: &str) -> Result<String, FilesError> {
 }
 
 /// What a file's diff compares. Every source gives the two texts the interface shows side by side.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DiffSource {
     /// HEAD against the working tree: everything the file changed since the last commit.

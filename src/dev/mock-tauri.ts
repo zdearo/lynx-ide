@@ -1323,9 +1323,15 @@ export function installMockTauri(scenario: string): void {
     if (!member) throw teamError("teamNotFound", `no member with id ${id}`);
     return member;
   };
-  // The worktree a member joins: an absolute path with no .. step, as the backend checks it.
+  // Match the backend: an absolute directory or an opaque, canonical SSH identity.
   const worktreeOf = (value: unknown) => {
     const path = String(value);
+    if (
+      /^lynx-ssh:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+        path,
+      )
+    )
+      return path;
     if (!path.startsWith("/") || path.split("/").includes("..")) {
       throw teamError(
         "teamInvalid",

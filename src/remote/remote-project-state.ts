@@ -23,13 +23,14 @@ export interface RemoteProjectTask {
 
 export function createRemoteProjectState(
   run: (request: RemoteProjectRequest) => Promise<Checkout>,
-  record: (entry: Checkout) => boolean,
+  record: (
+    entry: Checkout,
+    request: RemoteProjectRequest,
+  ) => boolean | Promise<boolean>,
 ) {
   let nextId = 0;
   return create<{
-    selectedId: string | null;
     tasks: RemoteProjectTask[];
-    select(id: string | null): void;
     start(request: RemoteProjectRequest): void;
     retry(id: number): void;
     dismiss(id: number): void;
@@ -57,8 +58,11 @@ export function createRemoteProjectState(
       // result must never steal selection from the project the person opened next.
       void Promise.resolve()
         .then(() => run(request))
-        .then((entry) => {
-          if (entry.hostId !== request.hostId || !record(entry)) {
+        .then(async (entry) => {
+          if (
+            entry.hostId !== request.hostId ||
+            !(await record(entry, request))
+          ) {
             throw new Error("This host is no longer registered in Lynx.");
           }
           set((state) => ({
@@ -76,9 +80,7 @@ export function createRemoteProjectState(
         });
     };
     return {
-      selectedId: null,
       tasks: [],
-      select: (selectedId) => set({ selectedId }),
       start,
       retry(id) {
         const task = get().tasks.find(
@@ -113,16 +115,6 @@ function projectRequestKey(request: RemoteProjectRequest) {
   }
 }
 
-export function remoteProjectName(entry: Checkout) {
-  return (
-    entry.displayName ??
-    (entry.linkedRepoId && entry.checkout.branch
-      ? entry.checkout.branch
-      : (entry.checkout.path.split("/").filter(Boolean).at(-1) ??
-        entry.checkout.path))
-  );
-}
-
 export function remoteTaskName(task: RemoteProjectTask) {
   const request = task.request;
   if (request.kind === "worktree") return request.name;
@@ -134,15 +126,6 @@ export function remoteTaskName(task: RemoteProjectTask) {
       .filter(Boolean)
       .at(-1)
       ?.replace(/\.git$/, "") ?? "Repository"
-  );
-}
-
-export function remoteProjectMatches(entry: Checkout, query: string) {
-  const needle = query.trim().toLowerCase();
-  return (
-    remoteProjectName(entry).toLowerCase().includes(needle) ||
-    entry.checkout.path.toLowerCase().includes(needle) ||
-    (entry.checkout.branch?.toLowerCase().includes(needle) ?? false)
   );
 }
 

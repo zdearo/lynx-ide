@@ -1,7 +1,11 @@
+use std::sync::Arc;
+
+use serde_json::json;
 use tauri::State;
 
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::{RemoteState, project};
 use crate::workspace::workspace_service::WorkspaceService;
 
 use super::directory_listing::{DirectoryListing, list_directory as list};
@@ -16,11 +20,24 @@ use super::path_inside_worktree::resolve_inside;
 #[specta::specta]
 pub async fn list_directory(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<DirectoryListing, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "directory",
+                json!({ "path": relative_path }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(list(&root, &relative_path)?)
     })
@@ -32,11 +49,24 @@ pub async fn list_directory(
 #[specta::specta]
 pub async fn read_file(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<FileText, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "read",
+                json!({ "path": relative_path }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(read_text(&root, &relative_path)?)
     })
@@ -48,11 +78,24 @@ pub async fn read_file(
 #[specta::specta]
 pub async fn read_file_image(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<FileImage, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "image",
+                json!({ "path": relative_path }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(read_image(&root, &relative_path)?)
     })
@@ -65,13 +108,26 @@ pub async fn read_file_image(
 #[specta::specta]
 pub async fn write_file(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
     content: String,
     expected_hash: Option<String>,
 ) -> Result<FileText, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "write",
+                json!({ "path": relative_path, "content": content, "expectedHash": expected_hash }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(write_text(
             &root,
@@ -88,11 +144,22 @@ pub async fn write_file(
 #[specta::specta]
 pub async fn reveal_in_file_manager(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+            .is_some()
+        {
+            return Err(AppError::ChangeRefused(
+                "This path is on the SSH host, not in the local file manager.",
+            ));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         let target = resolve_inside(&root, &relative_path)?;
         let folder = if target.is_dir() {
@@ -116,6 +183,7 @@ pub async fn reveal_in_file_manager(
 #[specta::specta]
 pub async fn search_worktree_files(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     directory: String,
     query: String,
@@ -123,7 +191,11 @@ pub async fn search_worktree_files(
     include_hidden: bool,
 ) -> Result<Vec<FileMatch>, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote.workspace_for_key(&worktree_path).map_err(AppError::TaskFailed)? {
+            return project::ui(&host.alias, &entry.checkout, "search", json!({ "directory": directory, "query": query, "includeIgnored": include_ignored, "includeHidden": include_hidden }));
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(file_navigation::search(
             &root,
@@ -140,13 +212,26 @@ pub async fn search_worktree_files(
 #[specta::specta]
 pub async fn create_worktree_path(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     directory: String,
     name: String,
     folder: bool,
 ) -> Result<String, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "create",
+                json!({ "directory": directory, "name": name, "folder": folder }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(file_navigation::create(&root, &directory, &name, folder)?)
     })
@@ -157,12 +242,25 @@ pub async fn create_worktree_path(
 #[specta::specta]
 pub async fn rename_worktree_file(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
     name: String,
 ) -> Result<String, IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "rename",
+                json!({ "path": relative_path, "name": name }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(file_navigation::rename_file(&root, &relative_path, &name)?)
     })
@@ -173,11 +271,24 @@ pub async fn rename_worktree_file(
 #[specta::specta]
 pub async fn delete_worktree_file(
     workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
     worktree_path: String,
     relative_path: String,
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
     run_blocking(move || {
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            return project::ui(
+                &host.alias,
+                &entry.checkout,
+                "delete",
+                json!({ "path": relative_path }),
+            );
+        }
         let root = workspace.resolve_worktree(&worktree_path)?;
         Ok(file_navigation::delete_file(&root, &relative_path)?)
     })

@@ -1,5 +1,6 @@
 import {
   LockIcon,
+  PlugsConnectedIcon,
   StarIcon,
   TrashIcon,
   WarningIcon,
@@ -35,11 +36,11 @@ interface WorktreeRowProps {
 }
 
 /** Same content in the three-dot menu and in the right-click menu. */
-function RemoveWorktreeItem() {
+function RemoveWorktreeItem({ remote }: { remote: boolean }) {
   return (
     <>
       <TrashIcon aria-hidden />
-      {copy.worktree.remove}
+      {remote ? "Forget SSH worktree" : copy.worktree.remove}
     </>
   );
 }
@@ -83,6 +84,15 @@ export function WorktreeRow({
         >
           {label.text}
         </span>
+        {worktree.destination && (
+          <PlugsConnectedIcon
+            className="size-3.5 shrink-0 text-muted-foreground"
+            role="img"
+            aria-label={`SSH · ${worktree.destination.label}`}
+          >
+            <title>{`SSH · ${worktree.destination.label}`}</title>
+          </PlugsConnectedIcon>
+        )}
         {worktree.isMain && (
           <StarIcon
             className="size-3 shrink-0 text-muted-foreground"
@@ -124,7 +134,7 @@ export function WorktreeRow({
                 variant="destructive"
                 onSelect={() => askRemoveWorktree({ repoId, worktree })}
               >
-                <RemoveWorktreeItem />
+                <RemoveWorktreeItem remote={!!worktree.destination} />
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -144,7 +154,7 @@ export function WorktreeRow({
           variant="destructive"
           onSelect={() => askRemoveWorktree({ repoId, worktree })}
         >
-          <RemoveWorktreeItem />
+          <RemoveWorktreeItem remote={!!worktree.destination} />
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

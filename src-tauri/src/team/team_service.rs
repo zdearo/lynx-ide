@@ -592,9 +592,21 @@ impl TeamService {
     /// Attaches a terminal session to an agent, or detaches it with None. The worktree stays, so a session
     /// restored later goes back there.
     pub fn set_session(&self, member_id: &str, session_id: Option<&str>) -> Result<(), TeamError> {
+        self.set_session_for_worktree(member_id, session_id, None)
+    }
+
+    pub(super) fn set_session_for_worktree(
+        &self,
+        member_id: &str,
+        session_id: Option<&str>,
+        worktree: Option<&str>,
+    ) -> Result<(), TeamError> {
         let _turn = self.turn();
         let members = self.database.team_members()?;
         let mut member = member_of(&members, member_id)?.clone();
+        if worktree.is_some_and(|worktree| worktree != member.worktree) {
+            return Err(TeamError::OtherWorktree);
+        }
         check_agent_only(&member)?;
         let session_id = session_id.map(clean_session_id).transpose()?;
         if let Some(session_id) = &session_id {

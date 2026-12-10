@@ -34,6 +34,7 @@ import { FileTypeIcon } from "@/files/FileTypeIcon";
 import type { EntryRow } from "@/files/file-tree-rows";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 
 /** The row's accessible name: without this it would also read the actions button inside it. */
 function rowLabel(
@@ -102,6 +103,7 @@ export function FileRow({
   onActivate,
   onOpen,
 }: FileRowProps) {
+  const remote = isSshWorktreeKey(worktreePath);
   return (
     <div
       role="treeitem"
@@ -198,15 +200,19 @@ export function FileRow({
                 <DropdownMenuItem onSelect={onSearch}>
                   {copy.files.searchHere}
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void openFolderInTerminal(worktreePath, row.path)
-                  }
-                >
-                  <TerminalWindowIcon aria-hidden />
-                  {copy.files.openInTerminal}
-                </DropdownMenuItem>
+                {!remote && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        void openFolderInTerminal(worktreePath, row.path)
+                      }
+                    >
+                      <TerminalWindowIcon aria-hidden />
+                      {copy.files.openInTerminal}
+                    </DropdownMenuItem>
+                  </>
+                )}
               </>
             ) : (
               <>
@@ -238,27 +244,29 @@ export function FileRow({
             <DropdownMenuItem onSelect={() => void copyToClipboard(row.path)}>
               {copy.files.copyRelativePath}
             </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>
-                {copy.files.moreActions}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void copyToClipboard(absolutePath(worktreePath, row.path))
-                  }
-                >
-                  {copy.files.copyPath}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    void openContainingFolder(worktreePath, row.path)
-                  }
-                >
-                  {copy.files.openFolder}
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+            {!remote && (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  {copy.files.moreActions}
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void copyToClipboard(absolutePath(worktreePath, row.path))
+                    }
+                  >
+                    {copy.files.copyPath}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void openContainingFolder(worktreePath, row.path)
+                    }
+                  >
+                    {copy.files.openFolder}
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
             {!row.isDirectory && !row.symlink && (
               <>
                 <DropdownMenuSeparator />

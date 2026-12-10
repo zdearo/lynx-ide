@@ -22,6 +22,7 @@ use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
 use crate::git::git_command::git;
+use crate::remote::workspace_view::worktree_id_for_key;
 use crate::team::team_events::TeamChanged;
 use crate::terminal::Shell;
 use crate::terminal::pasted_text::as_paste;
@@ -51,6 +52,19 @@ impl AppWorkers {
     fn terminals(&self) -> tauri::State<'_, TerminalManager> {
         self.app.state::<TerminalManager>()
     }
+}
+
+/// The agent on an SSH terminal has no local hook relay, prompt file mount,
+/// or local Git snapshot. Refuse automated worker operations before touching
+/// local paths. Explicit Team and canvas terminals still work over SSH.
+fn require_local_worker(worktree: &str) -> Result<(), String> {
+    if worktree_id_for_key(worktree)?.is_some() {
+        return Err(
+            "Automatic team workers are not available on SSH worktrees. Open the agent manually in Team."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 impl WorkerHost for AppWorkers {
@@ -97,6 +111,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn new_worktree(&self, from: &str, name: &str) -> Result<String, String> {
+        require_local_worker(from)?;
         let workspace = self.app.state::<WorkspaceService>();
         let repo = workspace
             .repo_id_of_worktree(from)
@@ -149,6 +164,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn allow_start(&self, coordinator: &str, worktree: &str) -> Result<(), String> {
+        require_local_worker(worktree)?;
         let Some(bot) = bot_of_session(coordinator) else {
             return Ok(());
         };
@@ -188,10 +204,13 @@ impl WorkerHost for AppWorkers {
     }
 
     fn land(&self, from: &str, into: &str) -> Result<String, String> {
+        require_local_worker(from)?;
+        require_local_worker(into)?;
         land_branch(Path::new(from), Path::new(into))
     }
 
     fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
+        require_local_worker(worktree)?;
         self.terminals()
             .create(
                 worktree,
@@ -211,6 +230,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn begin_turn(&self, worktree: &str) -> Result<TurnSnapshot, String> {
+        require_local_worker(worktree)?;
         turn_changes::capture(Path::new(worktree), &BTreeSet::new())
             .map_err(|error| error.to_string())
     }
@@ -221,6 +241,7 @@ impl WorkerHost for AppWorkers {
         begin: &TurnSnapshot,
         window: TurnWindow,
     ) -> Result<TurnChanges, String> {
+        require_local_worker(worktree)?;
         turn_changes::summarize(Path::new(worktree), begin, window)
             .map_err(|error| error.to_string())
     }

@@ -1,5 +1,5 @@
-//! Remote checkouts deliberately never enter the local WorkspaceService or
-//! TerminalManager. Paths and operations stay scoped to the registered SSH host.
+//! SSH checkouts share the normal Projects, Team and terminal interfaces. An opaque
+//! worktree key resolves to an authenticated host before any remote operation.
 
 mod bootstrap;
 pub mod host_commands;
@@ -8,6 +8,9 @@ pub mod preview;
 pub mod project;
 pub mod ssh;
 pub mod terminal;
+#[cfg(all(test, unix))]
+mod workspace_terminal_tests;
+pub(crate) mod workspace_view;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -201,6 +204,15 @@ impl RemoteState {
         workspaces.push(workspace.clone());
         self.store_checkouts(workspaces)?;
         Ok(workspace)
+    }
+
+    pub(crate) fn remember_related(
+        &self,
+        host: &RemoteHost,
+        checkout: RemoteCheckout,
+        source: RemoteWorkspace,
+    ) -> Result<RemoteWorkspace, String> {
+        self.remember(host, checkout, Some(ProjectPlacement::related_to(source)))
     }
 
     fn workspace(&self, id: &str) -> Result<(RemoteHost, RemoteWorkspace), String> {

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::thread;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::git::git_command::git;
@@ -17,7 +17,7 @@ use super::change_list::{ChangeKind, ChangedFile};
 const MAX_UNTRACKED_COUNTED: usize = 200;
 const MAX_UNTRACKED_BYTES: u64 = 256 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LineCounts {
     pub added: u32,

@@ -452,3 +452,103 @@ fn terminal_bootstrap_uses_remote_cwd_and_one_stable_tmux_session() {
         ]
     );
 }
+
+#[test]
+#[ignore = "requires the disposable two-host authenticated SSH fixture"]
+fn normal_worktree_views_use_ssh_and_conflicts_never_overwrite() {
+    use serde_json::{Value, json};
+
+    let fixture: Value = serde_json::from_slice(
+        &fs::read(std::env::var("LYNX_REMOTE_SSH_FIXTURE").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let alpha = fixture["hosts"]["alpha"]["alias"].as_str().unwrap();
+    let beta = fixture["hosts"]["beta"]["alias"].as_str().unwrap();
+    let checkout =
+        inspect_checkout(alpha, fixture["hosts"]["alpha"]["root"].as_str().unwrap()).unwrap();
+    let other = inspect_checkout(beta, fixture["hosts"]["beta"]["root"].as_str().unwrap()).unwrap();
+    let path = "canvas-ui-shared-test.txt";
+    let call = |action, value| ui::<Value>(alpha, &checkout, action, value);
+    let listing = call("directory", json!({"path": ""})).unwrap();
+    assert!(
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "README.md")
+    );
+    assert_eq!(
+        call(
+            "create",
+            json!({"directory": "", "name": path, "folder": false})
+        )
+        .unwrap(),
+        path
+    );
+    let read = call("read", json!({"path": path})).unwrap();
+    assert_eq!(read["content"], "");
+    let hash = read["hash"].as_str().unwrap();
+    assert_eq!(
+        call(
+            "write",
+            json!({"path": path, "content": "from canvas\n", "expectedHash": hash})
+        )
+        .unwrap()["content"],
+        "from canvas\n",
+    );
+    let err = crate::error::IpcError::from(
+        call(
+            "write",
+            json!({"path": path, "content": "stale edit\n", "expectedHash": hash}),
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(err.kind, crate::error::IpcErrorKind::FileChanged);
+    let peer_error = crate::error::IpcError::from(
+        ui::<Value>(beta, &other, "read", json!({"path": path})).unwrap_err(),
+    );
+    assert_eq!(peer_error.kind, crate::error::IpcErrorKind::PathNotFound);
+    let status = call("status", json!(null)).unwrap();
+    assert!(
+        status["status"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("?? {path}\0"))
+    );
+    assert_eq!(
+        call(
+            "diff",
+            json!({"path": path, "source": {"kind": "unstaged"}})
+        )
+        .unwrap(),
+        json!({"original": null, "modified": "from canvas\n"}),
+    );
+    call("stage", json!({"paths": [path]})).unwrap();
+    let staged = call("status", json!(null)).unwrap();
+    assert!(
+        staged["status"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("A  {path}\0"))
+    );
+    assert!(
+        staged["stagedCounts"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("1\t0\t{path}\0"))
+    );
+    assert_eq!(
+        call("diff", json!({"path": path, "source": {"kind": "staged"}})).unwrap(),
+        json!({"original": null, "modified": "from canvas\n"}),
+    );
+    call("unstage", json!({"paths": [path]})).unwrap();
+    call("delete", json!({"path": path})).unwrap();
+    assert!(call("read", json!({"path": "../outside.txt"})).is_err());
+    let log = call("history", json!({"limit": 20})).unwrap();
+    assert_eq!(log[0]["author"], "Fixture");
+    assert!(
+        call("commitFiles", json!({"hash": log[0]["hash"]}))
+            .unwrap()
+            .is_array()
+    );
+}

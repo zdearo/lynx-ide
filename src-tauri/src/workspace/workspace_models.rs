@@ -48,6 +48,14 @@ pub struct WorktreeMeta {
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct WorktreeDestination {
+    pub host_id: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct WorktreeInfo {
     pub path: String,
     /// Directory name; the repository name for the main worktree.
@@ -61,6 +69,8 @@ pub struct WorktreeInfo {
     pub locked: bool,
     /// The worktree directory is gone; `git worktree prune` would drop the entry.
     pub prunable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<WorktreeDestination>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]

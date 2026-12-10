@@ -181,8 +181,29 @@ impl TerminalSession {
         monitor: MonitorLink,
     ) -> Result<Self, TerminalError> {
         check_request(request)?;
-        let process = local_pty(request)?;
+        let process = local_pty(request, false)?;
         Self::start(id, request, sink, monitor, process)
+    }
+
+    /// Runs the same session and PTY UI, but with OpenSSH as its only local process.
+    pub(super) fn spawn_ssh(
+        id: String,
+        worktree: &str,
+        request: &SpawnRequest<'_>,
+        sink: Arc<dyn TerminalEventSink>,
+        monitor: MonitorLink,
+    ) -> Result<Self, TerminalError> {
+        check_request(request)?;
+        let process = local_pty(request, true)?;
+        Self::start_in(
+            id,
+            worktree.to_owned(),
+            request,
+            sink,
+            monitor,
+            process,
+            false,
+        )
     }
 
     /// Runs the session on a process that is already started: its command is typed into it, and
@@ -193,6 +214,26 @@ impl TerminalSession {
         sink: Arc<dyn TerminalEventSink>,
         monitor: MonitorLink,
         process: PtyProcess,
+    ) -> Result<Self, TerminalError> {
+        Self::start_in(
+            id,
+            request.cwd.to_string_lossy().into_owned(),
+            request,
+            sink,
+            monitor,
+            process,
+            true,
+        )
+    }
+
+    fn start_in(
+        id: String,
+        worktree_path: String,
+        request: &SpawnRequest<'_>,
+        sink: Arc<dyn TerminalEventSink>,
+        monitor: MonitorLink,
+        process: PtyProcess,
+        follow_local_foreground: bool,
     ) -> Result<Self, TerminalError> {
         let PtyProcess {
             master,
@@ -221,7 +262,9 @@ impl TerminalSession {
         });
 
         let pty = Arc::new(Mutex::new(PtyHandles { writer, master }));
-        attach_foreground(&monitor, &pty, shell_pid);
+        if follow_local_foreground {
+            attach_foreground(&monitor, &pty, shell_pid);
+        }
         spawn_reader(
             &id,
             reader,
@@ -233,7 +276,7 @@ impl TerminalSession {
 
         Ok(Self {
             id,
-            worktree_path: request.cwd.to_string_lossy().into_owned(),
+            worktree_path,
             command: request.command.map(str::to_owned),
             shell_name: request.shell.display_name(),
             started_at: UnixSecs::now(),
@@ -384,7 +427,7 @@ impl TerminalSession {
 }
 
 /// A local PTY running the request's shell, as a session holds it.
-fn local_pty(request: &SpawnRequest<'_>) -> Result<PtyProcess, TerminalError> {
+fn local_pty(request: &SpawnRequest<'_>, ssh: bool) -> Result<PtyProcess, TerminalError> {
     let spawn_error = |error: &dyn std::fmt::Display| TerminalError::Spawn(error.to_string());
 
     let pair = native_pty_system()
@@ -399,14 +442,18 @@ fn local_pty(request: &SpawnRequest<'_>) -> Result<PtyProcess, TerminalError> {
     let mut command = CommandBuilder::new(&request.shell.program);
     command.args(&request.shell.args);
     command.cwd(request.cwd);
-    // Before the session's own variables, so an explicit request still wins.
-    app_image_environment::clean_terminal(&mut command);
-    command.env("TERM", "xterm-256color");
-    for (key, value) in SESSION_VARIABLES {
-        command.env(key, value);
-    }
-    for (key, value) in request.env {
-        command.env(key, value);
+    if ssh {
+        super::ssh_workspace::configure_client(&mut command);
+    } else {
+        // Before the session's own variables, so an explicit request still wins.
+        app_image_environment::clean_terminal(&mut command);
+        command.env("TERM", "xterm-256color");
+        for (key, value) in SESSION_VARIABLES {
+            command.env(key, value);
+        }
+        for (key, value) in request.env {
+            command.env(key, value);
+        }
     }
 
     let mut child = pair

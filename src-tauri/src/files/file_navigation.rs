@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::git::git_command::git;
@@ -15,7 +15,7 @@ use super::path_inside_worktree::resolve_inside;
 
 const SEARCH_LIMIT: usize = 250;
 
-#[derive(Debug, Serialize, Type)]
+#[derive(Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMatch {
     pub path: String,

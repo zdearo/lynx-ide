@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri_specta::Event;
 
-use crate::git::GitError;
+use crate::error::AppError;
 use crate::git::git_command::git;
+use crate::remote::{RemoteState, project};
 
-use super::change_list::{ChangedFile, list_changes};
+use super::change_list::{ChangedFile, list_changes, parse_status};
+use super::line_counts::parse_numstat;
 
 /// The changed files of a worktree at one version. Sent only when something changed.
 #[derive(Debug, Clone, Serialize, Type, Event)]
@@ -73,8 +75,11 @@ struct Latest {
 }
 
 /// Reads one worktree's changes, and sends a new version when they differ from the last one.
+type ChangeReader =
+    Box<dyn Fn() -> Result<(Vec<ChangedFile>, Option<String>), AppError> + Send + Sync>;
+
 pub struct ChangeTracker {
-    root: PathBuf,
+    read_change: ChangeReader,
     reported: String,
     sink: ChangesSink,
     latest: Mutex<Latest>,
@@ -90,9 +95,66 @@ impl ChangeTracker {
         sink: ChangesSink,
         versions: ChangeVersions,
     ) -> Self {
+        Self::with_reader(
+            reported,
+            sink,
+            versions,
+            Box::new(move || Ok((list_changes(&root)?, read_head(&root)))),
+        )
+    }
+
+    pub fn new_remote(
+        remote: Arc<RemoteState>,
+        reported: String,
+        sink: ChangesSink,
+        versions: ChangeVersions,
+    ) -> Self {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Snapshot {
+            status: String,
+            head: Option<String>,
+            staged_counts: String,
+            unstaged_counts: String,
+        }
+        let key = reported.clone();
+        Self::with_reader(
+            reported,
+            sink,
+            versions,
+            Box::new(move || {
+                // Resolve again on each poll: forgetting a host or checkout revokes the watch.
+                let (host, workspace) = remote
+                    .workspace_for_key(&key)
+                    .map_err(AppError::TaskFailed)?
+                    .ok_or_else(|| AppError::WorktreeNotFound(key.clone()))?;
+                let snapshot: Snapshot = project::ui(
+                    &host.alias,
+                    &workspace.checkout,
+                    "status",
+                    serde_json::Value::Null,
+                )?;
+                let staged = parse_numstat(&snapshot.staged_counts);
+                let unstaged = parse_numstat(&snapshot.unstaged_counts);
+                let mut files = parse_status(&snapshot.status);
+                for file in &mut files {
+                    file.staged_lines = staged.get(&file.path).copied();
+                    file.unstaged_lines = unstaged.get(&file.path).copied();
+                }
+                Ok((files, snapshot.head))
+            }),
+        )
+    }
+
+    fn with_reader(
+        reported: String,
+        sink: ChangesSink,
+        versions: ChangeVersions,
+        read_change: ChangeReader,
+    ) -> Self {
         let watch = versions.start();
         Self {
-            root,
+            read_change,
             reported,
             sink,
             latest: Mutex::default(),
@@ -107,7 +169,7 @@ impl ChangeTracker {
     pub fn read(
         &self,
         content_may_differ: bool,
-    ) -> Result<Option<WorktreeChangesChanged>, GitError> {
+    ) -> Result<Option<WorktreeChangesChanged>, AppError> {
         self.read_with_git_hint(content_may_differ, false)
     }
 
@@ -115,13 +177,12 @@ impl ChangeTracker {
         &self,
         content_may_differ: bool,
         git_may_differ: bool,
-    ) -> Result<Option<WorktreeChangesChanged>, GitError> {
+    ) -> Result<Option<WorktreeChangesChanged>, AppError> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.versions.current(self.watch) {
             return Ok(None);
         }
-        let files = list_changes(&self.root)?;
-        let head = read_head(&self.root);
+        let (files, head) = (self.read_change)()?;
         let git = git_may_differ || latest.version == 0 || head != latest.head;
         if latest.version > 0 && !content_may_differ && !git && files == latest.files {
             return Ok(None);
@@ -142,12 +203,12 @@ impl ChangeTracker {
     }
 
     /// Reads Git again and sends the new version, if there is one, to the screen.
-    pub fn publish(&self, content_may_differ: bool) -> Result<(), GitError> {
+    pub fn publish(&self, content_may_differ: bool) -> Result<(), AppError> {
         self.publish_with_git_hint(content_may_differ, false)
     }
 
     /// A native watch saw the index or HEAD change, even if HEAD still points to the same commit.
-    pub fn publish_watched_change(&self, git_may_differ: bool) -> Result<(), GitError> {
+    pub fn publish_watched_change(&self, git_may_differ: bool) -> Result<(), AppError> {
         self.publish_with_git_hint(true, git_may_differ)
     }
 
@@ -155,7 +216,7 @@ impl ChangeTracker {
         &self,
         content_may_differ: bool,
         git_may_differ: bool,
-    ) -> Result<(), GitError> {
+    ) -> Result<(), AppError> {
         if let Some(change) = self.read_with_git_hint(content_may_differ, git_may_differ)? {
             (self.sink)(change);
         }

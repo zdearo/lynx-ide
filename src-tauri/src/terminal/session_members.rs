@@ -18,6 +18,15 @@ pub enum Owner {
 pub trait SessionMembers: Send + Sync {
     /// Gives the session to a member that exists, in place of the one it had.
     fn attach(&self, member_id: &str, session: &str) -> Result<(), String>;
+    /// An SSH terminal must belong to the member's actual SSH worktree.
+    fn attach_in_ssh_worktree(
+        &self,
+        _member_id: &str,
+        _session: &str,
+        _worktree: &str,
+    ) -> Result<(), String> {
+        Err("The team cannot attach a terminal to this SSH worktree".to_owned())
+    }
     /// Makes a member for a session no member holds yet. A session a member already holds is left as it is.
     fn adopt(
         &self,

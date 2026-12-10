@@ -17,6 +17,7 @@ import { copy } from "@/ui-copy";
 import { remoteProjectCopy as remoteCopy } from "@/ui-copy/remote-project";
 import { LOCAL_DESTINATION, RemoteHostPicker } from "@/remote/RemoteHostPicker";
 import { useRemoteStore } from "@/remote/remote-ipc";
+import { isSshProjectId } from "@/remote/worktree-key";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
 import { BaseRefPicker } from "@/workspace/worktrees/BaseRefPicker";
 import { baseRefOptions } from "@/workspace/worktrees/base-ref-search";
@@ -48,7 +49,8 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
 
   const hosts = useRemoteStore((state) => state.hosts);
   const [destination, setDestination] = useState(LOCAL_DESTINATION);
-  const remoteDestination = destination !== LOCAL_DESTINATION;
+  const imported = isSshProjectId(draft.repoId);
+  const remoteDestination = !imported && destination !== LOCAL_DESTINATION;
   const [name, setName] = useState(draft.name);
   const [baseRef, setBaseRef] = useState<string | null>(draft.baseRef);
   const [error, setError] = useState<string | null>(draft.error);
@@ -142,7 +144,7 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
           )}
         </div>
 
-        {(hosts.length > 0 || remoteDestination) && (
+        {!imported && (hosts.length > 0 || remoteDestination) && (
           <div className="grid gap-1.5">
             <Label htmlFor="worktree-destination">{remoteCopy.where}</Label>
             <RemoteHostPicker

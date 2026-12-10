@@ -415,7 +415,10 @@ impl WorkspaceService {
         Err(AppError::FolderNotFound(folder_id.to_owned()))
     }
 
-    fn validate_project_destination(&self, folder_id: Option<&str>) -> Result<(), AppError> {
+    pub(super) fn validate_project_destination(
+        &self,
+        folder_id: Option<&str>,
+    ) -> Result<(), AppError> {
         if let Some(id) = folder_id {
             let folder = self.find_folder(id)?;
             if let Some(parent) = folder.parent_id.as_deref()
@@ -529,6 +532,7 @@ fn to_worktree_info(
         is_main,
         locked: entry.locked,
         prunable: entry.prunable,
+        destination: None,
     }
 }
 

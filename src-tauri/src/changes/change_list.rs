@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::thread;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::git::GitError;
@@ -11,7 +11,7 @@ use crate::git::GitError;
 use super::line_counts::{LineCounts, attach as attach_line_counts, read_tracked};
 use crate::git::git_command::git;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
     Added,
@@ -25,7 +25,7 @@ pub enum ChangeKind {
 }
 
 /// One path as Git reports it: what is staged and what is not, which can differ.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     /// Relative to the worktree, with `/`.

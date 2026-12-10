@@ -1,6 +1,6 @@
 use std::io;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::agents::hook_install::HookInstallError;
@@ -93,6 +93,8 @@ pub enum AppError {
     Bot(#[from] crate::bots::bot_folder::BotError),
     #[error(transparent)]
     Team(#[from] TeamError),
+    #[error("{message}")]
+    RemoteWorktree { kind: IpcErrorKind, message: String },
     #[error("background task failed: {0}")]
     TaskFailed(String),
 }
@@ -104,7 +106,7 @@ pub struct IpcError {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum IpcErrorKind {
     NotAGitRepo,
@@ -270,6 +272,7 @@ impl From<AppError> for IpcError {
                 | TeamError::InvalidSession => IpcErrorKind::TeamInvalid,
                 _ => IpcErrorKind::TeamRefused,
             },
+            AppError::RemoteWorktree { kind, .. } => *kind,
             AppError::TaskFailed(_) => IpcErrorKind::Internal,
         };
         Self {

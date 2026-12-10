@@ -1,6 +1,6 @@
 # Testes do workspace remoto
 
-Os casos de interface usam o app em Chromium com IPC simulado. Os testes ignorados por
+Os casos de interface usam o app em Chromium com IPC simulado. O worktree SSH usa a linha, o canvas, os controles e a criação de terminal normais de Projects. Os testes ignorados por
 padrão exercitam o código Rust com OpenSSH real e dois servidores de teste locais,
 identidades próprias, checkouts Git descartáveis e a mesma porta remota. Nenhum deles
 usa chaves do usuário, GitHub Actions ou um host fora do computador de teste.

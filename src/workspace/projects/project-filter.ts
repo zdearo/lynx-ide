@@ -47,7 +47,6 @@ export function searchProjects(
   nodes: readonly ProjectNode[],
   worktrees: Record<string, WorktreeInfo[]>,
   query: string,
-  remoteMatches: ReadonlySet<string> = new Set(),
 ): { nodes: ProjectNode[]; worktrees: Record<string, WorktreeInfo[]> } {
   const needle = query.trim().toLowerCase();
   if (needle === "") return { nodes: [...nodes], worktrees };
@@ -67,9 +66,7 @@ export function searchProjects(
         ? own
         : own.filter((worktree) => matches(worktreeLabel(worktree).text));
       shown[node.repo.id] = kept;
-      return repoMatches || kept.length > 0 || remoteMatches.has(node.repo.id)
-        ? [node]
-        : [];
+      return repoMatches || kept.length > 0 ? [node] : [];
     });
   return { nodes: walk(nodes), worktrees: shown };
 }

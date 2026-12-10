@@ -6,6 +6,7 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { startTerminal } from "@/terminal/terminal-actions";
 
 export function absolutePath(worktreePath: string, relative: string): string {
@@ -33,7 +34,8 @@ export async function sendPathToTerminal(
     toast.info(copy.files.noTerminal);
     return;
   }
-  const windows = /Windows/.test(navigator.userAgent);
+  const windows =
+    !isSshWorktreeKey(worktreePath) && /Windows/.test(navigator.userAgent);
   // The trailing space lets several paths be sent one after another.
   await commands.writeTerminal(id, `${quotePathForShell(relative, windows)} `);
 }

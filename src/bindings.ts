@@ -284,8 +284,8 @@ export const commands = {
 	addRepo: (path: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path, folderId })),
 	createProject: (parentPath: string, name: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("create_project", { parentPath, name, folderId })),
 	removeRepo: (repoId: string) => typedError<null, IpcError>(__TAURI_INVOKE("remove_repo", { repoId })),
-	listWorktrees: (repoId: string) => typedError<WorktreeInfo[], IpcError>(__TAURI_INVOKE("list_worktrees", { repoId })),
-	createWorktree: (repoId: string, name: string, baseRef: string | null) => typedError<WorktreeInfo, IpcError>(__TAURI_INVOKE("create_worktree", { repoId, name, baseRef })),
+	listWorktrees: (repoId: string) => typedError<WorktreeInfo_Serialize[], IpcError>(__TAURI_INVOKE("list_worktrees", { repoId })),
+	createWorktree: (repoId: string, name: string, baseRef: string | null) => typedError<WorktreeInfo_Serialize, IpcError>(__TAURI_INVOKE("create_worktree", { repoId, name, baseRef })),
 	removeWorktree: (repoId: string, worktreePath: string, force: boolean) => typedError<RemoveWorktreeResult, IpcError>(__TAURI_INVOKE("remove_worktree", { repoId, worktreePath, force })),
 	repoRefs: (repoId: string) => typedError<RepoRefs, IpcError>(__TAURI_INVOKE("repo_refs", { repoId })),
 	listFolders: () => typedError<Folder[], IpcError>(__TAURI_INVOKE("list_folders")),
@@ -2194,7 +2194,15 @@ export type WorktreeCreated = {
 	repoId: string,
 };
 
-export type WorktreeInfo = {
+export type WorktreeDestination = {
+	hostId: string,
+	label: string,
+	path: string,
+};
+
+export type WorktreeInfo = WorktreeInfo_Serialize | WorktreeInfo_Deserialize;
+
+export type WorktreeInfo_Deserialize = {
 	path: string,
 	/**  Directory name; the repository name for the main worktree. */
 	name: string,
@@ -2207,6 +2215,23 @@ export type WorktreeInfo = {
 	locked: boolean,
 	/**  The worktree directory is gone; `git worktree prune` would drop the entry. */
 	prunable: boolean,
+	destination: WorktreeDestination | null,
+};
+
+export type WorktreeInfo_Serialize = {
+	path: string,
+	/**  Directory name; the repository name for the main worktree. */
+	name: string,
+	/**  `None` when HEAD is detached. */
+	branch: string | null,
+	head: string | null,
+	/**  Ref the worktree was created from; unknown for worktrees made outside the app. */
+	baseRef: string | null,
+	isMain: boolean,
+	locked: boolean,
+	/**  The worktree directory is gone; `git worktree prune` would drop the entry. */
+	prunable: boolean,
+	destination?: WorktreeDestination | null,
 };
 
 export type WorktreesConfig = {

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::error::AppError;
@@ -13,7 +13,7 @@ use crate::git::git_command::git;
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A branch against its remote. `upstream` is `None` for a branch that was never pushed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchSync {
     /// `None` on a detached HEAD.

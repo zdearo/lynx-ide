@@ -7,6 +7,7 @@ export const changesCopy = {
     loadFailed: "Could not read the changes",
     retry: "Retry",
     refresh: "Refresh",
+    sshActions: "Use this worktree’s terminal to commit, discard or sync.",
     clean: "No changes in this worktree.",
     sections: {
       conflicts: "Merge conflicts",

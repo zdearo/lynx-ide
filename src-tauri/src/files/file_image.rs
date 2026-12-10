@@ -6,7 +6,7 @@ use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::files_error::FilesError;
@@ -15,7 +15,7 @@ use super::path_inside_worktree::resolve_inside;
 /// The largest image opened; it crosses the IPC as base64, about a third larger.
 pub const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileImage {
     pub mime: String,

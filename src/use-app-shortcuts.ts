@@ -2,8 +2,6 @@ import { useEffect } from "react";
 
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { matchShortcut } from "@/platform-shortcuts";
-import { useRemoteProjectState } from "@/remote/remote-project-ipc";
-import { useRemoteStore } from "@/remote/remote-ipc";
 import { useTeamStore } from "@/team/team-store";
 import {
   requestCloseTerminal,
@@ -44,14 +42,7 @@ export function useAppShortcuts(
         event.stopPropagation();
         return;
       }
-      const remoteProjectId = useRemoteProjectState.getState().selectedId;
-      const remoteProjectOpen =
-        navigation.activeView === "projects" &&
-        remoteProjectId !== null &&
-        useRemoteStore
-          .getState()
-          .checkouts.some((checkout) => checkout.id === remoteProjectId);
-      if (navigation.activeView === "remote" || remoteProjectOpen) {
+      if (navigation.activeView === "remote") {
         // The selected local worktree still exists behind Remote, but none
         // of its terminal or file shortcuts may operate on that hidden view.
         if (action === "openSettings" || action === "toggleSidebar") {

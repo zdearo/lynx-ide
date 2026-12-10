@@ -272,6 +272,42 @@ pub fn terminal_invocation(
     Ok(RemoteTerminalInvocation { executable, args })
 }
 
+/// Opens a normal canvas terminal in the remote checkout using its existing SSH connection.
+/// Unlike the Remote host tool's tmux pane, the canvas owns the attached shell's lifetime.
+pub fn canvas_terminal_invocation(
+    alias: &str,
+    checkout: &RemoteCheckout,
+) -> Result<RemoteTerminalInvocation, String> {
+    let payload = serde_json::to_string(checkout).map_err(|error| error.to_string())?;
+    let mut command = command_without_forwards(alias)?;
+    command.args([
+        "-tt",
+        "-e",
+        "none",
+        "--",
+        alias,
+        &format!(
+            "{} --canvas-terminal {}",
+            helper_command(),
+            shell_word(&payload)
+        ),
+    ]);
+    let executable = command
+        .get_program()
+        .to_str()
+        .ok_or("The local SSH executable path is not UTF-8.")?
+        .to_owned();
+    let args = command
+        .get_args()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "The local SSH options are not UTF-8.".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(RemoteTerminalInvocation { executable, args })
+}
+
 fn command_without_forwards(alias: &str) -> Result<Command, String> {
     let mut command = ssh::command(alias)?;
     command.args(["-o", "ClearAllForwardings=yes"]);
@@ -433,6 +469,63 @@ fn collect_capped(pipe: impl Read, limit: usize) -> Result<Vec<u8>, String> {
         return Err("The remote workspace response exceeded its size limit.".to_owned());
     }
     Ok(bytes)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiRequest<'a> {
+    operation: &'static str,
+    checkout: &'a RemoteCheckout,
+    action: &'static str,
+    args: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct UiFailure {
+    kind: crate::error::IpcErrorKind,
+    message: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum UiResult<T> {
+    Data(T),
+    Error(UiFailure),
+}
+
+/// Reuse the normal editor and Changes payloads without sending a local path
+/// or a command string. The remote helper validates the checkout identity for
+/// every operation and supplies the same error kinds the editor expects.
+pub(crate) fn ui<T: DeserializeOwned>(
+    alias: &str,
+    checkout: &RemoteCheckout,
+    action: &'static str,
+    args: serde_json::Value,
+) -> Result<T, crate::error::AppError> {
+    use crate::error::{AppError, IpcErrorKind};
+    const UI_HELPER: &str = concat!(include_str!("ui.py"), "\n", include_str!("project.py"));
+    let wire = request_with(
+        alias,
+        UI_HELPER,
+        &UiRequest {
+            operation: "worktreeUi",
+            checkout,
+            action,
+            args,
+        },
+        READ_TIMEOUT,
+    )
+    .map_err(|message| AppError::RemoteWorktree {
+        kind: IpcErrorKind::FileSystem,
+        message,
+    })?;
+    match wire {
+        UiResult::Data(data) => Ok(data),
+        UiResult::Error(error) => Err(AppError::RemoteWorktree {
+            kind: error.kind,
+            message: error.message,
+        }),
+    }
 }
 
 #[cfg(all(test, unix))]

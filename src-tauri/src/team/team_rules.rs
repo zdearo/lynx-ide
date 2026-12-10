@@ -75,6 +75,11 @@ pub fn check_bot_id(bot_id: &str) -> Result<(), TeamError> {
 
 /// A worktree a member joins: an absolute path with no `..` step, so it names one place.
 pub fn clean_worktree(worktree: &str) -> Result<String, TeamError> {
+    match crate::remote::workspace_view::worktree_id_for_key(worktree) {
+        Ok(Some(_)) => return Ok(worktree.to_owned()),
+        Err(_) => return Err(TeamError::InvalidWorktree),
+        Ok(None) => {}
+    }
     let path = Path::new(worktree);
     let plain = !worktree.is_empty()
         && path.is_absolute()

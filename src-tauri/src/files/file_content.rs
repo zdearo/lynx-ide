@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
 
@@ -18,7 +18,7 @@ pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 /// How much of a file is looked at for a NUL byte, which text does not have.
 const BINARY_SNIFF_BYTES: usize = 8000;
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileText {
     pub content: String,

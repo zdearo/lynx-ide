@@ -427,6 +427,9 @@ pub fn run() {
                 Some(daemon),
                 Some(Arc::clone(&terminal_database)),
             );
+            terminals.enable_remote_workspaces(Arc::clone(
+                app.state::<Arc<remote::RemoteState>>().inner(),
+            ));
             // The Windows release binary is a GUI executable, so it cannot be this foreground job.
             if cfg!(unix)
                 && let Some(executable) = executable.clone()

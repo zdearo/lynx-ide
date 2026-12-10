@@ -918,15 +918,18 @@ impl AppDatabase {
         Ok(())
     }
 
-    /// Sessions that were open when the app stopped and can be restored, oldest first. Only an agent that
-    /// named its conversation can resume it; the other sessions stay in the table and are not listed.
+    /// Sessions that can be restored, oldest first. A local agent needs a named conversation
+    /// to resume; an SSH terminal can only reconnect as a fresh shell.
     pub fn restorable_terminal_sessions(
         &self,
     ) -> Result<Vec<TerminalSessionRecord>, DatabaseError> {
         let connection = self.lock();
         let mut statement = connection.prepare(&format!(
             "SELECT {TERMINAL_SESSION_COLUMNS} FROM terminal_sessions
-             WHERE open_at_quit = 1 AND harness IS NOT NULL AND resume_id IS NOT NULL
+             WHERE open_at_quit = 1 AND (
+                 substr(worktree_path, 1, 11) = 'lynx-ssh://'
+                 OR (harness IS NOT NULL AND resume_id IS NOT NULL)
+             )
              ORDER BY started_at, id"
         ))?;
         let rows = statement.query_map([], terminal_session_row)?;

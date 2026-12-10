@@ -8,6 +8,9 @@ export interface Host {
 export interface Checkout {
   id: string;
   hostId: string;
+  linkedRepoId?: string | null;
+  scopeId?: string | null;
+  displayName?: string | null;
   checkout: {
     path: string;
     gitCommonDir: string;

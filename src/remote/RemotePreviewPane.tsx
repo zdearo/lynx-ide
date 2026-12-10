@@ -38,18 +38,18 @@ export interface PreviewPage {
   pageId: number;
   tunnelId: string;
   hostId: string;
-  checkoutId: string;
+  checkoutId: string | null;
   port: number;
 }
 
 export function RemotePreviewPane({
   hostId,
-  checkoutId,
+  checkoutId = null,
   onBeforeOpen,
   onOpenPage,
 }: {
   hostId: string;
-  checkoutId: string | null;
+  checkoutId?: string | null;
   onBeforeOpen: () => void;
   onOpenPage: (page: PreviewPage) => void;
 }) {
@@ -185,7 +185,7 @@ function PreviewRow({
   const canRetry = slot.phase === "disconnected" || slot.phase === "failed";
 
   const open = async (external: boolean) => {
-    if (!ready || !checkoutId || opening) return;
+    if (!ready || opening) return;
     const tunnelId = ready.id;
     const key = previewKey(slot.hostId, slot.port);
     const started = ++request.current;
@@ -197,7 +197,8 @@ function PreviewRow({
         remote.hostId === slot.hostId &&
         current?.phase === "ready" &&
         current.tunnel?.id === tunnelId &&
-        checkoutOf(remote, slot.hostId)?.id === checkoutId
+        (checkoutId === null ||
+          checkoutOf(remote, slot.hostId)?.id === checkoutId)
       );
     };
     setError(undefined);
@@ -205,13 +206,17 @@ function PreviewRow({
     try {
       if (external) {
         await unwrapRemote(
-          commands.remotePreviewOpenExternal(tunnelId, checkoutId),
+          checkoutId === null
+            ? commands.remoteHostPreviewOpenExternal(tunnelId, slot.hostId)
+            : commands.remotePreviewOpenExternal(tunnelId, checkoutId),
         );
         return;
       }
       onBeforeOpen();
       const page = await unwrapRemote(
-        commands.remotePreviewOpen(tunnelId, checkoutId),
+        checkoutId === null
+          ? commands.remoteHostPreviewOpen(tunnelId, slot.hostId)
+          : commands.remotePreviewOpen(tunnelId, checkoutId),
       );
       if (!isCurrent()) return;
       const state = await unwrap(commands.browserPageShow(page.id));
@@ -267,7 +272,7 @@ function PreviewRow({
           )}
         </div>
         <div className="ml-auto flex items-center gap-1">
-          {ready && checkoutId && (
+          {ready && (
             <Button
               size="xs"
               disabled={opening}
@@ -301,7 +306,7 @@ function PreviewRow({
                 </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
-                {ready && checkoutId && (
+                {ready && (
                   <>
                     <DropdownMenuItem
                       disabled={opening}

@@ -1,0 +1,265 @@
+//! Host-level SSH tools. These capabilities do not depend on a Git checkout.
+
+use std::sync::Arc;
+
+use tauri::{State, ipc::Channel};
+use uuid::Uuid;
+
+use crate::browser::{BrowserPageInfo, BrowserService, PageOwner};
+
+use super::preview::{RemotePreview, RemotePreviewState};
+use super::project::RemoteTerminalInvocation;
+use super::terminal::RemoteTerminalEvent;
+use super::{RemoteState, ssh, work};
+
+pub(super) fn shell_scope(host_id: &str) -> String {
+    format!("host:{host_id}")
+}
+
+fn shell_invocation(alias: &str, host_id: &str) -> Result<RemoteTerminalInvocation, String> {
+    let id = Uuid::parse_str(host_id)
+        .map_err(|_| "Invalid SSH host")?
+        .simple();
+    let mut command = ssh::command(alias)?;
+    // The session name contains only validated RFC 4122 hexadecimal digits. No path,
+    // shell expansion, or display label provided by the renderer is interpolated.
+    // The new session starts at HOME, while attachment preserves an existing session.
+    let start = format!(
+        "exec sh -c 'command -v tmux >/dev/null 2>&1 || {{ printf \"%s\\n\" \"Install tmux on this host to use the remote terminal.\" >&2; exit 1; }}; cd \"$HOME\" || exit 1; exec tmux -L lynx-ide -f /dev/null new-session -A -s lynx-host-{id}'"
+    );
+    command.args([
+        "-o",
+        "ClearAllForwardings=yes",
+        "-tt",
+        "-e",
+        "none",
+        "--",
+        alias,
+        &start,
+    ]);
+    let executable = command
+        .get_program()
+        .to_str()
+        .ok_or("The local SSH executable path is not UTF-8.")?
+        .to_owned();
+    let args = command
+        .get_args()
+        .map(|arg| {
+            arg.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "The local SSH options are not UTF-8.".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(RemoteTerminalInvocation { executable, args })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_terminal_open(
+    state: State<'_, Arc<RemoteState>>,
+    host_id: String,
+    cols: u16,
+    rows: u16,
+    on_output: Channel<RemoteTerminalEvent>,
+) -> Result<String, String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let _gate = state
+            .registry
+            .lock()
+            .map_err(|_| "Remote registry is unavailable")?;
+        let host = state.hosts.get(&host_id)?;
+        let invocation = shell_invocation(&host.alias, &host.id)?;
+
+        state
+            .terminals
+            .open(
+                &shell_scope(&host.id),
+                invocation,
+                cols,
+                rows,
+                move |event| on_output.send(event).is_ok(),
+            )
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+fn ready_host_preview(
+    state: &RemoteState,
+    id: &str,
+    host_id: &str,
+) -> Result<RemotePreview, String> {
+    let host = state.hosts.get(host_id)?;
+    validate_host_preview(state.previews.get(id)?, &host.id)
+}
+
+fn validate_host_preview(preview: RemotePreview, host_id: &str) -> Result<RemotePreview, String> {
+    if preview.host_id != host_id || preview.state != RemotePreviewState::Ready {
+        return Err("This preview is not connected to the selected host".to_owned());
+    }
+    Ok(preview)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_preview_open(
+    state: State<'_, Arc<RemoteState>>,
+    browser: State<'_, Arc<BrowserService>>,
+    id: String,
+    host_id: String,
+) -> Result<BrowserPageInfo, String> {
+    let state = Arc::clone(state.inner());
+    let browser = Arc::clone(browser.inner());
+    work(move || {
+        let preview = ready_host_preview(&state, &id, &host_id)?;
+        let mut pages = state
+            .preview_pages
+            .lock()
+            .map_err(|_| "Preview pages are unavailable")?;
+        let owner = PageOwner::Workspace {
+            worktree_path: format!("lynx-remote-host:{host_id}"),
+        };
+        if let Some(existing) = pages.get(&id).and_then(|page| browser.page_info(*page))
+            && existing.owner == owner
+        {
+            ready_host_preview(&state, &id, &host_id)?;
+            return Ok(existing);
+        }
+
+        let page = browser
+            .new_background_page(owner, &preview.url)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = ready_host_preview(&state, &id, &host_id) {
+            let _ = browser.close_page(page.id);
+            return Err(error);
+        }
+        if let Some(previous) = pages.insert(id, page.id)
+            && previous != page.id
+        {
+            let _ = browser.close_page(previous);
+        }
+        Ok(page)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_preview_open_external(
+    state: State<'_, Arc<RemoteState>>,
+    id: String,
+    host_id: String,
+) -> Result<(), String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        // Only the loopback URL generated by the active native tunnel is launched.
+        let preview = ready_host_preview(&state, &id, &host_id)?;
+        open::that(preview.url).map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_shell_uses_home_and_its_own_stable_tmux_session() {
+        let id = "d822f255-49fe-4a5e-aae3-0f0adb85005d";
+        let invocation = shell_invocation("gaming-pc", id).unwrap();
+        assert!(invocation.args.iter().any(|arg| arg == "-tt"));
+        assert!(
+            invocation
+                .args
+                .iter()
+                .any(|arg| arg == "ClearAllForwardings=yes")
+        );
+        assert!(
+            invocation
+                .args
+                .iter()
+                .any(|arg| arg == "StrictHostKeyChecking=yes")
+        );
+        let remote = invocation.args.last().unwrap();
+        assert!(remote.contains("cd \"$HOME\""));
+        assert!(remote.contains(
+            "-L lynx-ide -f /dev/null new-session -A -s lynx-host-d822f25549fe4a5eaae30f0adb85005d"
+        ));
+        assert!(!remote.contains("git"));
+        assert_ne!(shell_scope(id), id);
+        assert!(shell_invocation("gaming-pc", "a;false").is_err());
+        assert!(shell_invocation("-gaming-pc", id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_shell_bootstrap_starts_tmux_from_home_without_a_repository() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home with spaces");
+        fs::create_dir(&home).unwrap();
+        let tmux = root.path().join("tmux");
+        fs::write(&tmux, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\"\n").unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let invocation =
+            shell_invocation("build-pc", "d822f255-49fe-4a5e-aae3-0f0adb85005d").unwrap();
+        let output = Command::new("sh")
+            .arg("-c")
+            .arg(invocation.args.last().unwrap())
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", root.path().display()))
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let output = String::from_utf8(output.stdout).unwrap();
+        let mut lines = output.lines();
+        assert_eq!(lines.next(), home.to_str());
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [
+                "-L",
+                "lynx-ide",
+                "-f",
+                "/dev/null",
+                "new-session",
+                "-A",
+                "-s",
+                "lynx-host-d822f25549fe4a5eaae30f0adb85005d"
+            ]
+        );
+    }
+
+    #[test]
+    fn host_preview_requires_its_own_ready_tunnel_but_no_repository() {
+        let preview = RemotePreview {
+            id: "tunnel-a".into(),
+            host_id: "host-a".into(),
+            remote_port: 5173,
+            local_port: 15173,
+            url: "http://127.0.0.1:15173/".into(),
+            state: RemotePreviewState::Ready,
+            detail: None,
+        };
+        assert!(validate_host_preview(preview.clone(), "host-a").is_ok());
+        assert!(validate_host_preview(preview.clone(), "host-b").is_err());
+        assert!(
+            validate_host_preview(
+                RemotePreview {
+                    state: RemotePreviewState::Disconnected,
+                    ..preview
+                },
+                "host-a"
+            )
+            .is_err()
+        );
+    }
+}

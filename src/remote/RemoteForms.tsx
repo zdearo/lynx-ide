@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import { FolderOpenIcon, PlusIcon } from "@phosphor-icons/react";
+import { PlusIcon } from "@phosphor-icons/react";
 
 import {
   AlertDialog,
@@ -132,100 +132,6 @@ export interface RemoteDialogControl {
   open: boolean;
   onOpenChange(open: boolean): void;
   onCloseAutoFocus(event: Event): void;
-}
-
-export function OpenCheckoutDialog({
-  hostId,
-  hostLabel,
-  control,
-}: {
-  hostId: string;
-  hostLabel: string;
-  control?: RemoteDialogControl;
-}) {
-  const inputId = useId();
-  const [path, setPath] = useState("");
-  const [localOpen, setLocalOpen] = useState(false);
-  const open = control?.open ?? localOpen;
-  const setOpen = control?.onOpenChange ?? setLocalOpen;
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(value) => {
-        if (!pending) setOpen(value);
-      }}
-    >
-      {!control && (
-        <DialogTrigger asChild>
-          <Button variant="outline" size="sm">
-            <FolderOpenIcon aria-hidden="true" />
-            {copy.openCheckout}
-          </Button>
-        </DialogTrigger>
-      )}
-      <DialogContent onCloseAutoFocus={control?.onCloseAutoFocus}>
-        <DialogHeader>
-          <DialogTitle>{copy.openCheckout}</DialogTitle>
-          <DialogDescription>
-            {copy.openHint} <span className="font-medium">{hostLabel}</span>
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (pending || !path.trim()) return;
-            setError(undefined);
-            setPending(true);
-            void useRemoteStore
-              .getState()
-              .openCheckout(hostId, path.trim())
-              .then(
-                () => {
-                  setOpen(false);
-                  setPath("");
-                },
-                (failure: unknown) => setError(errorMessage(failure)),
-              )
-              .finally(() => setPending(false));
-          }}
-        >
-          <div className="grid gap-2">
-            <Label htmlFor={inputId}>{copy.path}</Label>
-            <Input
-              id={inputId}
-              required
-              spellCheck={false}
-              autoCapitalize="none"
-              placeholder={copy.pathPlaceholder}
-              value={path}
-              onChange={(event) => setPath(event.target.value)}
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-ui text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter showCloseButton={false}>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={() => setOpen(false)}
-            >
-              {copy.cancel}
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {pending ? copy.opening : copy.openCheckout}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 export function CreateRemoteWorktreeDialog({

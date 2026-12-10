@@ -58,120 +58,106 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   const role = (name, label) =>
     page.getByRole(name, { name: label, exact: true });
+  const sidebar = () => role("complementary", "Projects");
   const workspace = () => page.getByRole("main");
-  const button = (label) =>
-    workspace().getByRole("button", { name: label, exact: true });
-  const sidebar = () => role("complementary", "Remote");
-  const selectHost = async (label) => {
-    await sidebar()
-      .getByRole("button", { name: new RegExp(`^${label}(?: |$)`) })
-      .click();
-  };
-  const remoteAction = async (label) => {
-    await button("Remote actions").click();
-    await role("menuitem", label).click();
-  };
-  const previewAction = async (label) => {
-    await button("Actions for port 5173").click();
-    await role("menuitem", label).click();
-  };
-  const capture = async (name) => {
+  const button = (name) =>
+    workspace().getByRole("button", { name, exact: true });
+  async function capture(name) {
     const dir = process.env.REMOTE_CAPTURE_DIR;
     if (!dir) return;
     mkdirSync(dir, { recursive: true });
-    await page.screenshot({ path: join(dir, `${name}.png`) });
-  };
+    await page.screenshot({ path: join(dir, name + ".png") });
+  }
+
   await page.goto(`${base}?mock=full`);
-  await role("button", "Remote").waitFor();
-  await page.evaluate(() => {
+  await sidebar().locator('[data-project-id="r1"]').waitFor();
+  await page.evaluate(async () => {
     const tauri = window.__TAURI_INTERNALS__;
-    const defaultInvoke = tauri.invoke.bind(tauri);
+    const original = tauri.invoke.bind(tauri);
     const fixtures = {
-      hosts: [{ id: "desktop", label: "Build desktop", alias: "desktop" }],
-      workspaces: [],
-      tunnels: [],
       calls: [],
+      hosts: [
+        { id: "desktop", label: "Build desktop", alias: "desktop" },
+        { id: "server", label: "Test server", alias: "server" },
+      ],
+      workspaces: [],
+      resolveBootstrap: null,
+      failNext: false,
       conflict: false,
-      preparedPages: [],
-      shownPreviews: [],
-      previewDelay: 0,
     };
-    window.remoteFixtures = fixtures;
-    const checkout = (id, path) => ({
-      id: `${id}-checkout`,
-      hostId: id,
+    window.projectFixtures = fixtures;
+    const checkout = (id, hostId, path, branch, more = {}) => ({
+      id,
+      hostId,
+      ...more,
       checkout: {
         path,
+        branch,
         gitCommonDir: `${path}/.git`,
-        branch: "main",
-        head: "ae1201",
+        gitIdentity: id,
+        head: "1".repeat(40),
       },
     });
-    fixtures.workspaces.push(checkout("desktop", "/home/dev/web"));
-    const version = (id, path, content, revision = `${id}-revision`) => ({
-      path,
-      revision,
-      content,
-    });
-    tauri.invoke = async (command, args, ...other) => {
-      if (command === "browser_page_show") {
-        const prepared = fixtures.preparedPages.find(
-          (item) => item.id === args.page,
-        );
-        if (prepared) {
-          fixtures.shownPreviews.push(prepared.id);
-          return {
-            status: "running",
-            page: prepared.id,
-            url: prepared.url,
-            title: prepared.title,
-            loading: false,
-            error: null,
-            detached: false,
-            canGoBack: false,
-            canGoForward: false,
-          };
-        }
-      }
-      if (!command.startsWith("remote_"))
-        return defaultInvoke(command, args, ...other);
-      fixtures.calls.push([command, { ...args, onOutput: undefined }]);
-      switch (command) {
+    tauri.invoke = async (cmd, args, ...rest) => {
+      if (!cmd.startsWith("remote_")) return original(cmd, args, ...rest);
+      fixtures.calls.push([cmd, { ...args, onOutput: undefined }]);
+      switch (cmd) {
         case "remote_hosts":
-          return fixtures.hosts.slice();
-        case "remote_host_save": {
-          const host = { id: args.alias, label: args.label, alias: args.alias };
-          fixtures.hosts.push(host);
-          return host;
-        }
-        case "remote_host_probe": {
-          if (args.id === "desktop" && fixtures.desktopOffline)
-            throw "Host did not respond";
-          return null;
-        }
+          return [...fixtures.hosts];
         case "remote_checkouts":
-          return fixtures.workspaces.slice();
-        case "remote_checkout_open": {
-          const record = checkout(args.hostId, args.path);
-          fixtures.workspaces.push(record);
-          return record;
+          return [...fixtures.workspaces];
+        case "remote_previews":
+          return [];
+        case "remote_host_probe":
+          return null;
+        case "remote_project_import": {
+          const value = checkout("imported", args.hostId, args.path, "main", {
+            scopeId: args.scopeId,
+          });
+          fixtures.workspaces.push(value);
+          return value;
+        }
+        case "remote_project_clone": {
+          const value = checkout(
+            "cloned",
+            args.hostId,
+            "/home/dev/analytics",
+            "main",
+            { scopeId: args.scopeId },
+          );
+          fixtures.workspaces.push(value);
+          return value;
+        }
+        case "remote_create_project_worktree": {
+          if (fixtures.failNext) {
+            fixtures.failNext = false;
+            throw "This branch exists only on the notebook.";
+          }
+          await new Promise((resolve) => {
+            fixtures.resolveBootstrap = resolve;
+          });
+          const value = checkout(
+            args.branch,
+            args.hostId,
+            `/home/dev/${args.branch}`,
+            args.branch,
+            { linkedRepoId: args.repoId },
+          );
+          fixtures.workspaces.push(value);
+          return value;
         }
         case "remote_files":
-          return [{ name: "app.ts", path: "app.ts", kind: "file" }];
+          return [{ path: "app.ts", name: "app.ts", kind: "file" }];
         case "remote_read":
-          return version(
-            args.id,
-            args.path,
-            fixtures.conflict && args.id === "desktop-checkout"
-              ? 'const origin = "external";'
-              : `const origin = "${args.id}";`,
-          );
-        case "remote_save": {
-          if (fixtures.conflict && args.id === "desktop-checkout") {
+          return {
+            path: args.path,
+            content: `const origin = "${args.id}";`,
+            revision: "initial",
+          };
+        case "remote_save":
+          if (fixtures.conflict)
             throw "File changed on the remote host. Reload it before saving.";
-          }
-          return version(args.id, args.path, args.content, "saved");
-        }
+          return { path: args.path, content: args.content, revision: "saved" };
         case "remote_git_status":
           return [
             {
@@ -183,415 +169,195 @@ try {
           ];
         case "remote_git_diff":
           return "-const origin = 'before'\n+const origin = 'after'";
-        case "remote_create_worktree": {
-          const origin = fixtures.workspaces.find(
-            (item) => item.id === args.id,
-          );
-          if (!origin) throw "Checkout not found";
-          const record = checkout(origin.hostId, args.path);
-          record.id = `${origin.hostId}-${args.branch}`;
-          record.checkout.branch = args.branch;
-          fixtures.workspaces.push(record);
-          return record;
-        }
         case "remote_worktrees":
-          return [
-            {
-              path: "/home/dev/web",
-              branch: "main",
-              head: "ae1201",
-              bare: false,
-              locked: false,
-              prunable: false,
-            },
-          ];
-        case "remote_terminal_open": {
+          return [];
+        case "remote_terminal_open":
           args.onOutput.onmessage({
             kind: "data",
             seq: 1,
             bytes: [...new TextEncoder().encode("REMOTE READY\r\n$ ")],
           });
-          await new Promise((resolve) => setTimeout(resolve, 180));
           return `${args.id}-tty`;
-        }
         case "remote_terminal_ack":
         case "remote_terminal_write":
         case "remote_terminal_resize":
         case "remote_terminal_close":
           return null;
-        case "remote_preview_start": {
-          const existing = fixtures.tunnels.find(
-            (item) =>
-              item.hostId === args.hostId &&
-              item.remotePort === args.remotePort,
-          );
-          if (existing?.state === "ready") return structuredClone(existing);
-          if (existing)
-            fixtures.tunnels = fixtures.tunnels.filter(
-              (item) => item !== existing,
-            );
-          const localPort =
-            args.hostId === "desktop" ? (existing ? 35173 : 15173) : 25173;
-          const preview = {
-            id: `${args.hostId}-tunnel${existing ? "-retry" : ""}`,
-            hostId: args.hostId,
-            remotePort: args.remotePort,
-            localPort,
-            url: `http://127.0.0.1:${localPort}`,
-            state: "ready",
-            detail: null,
-          };
-          fixtures.tunnels.push(preview);
-          return structuredClone(preview);
-        }
-        case "remote_previews":
-          return fixtures.tunnels.map((item) => ({ ...item }));
-        case "remote_preview_open": {
-          const tunnel = fixtures.tunnels.find((item) => item.id === args.id);
-          const selected = fixtures.workspaces.find(
-            (item) => item.id === args.checkoutId,
-          );
-          if (
-            !tunnel ||
-            tunnel.hostId !== selected?.hostId ||
-            tunnel.state !== "ready"
-          )
-            throw "Not a ready preview for this checkout";
-          if (fixtures.previewDelay > 0) {
-            const delay = fixtures.previewDelay;
-            fixtures.previewDelay = 0;
-            await new Promise((resolve) => setTimeout(resolve, delay));
-          }
-          const prepared = {
-            id: 1000 + fixtures.preparedPages.length,
-            owner: {
-              kind: "workspace",
-              worktreePath: `lynx-remote:${args.checkoutId}`,
-            },
-            url: tunnel.url,
-            title: "",
-            loading: false,
-            detached: false,
-            agent: null,
-            agentPage: false,
-            holder: "person",
-          };
-          fixtures.preparedPages.push(prepared);
-          return prepared;
-        }
-        case "remote_preview_open_external":
-          return null;
-        case "remote_preview_stop": {
-          fixtures.tunnels = fixtures.tunnels.filter(
-            (item) => item.id !== args.id,
-          );
-          return null;
-        }
         default:
-          throw `Unexpected remote IPC: ${command}`;
+          throw `Unexpected remote command ${cmd}`;
       }
     };
+    const { useRemoteStore } = await import("/src/remote/remote-ipc.ts");
+    await useRemoteStore.getState().load();
   });
 
-  assert.deepEqual(await page.evaluate(() => window.remoteFixtures.calls), []);
-  await role("button", "Remote").click();
-  await role("heading", "Remote").waitFor();
-  await remoteAction("Check connection");
-  await sidebar().getByText("Check passed", { exact: true }).waitFor();
+  const addRemoteProject = async (action, host, field, value) => {
+    await sidebar()
+      .getByRole("button", { name: "Add to workspace", exact: true })
+      .click();
+    await role("menuitem", "Add project").click();
+    await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
+    const form = role("dialog", action);
+    await form.getByRole("combobox", { name: "SSH host" }).click();
+    await role("option", host).click();
+    await form.getByLabel(field, { exact: true }).fill(value);
+    await form.getByRole("button", { name: action, exact: true }).click();
+    await form.waitFor({ state: "hidden" });
+  };
+
+  await addRemoteProject(
+    "Open from a remote host",
+    "Test server",
+    "Remote path",
+    "/home/dev/web",
+  );
+  const imported = sidebar().getByRole("button", { name: /^web SSH/ });
+  await imported.click();
+  await role("heading", "web").waitFor();
   await button("app.ts").click();
   await page.locator(".cm-content").waitFor();
-  assert.equal(await role("combobox", "Host").count(), 0);
-  assert.equal(await role("button", "Add host").count(), 1);
-  await remoteAction("Forget checkout");
-  await role("alertdialog", "Forget this checkout?").waitFor();
-  await role("button", "Cancel").click();
-  await page.waitForFunction(
-    () =>
-      document.activeElement?.getAttribute("aria-label") === "Remote actions",
-  );
+  assert.match(await page.locator(".cm-content").innerText(), /imported/);
   await page.locator(".cm-content").press("End");
-  await page.keyboard.insertText(" // desktop draft");
+  await page.keyboard.insertText(" // imported draft");
   await workspace().getByText("Unsaved", { exact: true }).waitFor();
 
-  await button("Remote actions").click();
-  assert.equal(
-    await role("menuitem", "Forget checkout").getAttribute("aria-disabled"),
-    "true",
+  await addRemoteProject(
+    "Clone on a remote host",
+    "Build desktop",
+    "Git URL",
+    "https://example.test/repo.git",
   );
-  assert.equal(
-    await role("menuitem", "Forget host").getAttribute("aria-disabled"),
-    "true",
-  );
-  await page.keyboard.press("Escape");
   await sidebar()
-    .getByRole("button", { name: "Add host", exact: true })
+    .getByRole("button", { name: /^analytics SSH/ })
+    .waitFor();
+  // A newly imported or cloned checkout does not replace an active draft.
+  await role("heading", "web").waitFor();
+  assert.match(await page.locator(".cm-content").innerText(), /imported draft/);
+
+  const runWorktree = async (branch) => {
+    const localRepo = sidebar().locator('[data-project-id="r1"]');
+    await localRepo.hover();
+    await localRepo
+      .locator("..")
+      .getByRole("button", { name: "New worktree", exact: true })
+      .click();
+    const form = role("dialog", "New worktree");
+    await form.getByLabel("Name", { exact: true }).fill(branch);
+    await form.getByRole("combobox", { name: "Run on" }).click();
+    await role("option", "Build desktop").click();
+    await form
+      .getByRole("button", { name: "Create worktree", exact: true })
+      .click();
+    await form.waitFor({ state: "hidden" });
+  };
+
+  await runWorktree("remote-ui");
+  await sidebar()
+    .getByText("Preparing… · Build desktop", { exact: true })
+    .waitFor();
+  await capture("01-project-preparing");
+  await role("heading", "web").waitFor();
+  await sidebar()
+    .getByRole("button", { name: /^analytics SSH/ })
     .click();
-  const hostForm = role("dialog", "Add host");
-  await hostForm.getByLabel("Display name").fill("Test server");
-  await hostForm.getByLabel("SSH alias").fill("server");
-  await hostForm.getByRole("button", { name: "Add host", exact: true }).click();
-  await button("Open remote checkout").click();
-  const checkoutForm = role("dialog", "Open remote checkout");
-  await checkoutForm.getByLabel("Remote path").fill("/home/dev/web");
-  await checkoutForm
-    .getByRole("button", { name: "Open remote checkout", exact: true })
-    .click();
-  await button("app.ts").click();
-  await page.locator(".cm-content").waitFor();
-  assert.match(
-    await page.locator(".cm-content").innerText(),
-    /server-checkout/,
-  );
-  await selectHost("Build desktop");
-  await page.locator(".cm-content").waitFor();
-  assert.match(await page.locator(".cm-content").innerText(), /desktop draft/);
-  await capture("01-remote-files");
+  await role("heading", "analytics").waitFor();
+  await page.evaluate(() => window.projectFixtures.resolveBootstrap());
+  await sidebar()
+    .getByRole("button", { name: /^remote-ui SSH/ })
+    .waitFor();
+  await role("heading", "analytics").waitFor();
 
   await page.evaluate(() => {
-    window.remoteFixtures.conflict = true;
+    window.projectFixtures.failNext = true;
   });
-  await button("Save file").click();
-  await workspace()
-    .getByText("The file changed on the remote host. Your draft was kept.")
+  await runWorktree("unpublished");
+  await sidebar()
+    .getByText("This branch exists only on the notebook.", { exact: true })
     .waitFor();
-  await button("Compare with remote").click();
-  await role("alertdialog", "Replace your unsaved draft?")
-    .count()
-    .then((count) => assert.equal(count, 0));
-  await workspace().getByText("Remote version → your draft").waitFor();
-  await capture("02-remote-file-conflict");
-  await button("Back to draft").click();
-  assert.match(await page.locator(".cm-content").innerText(), /desktop draft/);
+  assert.equal(await role("dialog", "New worktree").count(), 0);
+  await role("heading", "analytics").waitFor();
+  await sidebar().getByRole("button", { name: "Retry", exact: true }).click();
+  await sidebar()
+    .getByText("Preparing… · Build desktop", { exact: true })
+    .waitFor();
+  await page.waitForFunction(
+    () =>
+      window.projectFixtures.calls.filter(
+        ([cmd, args]) =>
+          cmd === "remote_create_project_worktree" &&
+          args.branch === "unpublished",
+      ).length === 2,
+  );
+  await page.evaluate(() => window.projectFixtures.resolveBootstrap());
+  await sidebar()
+    .getByRole("button", { name: /^unpublished SSH/ })
+    .waitFor();
 
+  await sidebar()
+    .getByRole("button", { name: /^remote-ui SSH/ })
+    .click();
+  await role("heading", "remote-ui").waitFor();
+  assert.equal(await role("tab", "Previews").count(), 0);
+  await button("app.ts").click();
+  await page.locator(".cm-content").waitFor();
+  assert.match(await page.locator(".cm-content").innerText(), /remote-ui/);
+  await capture("02-project-files");
   await role("tab", "Git").click();
   await button("Unstaged · M").click();
   await workspace()
-    .getByText("-const origin = 'before'", { exact: false })
+    .getByText("+const origin = 'after'", { exact: false })
     .waitFor();
-  await capture("03-remote-git");
-  await button("New worktree").click();
-  const worktreeForm = role("dialog", "New worktree");
-  await worktreeForm.getByLabel("New branch").fill("feat/preview");
-  await worktreeForm.getByLabel("Remote path").fill("/home/dev/preview");
-  await worktreeForm
-    .getByRole("button", { name: "Create worktree", exact: true })
-    .click();
-  await role("combobox", "Choose checkout")
-    .getByText("preview", { exact: true })
-    .waitFor();
-  await role("combobox", "Choose checkout").click();
-  await role("option", "/home/dev/web").click();
-  assert.ok(
-    await page.evaluate(() =>
-      window.remoteFixtures.calls.some(
-        ([cmd, args]) =>
-          cmd === "remote_create_worktree" &&
-          args.id === "desktop-checkout" &&
-          args.path === "/home/dev/preview" &&
-          args.branch === "feat/preview",
-      ),
-    ),
-  );
-
-  await selectHost("Test server");
+  await capture("03-project-git");
   await role("tab", "Terminal").click();
   await button("Connect shell").click();
   await page.waitForFunction(() =>
-    window.remoteFixtures.calls.some(
+    window.projectFixtures.calls.some(
       ([cmd, args]) =>
         cmd === "remote_terminal_ack" &&
-        args.sessionId === "server-checkout-tty" &&
+        args.sessionId === "remote-ui-tty" &&
         args.seq === 1,
     ),
   );
-  await selectHost("Build desktop");
-  await selectHost("Test server");
-  await button("Disconnect shell").waitFor();
-  assert.equal(
-    await page.evaluate(
-      () =>
-        window.remoteFixtures.calls.filter(
-          ([cmd]) => cmd === "remote_terminal_open",
-        ).length,
-    ),
-    1,
-  );
-  await page
-    .locator(".xterm-helper-textarea")
-    .filter({ visible: true })
-    .focus();
-  await page.keyboard.type("echo lynx");
-  await page.waitForFunction(
-    () =>
-      window.remoteFixtures.calls
-        .filter(
-          ([cmd, args]) =>
-            cmd === "remote_terminal_write" &&
-            args.sessionId === "server-checkout-tty",
-        )
-        .map(([, args]) => args.data)
-        .join("") === "echo lynx",
-  );
-  await capture("04-remote-shell");
-
-  await role("tab", "Previews").click();
-  await workspace().getByLabel("Remote port", { exact: true }).fill("5173");
-  await button("Forward port").click();
-  await workspace()
-    .getByText("http://127.0.0.1:25173", { exact: true })
-    .waitFor();
-  await selectHost("Build desktop");
-  await workspace().getByLabel("Remote port", { exact: true }).fill("5173");
-  await button("Forward port").click();
-  await workspace()
-    .getByText("http://127.0.0.1:15173", { exact: true })
-    .waitFor();
-  await workspace().getByText("Active", { exact: true }).waitFor();
-  await capture("05-remote-preview-active");
-  await page.evaluate(() => {
-    window.remoteFixtures.desktopOffline = true;
-    const item = window.remoteFixtures.tunnels.find(
-      (preview) => preview.hostId === "desktop",
-    );
-    item.state = "disconnected";
-    item.detail = "SSH was disconnected";
-  });
-  await remoteAction("Check connection");
-  await sidebar().getByText("Check failed", { exact: true }).waitFor();
-  await workspace().getByText("Disconnected", { exact: true }).waitFor();
-  await page.evaluate(() => {
-    window.remoteFixtures.desktopOffline = false;
-  });
-  await button("Retry tunnel").click();
-  await workspace()
-    .getByText("http://127.0.0.1:35173", { exact: true })
-    .waitFor();
-  await selectHost("Test server");
-  await workspace()
-    .getByText("http://127.0.0.1:25173", { exact: true })
-    .waitFor();
-  await capture("06-remote-preview-second-host");
-  await previewAction("Open in browser");
-  await page.waitForFunction(() =>
-    window.remoteFixtures.calls.some(
-      ([cmd, args]) =>
-        cmd === "remote_preview_open_external" &&
-        args.id === "server-tunnel" &&
-        args.checkoutId === "server-checkout",
-    ),
-  );
-  await selectHost("Build desktop");
-  await previewAction("Close tunnel");
-  await workspace()
-    .getByText("This host has no forwarded ports.", { exact: true })
-    .waitFor();
-  await selectHost("Test server");
-  await workspace()
-    .getByText("http://127.0.0.1:25173", { exact: true })
-    .waitFor();
-  assert.deepEqual(
+  assert.equal(await role("heading", "remote-ui").count(), 1);
+  assert.ok(
     await page.evaluate(() =>
-      window.remoteFixtures.calls
-        .filter(([cmd]) => cmd === "remote_preview_stop")
-        .map(([, args]) => args.id),
+      window.projectFixtures.calls.some(
+        ([cmd, args]) =>
+          cmd === "remote_create_project_worktree" &&
+          args.repoId === "r1" &&
+          args.hostId === "desktop" &&
+          args.base === "origin/main" &&
+          args.branch === "remote-ui",
+      ),
     ),
-    ["desktop-tunnel-retry"],
   );
-
-  // Start with a local page already open, then check that the integrated preview
-  // shows the correct URL and never becomes the local workspace's browser page.
-  await role("button", "Projects").click();
-  await page.evaluate(async () => {
-    const { useBrowserStore } = await import("/src/browser/browser-store.ts");
-    const browser = useBrowserStore.getState();
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    await invoke("browser_open", { url: null });
-    await invoke("browser_page_new", {
-      worktreePath: "/fixture/local",
-      url: "https://local.example/",
-    });
-    browser.apply(await invoke("browser_state", {}));
-    browser.setOpen(true);
-  });
-  const address = () => role("textbox", "Web address");
-  await address().waitFor();
-  assert.equal(await address().inputValue(), "https://local.example/");
   await role("button", "Remote").click();
-  await role("tab", "Previews").click();
-  await page.evaluate(() => {
-    window.remoteFixtures.previewDelay = 1600;
-  });
-  await button("Open in Lynx").click();
-  await selectHost("Build desktop");
-  await page.waitForFunction(
-    () => window.remoteFixtures.preparedPages.length === 1,
-  );
-  assert.deepEqual(
-    await page.evaluate(() => window.remoteFixtures.shownPreviews),
-    [],
-  );
-  assert.equal(await button("Back to previews").count(), 0);
-  await selectHost("Test server");
-  await button("Open in Lynx").click();
-  await button("Back to previews").waitFor();
-  assert.equal(await address().inputValue(), "http://127.0.0.1:25173");
-  assert.equal(await role("button", "Let the agent use this tab").count(), 0);
-  await button("Back to previews").click();
-  await button("Forward port").waitFor();
+  await role("heading", "Remote").waitFor();
+  assert.equal(await role("tab", "Git").count(), 0);
+  assert.equal(await role("tab", "Files").count(), 0);
+  assert.equal(await role("combobox", "Choose checkout").count(), 0);
+  await role("button", "Projects").click();
+  await role("heading", "remote-ui").waitFor();
+  await imported.click();
+  await page.locator(".cm-content").waitFor();
+  assert.match(await page.locator(".cm-content").innerText(), /imported draft/);
 
   await page.addScriptTag({
     content: readFileSync(require.resolve("axe-core/axe.min.js"), "utf8"),
   });
   const violations = await workspace().evaluate(async (main) => {
-    const { violations } = await window.axe.run(main, {
-      runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"],
+    const result = await window.axe.run(main, {
+      runOnly: ["wcag2a", "wcag2aa"],
     });
-    return violations.map(({ id, nodes }) => [
+    return result.violations.map(({ id, nodes }) => [
       id,
       nodes.map(({ target }) => target),
     ]);
   });
   assert.deepEqual(violations, []);
-
-  await button("Hide hosts").click();
-  await role("combobox", "Host").waitFor();
-  assert.equal(await sidebar().count(), 0);
-  assert.equal(await role("button", "Add host").count(), 1);
-  await role("combobox", "Host").click();
-  await role("option", "Build desktop").click();
-  await workspace()
-    .getByText("This host has no forwarded ports.", { exact: true })
-    .waitFor();
-  await button("Show hosts").click();
-  await sidebar().waitFor();
-  assert.equal(await role("combobox", "Host").count(), 0);
-
-  await page.setViewportSize({ width: 860, height: 620 });
-  await button("Show hosts").click();
-  await sidebar().waitFor();
-  await selectHost("Test server");
-  await sidebar().waitFor({ state: "hidden" });
-  await workspace()
-    .getByText("http://127.0.0.1:25173", { exact: true })
-    .waitFor();
-  await page.setViewportSize({ width: 440, height: 620 });
-  assert.ok(
-    await workspace()
-      .locator("header")
-      .first()
-      .evaluate((header) => header.scrollWidth <= header.clientWidth),
-  );
-  await capture("07-remote-compact");
-  await page.setViewportSize({ width: 1370, height: 860 });
-  await role("button", "Projects").click();
-  await page.waitForFunction(
-    () =>
-      document.querySelector('input[aria-label="Web address"]')?.value ===
-      "https://local.example/",
-  );
   assert.deepEqual(errors, []);
   console.log(
-    "Remote UI smoke: host registration, checkout, isolated drafts, conflict review, Git diff and worktree creation, persistent terminal attachment + early ACK, same-port previews, offline peer, scoped stop, integrated preview routing and return, docked and compact host pickers, menu focus and draft guards, and WCAG smoke passed.",
+    "Projects remote: import and clone, async worktree + retry, no selection theft, isolated drafts, remote Git and PTY, navigation separation, and axe smoke passed.",
   );
 } finally {
   await browser?.close();

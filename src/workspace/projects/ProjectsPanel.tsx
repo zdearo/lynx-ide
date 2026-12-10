@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -24,6 +25,18 @@ import { useEditorStore } from "@/editor/editor-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+import {
+  RemoteProjectRow,
+  RemoteProjectTaskRow,
+} from "@/remote/RemoteProjectRows";
+import { useRemoteStore } from "@/remote/remote-ipc";
+import { useRemoteProjectState } from "@/remote/remote-project-ipc";
+import {
+  remoteProjectMatches,
+  remoteTaskMatches,
+} from "@/remote/remote-project-state";
+import { useRemoteShells } from "@/remote/remote-terminal";
+import { remoteProjectCopy as remoteCopy } from "@/ui-copy/remote-project";
 import { agentsByWorktree } from "@/workspace/projects/collapsed-summary";
 import {
   activeRepoIds,
@@ -72,6 +85,13 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const askAddProject = useDialogStore((state) => state.askAddProject);
   const sessions = useTerminalStore((state) => state.sessions);
   const agents = useMemo(() => agentsByWorktree(sessions), [sessions]);
+  const remoteCheckouts = useRemoteStore((state) => state.checkouts);
+  const remoteTasks = useRemoteProjectState((state) => state.tasks);
+  const selectedRemote = useRemoteProjectState((state) => state.selectedId);
+  const remoteShells = useRemoteShells((state) => state.status);
+  useEffect(() => {
+    void useRemoteStore.getState().load();
+  }, []);
   const loaded = useWorkspaceStore((state) => state.loaded);
   const activeId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const switchWorkspace = useWorkspaceStore((state) => state.switchWorkspace);
@@ -86,19 +106,58 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
     }
     return result;
   }, [index, worktrees, agents]);
-  const options = index.scopes.includes(active)
-    ? index.scopes
-    : [...index.scopes, active];
+  const importedEntries = remoteCheckouts.filter(
+    (entry) => !entry.linkedRepoId || !index.byRepo.has(entry.linkedRepoId),
+  );
+  const detachedTasks = remoteTasks.filter(
+    (task) =>
+      task.request.kind !== "worktree" ||
+      !index.byRepo.has(task.request.repoId),
+  );
+  const scopeOf = (scope: ScopeId) => (index.byId.has(scope) ? scope : null);
+  const taskScope = (task: (typeof detachedTasks)[number]) =>
+    scopeOf(task.request.kind === "worktree" ? null : task.request.scopeId);
+  const unassigned = index.byId.get(null);
+  const showUnassigned =
+    unassigned &&
+    (importedEntries.some((entry) => scopeOf(entry.scopeId ?? null) === null) ||
+      detachedTasks.some((task) => taskScope(task) === null));
+  const options = [
+    ...new Set([
+      ...index.scopes,
+      active,
+      ...(showUnassigned ? [unassigned] : []),
+    ]),
+  ];
   const filter = useProjectFilterStore((state) => state.filter);
   const shown = useMemo(
     () =>
       filter === "active"
         ? onlyActive(
             active.nodes,
-            activeRepoIds(active.repos, worktrees, sessions),
+            new Set([
+              ...activeRepoIds(active.repos, worktrees, sessions),
+              ...remoteCheckouts.flatMap((entry) =>
+                entry.linkedRepoId &&
+                remoteShells[entry.id]?.phase === "connected"
+                  ? [entry.linkedRepoId]
+                  : [],
+              ),
+              ...remoteTasks.flatMap((task) =>
+                task.request.kind === "worktree" ? [task.request.repoId] : [],
+              ),
+            ]),
           )
         : active.nodes,
-    [active, worktrees, sessions, filter],
+    [
+      active,
+      worktrees,
+      sessions,
+      filter,
+      remoteCheckouts,
+      remoteShells,
+      remoteTasks,
+    ],
   );
   const [search, setSearch] = useState<{ id: ScopeId; text: string }>({
     id: activeId,
@@ -107,9 +166,41 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const query = search.id === activeId ? search.text : "";
   const setQuery = (text: string) => setSearch({ id: activeId, text });
   const searched = useMemo(
-    () => searchProjects(shown, worktrees, query),
-    [shown, worktrees, query],
+    () =>
+      searchProjects(
+        shown,
+        worktrees,
+        query,
+        new Set([
+          ...remoteCheckouts.flatMap((entry) =>
+            entry.linkedRepoId && remoteProjectMatches(entry, query)
+              ? [entry.linkedRepoId]
+              : [],
+          ),
+          ...remoteTasks.flatMap((task) =>
+            task.request.kind === "worktree" && remoteTaskMatches(task, query)
+              ? [task.request.repoId]
+              : [],
+          ),
+        ]),
+      ),
+    [shown, worktrees, query, remoteCheckouts, remoteTasks],
   );
+  const scopeImports = importedEntries.filter(
+    (entry) => scopeOf(entry.scopeId ?? null) === activeId,
+  );
+  const scopeTasks = detachedTasks.filter(
+    (task) => taskScope(task) === activeId,
+  );
+  const imports = scopeImports.filter(
+    (entry) =>
+      (filter !== "active" || remoteShells[entry.id]?.phase === "connected") &&
+      remoteProjectMatches(entry, query),
+  );
+  const pendingImports = scopeTasks.filter((task) =>
+    remoteTaskMatches(task, query),
+  );
+  const hasRemoteContent = imports.length + pendingImports.length > 0;
   const tree = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const viewport = tree.current?.querySelector<HTMLElement>(
@@ -124,9 +215,13 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
     return () => viewport.removeEventListener("scroll", remember);
   }, [activeId, loaded]);
 
-  const empty = active.nodes.length === 0;
+  const empty =
+    active.nodes.length === 0 &&
+    scopeImports.length === 0 &&
+    scopeTasks.length === 0;
   const onSelectWorktree = useCallback(
     (path: string) => {
+      useRemoteProjectState.getState().select(null);
       useBrowserStore.getState().setOpen(false);
       useRightPanelStore.getState().expandSection(null);
       useEditorStore.getState().show(path, null);
@@ -136,8 +231,17 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
     [onNavigate, selectWorktree],
   );
 
+  const onSelectRemote = useCallback(
+    (id: string) => {
+      useRemoteProjectState.getState().select(id);
+      onNavigate?.();
+    },
+    [onNavigate],
+  );
+
   function onSwitch(id: ScopeId) {
     if (id === activeId) return;
+    useRemoteProjectState.getState().select(null);
     const previous = useWorkspaceStore.getState().selectedWorktreePath;
     setSearch({ id, text: "" });
     useProjectFilterStore.getState().setFilter("all");
@@ -221,7 +325,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
               {copy.sidebar.emptyBody}
             </p>
           </div>
-        ) : searched.nodes.length === 0 ? (
+        ) : searched.nodes.length === 0 && !hasRemoteContent ? (
           <p className="px-3 text-ui text-muted-foreground">
             {query.trim() ? copy.sidebar.noMatches : copy.sidebar.activeEmpty}
           </p>
@@ -234,11 +338,31 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
                 pending,
                 collapsedRepoIds,
                 agents,
-                selectedPath,
+                selectedPath: selectedRemote ? null : selectedPath,
                 onSelectWorktree,
+                onSelectRemote,
+                query,
+                activeOnly: filter === "active",
                 searching: query.trim().length > 0,
               }}
             />
+            {hasRemoteContent && (
+              <>
+                <li className="mt-3 flex h-7 items-center px-1.5 text-meta font-medium tracking-wide text-muted-foreground uppercase">
+                  {remoteCopy.remoteProjects}
+                </li>
+                {imports.map((entry) => (
+                  <RemoteProjectRow
+                    key={entry.id}
+                    entry={entry}
+                    onOpen={onSelectRemote}
+                  />
+                ))}
+                {pendingImports.map((task) => (
+                  <RemoteProjectTaskRow key={task.id} task={task} />
+                ))}
+              </>
+            )}
           </ul>
         )}
       </ScrollArea>

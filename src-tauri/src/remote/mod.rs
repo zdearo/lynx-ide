@@ -1,6 +1,8 @@
 //! Remote checkouts deliberately never enter the local WorkspaceService or
 //! TerminalManager. Paths and operations stay scoped to the registered SSH host.
 
+mod bootstrap;
+pub mod host_commands;
 pub mod hosts;
 pub mod preview;
 pub mod project;
@@ -10,7 +12,7 @@ pub mod terminal;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,7 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
 use crate::browser::{BrowserPageInfo, BrowserService, PageOwner};
+use crate::workspace::workspace_service::WorkspaceService;
 
 use hosts::{HostRegistry, RemoteHost};
 use preview::{RemotePreview, RemotePreviewState, RemotePreviews};
@@ -34,6 +37,29 @@ pub struct RemoteWorkspace {
     pub id: String,
     pub host_id: String,
     pub checkout: RemoteCheckout,
+    #[serde(default)]
+    pub linked_repo_id: Option<String>,
+    #[serde(default)]
+    pub scope_id: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+#[derive(Default)]
+struct ProjectPlacement {
+    linked_repo_id: Option<String>,
+    scope_id: Option<String>,
+    display_name: Option<String>,
+}
+
+impl ProjectPlacement {
+    fn related_to(source: RemoteWorkspace) -> Self {
+        Self {
+            linked_repo_id: source.linked_repo_id,
+            scope_id: source.scope_id,
+            display_name: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -124,6 +150,7 @@ impl RemoteState {
         &self,
         host: &RemoteHost,
         checkout: RemoteCheckout,
+        placement: Option<ProjectPlacement>,
     ) -> Result<RemoteWorkspace, String> {
         let _gate = self
             .registry
@@ -148,6 +175,13 @@ impl RemoteState {
                 );
             }
             existing.checkout = checkout;
+            if let Some(placement) = placement {
+                existing.linked_repo_id = placement.linked_repo_id;
+                existing.scope_id = placement.scope_id;
+                if placement.display_name.is_some() {
+                    existing.display_name = placement.display_name;
+                }
+            }
             let result = existing.clone();
             self.store_checkouts(workspaces)?;
             return Ok(result);
@@ -155,10 +189,14 @@ impl RemoteState {
         if workspaces.len() >= MAX_CHECKOUTS {
             return Err("Remove a saved checkout before adding another".to_owned());
         }
+        let placement = placement.unwrap_or_default();
         let workspace = RemoteWorkspace {
             id: Uuid::new_v4().to_string(),
             host_id: host.id.clone(),
             checkout,
+            linked_repo_id: placement.linked_repo_id,
+            scope_id: placement.scope_id,
+            display_name: placement.display_name,
         };
         workspaces.push(workspace.clone());
         self.store_checkouts(workspaces)?;
@@ -272,6 +310,11 @@ pub async fn remote_host_remove(
             return Err("Remove this host's saved checkouts first".to_owned());
         }
         let removed = state.hosts.remove(&id)?;
+        if removed {
+            state
+                .terminals
+                .close_workspace(&host_commands::shell_scope(&id));
+        }
         state.previews.stop_host(&id);
         state.drop_inactive_pages(&browser);
         Ok(removed)
@@ -309,7 +352,136 @@ pub async fn remote_checkout_open(
     work(move || {
         let host = state.hosts.get(&host_id)?;
         let checkout = project::inspect_checkout(&host.alias, &path)?;
-        state.remember(&host, checkout)
+        state.remember(&host, checkout, None)
+    })
+    .await
+}
+
+fn project_scope(id: Option<String>) -> Result<Option<String>, String> {
+    if id.as_deref().is_some_and(|id| Uuid::parse_str(id).is_err()) {
+        return Err("Choose a valid Projects workspace".to_owned());
+    }
+    Ok(id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_project_import(
+    state: State<'_, Arc<RemoteState>>,
+    host_id: String,
+    path: String,
+    scope_id: Option<String>,
+) -> Result<RemoteWorkspace, String> {
+    let scope = project_scope(scope_id)?;
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let host = state.hosts.get(&host_id)?;
+        let checkout = project::inspect_checkout(&host.alias, &path)?;
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement {
+                scope_id: scope,
+                ..ProjectPlacement::default()
+            }),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_project_clone(
+    state: State<'_, Arc<RemoteState>>,
+    host_id: String,
+    url: String,
+    scope_id: Option<String>,
+) -> Result<RemoteWorkspace, String> {
+    let scope = project_scope(scope_id)?;
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let host = state.hosts.get(&host_id)?;
+        if state.checkouts()?.len() >= MAX_CHECKOUTS {
+            return Err("Remove a saved checkout before adding another".to_owned());
+        }
+        let checkout = bootstrap::clone_project(&host.alias, &url)?;
+        // The validated origin path is a clearer name than its internal cache directory.
+        let leaf = url
+            .trim_end_matches('/')
+            .rsplit(['/', ':'])
+            .next()
+            .unwrap_or("Project");
+        let name = leaf
+            .strip_suffix(".git")
+            .filter(|name| !name.is_empty())
+            .unwrap_or(leaf);
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement {
+                scope_id: scope,
+                display_name: Some(name.chars().take(100).collect()),
+                ..ProjectPlacement::default()
+            }),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_create_project_worktree(
+    state: State<'_, Arc<RemoteState>>,
+    projects: State<'_, WorkspaceService>,
+    repo_id: String,
+    host_id: String,
+    base: String,
+    branch: String,
+) -> Result<RemoteWorkspace, String> {
+    let state = Arc::clone(state.inner());
+    let projects = projects.inner().clone();
+    work(move || {
+        let host = state.hosts.get(&host_id)?;
+        let repo = projects
+            .list_repos()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|repo| repo.id == repo_id && !repo.missing)
+            .ok_or("That local project is no longer available")?;
+        if state.checkouts()?.len() >= MAX_CHECKOUTS {
+            return Err("Remove a saved checkout before adding another".to_owned());
+        }
+        let checkout =
+            bootstrap::create_worktree(&host.alias, Path::new(&repo.path), &base, &branch)?;
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement {
+                linked_repo_id: Some(repo_id),
+                ..ProjectPlacement::default()
+            }),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_project_worktree_open(
+    state: State<'_, Arc<RemoteState>>,
+    id: String,
+    path: String,
+) -> Result<RemoteWorkspace, String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let (host, source) = state.workspace(&id)?;
+        let checkout = project::inspect_checkout(&host.alias, &path)?;
+        if checkout.git_common_dir != source.checkout.git_common_dir
+            || checkout.git_identity != source.checkout.git_identity
+        {
+            return Err("This worktree does not belong to the selected remote project".to_owned());
+        }
+        state.remember(&host, checkout, Some(ProjectPlacement::related_to(source)))
     })
     .await
 }
@@ -452,7 +624,11 @@ pub async fn remote_create_worktree(
             return Err("Remove a saved checkout before adding another".to_owned());
         }
         let checkout = project::create_worktree(&host.alias, &workspace.checkout, &path, &branch)?;
-        state.remember(&host, checkout)
+        state.remember(
+            &host,
+            checkout,
+            Some(ProjectPlacement::related_to(workspace)),
+        )
     })
     .await
 }

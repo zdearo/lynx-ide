@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowsClockwiseIcon, GitBranchIcon } from "@phosphor-icons/react";
 
+import { commands } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
 import { type Checkout } from "@/remote/remote-contract";
@@ -8,12 +9,14 @@ import {
   CreateRemoteWorktreeDialog,
   RemoteProblem,
 } from "@/remote/RemoteForms";
+import { useRemoteProjectState } from "@/remote/remote-project-ipc";
+import { unwrapRemote } from "@/remote/remote-result";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { diffKey } from "@/remote/remote-store";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
 export function RemoteGitPane({ workspace }: { workspace: Checkout }) {
-  const { id, hostId } = workspace;
+  const { id } = workspace;
   const changes = useRemoteStore((s) => s.git[id]);
   const trees = useRemoteStore((s) => s.worktrees[id]);
   const [selection, setSelection] = useState<{
@@ -145,9 +148,17 @@ export function RemoteGitPane({ workspace }: { workspace: Checkout }) {
                   if (workspace.checkout.path === tree.path) return;
                   setError(undefined);
                   setOpening(tree.path);
-                  void useRemoteStore
-                    .getState()
-                    .openCheckout(hostId, tree.path)
+                  void unwrapRemote(
+                    commands.remoteProjectWorktreeOpen(id, tree.path),
+                  )
+                    .then((checkout) => {
+                      const stored = useRemoteStore
+                        .getState()
+                        .recordCheckout(checkout);
+                      const projects = useRemoteProjectState.getState();
+                      if (stored && projects.selectedId === id)
+                        projects.select(checkout.id);
+                    })
                     .catch((failure: unknown) =>
                       setError(errorMessage(failure)),
                     )

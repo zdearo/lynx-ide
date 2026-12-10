@@ -13,6 +13,10 @@ export const commands = {
 	remoteCheckouts: () => typedError<RemoteWorkspace[], string>(__TAURI_INVOKE("remote_checkouts")),
 	remoteCheckoutOpen: (hostId: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_checkout_open", { hostId, path })),
 	remoteCheckoutRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_checkout_remove", { id })),
+	remoteProjectImport: (hostId: string, path: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_import", { hostId, path, scopeId })),
+	remoteProjectClone: (hostId: string, url: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_clone", { hostId, url, scopeId })),
+	remoteCreateProjectWorktree: (repoId: string, hostId: string, base: string, branch: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_create_project_worktree", { repoId, hostId, base, branch })),
+	remoteProjectWorktreeOpen: (id: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_worktree_open", { id, path })),
 	remoteFiles: (id: string, path: string) => typedError<RemoteFileEntry[], string>(__TAURI_INVOKE("remote_files", { id, path })),
 	remoteRead: (id: string, path: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_read", { id, path })),
 	remoteSave: (id: string, path: string, expectedRevision: string, content: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_save", { id, path, expectedRevision, content })),
@@ -30,6 +34,9 @@ export const commands = {
 	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),
 	remoteTerminalResize: (sessionId: string, cols: number, rows: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_resize", { sessionId, cols, rows })),
 	remoteTerminalClose: (sessionId: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_close", { sessionId })),
+	remoteHostTerminalOpen: (hostId: string, cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_host_terminal_open", { hostId, cols, rows, onOutput })),
+	remoteHostPreviewOpen: (id: string, hostId: string) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_host_preview_open", { id, hostId })),
+	remoteHostPreviewOpenExternal: (id: string, hostId: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_preview_open_external", { id, hostId })),
 	performanceStatus: () => __TAURI_INVOKE<PerformanceStatus>("performance_status"),
 	performanceSetActive: (active: boolean) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_set_active", { active })),
 	performanceLiveConnection: () => __TAURI_INVOKE<{
@@ -1706,6 +1713,9 @@ export type RemoteWorkspace = {
 	id: string,
 	hostId: string,
 	checkout: RemoteCheckout,
+	linkedRepoId?: string | null,
+	scopeId?: string | null,
+	displayName?: string | null,
 };
 
 export type RemoteWorktree = {

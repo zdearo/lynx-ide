@@ -293,14 +293,41 @@ fn request<T: DeserializeOwned>(
     request: Request<'_>,
     timeout: Duration,
 ) -> Result<T, String> {
+    request_with(alias, HELPER, &request, timeout)
+}
+
+/// Shares bounded noninteractive SSH I/O with the one-shot project bootstrap.
+pub(super) fn request_with<T: DeserializeOwned>(
+    alias: &str,
+    helper: &str,
+    request: &impl Serialize,
+    timeout: Duration,
+) -> Result<T, String> {
     let mut command = command_without_forwards(alias)?;
-    command.arg("--").arg(alias).arg(helper_command());
-    run_request(&mut command, &request, timeout)
+    // Large helpers do not fit Windows' OpenSSH command-line limit. Transfer
+    // their trusted source and request as separate values on the existing SSH
+    // channel. The request becomes stdin, never part of the Python code.
+    if helper.len() > 24 * 1024 {
+        const LOADER: &str = "import io,json,sys; code,data=json.loads(sys.stdin.buffer.read(16777217)); sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode('ascii'))); exec(compile(code,'<lynx-remote>','exec'))";
+        command.args([
+            "--",
+            alias,
+            &format!("exec python3 -I -u -c {}", shell_word(LOADER)),
+        ]);
+        run_request(&mut command, &(helper, request), timeout)
+    } else {
+        command.args([
+            "--",
+            alias,
+            &format!("exec python3 -I -u -c {}", shell_word(helper)),
+        ]);
+        run_request(&mut command, request, timeout)
+    }
 }
 
 fn run_request<T: DeserializeOwned>(
     command: &mut Command,
-    request: &Request<'_>,
+    request: &impl Serialize,
     timeout: Duration,
 ) -> Result<T, String> {
     let input = serde_json::to_vec(request).map_err(|error| error.to_string())?;

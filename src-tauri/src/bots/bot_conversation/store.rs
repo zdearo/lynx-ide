@@ -29,6 +29,19 @@ const SCHEMA: &str = "
         updated_at INTEGER NOT NULL
     );";
 
+// Older decisions and requests outside a direct reply keep their existing behavior.
+// For pending requests attached to a reply, SQLite must see a completed answer before
+// they can enter a history page, a preview or the pending inbox.
+const PUBLISHED_REQUEST: &str = "(m.pending = 0
+    OR json_extract(m.body, '$.request.afterReply') IS NULL
+    OR EXISTS (
+        SELECT 1 FROM messages AS reply
+        WHERE reply.id = json_extract(m.body, '$.request.afterReply')
+          AND json_extract(reply.body, '$.author') = 'bot'
+          AND coalesce(json_extract(reply.body, '$.stopped'), 0) = 0
+          AND json_extract(reply.body, '$.request') IS NULL
+    ))";
+
 type Position = (i64, i64);
 
 fn connect(file: &Path) -> Result<Connection, BotError> {
@@ -187,6 +200,35 @@ pub(super) fn read(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
     )
 }
 
+pub(super) fn published_history(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
+    let Some(db) = open(dir, false)? else {
+        return Ok(Vec::new());
+    };
+    chat_rows(
+        &db,
+        &format!(
+            "SELECT m.body FROM messages AS m WHERE {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement"
+        ),
+        [],
+    )
+}
+
+/// Called only with no live answer, before a retry can reuse its reply ID. A request
+/// from an unfinished attempt must not attach itself to a later answer by that ID.
+pub(super) fn discard_unpublished_requests(dir: &Path) -> Result<(), BotError> {
+    // Restart recovery must not eagerly import every legacy history.
+    if !dir.join(DATABASE_FILE).try_exists()? {
+        return Ok(());
+    }
+    if let Some(db) = open(dir, false)? {
+        db.execute(
+            &format!("DELETE FROM messages AS m WHERE m.pending = 1 AND NOT {PUBLISHED_REQUEST}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn page(
     dir: &Path,
     before: Option<&str>,
@@ -227,8 +269,10 @@ fn before_position(
 ) -> Result<Vec<ChatMessage>, BotError> {
     chat_rows(
         db,
-        "SELECT body FROM messages WHERE (slot, placement) < (?1, ?2)
-         ORDER BY slot DESC, placement DESC LIMIT ?3",
+        &format!(
+            "SELECT m.body FROM messages AS m WHERE (m.slot, m.placement) < (?1, ?2)
+         AND {PUBLISHED_REQUEST} ORDER BY m.slot DESC, m.placement DESC LIMIT ?3"
+        ),
         params![upper.0, upper.1, limit],
     )
 }
@@ -240,8 +284,10 @@ fn after_position(
 ) -> Result<Vec<ChatMessage>, BotError> {
     chat_rows(
         db,
-        "SELECT body FROM messages WHERE (slot, placement) > (?1, ?2)
-         ORDER BY slot, placement LIMIT ?3",
+        &format!(
+            "SELECT m.body FROM messages AS m WHERE (m.slot, m.placement) > (?1, ?2)
+         AND {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement LIMIT ?3"
+        ),
         params![lower.0, lower.1, limit],
     )
 }
@@ -272,7 +318,10 @@ pub(super) fn page_around(
     let tx = db.transaction()?;
     let (slot, placement, body): (i64, i64, String) = tx
         .query_row(
-            "SELECT slot, placement, body FROM messages WHERE id = ?1",
+            &format!(
+                "SELECT m.slot, m.placement, m.body FROM messages AS m
+                 WHERE m.id = ?1 AND {PUBLISHED_REQUEST}"
+            ),
             [message],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -312,7 +361,10 @@ fn complete_page(
         .flatten();
     let pending_requests = chat_rows(
         db,
-        "SELECT body FROM messages WHERE pending = 1 ORDER BY slot, placement",
+        &format!(
+            "SELECT m.body FROM messages AS m WHERE m.pending = 1
+         AND {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement"
+        ),
         [],
     )?
     .into_iter()
@@ -330,11 +382,16 @@ pub(super) fn latest_visible(dir: &Path) -> Result<Option<ChatMessage>, BotError
     let Some(db) = open(dir, false)? else {
         return Ok(None);
     };
-    let body = db.query_row(
-        "SELECT body FROM messages WHERE visible = 1 ORDER BY slot DESC, placement DESC LIMIT 1",
-        [],
-        |row| row.get::<_, String>(0),
-    ).optional()?;
+    let body = db
+        .query_row(
+            &format!(
+                "SELECT m.body FROM messages AS m WHERE m.visible = 1
+         AND {PUBLISHED_REQUEST} ORDER BY m.slot DESC, m.placement DESC LIMIT 1"
+            ),
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
     body.map(|body| Ok(serde_json::from_str(&body)?))
         .transpose()
 }
@@ -441,6 +498,68 @@ mod tests {
 
     fn chat(id: usize) -> ChatMessage {
         ChatMessage::with_id(&format!("message-{id}"), Author::User, &id.to_string())
+    }
+
+    #[test]
+    fn only_completed_replies_publish_anchored_pending_requests() {
+        let dir = TempDir::new().expect("dir");
+        let result = |name, author| ChatMessage::with_id(name, author, "answer");
+        let request = |id, reply: Option<&str>| {
+            ChatMessage::with_id(id, Author::Bot, "request").requesting(AccessRequest {
+                after_reply: reply.map(str::to_owned),
+                ..AccessRequest::default()
+            })
+        };
+        let completed = result("completed", Author::Bot);
+        let confirmed_card = request("settled", Some(&completed.id));
+        let old_unanchored_card = request("unanchored", None);
+        let stopped = result("stopped", Author::Bot).stopped();
+        let failed = result("failed", Author::Error);
+        let hidden = request("orphan-wake", Some("no-answer"));
+        let interrupted = [
+            request("stopped-request", Some(&stopped.id)),
+            request("failed-request", Some(&failed.id)),
+            hidden.clone(),
+        ];
+        append(
+            dir.path(),
+            &[
+                completed.clone(),
+                confirmed_card.clone(),
+                old_unanchored_card.clone(),
+                stopped.clone(),
+                failed.clone(),
+            ],
+        )
+        .expect("published history");
+        append(dir.path(), &interrupted).expect("unpublished history");
+
+        let page = page(dir.path(), None, 1).expect("last visible row");
+        assert_eq!(page.messages.as_slice(), std::slice::from_ref(&failed));
+        assert_eq!(
+            page.pending_requests,
+            [confirmed_card.clone(), old_unanchored_card.clone()]
+        );
+        assert_eq!(
+            latest_visible(dir.path()).expect("preview"),
+            Some(stopped.clone())
+        );
+        assert!(matches!(
+            page_around(dir.path(), &hidden.id, 20),
+            Err(BotError::UnknownHistoryCursor)
+        ));
+
+        discard_unpublished_requests(dir.path()).expect("discard incomplete attempts");
+        assert_eq!(
+            read(dir.path()).expect("remaining messages"),
+            [
+                completed,
+                confirmed_card,
+                old_unanchored_card,
+                stopped,
+                failed
+            ]
+        );
     }
 
     #[test]

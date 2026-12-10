@@ -570,7 +570,7 @@ impl BotChat {
     pub fn history(&self, id: &str, thread: &str) -> Result<Vec<ChatMessage>, BotError> {
         let dir = self.thread_dir(id, thread)?;
         let _guard = self.lock();
-        let mut history = bot_conversation::read(&dir)?;
+        let mut history = bot_conversation::published_history(&dir)?;
         if let Some(reply) = self.unpublished_reply(id, thread) {
             history.retain(|message| !request_follows(message, &reply));
         }
@@ -578,7 +578,7 @@ impl BotChat {
     }
 
     /// The direct reply still being produced, including the interval between engine completion and its
-    /// durable write. Requests from interrupted runs survive; an idle or restarted chat can show them.
+    /// durable write. History also checks the stored reply, so losing this live state never publishes a request.
     pub(super) fn unpublished_reply(&self, id: &str, thread: &str) -> Option<String> {
         lock(&self.runs).get(&turn_key(id, thread))?.reply.clone()
     }
@@ -1328,9 +1328,16 @@ impl BotChat {
         let dir = self.thread_dir(id, &thread)?;
         let _guard = self.lock();
         let history = bot_conversation::read(&dir)?;
+        let unpublished = self.unpublished_reply(id, &thread);
         let waiting = history.iter().any(|turn| {
             turn.request.as_ref().is_some_and(|asked| {
-                asked.state == AccessState::Pending && asked.same_ask(&request)
+                asked.state == AccessState::Pending
+                    && asked.same_ask(&request)
+                    && (asked
+                        .after_reply
+                        .as_deref()
+                        .is_some_and(|reply| unpublished.as_deref() == Some(reply))
+                        || request_has_completed_reply(asked, &history))
             })
         });
         if waiting {
@@ -1339,7 +1346,7 @@ impl BotChat {
         // Channel requests returned to a direct chat are not part of a direct reply there.
         request.after_reply = if matches!(session, SessionKey::Thread { thread: label, .. } if *label == thread)
         {
-            self.unpublished_reply(id, &thread)
+            unpublished
         } else {
             None
         };
@@ -1378,14 +1385,23 @@ impl BotChat {
         }) {
             return Err(BotError::Busy);
         }
-        let asked = history
-            .iter_mut()
-            .find(|turn| turn.id == message_id)
-            .and_then(|turn| turn.request.as_mut())
-            .filter(|asked| asked.state == AccessState::Pending)
+        let index = history
+            .iter()
+            .position(|turn| turn.id == message_id)
+            .ok_or(BotError::UnknownRequest)?;
+        let asked = history[index]
+            .request
+            .as_ref()
+            .filter(|asked| {
+                asked.state == AccessState::Pending && request_has_completed_reply(asked, &history)
+            })
             .ok_or(BotError::UnknownRequest)?;
         let outcome = apply(asked)?;
-        asked.state = state;
+        history[index]
+            .request
+            .as_mut()
+            .ok_or(BotError::UnknownRequest)?
+            .state = state;
         bot_conversation::write(&dir, &history)?;
         Ok(outcome)
     }
@@ -1452,6 +1468,17 @@ pub(super) fn request_follows(message: &ChatMessage, reply: &str) -> bool {
         .as_ref()
         .and_then(|request| request.after_reply.as_deref())
         == Some(reply)
+}
+
+fn request_has_completed_reply(request: &AccessRequest, history: &[ChatMessage]) -> bool {
+    request.after_reply.as_deref().is_none_or(|id| {
+        history.iter().any(|reply| {
+            reply.id == id
+                && reply.author == Author::Bot
+                && !reply.stopped
+                && reply.request.is_none()
+        })
+    })
 }
 
 /// A reply, as it is kept: what the bot wrote, what it wrote before the person stopped it, or the
@@ -1529,6 +1556,7 @@ impl Claim<'_> {
         };
         record.state = TurnState::Running;
         let question = record.question.clone();
+        bot_conversation::discard_unpublished_requests(dir)?;
         let history = bot_conversation::read(dir)?;
         let before = match history.iter().position(|message| message.id == question.id) {
             Some(at) => history[..at].to_vec(),
@@ -1630,6 +1658,7 @@ fn lookup(dir: &Path, turn: &str) -> Result<Found, BotError> {
 /// Settles the turns a thread left running: nothing answers for them now, so each is interrupted, or is done
 /// when its answer is in the conversation. Queued turns wait as they are. The caller holds the file lock.
 fn settle_thread(dir: &Path) -> Result<(), BotError> {
+    bot_conversation::discard_unpublished_requests(dir)?;
     let mut turns = bot_turn::read(dir)?;
     if !turns.iter().any(|turn| turn.state == TurnState::Running) {
         return Ok(());
@@ -2280,6 +2309,60 @@ mod tests {
         ));
         release.send(()).expect("release the next reply");
         sent.join().expect("joined").expect("answered");
+    }
+
+    #[test]
+    fn restarting_does_not_publish_a_request_from_an_unfinished_reply() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, _engine, thread) = engine_chat(&dir);
+        let question = ChatMessage::with_id("cut-short", Author::User, "Review the project");
+        let card =
+            ChatMessage::new(Author::Bot, "May I read the project?").requesting(AccessRequest {
+                after_reply: Some(bot_turn::reply_id(&question.id)),
+                ..AccessRequest::default()
+            });
+        left_behind(
+            &chat,
+            &thread,
+            &[question.clone(), card.clone()],
+            &[running(&question)],
+        );
+
+        // A stale renderer cannot bypass the durable check even before startup cleanup.
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| {
+                panic!("a request without a completed reply must not apply");
+            }),
+            Err::<(), _>(BotError::UnknownRequest)
+        ));
+        chat.recover();
+
+        let page = chat
+            .history_page("ada", &thread, None, None, None, 1)
+            .expect("history after reopening");
+        assert_eq!(page.messages.as_slice(), std::slice::from_ref(&question));
+        assert!(page.pending_requests.is_empty());
+        assert_eq!(
+            conversation(&chat, &thread).as_slice(),
+            std::slice::from_ref(&question)
+        );
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| {
+                panic!("an interrupted request must never apply");
+            }),
+            Err::<(), _>(BotError::UnknownRequest)
+        ));
+
+        // A deliberate retry reuses the reply ID, but not the interrupted attempt's request.
+        chat.retry("ada", &thread, &question.id, &mut |_| {})
+            .expect("retry");
+        assert_eq!(conversation(&chat, &thread).len(), 2);
+        assert!(
+            conversation(&chat, &thread)
+                .iter()
+                .all(|item| item.request.is_none())
+        );
+        assert_ne!(request_for(&chat, &thread).id, card.id);
     }
 
     #[test]

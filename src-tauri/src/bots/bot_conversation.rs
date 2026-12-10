@@ -120,6 +120,14 @@ pub fn read(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
     store::read(dir)
 }
 
+pub(super) fn published_history(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
+    store::published_history(dir)
+}
+
+pub(super) fn discard_unpublished_requests(dir: &Path) -> Result<(), BotError> {
+    store::discard_unpublished_requests(dir)
+}
+
 /// Adds messages once, using their existing IDs when a caller retries.
 pub fn append(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
     store::append(dir, messages)

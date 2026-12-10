@@ -7035,8 +7035,13 @@ await session("?mock=full", 1480, 860, async (p) => {
   await settle(p, 400);
   await untilAnimationsEnd(p);
   const normal = await markdownBox(reply);
-  const dragEdge = async (side, dx) => {
-    const edge = p.locator(`[data-owner="docs-lead"] [data-resize="${side}"]`);
+  const dragEdge = async (dx) => {
+    // Resizing can move this edge beyond the canvas. Fit again before the
+    // next drag, which keeps the pointer on the actual right resize handle.
+    await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
+    await settle(p, 400);
+    await untilAnimationsEnd(p);
+    const edge = p.locator('[data-owner="docs-lead"] [data-resize="right"]');
     const box = await edge.boundingBox();
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 4;
@@ -7048,8 +7053,8 @@ await session("?mock=full", 1480, 860, async (p) => {
     await untilAnimationsEnd(p);
     return markdownBox(reply);
   };
-  const wide = await dragEdge("right", 160);
-  const narrow = await dragEdge("left", 130);
+  const wide = await dragEdge(160);
+  const narrow = await dragEdge(-130);
   check(
     "saved bot Markdown follows the Team card through real resize drags",
     [normal, wide, narrow].every(fillsColumn) &&

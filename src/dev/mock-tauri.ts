@@ -761,6 +761,7 @@ export function installMockTauri(scenario: string): void {
     performanceExports: 0,
   };
   const repos: Repo[] = [...seeded.repos];
+  const sidebarIcons = new Map<string, string>();
   // Work > Client X, with api-server inside Client X: the shape a real user would build.
   const folders: Folder[] =
     scenario === "empty"
@@ -3606,6 +3607,20 @@ export function installMockTauri(scenario: string): void {
           repo.folderId = folderId;
           repo.linkedRootId = null;
           return null;
+        }
+        case "sidebar_icons_get":
+          return Object.fromEntries(
+            (args.ids as string[]).flatMap((id) => {
+              const icon = sidebarIcons.get(`${args.kind}:${id}`);
+              return icon ? [[id, icon]] : [];
+            }),
+          );
+        case "sidebar_icon_save": {
+          const key = `${args.kind}:${args.id}`;
+          const data = args.data as string | null;
+          if (data === null) sidebarIcons.delete(key);
+          else sidebarIcons.set(key, data);
+          return data;
         }
         case "remote_hosts":
         case "remote_checkouts":

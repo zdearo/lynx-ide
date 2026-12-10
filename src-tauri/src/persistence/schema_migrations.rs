@@ -367,6 +367,13 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE repos DROP COLUMN missing;",
     // Keep only whether there is unsent input in a daemon-owned terminal, never the input itself.
     "ALTER TABLE terminal_sessions ADD COLUMN input_draft INTEGER NOT NULL DEFAULT 0;",
+    // Linked and remote projects are projected views, not rows in the repos table.
+    "CREATE TABLE sidebar_icons (
+         kind      TEXT NOT NULL CHECK (kind IN ('project', 'host')),
+         target_id TEXT NOT NULL,
+         png       BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 49152),
+         PRIMARY KEY (kind, target_id)
+     ) WITHOUT ROWID;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -431,6 +438,42 @@ mod tests {
 
         migrate(&mut connection).expect("migrate");
 
+        assert_eq!(version(&connection) as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn introducing_sidebar_icons_preserves_projects_and_team_notes() {
+        let previous = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE sidebar_icons"))
+            .expect("sidebar icon migration");
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().enumerate().take(previous) {
+            apply(&mut connection, index as u32 + 1, sql).expect("previous schema");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO repos (id, name, path, created_at)
+                 VALUES ('repo', 'Project', '/projects/fixture', 1);
+                 INSERT INTO team_notes (worktree, name, content)
+                 VALUES ('/projects/fixture', 'plan', 'Preserve this note');",
+            )
+            .expect("populate previous profile");
+
+        migrate(&mut connection).expect("upgrade the populated profile");
+
+        let (project, note, icons): (String, String, u32) = connection
+            .query_row(
+                "SELECT (SELECT name FROM repos WHERE id = 'repo'),
+                        (SELECT content FROM team_notes WHERE name = 'plan'),
+                        (SELECT COUNT(*) FROM sidebar_icons)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("read upgraded data");
+        assert_eq!(project, "Project");
+        assert_eq!(note, "Preserve this note");
+        assert_eq!(icons, 0);
         assert_eq!(version(&connection) as usize, MIGRATIONS.len());
     }
 

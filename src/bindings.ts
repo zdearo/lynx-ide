@@ -292,6 +292,8 @@ export const commands = {
 	addRepo: (path: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path, folderId })),
 	createProject: (parentPath: string, name: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("create_project", { parentPath, name, folderId })),
 	removeRepo: (repoId: string) => typedError<null, IpcError>(__TAURI_INVOKE("remove_repo", { repoId })),
+	sidebarIconsGet: (kind: SidebarIconKind, ids: string[]) => typedError<{ [key in string]: string }, IpcError>(__TAURI_INVOKE("sidebar_icons_get", { kind, ids })),
+	sidebarIconSave: (kind: SidebarIconKind, id: string, data: string | null) => typedError<string | null, IpcError>(__TAURI_INVOKE("sidebar_icon_save", { kind, id, data })),
 	listWorktrees: (repoId: string) => typedError<WorktreeInfo_Serialize[], IpcError>(__TAURI_INVOKE("list_worktrees", { repoId })),
 	createWorktree: (repoId: string, name: string, baseRef: string | null) => typedError<WorktreeInfo_Serialize, IpcError>(__TAURI_INVOKE("create_worktree", { repoId, name, baseRef })),
 	removeWorktree: (repoId: string, worktreePath: string, force: boolean) => typedError<RemoveWorktreeResult, IpcError>(__TAURI_INVOKE("remove_worktree", { repoId, worktreePath, force })),
@@ -1837,6 +1839,8 @@ export type ServerRule = {
 	mode: RuleMode,
 	tools: string[],
 };
+
+export type SidebarIconKind = "project" | "host";
 
 /**  What became of a message the person sent: answered now, or waiting in the thread's queue. */
 export type Submitted = { status: "answered"; reply: BotReply } | { status: "queued" };

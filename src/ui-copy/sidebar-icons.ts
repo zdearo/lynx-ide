@@ -1,0 +1,17 @@
+export const sidebarIconCopy = {
+  change: "Change icon…",
+  title: "Change icon",
+  description: (name: string) => `Choose an icon for ${name}.`,
+  choose: "Choose image",
+  replace: "Replace image",
+  reset: "Use default",
+  preview: "Square preview",
+  help: "PNG, JPG or WebP. Up to 5 MB and 4,096 px per side. Cropped to a square from the center.",
+  formats: "Choose a PNG, JPG or WebP image.",
+  size: "Choose an image under 5 MB and no larger than 4,096 pixels per side.",
+  imageError: "Lynx couldn't read this image. Try another file.",
+  cancel: "Cancel",
+  save: "Save icon",
+  saving: "Saving…",
+  preparing: "Preparing image…",
+};

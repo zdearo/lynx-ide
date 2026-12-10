@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { lazy, Suspense, useCallback, useEffect } from "react";
 import { toast } from "sonner";
 
 import { commands, events } from "@/bindings";
@@ -50,8 +50,16 @@ import { useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
 
 const REFRESH_ON_FOCUS_MS = 2000;
+const RemoteWorkbench = lazy(() =>
+  import("@/remote/RemoteWorkbench").then((module) => ({
+    default: module.RemoteWorkbench,
+  })),
+);
 
 function App() {
+  const remoteOpen = useNavigationStore(
+    (state) => state.activeView === "remote",
+  );
   const selectedWorktreePath = useWorkspaceStore(
     (state) => state.selectedWorktreePath,
   );
@@ -301,7 +309,17 @@ function App() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {wide && panelVisible && <NavigationPanel />}
-            <TerminalWorkspace onToggleSidebar={toggleSidebar} />
+            <div className={remoteOpen ? "hidden" : "contents"}>
+              <TerminalWorkspace
+                onToggleSidebar={toggleSidebar}
+                suspended={remoteOpen}
+              />
+            </div>
+            {remoteOpen && (
+              <Suspense fallback={null}>
+                <RemoteWorkbench onToggleSidebar={toggleSidebar} />
+              </Suspense>
+            )}
           </div>
           <StatusBar />
         </div>

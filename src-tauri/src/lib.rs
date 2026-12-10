@@ -18,6 +18,7 @@ mod persistence;
 mod private_file;
 mod process;
 mod pull_request;
+mod remote;
 mod team;
 mod terminal;
 mod unix_secs;
@@ -142,6 +143,9 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             let user_home = app.path().home_dir()?;
+            app.manage(Arc::new(remote::RemoteState::new(lynx_home(
+                user_home.clone(),
+            ))));
             // The log starts first, so what follows is recorded. Without it the app still runs.
             if let Err(error) = app_log::init(&lynx_home(user_home.clone())) {
                 eprintln!("lynx: could not start the log: {error}");
@@ -465,6 +469,7 @@ pub fn run() {
         .run(|app, event| {
             // Local shells end with the app. The daemon's sessions end too, unless the user kept them.
             if let RunEvent::Exit = event {
+                app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<browser::BrowserService>>().shutdown();
             }

@@ -20,6 +20,7 @@ import { useBrowserStore } from "@/browser/browser-store";
 import { RecordingSection } from "@/browser/demonstration/RecordingSection";
 import { isBrowserWindow } from "@/browser/browser-window";
 import { copy } from "@/ui-copy";
+import { remoteCopy } from "@/ui-copy/remote";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 
 // Menus, dialogs and lists are drawn by the web view, and the page is a native view above it:
@@ -28,7 +29,13 @@ const OVERLAYS =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /** The browser: a toolbar, and the area the engine's page is shown in by a native view. */
-export function BrowserView({ onReturn }: { onReturn?: () => void }) {
+export function BrowserView({
+  onReturn,
+  previewOnly = false,
+}: {
+  onReturn?: () => void;
+  previewOnly?: boolean;
+}) {
   const [picker, setPicker] = useState(false);
   const state = useBrowserStore((s) => s.state);
   const starting = useBrowserStore((s) => s.starting);
@@ -103,10 +110,11 @@ export function BrowserView({ onReturn }: { onReturn?: () => void }) {
     <div className="absolute inset-0 flex flex-col bg-background">
       <Toolbar
         onReturn={onReturn}
+        previewOnly={previewOnly}
         picker={picker}
         togglePicker={() => setPicker((open) => !open)}
       />
-      {showing && agentTab && page !== null && (
+      {!previewOnly && showing && agentTab && page !== null && (
         <RecordingSection page={page} holding={holding} />
       )}
       <div ref={slot} className="relative min-h-0 flex-1">
@@ -123,7 +131,7 @@ export function BrowserView({ onReturn }: { onReturn?: () => void }) {
             {failure.message}
           </p>
         )}
-        {onReturn && (
+        {onReturn && !previewOnly && (
           <div className="pointer-events-none absolute inset-y-0 right-3 z-30 w-[min(17.5rem,calc(100%-1.5rem))] overflow-hidden pb-3">
             <div
               id="browser-tab-picker"
@@ -152,10 +160,12 @@ export function BrowserView({ onReturn }: { onReturn?: () => void }) {
 
 function Toolbar({
   onReturn,
+  previewOnly,
   picker,
   togglePicker,
 }: {
   onReturn?: () => void;
+  previewOnly: boolean;
   picker: boolean;
   togglePicker: () => void;
 }) {
@@ -195,7 +205,12 @@ function Toolbar({
       )}
     >
       {onReturn && (
-        <TooltipIconButton label={copy.team.switchToTeam} onClick={onReturn}>
+        <TooltipIconButton
+          label={
+            previewOnly ? remoteCopy.backToPreviews : copy.team.switchToTeam
+          }
+          onClick={onReturn}
+        >
           <ArrowLeftIcon weight="regular" />
         </TooltipIconButton>
       )}
@@ -218,6 +233,7 @@ function Toolbar({
           aria-label={copy.browser.address}
           placeholder={copy.browser.addressPlaceholder}
           disabled={!hasPage}
+          readOnly={previewOnly}
           className="h-[30px] rounded-md border-hairline bg-background font-mono text-nested shadow-none"
           // What was typed wins while the field is being edited; otherwise it follows the page.
           value={typed ?? state.url}
@@ -227,7 +243,7 @@ function Toolbar({
           spellCheck={false}
         />
       </form>
-      {onReturn && (
+      {onReturn && !previewOnly && (
         <TooltipIconButton
           id="browser-tab-picker-toggle"
           label={copy.browser.panel.selectTab}
@@ -260,85 +276,92 @@ function Toolbar({
       >
         {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}
       </TooltipIconButton>
-      <TooltipIconButton
-        label={
-          isAgentPage ? copy.browser.agentAssigned : copy.browser.assignAgent
-        }
-        aria-pressed={isAgentPage}
-        disabled={!hasPage}
-        className={cn(isAgentPage && "text-agent")}
-        onClick={() => {
-          if (state.page !== null) void assignAgentPage(state.page);
-        }}
-      >
-        <SparkleIcon />
-      </TooltipIconButton>
-      {isAgentPage && hasPage && (
+      {!previewOnly && (
         <>
-          {/* Always mounted, so the change of text is announced when the person takes the tab. */}
-          <span
-            aria-live="polite"
-            className="min-w-0 truncate text-meta text-foreground"
+          <TooltipIconButton
+            label={
+              isAgentPage
+                ? copy.browser.agentAssigned
+                : copy.browser.assignAgent
+            }
+            aria-pressed={isAgentPage}
+            disabled={!hasPage}
+            className={cn(isAgentPage && "text-agent")}
+            onClick={() => {
+              if (state.page !== null) void assignAgentPage(state.page);
+            }}
           >
-            {holder === "person" ? copy.browser.control.inHand : ""}
-          </span>
-          {holder === "person" ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="shrink-0"
+            <SparkleIcon />
+          </TooltipIconButton>
+          {isAgentPage && hasPage && (
+            <>
+              {/* Always mounted, so the change of text is announced when the person takes the tab. */}
+              <span
+                aria-live="polite"
+                className="min-w-0 truncate text-meta text-foreground"
+              >
+                {holder === "person" ? copy.browser.control.inHand : ""}
+              </span>
+              {holder === "person" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => {
+                    if (state.page !== null) void handBack(state.page);
+                  }}
+                >
+                  {copy.browser.control.giveBack}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => {
+                    if (state.page !== null) void takeControl(state.page);
+                  }}
+                >
+                  {copy.browser.control.takeOver}
+                </Button>
+              )}
+            </>
+          )}
+          {agentAction && !detachedHere && (
+            <span
+              role="status"
+              className="flex max-w-72 shrink-0 items-center gap-1.5 rounded-md bg-agent/15 px-2 py-0.5 text-meta text-foreground"
+              title={copy.browser.inControl(agentAction.agent)}
+            >
+              <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-live" />
+              <span className="truncate">
+                {copy.browser.inControl(agentAction.agent)} ·{" "}
+                {agentAction.summary}
+              </span>
+            </span>
+          )}
+          {inOwnWindow ? (
+            <TooltipIconButton
+              label={copy.browser.attach}
+              disabled={!hasPage}
               onClick={() => {
-                if (state.page !== null) void handBack(state.page);
+                if (state.page !== null) void attachPage(state.page);
               }}
             >
-              {copy.browser.control.giveBack}
-            </Button>
+              <CornersInIcon />
+            </TooltipIconButton>
           ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="shrink-0"
+            <TooltipIconButton
+              label={copy.browser.detach}
+              disabled={!hasPage}
               onClick={() => {
-                if (state.page !== null) void takeControl(state.page);
+                if (state.page !== null) void detachPage(state.page);
               }}
             >
-              {copy.browser.control.takeOver}
-            </Button>
+              <ArrowSquareOutIcon />
+            </TooltipIconButton>
           )}
         </>
-      )}
-      {agentAction && !detachedHere && (
-        <span
-          role="status"
-          className="flex max-w-72 shrink-0 items-center gap-1.5 rounded-md bg-agent/15 px-2 py-0.5 text-meta text-foreground"
-          title={copy.browser.inControl(agentAction.agent)}
-        >
-          <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-live" />
-          <span className="truncate">
-            {copy.browser.inControl(agentAction.agent)} · {agentAction.summary}
-          </span>
-        </span>
-      )}
-      {inOwnWindow ? (
-        <TooltipIconButton
-          label={copy.browser.attach}
-          disabled={!hasPage}
-          onClick={() => {
-            if (state.page !== null) void attachPage(state.page);
-          }}
-        >
-          <CornersInIcon />
-        </TooltipIconButton>
-      ) : (
-        <TooltipIconButton
-          label={copy.browser.detach}
-          disabled={!hasPage}
-          onClick={() => {
-            if (state.page !== null) void detachPage(state.page);
-          }}
-        >
-          <ArrowSquareOutIcon />
-        </TooltipIconButton>
       )}
     </div>
   );

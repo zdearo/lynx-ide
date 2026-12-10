@@ -64,8 +64,10 @@ const TeamView = lazy(() =>
 
 export function TerminalWorkspace({
   onToggleSidebar,
+  suspended = false,
 }: {
   onToggleSidebar: () => void;
+  suspended?: boolean;
 }) {
   const loaded = useWorkspaceStore((state) => state.loaded);
   const repoCount = useWorkspaceStore((state) => state.repos.length);
@@ -73,7 +75,7 @@ export function TerminalWorkspace({
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   const [visited, setVisited] = useState<string[]>([]);
   const openFile = useEditorStore((state) => activeFileOf(state, path));
-  const browserOpen = useBrowserStore((state) => state.open);
+  const browserOpen = useBrowserStore((state) => state.open) && !suspended;
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const rememberedRightTab = useRightPanelStore((state) => state.activeTab);
   const expanded = useRightPanelStore((state) => state.expandedSection);

@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { ActivityBar } from "@/navigation/ActivityBar";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { NAVIGATION_VIEWS } from "@/navigation/navigation-views";
@@ -26,7 +27,9 @@ export function NavigationPanel({ onNavigate }: { onNavigate?: () => void }) {
       aria-label={view.label}
       className="w-64 shrink-0 border-r border-sidebar-border min-[1001px]:max-[1120px]:w-[214px]"
     >
-      <Panel onNavigate={onNavigate} />
+      <Suspense fallback={null}>
+        <Panel onNavigate={onNavigate} />
+      </Suspense>
     </aside>
   );
 }

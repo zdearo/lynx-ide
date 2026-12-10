@@ -36,6 +36,18 @@ O motor do browser (~140 MB) não vem no instalador: é baixado de dentro do app
 - Pelo menos um agente no `PATH`: `claude`, `codex`, `opencode` ou `omp`
 - `gh` logado, para as funções de pull request (opcional)
 
+## Desenvolvimento remoto por SSH
+
+Use **Remote** para conectar o Lynx a uma máquina que já tem seu repositório. O app continua no seu computador; arquivos, Git e comandos rodam no host escolhido.
+
+1. No host Linux, instale OpenSSH Server, Git 2.25+, Python 3.9+ e, para o terminal persistente, `tmux`. Também instale as ferramentas do projeto que vai rodar lá.
+2. Configure um alias no OpenSSH do seu computador, verifique a chave do servidor e confirme que `ssh <alias>` conecta. O Lynx usa o cliente OpenSSH já configurado, sem cadastrar senhas ou copiar chaves.
+3. Em **Remote → Add host**, preencha o alias. Selecione o host e abra o caminho absoluto de um checkout Git existente. **Files** permite editar texto; **Git** mostra alterações e diffs e permite criar ou abrir worktrees desse repositório.
+4. Em **Terminal**, rode o build, teste ou servidor no host. Desconectar o shell encerra o transporte, não a sessão `tmux`. Reconectar ao mesmo checkout retoma a sessão se o host e o `tmux` ainda estiverem ativos.
+5. Com o servidor ouvindo em `127.0.0.1` no host, abra **Previews → Forward port** e informe a porta. O Lynx cria um endereço local diferente para cada host, mesmo que todos usem a porta 5173. Abra no browser integrado (se habilitado) ou no padrão. O túnel não publica porta na rede nem envia tráfego a um serviço intermediário.
+
+**Active** indica que o túnel SSH está aberto, não que o servidor web já iniciou. Se um host cair, use **Retry tunnel** nele; os demais continuam independentes. Na primeira versão, o workspace remoto é separado de Projects e Team: não move bots ou worktrees locais para outro host automaticamente. O túnel encaminha TCP/HTTP/WebSocket, mas assumirá a configuração do seu servidor (por exemplo, URLs absolutas ou HMR configurado para uma porta diferente precisam apontar para a origem do preview).
+
 ## Build a partir do código
 
 ### Pré-requisitos

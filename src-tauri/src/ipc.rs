@@ -25,6 +25,7 @@ use crate::files::files_commands as files;
 use crate::links;
 use crate::performance;
 use crate::pull_request::pull_request_commands as pull_request;
+use crate::remote;
 use crate::team::team_commands as team;
 use crate::team::team_events::TeamChanged;
 use crate::terminal::terminal_commands as terminal;
@@ -43,6 +44,30 @@ pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             app_info::app_info,
+            remote::remote_hosts,
+            remote::remote_host_save,
+            remote::remote_host_remove,
+            remote::remote_host_probe,
+            remote::remote_checkouts,
+            remote::remote_checkout_open,
+            remote::remote_checkout_remove,
+            remote::remote_files,
+            remote::remote_read,
+            remote::remote_save,
+            remote::remote_git_status,
+            remote::remote_git_diff,
+            remote::remote_worktrees,
+            remote::remote_create_worktree,
+            remote::remote_preview_start,
+            remote::remote_previews,
+            remote::remote_preview_stop,
+            remote::remote_preview_open,
+            remote::remote_preview_open_external,
+            remote::remote_terminal_open,
+            remote::remote_terminal_write,
+            remote::remote_terminal_ack,
+            remote::remote_terminal_resize,
+            remote::remote_terminal_close,
             performance::performance_status,
             performance::performance_set_active,
             performance::performance_live_connection,

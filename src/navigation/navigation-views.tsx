@@ -1,5 +1,9 @@
-import type { ComponentType } from "react";
-import { SquaresFourIcon, RobotIcon } from "@phosphor-icons/react";
+import { lazy, type ComponentType } from "react";
+import {
+  DesktopTowerIcon,
+  SquaresFourIcon,
+  RobotIcon,
+} from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
 import { BotsPanel } from "@/bots/BotsPanel";
@@ -28,5 +32,15 @@ export const NAVIGATION_VIEWS: readonly NavigationView[] = [
     label: copy.navigation.bots,
     icon: RobotIcon,
     panel: BotsPanel,
+  },
+  {
+    id: "remote",
+    label: copy.navigation.remote,
+    icon: DesktopTowerIcon,
+    panel: lazy(() =>
+      import("@/remote/RemotePanel").then(({ RemotePanel }) => ({
+        default: RemotePanel,
+      })),
+    ),
   },
 ];

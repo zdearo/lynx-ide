@@ -115,9 +115,18 @@ try {
       shellChannels: {},
       shellAttempts: {},
       failNextWrite: false,
+      holdReconnect: false,
+      browserCalls: [],
     };
     window.hostTools = tests;
     tauri.invoke = async (command, args, ...rest) => {
+      if (
+        ["browser_page_show", "browser_navigate", "browser_reload"].includes(
+          command,
+        )
+      ) {
+        tests.browserCalls.push(command);
+      }
       if (
         command === "browser_place" &&
         tests.pages.some((page) => page.id === args.page)
@@ -183,6 +192,11 @@ try {
           return structuredClone(tests.tunnels);
         case "remote_preview_start": {
           const localPort = args.hostId === "desktop" ? 15173 : 25173;
+          const previous = tests.tunnels.find(
+            (tunnel) =>
+              tunnel.hostId === args.hostId &&
+              tunnel.remotePort === args.remotePort,
+          );
           const record = {
             id: `${args.hostId}-tunnel`,
             hostId: args.hostId,
@@ -190,7 +204,7 @@ try {
             localPort,
             url: `http://127.0.0.1:${localPort}/`,
             detail: null,
-            state: "ready",
+            state: previous && tests.holdReconnect ? "connecting" : "ready",
           };
           tests.tunnels = tests.tunnels.filter((item) => item.id !== record.id);
           tests.tunnels.push(record);
@@ -264,7 +278,7 @@ try {
   await tab("Previews");
   await expectPreviewWidth(button("Forward port"));
   await forward("http://127.0.0.1:25173/");
-  await button("Actions for port 5173").click();
+  await button("Open options for port 5173").click();
   await exact("menuitem", "Open in browser").click();
   await button("Open in Lynx").click();
   await page.waitForFunction(() => {
@@ -277,6 +291,60 @@ try {
       Math.abs(placement.x + placement.width - bounds.right) <= 2
     );
   });
+  const address = root().getByLabel("Web address", { exact: true });
+  const nested = "http://127.0.0.1:25173/orders/42?mode=edit#items";
+  const setBrowserState = (url, error) =>
+    page.evaluate(
+      async ({ url, error }) => {
+        const { useBrowserStore } =
+          await import("/src/browser/browser-store.ts");
+        const browser = useBrowserStore.getState();
+        browser.apply({ ...browser.state, url, loading: false, error });
+      },
+      { url, error },
+    );
+  await setBrowserState(nested, "net::ERR_CONNECTION_REFUSED");
+  await root()
+    .getByText("The preview page didn’t load", { exact: true })
+    .waitFor();
+  assert.equal(await button("Reconnect").count(), 0);
+  await setBrowserState(nested, null);
+  const beforeReconnect = await page.evaluate(
+    () => window.hostTools.browserCalls,
+  );
+  await page.evaluate(() => {
+    window.hostTools.holdReconnect = true;
+    window.hostTools.tunnels.find(
+      (tunnel) => tunnel.hostId === "laptop",
+    ).state = "disconnected";
+  });
+  await root().getByText("SSH connection lost", { exact: true }).waitFor();
+  await button("Back to previews").waitFor();
+  assert.equal(await address.inputValue(), nested);
+  assert.equal(await button("Reload").isDisabled(), true);
+  await capture("03-preview-ssh-disconnected.png");
+  await button("Reconnect").click();
+  await root()
+    .getByText("Reconnecting to the SSH host…", { exact: true })
+    .waitFor();
+  assert.equal(await button("Reconnect").isDisabled(), true);
+  await page.waitForFunction(() =>
+    window.hostTools.tunnels.some(
+      (tunnel) => tunnel.hostId === "laptop" && tunnel.state === "connecting",
+    ),
+  );
+  await page.evaluate(() => {
+    window.hostTools.tunnels.find(
+      (tunnel) => tunnel.hostId === "laptop",
+    ).state = "ready";
+  });
+  await button("Reconnect").waitFor({ state: "hidden" });
+  await button("Back to previews").waitFor();
+  assert.equal(await address.inputValue(), nested);
+  assert.deepEqual(
+    await page.evaluate(() => window.hostTools.browserCalls),
+    beforeReconnect,
+  );
   await button("Back to previews").click();
 
   await selectHost("Build desktop");
@@ -373,7 +441,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Remote host surface: only Terminal + Previews, no checkouts, per-host sessions, both preview openers, independent tunnels and host removal passed.",
+    "Remote host surface: shell, per-host tunnels, split opener, preview recovery without navigation, and host removal passed.",
   );
 } finally {
   await browser?.close();

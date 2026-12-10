@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
   ArrowSquareOutIcon,
   BrowserIcon,
+  CaretDownIcon,
   DotsThreeIcon,
   LinkSimpleIcon,
   XIcon,
@@ -9,6 +10,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 
 import { commands } from "@/bindings";
+import { EngineProgressBar } from "@/browser/EngineProgressBar";
 import { useBrowserStore } from "@/browser/browser-store";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
@@ -16,13 +18,12 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/error-message";
-import { unwrap } from "@/lib/ipc-result";
+import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { unwrapRemote } from "@/remote/remote-result";
 import { RemoteProblem } from "@/remote/RemoteForms";
@@ -32,6 +33,7 @@ import {
   previewKey,
   type PreviewSlot,
 } from "@/remote/remote-store";
+import { browserCopy } from "@/ui-copy/browser";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
 export interface PreviewPage {
@@ -145,7 +147,7 @@ export function RemotePreviewPane({
         <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-card">
           {ports.map((slot) => (
             <PreviewRow
-              key={slot.port}
+              key={slot.tunnel?.id ?? previewKey(slot.hostId, slot.port)}
               slot={slot}
               checkoutId={checkoutId}
               onBeforeOpen={onBeforeOpen}
@@ -170,39 +172,41 @@ function PreviewRow({
   onOpenPage: (page: PreviewPage) => void;
 }) {
   const [error, setError] = useState<string>();
+  const [engineNeeded, setEngineNeeded] = useState<EngineNeeded>();
   const [opening, setOpening] = useState(false);
-  const request = useRef(0);
-  useEffect(
-    () => () => {
-      request.current += 1;
-    },
-    [],
-  );
+  const inFlight = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const ready = slot.phase === "ready" && slot.tunnel;
   const canRemove = slot.phase !== "stopping";
   const canRetry = slot.phase === "disconnected" || slot.phase === "failed";
 
-  const open = async (external: boolean) => {
-    if (!ready || opening) return;
+  const isCurrent = (tunnelId: string) => {
+    const remote = useRemoteStore.getState();
+    const current = remote.previews[previewKey(slot.hostId, slot.port)];
+    return (
+      mounted.current &&
+      remote.hostId === slot.hostId &&
+      current?.phase === "ready" &&
+      current.tunnel?.id === tunnelId &&
+      (checkoutId === null ||
+        checkoutOf(remote, slot.hostId)?.id === checkoutId)
+    );
+  };
+
+  const open = async (destination: "internal" | "external") => {
+    if (!ready || inFlight.current || !isCurrent(ready.id)) return;
     const tunnelId = ready.id;
-    const key = previewKey(slot.hostId, slot.port);
-    const started = ++request.current;
-    const isCurrent = () => {
-      const remote = useRemoteStore.getState();
-      const current = remote.previews[key];
-      return (
-        request.current === started &&
-        remote.hostId === slot.hostId &&
-        current?.phase === "ready" &&
-        current.tunnel?.id === tunnelId &&
-        (checkoutId === null ||
-          checkoutOf(remote, slot.hostId)?.id === checkoutId)
-      );
-    };
-    setError(undefined);
+    inFlight.current = true;
     setOpening(true);
+    setError(undefined);
     try {
-      if (external) {
+      if (destination === "external") {
         await unwrapRemote(
           checkoutId === null
             ? commands.remoteHostPreviewOpenExternal(tunnelId, slot.hostId)
@@ -210,15 +214,15 @@ function PreviewRow({
         );
         return;
       }
-      onBeforeOpen();
       const page = await unwrapRemote(
         checkoutId === null
           ? commands.remoteHostPreviewOpen(tunnelId, slot.hostId)
           : commands.remotePreviewOpen(tunnelId, checkoutId),
       );
-      if (!isCurrent()) return;
+      if (!isCurrent(tunnelId)) return;
+      onBeforeOpen();
       const state = await unwrap(commands.browserPageShow(page.id));
-      if (!isCurrent()) return;
+      if (!isCurrent(tunnelId)) return;
       useBrowserStore.getState().apply(state);
       onOpenPage({
         pageId: page.id,
@@ -228,10 +232,33 @@ function PreviewRow({
         port: slot.port,
       });
     } catch (failure) {
-      if (isCurrent()) setError(errorMessage(failure));
+      if (!isCurrent(tunnelId)) return;
+      const issue =
+        destination === "internal"
+          ? await previewEngineIssue(failure)
+          : undefined;
+      if (!isCurrent(tunnelId)) return;
+      if (issue) {
+        setEngineNeeded(issue);
+      } else {
+        if (destination === "internal") setEngineNeeded(undefined);
+        setError(errorMessage(failure));
+      }
     } finally {
-      if (request.current === started) setOpening(false);
+      inFlight.current = false;
+      if (mounted.current) setOpening(false);
     }
+  };
+
+  const install = async () => {
+    if (!ready || !engineNeeded || !isCurrent(ready.id)) return;
+    const browser = useBrowserStore.getState();
+    if (browser.engineBusy) return;
+    setError(undefined);
+    await browser.installEngine(engineNeeded === "outdated");
+    if (!isCurrent(ready.id)) return;
+    const { engine, engineError } = useBrowserStore.getState();
+    if (engine?.state === "ready" && !engineError) setEngineNeeded(undefined);
   };
 
   const dismiss = () =>
@@ -239,7 +266,7 @@ function PreviewRow({
   const warning = slot.error ?? error ?? slot.tunnel?.detail;
 
   return (
-    <li className="px-3 py-2.5">
+    <li className="min-w-0 px-3 py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -264,21 +291,19 @@ function PreviewRow({
             </span>
           </div>
           {ready && (
-            <p className="font-mono text-nested text-muted-foreground">
+            <p className="wrap-anywhere font-mono text-nested text-muted-foreground">
               {ready.url}
             </p>
           )}
         </div>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {ready && (
-            <Button
-              size="xs"
-              disabled={opening}
-              onClick={() => void open(false)}
-            >
-              <BrowserIcon aria-hidden="true" />
-              {copy.openPreview}
-            </Button>
+            <PreviewOpenButton
+              port={slot.port}
+              opening={opening}
+              openInternal={() => void open("internal")}
+              openExternal={() => void open("external")}
+            />
           )}
           {canRetry && (
             <Button
@@ -304,18 +329,6 @@ function PreviewRow({
                 </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
-                {ready && (
-                  <>
-                    <DropdownMenuItem
-                      disabled={opening}
-                      onSelect={() => void open(true)}
-                    >
-                      <ArrowSquareOutIcon aria-hidden="true" />
-                      {copy.external}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                  </>
-                )}
                 <DropdownMenuItem onSelect={dismiss}>
                   <XIcon aria-hidden="true" />
                   {canRetry ? copy.dismissPreview : copy.stopPreview}
@@ -325,6 +338,12 @@ function PreviewRow({
           )}
         </div>
       </div>
+      {ready && engineNeeded && (
+        <PreviewEngineNotice
+          needed={engineNeeded}
+          onInstall={() => void install()}
+        />
+      )}
       {warning && (
         <p
           role="alert"
@@ -334,5 +353,110 @@ function PreviewRow({
         </p>
       )}
     </li>
+  );
+}
+
+function PreviewOpenButton({
+  port,
+  opening,
+  openInternal,
+  openExternal,
+}: {
+  port: number;
+  opening: boolean;
+  openInternal: () => void;
+  openExternal: () => void;
+}) {
+  const installing = useBrowserStore((s) => s.engineBusy);
+  return (
+    <div className="inline-flex items-center">
+      <Button
+        type="button"
+        size="xs"
+        className="rounded-r-none focus-visible:z-10"
+        disabled={opening || installing}
+        onClick={openInternal}
+      >
+        <BrowserIcon aria-hidden="true" />
+        {copy.openPreview}
+      </Button>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <TooltipIconButton
+            label={copy.previewOpenOptions(port)}
+            variant="default"
+            className="rounded-l-none border-l-primary-foreground/25 focus-visible:z-10"
+            disabled={opening}
+          >
+            <CaretDownIcon aria-hidden="true" />
+          </TooltipIconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuItem onSelect={openExternal}>
+            <ArrowSquareOutIcon aria-hidden="true" />
+            {copy.external}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+}
+
+type EngineNeeded = "missing" | "outdated";
+
+async function previewEngineIssue(
+  failure: unknown,
+): Promise<EngineNeeded | undefined> {
+  if (failure instanceof IpcRequestError) {
+    if (failure.kind === "browserEngineMissing") return "missing";
+    if (failure.kind === "browserEngineOutdated") return "outdated";
+  }
+  // Remote preview creation returns a string error. Ask the actual engine
+  // status instead of inferring installation state from English error text.
+  try {
+    const { state } = await unwrap(commands.browserEngineStatus());
+    if (state === "missing" || state === "outdated") return state;
+  } catch {
+    // Keep the preview's original error if engine status is unavailable.
+  }
+  return undefined;
+}
+
+function PreviewEngineNotice({
+  needed,
+  onInstall,
+}: {
+  needed: EngineNeeded;
+  onInstall: () => void;
+}) {
+  const busy = useBrowserStore((s) => s.engineBusy);
+  const error = useBrowserStore((s) => s.engineError);
+  const text = browserCopy.browser.engine;
+  const title = needed === "outdated" ? text.outdatedTitle : text.missingTitle;
+  return (
+    <div className="mt-2 space-y-1.5 rounded-md border border-hairline bg-background p-2.5">
+      <div role="status">
+        <p className="text-ui font-medium">{title}</p>
+        <p className="text-meta text-muted-foreground">
+          {needed === "outdated" ? text.outdatedBody : text.missingBody}
+        </p>
+      </div>
+      {busy ? (
+        <EngineProgressBar />
+      ) : (
+        <Button type="button" size="xs" variant="outline" onClick={onInstall}>
+          {error
+            ? text.retry
+            : needed === "outdated"
+              ? text.update
+              : text.install}
+        </Button>
+      )}
+      {error && (
+        <p role="alert" className="wrap-anywhere text-meta text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

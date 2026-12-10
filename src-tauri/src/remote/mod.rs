@@ -238,18 +238,13 @@ impl RemoteState {
         Ok(preview)
     }
 
-    fn drop_inactive_pages(&self, browser: &BrowserService) {
-        let ready = self
-            .previews
-            .list()
-            .into_iter()
-            .filter(|preview| preview.state == RemotePreviewState::Ready)
-            .map(|preview| preview.id)
-            .collect::<BTreeSet<_>>();
+    fn drop_closed_preview_pages(&self, browser: &BrowserService) {
         let stale = if let Ok(mut pages) = self.preview_pages.lock() {
             let mut stale = Vec::new();
             pages.retain(|id, page| {
-                if ready.contains(id) {
+                // Disconnected and reconnecting previews retain the same
+                // origin and page. Only an explicitly removed tunnel ends it.
+                if self.previews.get(id).is_ok() {
                     true
                 } else {
                     stale.push(*page);
@@ -333,7 +328,7 @@ pub async fn remote_host_remove(
                 .close_workspace(&host_commands::shell_scope(&id));
         }
         state.previews.stop_host(&id);
-        state.drop_inactive_pages(&browser);
+        state.drop_closed_preview_pages(&browser);
         Ok(removed)
     })
     .await
@@ -666,7 +661,7 @@ pub async fn remote_previews(
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     work(move || {
-        state.drop_inactive_pages(&browser);
+        state.drop_closed_preview_pages(&browser);
         Ok(state.previews.list())
     })
     .await
@@ -683,7 +678,7 @@ pub async fn remote_preview_stop(
     let browser = Arc::clone(browser.inner());
     work(move || {
         state.previews.stop(&id);
-        state.drop_inactive_pages(&browser);
+        state.drop_closed_preview_pages(&browser);
         Ok(())
     })
     .await

@@ -68,7 +68,14 @@ try {
         predicate: (message) => message.text() === "[vite] connected.",
         timeout: 12000,
       });
-      await page.goto(url, { timeout: 12000, waitUntil: "domcontentloaded" });
+      const address =
+        name === "alpha"
+          ? new URL("/orders/42?mode=edit#items", url).href
+          : url;
+      await page.goto(address, {
+        timeout: 12000,
+        waitUntil: "domcontentloaded",
+      });
       await page.getByText(`${name}-before`, { exact: true }).waitFor();
       await Promise.all([socket, connected]);
       return page;
@@ -86,6 +93,30 @@ try {
   }
   process.stdout.write(
     "PASS: alpha updated over HMR; beta unchanged; neither page reloaded\n",
+  );
+
+  const [alpha, beta] = pages;
+  const originalAddress = alpha.url();
+  await alpha.evaluate(() => localStorage.setItem("lynx-test-draft", "unsent"));
+  // Vite reconnects its own socket after losing the SSH connection. Do not
+  // replace the tab, navigate it from the harness, or transfer its storage.
+  const reconnected = alpha.waitForEvent("console", {
+    predicate: (message) => message.text() === "[vite] connected.",
+    timeout: 20000,
+  });
+  process.stdout.write("READY_FOR_SSH_DROP\n");
+  await reconnected;
+  assert.equal(alpha.url(), originalAddress);
+  assert.equal(
+    await alpha.evaluate(() => localStorage.getItem("lynx-test-draft")),
+    "unsent",
+  );
+  process.stdout.write("READY_FOR_SECOND_SSH_EDIT\n");
+  await alpha.getByText("alpha-recovered", { exact: true }).waitFor();
+  assert.equal(await beta.locator("#app").textContent(), "beta-before");
+  assert.equal(await beta.evaluate(() => sessionStorage.loads), "1");
+  process.stdout.write(
+    "RECOVERED: same origin, nested URL and storage; HMR resumed; beta unaffected\n",
   );
 } finally {
   await browser?.close();

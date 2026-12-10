@@ -28,13 +28,21 @@ import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree
 const OVERLAYS =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
+interface PreviewRecovery {
+  reconnecting: boolean;
+  detail?: string;
+  reconnect: () => void;
+}
+
 /** The browser: a toolbar, and the area the engine's page is shown in by a native view. */
 export function BrowserView({
   onReturn,
   previewOnly = false,
+  previewRecovery,
 }: {
   onReturn?: () => void;
   previewOnly?: boolean;
+  previewRecovery?: PreviewRecovery;
 }) {
   const [picker, setPicker] = useState(false);
   const state = useBrowserStore((s) => s.state);
@@ -44,8 +52,16 @@ export function BrowserView({
   const running = state.status === "running";
   // A tab in its own window is drawn there, never here: this view says so instead.
   const detachedHere = !isBrowserWindow() && state.detached;
+  const pageFailed =
+    previewOnly && running && state.page !== null && Boolean(state.error);
   // The engine runs but no tab is shown: the page area offers to open one instead.
-  const showing = running && state.page !== null && !detachedHere;
+  // An offline preview keeps its CEF page. Only the native surface is hidden.
+  const showing =
+    running &&
+    state.page !== null &&
+    !detachedHere &&
+    !previewRecovery &&
+    !pageFailed;
   const page = state.page;
   // The recording belongs to an agent's tab: the person records what they do on the tab they hold.
   const agentTab = useBrowserStore(
@@ -111,6 +127,7 @@ export function BrowserView({
       <Toolbar
         onReturn={onReturn}
         previewOnly={previewOnly}
+        previewOffline={Boolean(previewRecovery)}
         picker={picker}
         togglePicker={() => setPicker((open) => !open)}
       />
@@ -118,12 +135,39 @@ export function BrowserView({
         <RecordingSection page={page} holding={holding} />
       )}
       <div ref={slot} className="relative min-h-0 flex-1">
-        {!running && (
-          <Notice starting={starting || state.status === "starting"} />
+        {previewRecovery ? (
+          <PreviewOffline recovery={previewRecovery} />
+        ) : pageFailed ? (
+          <Centered>
+            <div role="alert">
+              <h2 className="text-sm font-medium">
+                {remoteCopy.previewPageError}
+              </h2>
+              <p className="mt-1 text-ui text-muted-foreground">
+                {remoteCopy.previewPageErrorBody}
+              </p>
+            </div>
+            <Button
+              className="mt-3"
+              size="sm"
+              variant="outline"
+              onClick={() => void commands.browserReload(false)}
+            >
+              {copy.browser.reload}
+            </Button>
+          </Centered>
+        ) : (
+          <>
+            {!running && (
+              <Notice starting={starting || state.status === "starting"} />
+            )}
+            {running && detachedHere && state.page !== null && (
+              <DetachedNotice />
+            )}
+            {running && state.page === null && <NoTab />}
+          </>
         )}
-        {running && detachedHere && state.page !== null && <DetachedNotice />}
-        {running && state.page === null && <NoTab />}
-        {running && failure && (
+        {running && failure && !previewRecovery && !pageFailed && (
           <p
             role="alert"
             className="absolute inset-x-0 top-0 bg-destructive/10 px-3 py-1.5 text-ui text-destructive"
@@ -158,14 +202,47 @@ export function BrowserView({
   );
 }
 
+function PreviewOffline({ recovery }: { recovery: PreviewRecovery }) {
+  return (
+    <Centered>
+      <div role="status">
+        <h2 className="text-sm font-medium">
+          {recovery.reconnecting
+            ? remoteCopy.reconnectingPreview
+            : remoteCopy.previewSshDown}
+        </h2>
+        <p className="mt-1 text-ui text-muted-foreground">
+          {remoteCopy.previewSshDownBody}
+        </p>
+        {recovery.detail && !recovery.reconnecting && (
+          <p className="mt-2 text-meta text-muted-foreground">
+            {recovery.detail}
+          </p>
+        )}
+      </div>
+      <Button
+        className="mt-3"
+        variant="outline"
+        size="sm"
+        onClick={recovery.reconnect}
+        disabled={recovery.reconnecting}
+      >
+        {remoteCopy.reconnectPreview}
+      </Button>
+    </Centered>
+  );
+}
+
 function Toolbar({
   onReturn,
   previewOnly,
+  previewOffline,
   picker,
   togglePicker,
 }: {
   onReturn?: () => void;
   previewOnly: boolean;
+  previewOffline: boolean;
   picker: boolean;
   togglePicker: () => void;
 }) {
@@ -216,7 +293,7 @@ function Toolbar({
       )}
       <TooltipIconButton
         label={copy.browser.back}
-        disabled={!hasPage || !state.canGoBack}
+        disabled={!hasPage || previewOffline || !state.canGoBack}
         onClick={() => void commands.browserBack()}
       >
         <CaretRightIcon className="rotate-180" />
@@ -225,7 +302,9 @@ function Toolbar({
         className="min-w-0 flex-1"
         onSubmit={(event) => {
           event.preventDefault();
-          if (typed !== null && typed.trim() !== "") void navigate(typed);
+          if (!previewOnly && typed !== null && typed.trim() !== "") {
+            void navigate(typed);
+          }
           setTyped(null);
         }}
       >
@@ -264,14 +343,14 @@ function Toolbar({
       {/* Forward and reload come after the tab selector: the address keeps its neighbours. */}
       <TooltipIconButton
         label={copy.browser.forward}
-        disabled={!hasPage || !state.canGoForward}
+        disabled={!hasPage || previewOffline || !state.canGoForward}
         onClick={() => void commands.browserForward()}
       >
         <CaretRightIcon />
       </TooltipIconButton>
       <TooltipIconButton
         label={state.loading ? copy.browser.stop : copy.browser.reload}
-        disabled={!hasPage}
+        disabled={!hasPage || previewOffline}
         onClick={state.loading ? stop : reload}
       >
         {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}

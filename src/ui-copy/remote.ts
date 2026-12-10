@@ -117,10 +117,19 @@ export const remoteCopy = {
   },
   previewActions: (port: number) => `Actions for port ${port}`,
   openPreview: "Open in Lynx",
+  previewOpenOptions: (port: number) => `Open options for port ${port}`,
   backToPreviews: "Back to previews",
   external: "Open in browser",
   stopPreview: "Close tunnel",
   dismissPreview: "Dismiss",
   retryPreview: "Retry tunnel",
+  reconnectPreview: "Reconnect",
+  reconnectingPreview: "Reconnecting to the SSH host…",
+  previewSshDown: "SSH connection lost",
+  previewSshDownBody:
+    "Reconnect to continue in this tab without changing its address.",
+  previewPageError: "The preview page didn’t load",
+  previewPageErrorBody:
+    "The SSH tunnel is connected. Check that the server is running on the remote port, then try reloading.",
   previewEnded: "The tunnel is no longer active.",
 } as const;

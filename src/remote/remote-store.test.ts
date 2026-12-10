@@ -327,27 +327,61 @@ describe("Remote port forwarding", () => {
     expect(api.stopPreview).not.toHaveBeenCalled();
   });
 
-  test("retry replaces a disconnected tunnel even while its old ID is known", async () => {
-    const alpha = tunnel("a", "a.old", 15173, "disconnected");
+  test("retry preserves the same browser origin, including during the IPC call", async () => {
+    const alpha = tunnel("a", "a.running", 15173, "disconnected");
     const beta = tunnel("b", "b.running", 25173);
     const late = deferred<Preview[]>();
+    const reconnect = deferred<Preview>();
     const previews = vi
       .fn<RemoteApi["previews"]>()
       .mockResolvedValueOnce([alpha, beta])
       .mockImplementationOnce(() => late.promise);
     const startPreview = vi
       .fn<RemoteApi["startPreview"]>()
-      .mockResolvedValue(tunnel("a", "a.new", 35173));
+      .mockImplementationOnce(() => reconnect.promise);
     const { s, api } = await fixture({ previews, startPreview });
     await s().refreshPreviews();
     const stale = s().refreshPreviews();
-    expect(s().previews[previewKey("a", 5173)]?.tunnel?.id).toBe("a.old");
-    await s().startPreview("a", 5173);
+    const pending = s().startPreview("a", 5173);
+    expect(s().previews[previewKey("a", 5173)]).toMatchObject({
+      phase: "starting",
+      tunnel: alpha,
+    });
+    reconnect.resolve({ ...alpha, state: "ready" });
+    await pending;
     late.resolve([alpha, beta]);
     await stale;
     expect(startPreview).toHaveBeenCalledExactlyOnceWith("a", 5173);
-    expect(s().previews[previewKey("a", 5173)]?.tunnel?.id).toBe("a.new");
+    expect(s().previews[previewKey("a", 5173)]?.tunnel).toEqual({
+      ...alpha,
+      state: "ready",
+    });
     expect(s().previews[previewKey("b", 5173)]?.tunnel?.id).toBe("b.running");
     expect(api.stopPreview).not.toHaveBeenCalled();
+  });
+
+  test("a failed retry retains its reservation and closing during retry releases it", async () => {
+    const alpha = tunnel("a", "a.running", 15173, "disconnected");
+    const reconnect = deferred<Preview>();
+    const { s, api } = await fixture({
+      previews: vi.fn(async () => [alpha]),
+      startPreview: vi
+        .fn<RemoteApi["startPreview"]>()
+        .mockRejectedValueOnce(new Error("retry unavailable"))
+        .mockImplementationOnce(() => reconnect.promise),
+    });
+    await s().refreshPreviews();
+    await s().startPreview("a", 5173);
+    expect(s().previews[previewKey("a", 5173)]).toMatchObject({
+      phase: "disconnected",
+      tunnel: alpha,
+      error: "retry unavailable",
+    });
+    const pending = s().startPreview("a", 5173);
+    await s().stopPreview("a", 5173);
+    reconnect.reject(new Error("retry unavailable"));
+    await pending;
+    expect(api.stopPreview).toHaveBeenCalledExactlyOnceWith(alpha.id);
+    expect(s().previews[previewKey("a", 5173)]).toBeUndefined();
   });
 });

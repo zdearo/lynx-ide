@@ -180,7 +180,7 @@ fn drain_prefix(mut input: impl Read) -> Vec<u8> {
     output
 }
 
-fn probe_failure(stderr: &str, status: &str) -> String {
+pub(super) fn probe_failure(stderr: &str, status: &str) -> String {
     if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
         return "The SSH host key changed. Verify its fingerprint outside Lynx before reconnecting"
             .into();

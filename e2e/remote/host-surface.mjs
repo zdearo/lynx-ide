@@ -64,8 +64,8 @@ try {
   const terminal = () => exact("tabpanel", "Terminal").locator(".xterm");
   const expectUnclutteredShell = async () => {
     await terminal().waitFor();
-    await button("Connect shell").waitFor({ state: "hidden" });
-    await button("Reconnect shell").waitFor({ state: "hidden" });
+    await button("Connect").waitFor({ state: "hidden" });
+    assert.equal(await button("Reconnect shell").count(), 0);
     assert.equal(await button("Disconnect shell").count(), 0);
     assert.equal(
       await root().getByText("Shell attached", { exact: true }).count(),
@@ -117,6 +117,11 @@ try {
       failNextWrite: false,
       holdReconnect: false,
       browserCalls: [],
+      manualReady: false,
+      installedTools: false,
+      needsRetry: true,
+      sudoReady: false,
+      setupChannel: null,
     };
     window.hostTools = tests;
     tauri.invoke = async (command, args, ...rest) => {
@@ -182,6 +187,72 @@ try {
         case "remote_terminal_resize":
         case "remote_terminal_close":
           return null;
+        case "remote_host_setup_check":
+        case "remote_host_setup_install": {
+          const ready = {
+            tmux: "ready",
+            git: "ready",
+            python3: "ready",
+            manager: "apt",
+            privilege: "sudo",
+            result: "checked",
+          };
+          if (args.alias === "debian-manual") {
+            return {
+              ...ready,
+              privilege: "manual",
+              tmux: tests.manualReady ? "ready" : "missing",
+            };
+          }
+          if (args.alias === "fedora-sudo") {
+            return {
+              ...ready,
+              manager: "dnf",
+              privilege: "sudoPrompt",
+              tmux: tests.sudoReady ? "ready" : "missing",
+            };
+          }
+          if (args.alias === "debian-dev") {
+            if (command.endsWith("_install")) {
+              if (JSON.stringify(args.packages) !== '["tmux","git"]')
+                throw "Unexpected package list";
+              if (tests.needsRetry) {
+                tests.needsRetry = false;
+                return {
+                  ...ready,
+                  tmux: "missing",
+                  git: "outdated",
+                  result: "installFailed",
+                };
+              }
+              tests.installedTools = true;
+            }
+            return {
+              ...ready,
+              tmux: tests.installedTools ? "ready" : "missing",
+              git: tests.installedTools ? "ready" : "outdated",
+            };
+          }
+          return ready;
+        }
+        case "remote_host_setup_open_install":
+          if (
+            args.alias !== "fedora-sudo" ||
+            JSON.stringify(args.packages) !== '["tmux"]'
+          )
+            throw "Wrong sudo install request";
+          tests.setupChannel = args.onOutput;
+          args.onOutput.onmessage({
+            kind: "data",
+            seq: 1,
+            bytes: [...new TextEncoder().encode("[sudo] password: ")],
+          });
+          return "setup-session";
+        case "remote_host_save": {
+          const host = { id: args.alias, label: args.label, alias: args.alias };
+          tests.hosts.push(host);
+          return host;
+        }
         case "remote_host_remove":
           tests.hosts = tests.hosts.filter((host) => host.id !== args.id);
           tests.tunnels = tests.tunnels.filter(
@@ -250,16 +321,44 @@ try {
     "Previews",
   ]);
   assert.equal(await exact("combobox", "Choose checkout").count(), 0);
-  assert.equal(
-    await root().getByText("This SSH shell", { exact: false }).count(),
-    0,
+  const sidebarStyle = async (name) =>
+    exact("complementary", "Remote")
+      .getByText(name, { exact: true })
+      .evaluate((el) => ({
+        size: getComputedStyle(el).fontSize,
+        weight: getComputedStyle(el).fontWeight,
+        uiSize:
+          parseFloat(getComputedStyle(el).getPropertyValue("--text-ui")) *
+            parseFloat(getComputedStyle(document.documentElement).fontSize) +
+          "px",
+      }));
+  const selectedStyle = await sidebarStyle("Build desktop");
+  assert.deepEqual(selectedStyle, await sidebarStyle("Test laptop"));
+  assert.equal(selectedStyle.weight, "500");
+  assert.equal(selectedStyle.size, selectedStyle.uiSize);
+  const intro = root().getByText("Open an SSH shell on this host.", {
+    exact: true,
+  });
+  await intro.waitFor();
+  const introBounds = await intro.boundingBox();
+  const connectBounds = await button("Connect").boundingBox();
+  const terminalBounds = await exact("tabpanel", "Terminal").boundingBox();
+  assert.ok(introBounds.y < connectBounds.y, "message above Connect");
+  assert.ok(
+    Math.abs(
+      connectBounds.x +
+        connectBounds.width / 2 -
+        (terminalBounds.x + terminalBounds.width / 2),
+    ) < 3,
+    "Connect is centered",
   );
+  await capture("00-machine-terminal-connect.png");
 
-  await button("Connect shell").click();
+  await button("Connect").click();
   await expectUnclutteredShell();
   await capture("01-machine-terminal.png");
   await selectHost("Test laptop");
-  await button("Connect shell").click();
+  await button("Connect").click();
   await expectUnclutteredShell();
   await page.keyboard.type("pwd");
   await page.waitForFunction(() =>
@@ -376,7 +475,7 @@ try {
       code: 255,
     });
   });
-  await button("Reconnect shell").click();
+  await button("Connect").click();
   await expectUnclutteredShell();
   await button("Remote actions").click();
   await exact("menuitem", "Forget host").click();
@@ -403,7 +502,7 @@ try {
   await terminal().locator("textarea").focus();
   await page.keyboard.type("x");
   await root().getByText("Test SSH write failed", { exact: true }).waitFor();
-  await button("Reconnect shell").click();
+  await button("Connect").click();
   await expectUnclutteredShell();
   await tab("Previews");
   await root().getByText("http://127.0.0.1:25173/", { exact: true }).waitFor();
@@ -439,9 +538,96 @@ try {
           command === "remote_host_terminal_open" && args.hostId === "laptop",
       ),
   );
+  const sidebar = exact("complementary", "Remote");
+  const dialog = page.getByRole("dialog");
+  const startAdd = async (name, alias) => {
+    await sidebar
+      .getByRole("button", { name: "Add host", exact: true })
+      .click();
+    await dialog.getByText("Step 1 of 2").waitFor();
+    await dialog.getByLabel("Display name").fill(name);
+    await dialog.getByLabel("SSH alias").fill(alias);
+    await dialog.getByRole("button", { name: "Continue" }).click();
+    await dialog.getByText("Step 2 of 2").waitFor();
+  };
+  const actionIn = (name) => dialog.getByRole("button", { name, exact: true });
+  const didSave = () =>
+    page.evaluate(() =>
+      window.hostTools.calls.some(([c]) => c === "remote_host_save"),
+    );
+  await startAdd("Debian development", "debian-dev");
+  await dialog.getByText("SSH connected · Setup incomplete").waitFor();
+  assert.equal(await didSave(), false, "no incomplete hosts are saved");
+  assert.equal(await actionIn("Add host").count(), 0);
+  assert.equal(
+    await page.evaluate(() =>
+      window.hostTools.calls.some(([c]) => c === "remote_host_setup_install"),
+    ),
+    false,
+  );
+  await capture("04-host-setup-missing.png");
+
+  await actionIn("Install required tools").click();
+  await dialog.getByText(/Installation did not finish/).waitFor();
+  assert.equal(await didSave(), false);
+  await actionIn("Install required tools").click();
+  await dialog.getByText("Host ready").waitFor();
+  await capture("05-host-setup-ready.png");
+  await actionIn("Add host").click();
+  await dialog.waitFor({ state: "hidden" });
+  await sidebar
+    .getByRole("button", { name: /^Debian development/ })
+    .getByText("Check passed", { exact: true })
+    .waitFor();
+
+  await startAdd("Debian without sudo", "debian-manual");
+  await dialog
+    .getByText("apt-get update && apt-get install tmux", { exact: true })
+    .waitFor();
+  assert.equal(await actionIn("Install required tools").count(), 0);
+  await page.evaluate(() => {
+    window.hostTools.manualReady = true;
+  });
+  await actionIn("Check again").click();
+  await dialog.getByText("Host ready").waitFor();
+  await actionIn("Add host").click();
+  await dialog.waitFor({ state: "hidden" });
+
+  await button("Remote actions").click();
+  await exact("menuitem", "Prepare host").click();
+  await dialog.getByText("Host ready").waitFor();
+  await actionIn("Done").click();
+  await dialog.waitFor({ state: "hidden" });
+  await startAdd("Fedora with sudo", "fedora-sudo");
+  await dialog.getByText("DNF", { exact: true }).waitFor();
+  await actionIn("Install with sudo").click();
+  const setupTerminal = dialog.getByRole("region", {
+    name: "Install with sudo",
+  });
+  await setupTerminal.locator(".xterm").waitFor();
+  await capture("06-host-setup-sudo.png");
+  await actionIn("Close installer").click();
+  await dialog.getByText(/Installer connection closed/).waitFor();
+  assert.equal(await actionIn("Add host").count(), 0);
+  await page.waitForFunction(() =>
+    window.hostTools.calls.some(
+      ([c, a]) =>
+        c === "remote_terminal_close" && a.sessionId === "setup-session",
+    ),
+  );
+  await actionIn("Install with sudo").click();
+  await setupTerminal.locator(".xterm").waitFor();
+  await page.evaluate(() => {
+    window.hostTools.sudoReady = true;
+    window.hostTools.setupChannel.onmessage({ kind: "exit", code: 0 });
+  });
+  await dialog.getByText("Host ready").waitFor();
+  await actionIn("Add host").click();
+  await dialog.waitFor({ state: "hidden" });
+
   assert.deepEqual(errors, []);
   console.log(
-    "Remote host surface: shell, per-host tunnels, split opener, preview recovery without navigation, and host removal passed.",
+    "Remote host surface: centered Connect, host preparation and recovery, per-host tunnels, previews and removal passed.",
   );
 } finally {
   await browser?.close();

@@ -4,7 +4,11 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { create } from "zustand";
 
-import { commands, type RemoteTerminalEvent } from "@/bindings";
+import {
+  commands,
+  type HostSetupPackage,
+  type RemoteTerminalEvent,
+} from "@/bindings";
 import { currentTerminalConfig } from "@/config/config-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrapRemote } from "@/remote/remote-result";
@@ -50,17 +54,24 @@ type OpenShell = (
 ) => ReturnType<typeof commands.remoteTerminalOpen>;
 
 export const remoteHostShellId = (hostId: string) => `host:${hostId}`;
+export const remoteSetupShellId = (alias: string) => `setup:${alias}`;
+
+interface TerminalOptions {
+  onExit?: (ok: boolean) => void;
+  scrollback?: number;
+}
 
 function createSession(
   id: string,
   parent: HTMLDivElement,
   openShell: OpenShell,
+  options?: TerminalOptions,
 ): Session {
   const settings = currentTerminalConfig();
   const term = new Terminal({
     fontFamily: terminalFontFamily(settings.fontFamily),
     fontSize: settings.fontSize,
-    scrollback: settings.scrollback,
+    scrollback: options?.scrollback ?? settings.scrollback,
     theme: resolveTerminalTheme(settings),
     macOptionIsMeta: settings.macOptionIsMeta,
   });
@@ -129,6 +140,7 @@ function createSession(
       });
     } else {
       ended = true;
+      const ok = !closing && event.code === 0;
       report(
         id,
         closing || event.code === 0
@@ -139,6 +151,7 @@ function createSession(
               error: copy.shellTransportExit(event.code),
             },
       );
+      options?.onExit?.(ok);
     }
   });
 
@@ -233,6 +246,7 @@ function createSession(
           error: closing ? undefined : errorMessage(error),
           mayDisconnect: false,
         });
+      if (!disposed) options?.onExit?.(false);
     },
   );
   void terminalFontsReady().then(() => {
@@ -265,6 +279,7 @@ async function connectShell(
   id: string,
   parent: HTMLDivElement,
   openShell: OpenShell,
+  options?: TerminalOptions,
 ) {
   const prior = sessions.get(id);
   const status = useRemoteShells.getState().status[id];
@@ -273,16 +288,17 @@ async function connectShell(
     status?.phase === "connected" ||
     status?.phase === "stopping"
   ) {
-    return;
+    return false;
   }
   // A write/ACK failure can leave the transport attached. Reconnect owns
   // this cleanup now that the pane does not expose a separate detach action.
   if (prior && status?.mayDisconnect) {
-    if (!(await prior.disconnect()) || sessions.get(id) !== prior) return;
+    if (!(await prior.disconnect()) || sessions.get(id) !== prior) return false;
   }
-  if (!parent.isConnected) return;
+  if (!parent.isConnected) return false;
   prior?.dispose();
-  sessions.set(id, createSession(id, parent, openShell));
+  sessions.set(id, createSession(id, parent, openShell, options));
+  return true;
 }
 
 export function connectRemoteShell(id: string, parent: HTMLDivElement) {
@@ -294,6 +310,21 @@ export function connectRemoteShell(id: string, parent: HTMLDivElement) {
 export function connectRemoteHostShell(hostId: string, parent: HTMLDivElement) {
   return connectShell(remoteHostShellId(hostId), parent, (cols, rows, output) =>
     commands.remoteHostTerminalOpen(hostId, cols, rows, output),
+  );
+}
+
+export function connectRemoteSetupShell(
+  alias: string,
+  packages: HostSetupPackage[],
+  parent: HTMLDivElement,
+  onExit: (ok: boolean) => void,
+) {
+  return connectShell(
+    remoteSetupShellId(alias),
+    parent,
+    (cols, rows, output) =>
+      commands.remoteHostSetupOpenInstall(alias, packages, cols, rows, output),
+    { onExit, scrollback: 0 },
   );
 }
 

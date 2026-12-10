@@ -284,7 +284,7 @@ fn helper_command() -> String {
 
 /// SSH sends one remote command string to the login shell, not a remote argv. Quote each argument
 /// independently. File content does not go in the shell command, even when it would fit.
-fn shell_word(value: &str) -> String {
+pub(super) fn shell_word(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
@@ -392,7 +392,11 @@ fn short_diagnostic(bytes: &[u8]) -> String {
 
 /// Drains stdin/stdout concurrently without an unbounded buffer and gives closing inherited pipes
 /// the same deadline as process exit (e.g. a local SSH ProxyCommand that keeps a pipe open).
-fn run_capped(command: &mut Command, input: Vec<u8>, timeout: Duration) -> Result<Output, String> {
+pub(super) fn run_capped(
+    command: &mut Command,
+    input: Vec<u8>,
+    timeout: Duration,
+) -> Result<Output, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -10,6 +10,9 @@ export const commands = {
 	remoteHostSave: (id: string | null, label: string, alias: string) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias })),
 	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
 	remoteHostProbe: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_probe", { id })),
+	remoteHostSetupCheck: (alias: string) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_check", { alias })),
+	remoteHostSetupInstall: (alias: string, packages: HostSetupPackage[]) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_install", { alias, packages })),
+	remoteHostSetupOpenInstall: (alias: string, packages: HostSetupPackage[], cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_host_setup_open_install", { alias, packages, cols, rows, onOutput })),
 	remoteCheckouts: () => typedError<RemoteWorkspace[], string>(__TAURI_INVOKE("remote_checkouts")),
 	remoteCheckoutOpen: (hostId: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_checkout_open", { hostId, path })),
 	remoteCheckoutRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_checkout_remove", { id })),
@@ -1301,6 +1304,23 @@ export type HookInstallStatus = {
 	detail: string | null,
 };
 
+export type HostSetupManager = "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk";
+
+export type HostSetupPackage = "git" | "python3" | "tmux";
+
+export type HostSetupPrivilege = "root" | "sudo" | "sudoPrompt" | "manual";
+
+export type HostSetupReport = {
+	git: RequirementState,
+	python3: RequirementState,
+	tmux: RequirementState,
+	manager: HostSetupManager | null,
+	privilege: HostSetupPrivilege,
+	result: HostSetupResult,
+};
+
+export type HostSetupResult = "checked" | "installed" | "installFailed" | "manualRequired";
+
 /**  Whether the hub listens, and the reason when it does not. */
 export type HubStatus = {
 	listening: boolean,
@@ -1772,6 +1792,8 @@ export type RequestKind =
 "commands" | 
 /**  Legacy request kind; old requests now grant the same full project access as `Project`. */
 "workers" | "configuration";
+
+export type RequirementState = "ready" | "missing" | "outdated" | "unavailable";
 
 export type ReviewDecision = "approved" | "changesRequested" | "reviewRequired";
 

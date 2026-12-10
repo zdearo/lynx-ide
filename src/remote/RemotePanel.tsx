@@ -13,7 +13,7 @@ export function HostStatus({ phase }: { phase: HostPhase }) {
     <span
       role="status"
       title={copy.hostCheck}
-      className="inline-flex shrink-0 items-center gap-1.5 text-meta text-muted-foreground"
+      className="inline-flex shrink-0 items-center gap-1.5 text-meta font-normal text-muted-foreground"
     >
       <span
         aria-hidden="true"
@@ -47,7 +47,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
               variant="ghost"
               aria-current={selected === host.id}
               className={cn(
-                "h-auto min-h-10 w-full justify-start gap-2 px-2 py-1.5",
+                "h-auto min-h-10 w-full justify-start gap-2 px-2 py-1.5 font-normal",
                 selected === host.id && "border-hairline bg-card",
               )}
               onClick={() => {
@@ -58,7 +58,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
               <PlugsConnectedIcon aria-hidden="true" />
               <span
                 title={host.label}
-                className="min-w-0 flex-1 truncate text-left"
+                className="min-w-0 flex-1 truncate text-left text-ui font-medium"
               >
                 {host.label}
               </span>

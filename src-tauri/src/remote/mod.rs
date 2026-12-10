@@ -3,6 +3,7 @@
 
 mod bootstrap;
 pub mod host_commands;
+mod host_setup;
 pub mod hosts;
 pub(crate) mod persistent_terminal;
 pub mod preview;
@@ -342,6 +343,45 @@ pub async fn remote_host_probe(
 ) -> Result<(), String> {
     let state = Arc::clone(state.inner());
     work(move || ssh::probe(&state.hosts.get(&id)?.alias)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_setup_check(alias: String) -> Result<host_setup::HostSetupReport, String> {
+    work(move || host_setup::check(&alias)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_setup_install(
+    alias: String,
+    packages: Vec<host_setup::HostSetupPackage>,
+) -> Result<host_setup::HostSetupReport, String> {
+    work(move || host_setup::install(&alias, &packages)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_host_setup_open_install(
+    state: State<'_, Arc<RemoteState>>,
+    alias: String,
+    packages: Vec<host_setup::HostSetupPackage>,
+    cols: u16,
+    rows: u16,
+    on_output: Channel<RemoteTerminalEvent>,
+) -> Result<String, String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        host_setup::open_interactive(
+            &state.terminals,
+            &alias,
+            &packages,
+            cols,
+            rows,
+            move |event| on_output.send(event).is_ok(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

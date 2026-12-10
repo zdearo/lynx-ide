@@ -374,6 +374,37 @@ const MIGRATIONS: &[&str] = &[
          png       BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 49152),
          PRIMARY KEY (kind, target_id)
      ) WITHOUT ROWID;",
+    // Separate a task from the reusable worker and label reports before the worker takes another task.
+    // Older reports have no recorded assignment/origin; their text must not be attributed by guesswork.
+    "ALTER TABLE team_members ADD COLUMN work_item_id TEXT;
+     ALTER TABLE team_messages ADD COLUMN work_item_id TEXT;
+     ALTER TABLE team_messages ADD COLUMN report_origin TEXT;
+     ALTER TABLE team_messages ADD COLUMN report_session TEXT;
+     CREATE INDEX team_messages_work_item ON team_messages (work_item_id, report_origin, created_at);
+     CREATE TABLE team_work_history (
+         id                 TEXT PRIMARY KEY,
+         member_id          TEXT NOT NULL,
+         owner_id           TEXT NOT NULL REFERENCES team_members (id) ON DELETE CASCADE,
+         origin             TEXT,
+         role               TEXT NOT NULL,
+         task               TEXT NOT NULL,
+         acceptance         TEXT NOT NULL,
+         team_worktree      TEXT NOT NULL,
+         execution_worktree TEXT NOT NULL,
+         task_state         TEXT NOT NULL
+             CHECK (task_state IN ('pending', 'running', 'done', 'failed', 'cancelled'))
+     );
+     CREATE INDEX team_work_owner ON team_work_history (owner_id, origin);
+     CREATE INDEX team_work_member ON team_work_history (member_id);
+     CREATE TABLE team_work_archived_reports (
+         assignment_id TEXT NOT NULL REFERENCES team_work_history (id) ON DELETE CASCADE,
+         id            TEXT NOT NULL,
+         kind          TEXT NOT NULL,
+         body          TEXT NOT NULL,
+         created_at    INTEGER NOT NULL,
+         source_order  INTEGER NOT NULL,
+         PRIMARY KEY (assignment_id, id)
+     );",
 ];
 
 #[derive(Debug, thiserror::Error)]

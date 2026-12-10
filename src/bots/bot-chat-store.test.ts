@@ -4,6 +4,7 @@ import type { AccessRequest, ChatMessage, TurnRecord } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   botsConversation: vi.fn(),
+  botsConversationPage: vi.fn(),
   botsTurns: vi.fn(),
   botsQueueSend: vi.fn(),
   botsSendImage: vi.fn(),
@@ -1222,6 +1223,33 @@ describe("deciding an access request", () => {
     expect(current().thinking).toBe(false);
   });
 
+  it("does not approve a request before its reply drains, then approves without interrupting another turn", async () => {
+    showing([asked({ kind: "project", afterReply: "reply" })]);
+    useBotChatStore.getState().delta(THREAD, "ada", "Previous answer...");
+    useBotChatStore
+      .getState()
+      .added(THREAD, saved("reply", "Previous answer ends", "bot"));
+
+    expect(current().draining.reply).toBeDefined();
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+    expect(mocks.botsApproveAccess).not.toHaveBeenCalled();
+
+    useBotChatStore.getState().settled(THREAD, "reply");
+    mocks.botsTurns.mockResolvedValue(ok([turn("t2", "running", "Next task")]));
+    await useBotChatStore.getState().turnsChanged(THREAD);
+    useBotChatStore.getState().delta(THREAD, "ada", "Next answer...");
+    mocks.botsApproveAccess.mockResolvedValue(ok(REPLY));
+    mocks.botsConversation.mockResolvedValue(
+      ok([asked({ kind: "project", state: "approved" })]),
+    );
+
+    await useBotChatStore.getState().decideAccess(THREAD, "ada", ASK, true);
+
+    expect(mocks.botsApproveAccess).toHaveBeenCalledWith("ada", "t1", ASK);
+    expect(current().streaming).toBe("Next answer...");
+    expect(current().messages?.[0]?.request?.state).toBe("approved");
+  });
+
   it("a configuration change's approval is followed by the bot's wake, which streams in the thread", async () => {
     showing([
       asked({
@@ -1242,38 +1270,42 @@ describe("reopening the history", () => {
   beforeEach(() => {
     useBotChatStore.getState().forget(THREAD);
     resetMocks();
+    mocks.botsConversationPage.mockResolvedValue(historyPage([]));
   });
 
+  const historyPage = (messages: ChatMessage[]) =>
+    ok({ messages, olderCursor: null, newerCursor: null, pendingRequests: [] });
+
   it("starts one request across concurrent opens and reuses it on a warm return", async () => {
-    const read = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
-    mocks.botsConversation.mockReturnValue(read.promise);
+    const read = deferred<ReturnType<typeof historyPage>>();
+    mocks.botsConversationPage.mockReturnValue(read.promise);
     const store = useBotChatStore.getState();
     const opening = store.ensureHistory(THREAD);
     expect(store.ensureHistory(THREAD)).toBe(opening);
-    read.resolve(ok([saved("one", "Primeira", "user")]));
+    read.resolve(historyPage([saved("one", "Primeira", "user")]));
     await opening;
     store.added(THREAD, saved("two", "Mais recente", "user"));
     await store.ensureHistory(THREAD);
     expect(texts()).toEqual(["Primeira", "Mais recente"]);
-    expect(mocks.botsConversation).toHaveBeenCalledTimes(1);
+    expect(mocks.botsConversationPage).toHaveBeenCalledTimes(1);
     expect(mocks.botsTurns).toHaveBeenCalledTimes(1);
   });
 
   it("reads saved history when events have only supplied a partial snapshot", async () => {
     const store = useBotChatStore.getState();
     store.added(THREAD, saved("live", "Mensagem ao vivo", "user"));
-    mocks.botsConversation.mockResolvedValue(
-      ok([saved("first", "Histórico", "user")]),
+    mocks.botsConversationPage.mockResolvedValue(
+      historyPage([saved("first", "Histórico", "user")]),
     );
     await store.ensureHistory(THREAD);
     expect(texts()).toEqual(["Histórico", "Mensagem ao vivo"]);
   });
 
   it("retries if the first read failed", async () => {
-    mocks.botsConversation.mockRejectedValueOnce(new Error("bad disk"));
+    mocks.botsConversationPage.mockRejectedValueOnce(new Error("bad disk"));
     const store = useBotChatStore.getState();
     await expect(store.ensureHistory(THREAD)).rejects.toThrow("bad disk");
     await store.ensureHistory(THREAD);
-    expect(mocks.botsConversation).toHaveBeenCalledTimes(2);
+    expect(mocks.botsConversationPage).toHaveBeenCalledTimes(2);
   });
 });

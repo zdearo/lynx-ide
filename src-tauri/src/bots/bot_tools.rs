@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::agents::hook_hub::ToolHandler;
 
-use super::bot_access::{AccessRequest, AccessState, RegisteredRepos, RequestKind, find_repo};
+use super::bot_access::{AccessRequest, RegisteredRepos, RequestKind, find_repo};
 use super::bot_chat::{BotChat, RequestOutcome};
 use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::ChatMessage;
@@ -309,7 +309,15 @@ impl BotTools {
             .map_err(|error| error.to_string())?
         {
             RequestOutcome::Asked(message, thread) => {
-                (self.announce)(&bot_thread::key_of(session.bot(), &thread), &message);
+                // A direct turn publishes its requests with its saved reply. Only requests without
+                // a direct reply (for example, from a channel) are announced immediately.
+                if message
+                    .request
+                    .as_ref()
+                    .is_none_or(|asked| asked.after_reply.is_none())
+                {
+                    (self.announce)(&bot_thread::key_of(session.bot(), &thread), &message);
+                }
                 Ok(format!(
                     "Pedi à pessoa: {shown}. Ela aprova no chat, e você retoma a tarefa depois da aprovação."
                 ))
@@ -498,8 +506,7 @@ impl BotTools {
             kind: RequestKind::Project,
             items: vec![repo.name.clone()],
             repo_id: Some(repo.id.clone()),
-            state: AccessState::Pending,
-            configuration: None,
+            ..AccessRequest::default()
         };
         Ok(Prepared::Ask(
             request,
@@ -533,8 +540,7 @@ impl BotTools {
             kind: RequestKind::Commands,
             items: wanted,
             repo_id: None,
-            state: AccessState::Pending,
-            configuration: None,
+            ..AccessRequest::default()
         };
         Ok(Prepared::Ask(request, shown))
     }
@@ -858,6 +864,7 @@ mod tests {
         assert!(report["sdkModules"][0]["component"].is_null());
     }
 
+    use crate::bots::bot_access::AccessState;
     use std::path::PathBuf;
     use std::sync::Mutex;
 

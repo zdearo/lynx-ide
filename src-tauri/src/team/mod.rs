@@ -10,6 +10,7 @@ pub mod team_rules;
 pub mod team_service;
 pub mod team_session_members;
 pub mod team_store;
+pub(crate) mod team_work;
 
 #[cfg(test)]
 mod team_service_tests;

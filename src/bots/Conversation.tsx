@@ -12,11 +12,22 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import type { BotSummary, ChatMessage } from "@/bindings";
-import { isPending, refreshesBotsAfter } from "@/bots/access-request-model";
+import { commands, type BotSummary, type ChatMessage } from "@/bindings";
+import {
+  isPending,
+  refreshesBotsAfter,
+  visibleDecisionMessages,
+} from "@/bots/access-request-model";
 import { useBotsStore } from "@/bots/bots-store";
 import { CopyButton } from "@/bots/CopyButton";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
+import { useDecisionNavigation } from "@/bots/activity/decision-navigation";
+import { BotRunActivity } from "@/bots/activity/BotRunActivity";
+import {
+  noActivity,
+  observeBotActivity,
+  useBotActivityStore,
+} from "@/bots/activity/bot-activity-store";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotComposer } from "@/bots/BotComposer";
 import { BotMessageImage } from "@/bots/BotMessageImage";
@@ -53,6 +64,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { errorMessage } from "@/lib/error-message";
+import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
 const TIME = new Intl.DateTimeFormat(undefined, {
@@ -125,10 +137,11 @@ function ConversationThread({
   }, [scroll]);
 
   useEffect(() => {
+    if (!hasOpened) return;
     load(key).catch((error: unknown) =>
       toast.error(loadFailed, { description: errorMessage(error) }),
     );
-  }, [key, load, loadFailed]);
+  }, [hasOpened, key, load, loadFailed]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -222,7 +235,28 @@ const ConversationLog = memo(function ConversationLog({
       active ? threadOf(state, key) : frozen;
   }, [active, key]);
   const thread = useBotChatStore(selectThread);
-  const all = thread.messages ?? NO_MESSAGES;
+  const [detached, setDetached] = useState<{
+    messages: ChatMessage[];
+    olderCursor: string | null;
+    newerCursor: string | null;
+  } | null>(null);
+  const [readingHistory, setReadingHistory] = useState(false);
+  const all = useMemo(() => {
+    let messages = thread.messages ?? NO_MESSAGES;
+    if (detached) {
+      const current = new Map(messages.map((message) => [message.id, message]));
+      const pending = new Map(
+        thread.pendingRequests?.map((message) => [message.id, message]),
+      );
+      messages = detached.messages.flatMap((message) => {
+        const newer = current.get(message.id) ?? pending.get(message.id);
+        if (newer) return [newer];
+        if (message.request && isPending(message.request)) return [];
+        return [message];
+      });
+    }
+    return visibleDecisionMessages(messages, thread.draining);
+  }, [thread.messages, thread.pendingRequests, thread.draining, detached]);
   const [initialPosition] = useState(() =>
     boundedHistory ? savedReadingPosition(key) : undefined,
   );
@@ -236,21 +270,45 @@ const ConversationLog = memo(function ConversationLog({
     const range = boundedHistory
       ? historyRange(all, page)
       : { start: 0, end: all.length };
+    const rows = boundedHistory ? all.slice(range.start, range.end) : all;
+    const ids = new Set(rows.map(({ id }) => id));
     return {
       range,
-      rows: boundedHistory ? all.slice(range.start, range.end) : all,
+      rows,
       requests: boundedHistory
-        ? all.filter(
-            (message, index) =>
-              (index < range.start || index >= range.end) &&
+        ? visibleDecisionMessages(
+            [
+              ...new Map(
+                [...all, ...(thread.pendingRequests ?? [])].map((message) => [
+                  message.id,
+                  message,
+                ]),
+              ).values(),
+            ],
+            thread.draining,
+          ).filter(
+            (message) =>
+              !ids.has(message.id) &&
               message.request &&
               isPending(message.request),
           )
         : NO_MESSAGES,
     };
-  }, [all, boundedHistory, page]);
-  const browseEarlier = range.end < all.length;
-  const older = range.start > 0;
+  }, [all, boundedHistory, page, thread.pendingRequests, thread.draining]);
+  const visibleReplyIds = useMemo(
+    () =>
+      rows
+        .filter((row) => row.author !== "user" && !row.request)
+        .map((row) => row.id),
+    [rows],
+  );
+  useEffect(() => {
+    if (active) return observeBotActivity(key, visibleReplyIds);
+  }, [active, key, visibleReplyIds]);
+  const browseEarlier = detached !== null || range.end < all.length;
+  const older =
+    range.start > 0 ||
+    Boolean(detached ? detached.olderCursor : thread.olderCursor);
   const status = thread.status;
   const writer = thread.streamingAuthor ?? status?.author ?? null;
   const replying =
@@ -299,6 +357,7 @@ const ConversationLog = memo(function ConversationLog({
     const content = log.current;
     const tail = () => {
       restore.current = null;
+      setDetached(null);
       setPage(null);
     };
     registerTail(tail);
@@ -336,16 +395,123 @@ const ConversationLog = memo(function ConversationLog({
   }, [active, boundedHistory, key, rows, thread.draining]);
 
   function loadMore(direction: "older" | "newer") {
-    if (!viewport.current || !log.current) return;
-    restore.current = firstVisibleRow(viewport.current, log.current);
-    setPage(extendHistory(all, range, direction));
+    if (!viewport.current || !log.current || readingHistory) return;
+    const anchor = firstVisibleRow(viewport.current, log.current);
+    const within =
+      direction === "older" ? range.start > 0 : range.end < all.length;
+    if (within) {
+      restore.current = anchor;
+      setPage(extendHistory(all, range, direction));
+      return;
+    }
+    const older = direction === "older";
+    const cursor = older ? detached?.olderCursor : detached?.newerCursor;
+    if (detached && !cursor) return;
+    if (!detached && !older) return;
+    setReadingHistory(true);
+    const load =
+      detached && cursor
+        ? unwrap(
+            commands.botsConversationPage(
+              key,
+              older ? cursor : null,
+              null,
+              older ? null : cursor,
+              30,
+            ),
+          ).then((result) => {
+            setDetached({
+              messages: older
+                ? [...result.messages, ...detached.messages]
+                : [...detached.messages, ...result.messages],
+              olderCursor: older ? result.olderCursor : detached.olderCursor,
+              newerCursor: older ? detached.newerCursor : result.newerCursor,
+            });
+            return result.messages;
+          })
+        : useBotChatStore.getState().loadOlder(key);
+    void load
+      .then((additional) => {
+        if (!additional.length) return;
+        // Loading the page may have already notified the store. Restore only in
+        // the render that expands the visible range, not the interim snapshot.
+        restore.current = anchor;
+        setPage({
+          first: older ? additional[0].id : all[range.start].id,
+          last: older ? all[range.end - 1].id : (additional.at(-1)?.id ?? null),
+        });
+      })
+      .catch((error: unknown) =>
+        toast.error(copy.bots.chat.loadFailed, {
+          description: errorMessage(error),
+        }),
+      )
+      .finally(() => setReadingHistory(false));
   }
 
-  function jumpToMessage(id: string) {
-    jumpFromMenu.current = true;
-    restore.current = { id, offset: 8, focus: true };
-    setPage(aroundMessage(all, id));
-  }
+  const jumpToMessage = useCallback(
+    (id: string) => {
+      jumpFromMenu.current = true;
+      restore.current = { id, offset: 8, focus: true };
+      const wanted = aroundMessage(all, id);
+      if (wanted) {
+        setPage(wanted);
+        return;
+      }
+      void useBotChatStore
+        .getState()
+        .readAround(key, id)
+        .then(
+          (result) => {
+            setDetached(result);
+            setPage(aroundMessage(result.messages, id));
+          },
+          (error: unknown) =>
+            toast.error(copy.bots.chat.loadFailed, {
+              description: errorMessage(error),
+            }),
+        );
+    },
+    [all, key],
+  );
+
+  useEffect(() => {
+    if (!active) return;
+    return useDecisionNavigation.subscribe(({ target }) => {
+      if (target?.thread !== key) return;
+      useDecisionNavigation.setState({ target: null });
+      jumpToMessage(target.message);
+    });
+  }, [active, key, jumpToMessage]);
+
+  useEffect(() => {
+    if (
+      !active ||
+      thread.messages === null ||
+      !initialPosition ||
+      all.some(({ id }) => id === initialPosition.id)
+    )
+      return;
+    const shouldRestore = restore.current?.id === initialPosition.id;
+    if (!shouldRestore || detached) return;
+    let mounted = true;
+    void useBotChatStore
+      .getState()
+      .readAround(key, initialPosition.id)
+      .then((result) => {
+        if (!mounted || restore.current?.id !== initialPosition.id) return;
+        const next = aroundMessage(result.messages, initialPosition.id);
+        if (!next) return;
+        setDetached(result);
+        setPage(next);
+      })
+      .catch(() => {
+        // An unavailable old anchor shouldn't prevent the chat from opening.
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [active, all, detached, initialPosition, key, thread.messages]);
 
   const drain = useCallback(
     (id: string) => useBotChatStore.getState().settled(key, id),
@@ -469,6 +635,7 @@ const ConversationLog = memo(function ConversationLog({
               <Button
                 size="sm"
                 variant="ghost"
+                disabled={readingHistory}
                 onClick={() => loadMore("older")}
               >
                 {text.olderMessages}
@@ -498,6 +665,7 @@ const ConversationLog = memo(function ConversationLog({
             />
             {replying && !browseEarlier && (
               <Reply
+                thread={key}
                 bot={botOf(writer)}
                 streaming={thread.streaming}
                 streamKey={streamKeyOf(key, thread.streamId)}
@@ -516,13 +684,16 @@ const ConversationLog = memo(function ConversationLog({
           </div>
           {browseEarlier && (
             <div className="flex flex-wrap justify-center gap-2 px-3 pb-3">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => loadMore("newer")}
-              >
-                {text.newerMessages}
-              </Button>
+              {(range.end < all.length || detached?.newerCursor) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={readingHistory}
+                  onClick={() => loadMore("newer")}
+                >
+                  {text.newerMessages}
+                </Button>
+              )}
               <Button size="sm" variant="ghost" onClick={followLatest}>
                 {text.latestMessage}
               </Button>
@@ -669,14 +840,12 @@ const Message = memo(function Message({
   const text = copy.bots.chat;
   if (message.author === "error") {
     return (
-      <p
-        data-message-id={message.id}
-        tabIndex={-1}
-        role="alert"
-        className="pl-9 text-meta text-destructive"
-      >
-        {text.failed}: {message.text}
-      </p>
+      <div data-message-id={message.id} tabIndex={-1} className="pl-9">
+        <BotRunActivity thread={thread} replyId={message.id} />
+        <p role="alert" className="text-meta text-destructive">
+          {text.failed}: {message.text}
+        </p>
+      </div>
     );
   }
   const mine = message.author === "user";
@@ -716,6 +885,9 @@ const Message = memo(function Message({
             />
           )}
         </div>
+        {!mine && !message.request && (
+          <BotRunActivity thread={thread} replyId={message.id} />
+        )}
         <div className="mt-0.5 text-ui break-words">
           {mine ? (
             <p className="whitespace-pre-wrap">{message.text}</p>
@@ -821,12 +993,14 @@ const NO_SPANS: AtomicSpan[] = [];
  * arrives, the working status stands in for it.
  */
 function Reply({
+  thread,
   bot,
   streaming,
   streamKey,
   generative,
   wideReplies,
 }: {
+  thread: string;
   bot: BotSummary | null;
   streaming: string;
   /** Names the stream: a reply that finishes keeps the same key, so its text carries on. */
@@ -836,11 +1010,15 @@ function Reply({
   wideReplies: boolean;
 }) {
   const text = copy.bots.chat;
+  const hasActivity = useBotActivityStore(
+    (state) => (state[thread] ?? noActivity).running !== null,
+  );
   return (
     <article className="flex items-start gap-3" aria-busy="true">
       {bot && <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />}
       <div className={bot ? "min-w-0 flex-1" : "min-w-0 flex-1 pl-9"}>
         {bot && <div className="text-ui font-medium">{bot.name}</div>}
+        <BotRunActivity thread={thread} live />
         {streaming ? (
           <div className="mt-0.5 text-ui break-words">
             <Paced
@@ -865,7 +1043,7 @@ function Reply({
               }
             </Paced>
           </div>
-        ) : (
+        ) : !hasActivity ? (
           <span
             role="status"
             className="mt-1 inline-flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1 text-meta text-muted-foreground"
@@ -873,7 +1051,7 @@ function Reply({
             {text.working}
             <ThinkingDots />
           </span>
-        )}
+        ) : null}
       </div>
     </article>
   );

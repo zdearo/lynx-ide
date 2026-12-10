@@ -1,4 +1,9 @@
-import { GlobeIcon, InfoIcon, TerminalIcon } from "@phosphor-icons/react";
+import {
+  ActivityIcon,
+  ChatsIcon,
+  GearIcon,
+  GlobeIcon,
+} from "@phosphor-icons/react";
 
 import type { IconComponent } from "@/components/icons/icon-component";
 import type { RightPanelTabId } from "@/right-panel/right-panel-store";
@@ -7,7 +12,7 @@ import { copy } from "@/ui-copy";
 /** The Bots-view sections that the conversation bar can show. */
 export type BotPanelTabId = Extract<
   RightPanelTabId,
-  "bot-details" | "bot-agents" | "bot-browser"
+  "bot-details" | "bot-agents" | "bot-conversations" | "bot-browser"
 >;
 
 /**
@@ -23,14 +28,19 @@ export interface BotPanelTabMeta {
 
 export const BOT_PANEL_TAB_META: readonly BotPanelTabMeta[] = [
   {
-    id: "bot-details",
-    label: copy.bots.details.tab,
-    icon: InfoIcon,
+    id: "bot-agents",
+    label: copy.bots.activity.tab,
+    icon: ActivityIcon,
   },
   {
-    id: "bot-agents",
-    label: copy.bots.agents.tab,
-    icon: TerminalIcon,
+    id: "bot-conversations",
+    label: copy.bots.activity.conversations,
+    icon: ChatsIcon,
+  },
+  {
+    id: "bot-details",
+    label: copy.bots.activity.configuration,
+    icon: GearIcon,
   },
   {
     id: "bot-browser",
@@ -41,16 +51,20 @@ export const BOT_PANEL_TAB_META: readonly BotPanelTabMeta[] = [
 
 /**
  * The section buttons that make sense for the current Bots-view pick. A bot
- * has all three; a channel only has details (it renders `ChannelDetails`);
+ * has all sections; channels share work activity and expose their own configuration;
  * with nothing picked, details remains the fallback that explains the pick.
  */
 export function visibleBotPanelTabs(
   hasBot: boolean,
   hasChannel: boolean,
 ): readonly BotPanelTabMeta[] {
-  if (!hasBot || hasChannel) {
-    return BOT_PANEL_TAB_META.filter((tab) => tab.id === "bot-details");
+  if (hasChannel) {
+    return BOT_PANEL_TAB_META.filter(
+      (tab) => tab.id === "bot-details" || tab.id === "bot-agents",
+    );
   }
+  if (!hasBot)
+    return BOT_PANEL_TAB_META.filter((tab) => tab.id === "bot-details");
   return BOT_PANEL_TAB_META;
 }
 

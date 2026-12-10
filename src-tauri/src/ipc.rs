@@ -5,10 +5,10 @@ use tauri_specta::{Builder, collect_commands, collect_events};
 
 use crate::agents::agent_commands as agents;
 use crate::app_info;
-use crate::bots::bot_turn_ipc::BotTurnsChanged;
+use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
-    BotReplyDelta, ChannelStatus, ChatGptAuthChanged, ChatMessageAdded,
+    BotCommandsChanged, BotReplyDelta, ChannelStatus, ChatGptAuthChanged, ChatMessageAdded,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
 use crate::browser::recording_commands as recording;
@@ -95,6 +95,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_create,
             bots::bots_get,
             bots::bots_conversation,
+            bots::bots_conversation_page,
+            bots::bots_activity,
             bots::bots_chat,
             bots::bots_update_instructions,
             bots::bots_update_profile,
@@ -107,6 +109,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_worker_grants,
             bots::bots_revoke_workers,
             bots::bots_workers,
+            bots::bots_work,
             bots::bots_update_setup,
             bots::bots_approval_mode,
             bots::bots_set_approval_mode,
@@ -316,6 +319,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             ChatGptAuthChanged,
             BotReplyDelta,
             BotTurnsChanged,
+            BotActivityChanged,
+            BotCommandsChanged,
             ChannelStatus,
             ChatMessageAdded,
             McpApprovalsChanged,

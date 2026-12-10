@@ -1,5 +1,5 @@
 //! A bot's threads: separate conversations with the same bot. Each lives in
-//! `bots/<id>/threads/<thread>/`, with its own `conversation.json` and a `thread.json` holding its
+//! `bots/<id>/threads/<thread>/`, with its own history and a `thread.json` holding its
 //! title. What belongs to the bot (its instructions, memory, skills, commands) is shared by all of
 //! its threads. A thread with no title yet shows as untitled, and takes its title from its first message.
 
@@ -18,7 +18,6 @@ use crate::unix_secs::UnixSecs;
 
 const THREADS_DIR: &str = "threads";
 const META_FILE: &str = "thread.json";
-const CONVERSATION_FILE: &str = "conversation.json";
 const MAX_TITLE: usize = 60;
 /// How much of a first message becomes the title.
 const TITLE_FROM_MESSAGE: usize = 40;
@@ -49,14 +48,7 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
         .into_iter()
         .filter_map(|thread| {
             let dir = dir(bot_dir, &thread).ok()?;
-            let message = bot_conversation::read(&dir)
-                .ok()?
-                .into_iter()
-                .rev()
-                .find(|message| {
-                    message.author != Author::Error
-                        && (!message.text.trim().is_empty() || message.image.is_some())
-                })?;
+            let message = bot_conversation::latest_visible(&dir).ok()??;
             Some((thread, message))
         })
         .max_by_key(|(_, message)| message.at)?;
@@ -224,9 +216,9 @@ fn read_all(bot_dir: &Path) -> Vec<ThreadSummary> {
 
 fn summary(id: &str, dir: &Path) -> Option<ThreadSummary> {
     let meta = read_meta(dir)?;
-    let updated = fs::metadata(dir.join(CONVERSATION_FILE))
-        .and_then(|file| file.modified())
-        .map(UnixSecs::from_system_time)
+    let updated = bot_conversation::updated_at(dir)
+        .ok()
+        .flatten()
         .unwrap_or(meta.created_at);
     Some(ThreadSummary {
         id: id.to_owned(),
@@ -288,7 +280,7 @@ mod tests {
         // The conversation file's time is what orders them.
         let touched = super::dir(dir.path(), &first.id)
             .expect("dir")
-            .join(CONVERSATION_FILE);
+            .join(bot_conversation::LEGACY_CONVERSATION_FILE);
         fs::write(&touched, "[]").expect("write");
         let file = fs::File::options()
             .write(true)

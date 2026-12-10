@@ -1,6 +1,9 @@
 import type { ComponentType } from "react";
 import { BrowserTabPanel } from "@/browser/BrowserTabPanel";
-import { BotAgentsPanel } from "@/bots/BotAgentsPanel";
+import {
+  BotActivityPanel,
+  BotConversationsPanel,
+} from "@/bots/activity/BotActivityPanel";
 import { BotBrowserPanel } from "@/bots/BotBrowserPanel";
 import { BotDetailsPanel } from "@/bots/BotDetailsPanel";
 import { ChangesPanel } from "@/changes/ChangesPanel";
@@ -72,7 +75,8 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
 
 const BOT_PANELS: Record<BotPanelTabId, ComponentType> = {
   "bot-details": BotDetailsPanel,
-  "bot-agents": BotAgentsPanel,
+  "bot-agents": BotActivityPanel,
+  "bot-conversations": BotConversationsPanel,
   "bot-browser": BotBrowserPanel,
 };
 

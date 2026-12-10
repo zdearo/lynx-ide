@@ -5469,7 +5469,7 @@ await session("?mock=full", 1380, 820, async (p) => {
     .click();
   await wizard.waitFor({ state: "detached" });
 
-  await p.getByRole("button", { name: "Bot details", exact: true }).click();
+  await p.getByRole("button", { name: "Configuration", exact: true }).click();
   await p.getByRole("button", { name: /^Usage/ }).click();
   const usage = p.getByRole("dialog", { name: "Usage", exact: true });
   await refresh(usage).waitFor();
@@ -5790,10 +5790,45 @@ await session("?mock=empty", 1400, 800, async (p) => {
 
   // A bot asks to read a registered repository: the request is a card in the chat. Approving it grants the
   // read, and the bot answers in the same conversation.
+  await botLog.evaluate((log) => {
+    const check = () => {
+      const text = log.textContent;
+      if (text.includes("Wants access to this project and its team")) {
+        log.dataset.decisionEarly ||= String(
+          !text.includes("Aguardo sua decisão."),
+        );
+      }
+    };
+    new MutationObserver(check).observe(log, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
   await message.fill("preciso de acesso ao lynx");
   await message.press("Enter");
   const approve = p.getByRole("button", { name: "Approve", exact: true });
+  await botLog
+    .getByText("Pedi à pessoa para ler o lynx.", { exact: true })
+    .waitFor();
+  check(
+    "no request card is shown while the bot explains what it needs",
+    (await approve.count()) === 0,
+  );
   await approve.waitFor({ timeout: 3000 });
+  check(
+    "the card first appears after the fully drawn reply, in order and ready to use",
+    (await approve.isEnabled()) &&
+      (await botLog.evaluate((log) => {
+        const lines = log.textContent;
+        const final = lines.indexOf("Aguardo sua decisão.");
+        return (
+          log.dataset.decisionEarly === "false" &&
+          final >= 0 &&
+          final < lines.indexOf("Wants access to this project and its team")
+        );
+      })),
+  );
   check(
     "a request to read a repository is a card with approve and refuse",
     (await p
@@ -5898,7 +5933,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 
   const detailsButton = p.getByRole("button", {
-    name: "Bot details",
+    name: "Configuration",
     exact: true,
   });
   const browserButton = p.getByRole("button", {
@@ -5918,7 +5953,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
       (await browserButton.count()) === 1 &&
       (await detailsButton.getAttribute("aria-pressed")) === "true" &&
       (await sidePanel
-        .getByRole("button", { name: "Bot details", exact: true })
+        .getByRole("button", { name: "Configuration", exact: true })
         .count()) === 0 &&
       (await p.getByRole("tab", { name: "Files", exact: true }).count()) === 0,
     `details ${await detailsButton.count()}, browser ${await browserButton.count()}, files ${await p.getByRole("tab", { name: "Files", exact: true }).count()}`,
@@ -5978,10 +6013,11 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .click();
 
   // A command the bot leaves running is in its Agents tab, with the end of its output, and can be stopped.
-  await p.getByRole("button", { name: "Agents", exact: true }).click();
+  await p.getByRole("button", { name: "Activity", exact: true }).click();
   check(
-    "with nothing left running, the Agents tab says so",
-    (await p.getByText("No commands running.", { exact: false }).count()) === 1,
+    "empty activity does not show fictitious running commands",
+    (await p.getByRole("list", { name: "Commands", exact: true }).count()) ===
+      0,
   );
   await message.fill("deixa rodando");
   await message.press("Enter");
@@ -6009,7 +6045,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByRole("button", { name: "Stop minha-cli serve", exact: true })
       .count()) === 0,
   );
-  await p.getByRole("button", { name: "Bot details", exact: true }).click();
+  await p.getByRole("button", { name: "Conversations", exact: true }).click();
 
   // A bot's threads are separate conversations under it: the first message titles one, a new one
   // starts empty, and each keeps what was said in it.
@@ -6069,7 +6105,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
     (await threadList.getByRole("listitem").count()) === 1,
   );
   await search.fill("");
-  await p.getByRole("button", { name: "Hide threads", exact: true }).click();
+  await p.getByRole("button", { name: "Conversations", exact: true }).click();
   await p.waitForTimeout(200);
   check(
     "the column of threads can be hidden, and shown again",
@@ -6077,7 +6113,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByRole("textbox", { name: "Search threads", exact: true })
       .count()) === 0,
   );
-  await p.getByRole("button", { name: "Show threads", exact: true }).click();
+  await p.getByRole("button", { name: "Conversations", exact: true }).click();
   await threadList
     .getByText("Oi, tudo bem?", { exact: true })
     .waitFor({ timeout: 3000 });
@@ -6144,6 +6180,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 
   // Where the bot may start agents is listed with the access it was given, and can be taken back.
+  await detailsButton.click();
   await sidePanel.getByRole("button", { name: /^Projects/ }).click();
   const projectsDialog = p.getByRole("dialog", {
     name: "Projects",
@@ -6329,8 +6366,9 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByText("Bento", { exact: true })
       .count()) === 1 &&
       (await sidePanel.getByText("engenharia").count()) >= 1 &&
-      (await p.getByRole("button", { name: "Agents", exact: true }).count()) ===
-        0 &&
+      (await p
+        .getByRole("button", { name: "Activity", exact: true })
+        .count()) === 1 &&
       (await p
         .getByRole("button", { name: "Bot browser", exact: true })
         .count()) === 0,
@@ -6568,6 +6606,9 @@ await session("?mock=full", 1440, 900, async (p) => {
   await composer.fill("Unsent draft");
   await settle(p, 300);
   const beforeSwitch = await anchor();
+  const beforeReturn = await p.evaluate(() =>
+    window.__lynxMock.botHistoryReads(),
+  );
   await projects.click();
   await log.waitFor({ state: "detached" });
   await p.evaluate(() =>
@@ -6590,8 +6631,9 @@ await session("?mock=full", 1440, 900, async (p) => {
       Math.abs(reopened?.offset - beforeSwitch?.offset) < 2 &&
       (await composer.inputValue()) === "Unsent draft" &&
       (await messages.count()) === 30 &&
-      JSON.stringify(before) === JSON.stringify(after),
-    JSON.stringify({ beforeSwitch, reopened, before, after }),
+      JSON.stringify(beforeReturn) === JSON.stringify(after) &&
+      beforeReturn.conversation === before.conversation + 1,
+    JSON.stringify({ beforeSwitch, reopened, before, beforeReturn, after }),
   );
 
   await hidden.press("Enter");
@@ -6610,6 +6652,7 @@ await session("?mock=full", 1440, 900, async (p) => {
     String(focus),
   );
   await p.getByRole("button", { name: "Load newer messages" }).click();
+  await settle(p, 300);
   check(
     "paging forward leaves earlier history accessible",
     (await messages.count()) === 60,
@@ -6624,6 +6667,21 @@ await session("?mock=full", 1440, 900, async (p) => {
         (view) => view.scrollHeight - view.clientHeight - view.scrollTop < 2,
       )),
   );
+
+  const activity = p.getByRole("button", { name: "Activity", exact: true });
+  await activity.click();
+  const inbox = p.getByRole("region", { name: "Needs you", exact: true });
+  await inbox.getByRole("button", { name: /^## History 13/ }).click();
+  await request.getByRole("button", { name: "Approve", exact: true }).waitFor();
+  check(
+    "the Activity link restores the original decision and does not duplicate the approval or change the draft",
+    (await log
+      .getByRole("button", { name: "Approve", exact: true })
+      .count()) === 1 && (await composer.inputValue()) === "Unsent draft",
+  );
+  await activity.click();
+  await p.getByRole("button", { name: "Jump to latest" }).click();
+  await latest.waitFor();
 
   // This anchor is still in the recent page. A burst that arrives before the
   // restored viewport dispatches its scroll event must not slide the page.
@@ -6689,10 +6747,10 @@ await session("?mock=full", 760, 800, async (p) => {
   await settle(p, 300);
 
   const detailsButton = p.getByRole("button", {
-    name: "Bot details",
+    name: "Configuration",
     exact: true,
   });
-  const agentsButton = p.getByRole("button", { name: "Agents", exact: true });
+  const agentsButton = p.getByRole("button", { name: "Activity", exact: true });
   const browserButton = p.getByRole("button", {
     name: "Bot browser",
     exact: true,
@@ -6722,10 +6780,11 @@ await session("?mock=full", 760, 800, async (p) => {
   check(
     "pressing Agents opens Agents without duplicating the section buttons inside",
     (await agentsButton.getAttribute("aria-pressed")) === "true" &&
-      (await sidePanel.getByText("No agents yet.", { exact: false }).count()) >=
-        1 &&
       (await sidePanel
-        .getByRole("button", { name: "Agents", exact: true })
+        .getByText("No work has been assigned yet.", { exact: false })
+        .count()) >= 1 &&
+      (await sidePanel
+        .getByRole("button", { name: "Activity", exact: true })
         .count()) === 0,
   );
 
@@ -6783,7 +6842,10 @@ for (const width of [760, 1600]) {
       }));
     const closed = await availableWidth();
 
-    const details = p.getByRole("button", { name: "Bot details", exact: true });
+    const details = p.getByRole("button", {
+      name: "Configuration",
+      exact: true,
+    });
     await details.click();
     await settle(p, 300);
     const open = await availableWidth();
@@ -6863,10 +6925,10 @@ await session("?mock=full", 1360, 600, async (p) => {
     JSON.stringify({ before, after, inline: await inline.count() }),
   );
 
-  await p.getByRole("button", { name: "Agents", exact: true }).click();
+  await p.getByRole("button", { name: "Activity", exact: true }).click();
   const workerList = p
     .getByRole("complementary", { name: "Side panel" })
-    .getByRole("list", { name: "Agents", exact: true });
+    .locator('[data-activity-group="working"]');
   await workerList.getByText(tasks[0], { exact: true }).waitFor();
   check(
     "the same workers remain available in the Agents sidebar",

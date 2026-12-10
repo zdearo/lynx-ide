@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use chrono::{DateTime, FixedOffset, Local};
 use serde_json::Value;
 
+use super::bot_activity::{self, ActivityNotify, ActivitySnapshot, TurnTrace};
 use super::bot_chat::{Turn, reply_of};
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotDetail, BotError};
@@ -48,6 +49,7 @@ pub struct ChannelChat {
     busy: Mutex<HashSet<String>>,
     /// Jev, once the app has one. Without it the router picks.
     decider: OnceLock<Arc<dyn RoomDecider>>,
+    activity: OnceLock<ActivityNotify>,
     /// What stops the answer of each channel that is answering.
     stops: Mutex<HashMap<String, Arc<StopState>>>,
 }
@@ -68,6 +70,7 @@ impl ChannelChat {
             file: Mutex::new(()),
             busy: Mutex::new(HashSet::new()),
             decider: OnceLock::new(),
+            activity: OnceLock::new(),
             stops: Mutex::new(HashMap::new()),
         }
     }
@@ -99,6 +102,20 @@ impl ChannelChat {
     /// Lets a decision model pick who answers a message that names nobody.
     pub fn attach_decider(&self, decider: Arc<dyn RoomDecider>) {
         let _ = self.decider.set(decider);
+    }
+
+    pub fn attach_activity(&self, notify: ActivityNotify) {
+        let _ = self.activity.set(notify);
+    }
+
+    pub fn activity(
+        &self,
+        id: &str,
+        after: Option<u32>,
+        replies: &[String],
+    ) -> Result<ActivitySnapshot, BotError> {
+        let (dir, _) = channel::open(&self.channels_dir, id)?;
+        bot_activity::snapshot(&dir, after, replies)
     }
 
     pub fn list(&self) -> Result<Vec<ChannelSummary>, BotError> {
@@ -139,6 +156,23 @@ impl ChannelChat {
             id: id.to_owned(),
         };
         Ok((dir, settings, turn))
+    }
+
+    pub fn history_page(
+        &self,
+        id: &str,
+        before: Option<&str>,
+        around: Option<&str>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<bot_conversation::ConversationPage, BotError> {
+        let (dir, _) = channel::open(&self.channels_dir, id)?;
+        let _guard = self.lock();
+        match (around, after) {
+            (Some(anchor), _) => bot_conversation::page_around(&dir, anchor, limit),
+            (None, Some(cursor)) => bot_conversation::page_after(&dir, cursor, limit),
+            (None, None) => bot_conversation::page(&dir, before, limit),
+        }
     }
 
     /// The conversation of a channel, oldest message first.
@@ -222,10 +256,20 @@ impl ChannelChat {
             sink.status("answering", Some(bot.id.as_str()), &waiting);
             let prompt = answer_prompt(Local::now().fixed_offset(), &context, &members, bot);
             *stop.speaker.lock().unwrap_or_else(PoisonError::into_inner) = Some(bot.id.clone());
-            let answer = answer_member(&bot.id, &prompt, sink);
+            let reply_id = uuid::Uuid::new_v4().to_string();
+            let trace = TurnTrace::begin(
+                &dir,
+                run_session(&bot.id, id).conversation().to_string(),
+                &bot.id,
+                reply_id.clone(),
+                self.claude.plan_of(&bot.id).confidential,
+                self.activity.get().cloned(),
+            );
+            let answer = trace.observe(|| answer_member(&bot.id, &prompt, sink));
             *stop.speaker.lock().unwrap_or_else(PoisonError::into_inner) = None;
             if self.claude.plan_of(&bot.id).confidential {
-                // The bot took a confidential source while it answered: its answer stays out of the channel.
+                // A newly protected response cannot publish its reply or history.
+                trace.discard();
                 self.save(
                     &dir,
                     ChatMessage::new(Author::Error, &confidential_notice(bot)),
@@ -233,7 +277,8 @@ impl ChannelChat {
                 )?;
                 break;
             }
-            let reply = reply_of(&answer).spoken_by(&bot.id);
+            let mut reply = reply_of(&answer).spoken_by(&bot.id);
+            reply.id = reply_id;
             let mut notice = None;
             if answer.ok && !answer.stopped {
                 let mut handed = handoffs(&answer.text, &bot.id, &members, &queue);
@@ -246,6 +291,7 @@ impl ChannelChat {
                 }
             }
             self.save(&dir, reply.clone(), sink)?;
+            trace.finish(&answer);
             context.push(reply);
             if let Some(text) = notice {
                 self.save(&dir, ChatMessage::new(Author::Error, &text), sink)?;

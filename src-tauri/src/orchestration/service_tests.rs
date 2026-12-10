@@ -3902,3 +3902,214 @@ fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_re
         );
     }
 }
+
+#[test]
+fn bot_work_preserves_reports_without_reusing_an_old_assignments_terminal() {
+    use crate::orchestration::bot_work::BotWorkStatus;
+
+    let fixture = fixture();
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".to_owned(),
+            role: "Docs".to_owned(),
+            worktree: WORKTREE.to_owned(),
+        })
+        .expect("the bot joins");
+    let first = "bot:docs:thread-1";
+    let second = "bot:docs:ch-dev";
+    let (worker, session) = bot_worker(&fixture, first, "Writer");
+    let work = |origin| {
+        fixture
+            .orchestration
+            .bot_work("docs", origin)
+            .expect("work")
+    };
+    assert_eq!(
+        work(Some(first))[0].session_id.as_deref(),
+        Some(session.as_str())
+    );
+    assert_eq!(work(Some(first))[0].team_worktree, WORKTREE);
+    let initial_id = work(Some(first))[0].id.clone();
+    fixture.host.set_status(&session, AgentStatus::Done);
+    let report_text = format!("worker result\u{7} {}", "á".repeat(1000));
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, &report_text)
+        .expect("done");
+    let report_id = fixture.team.messages_of(&worker.id).expect("reports")[0]
+        .id
+        .clone();
+    fixture
+        .team
+        .record_turn_changes(
+            &report_id,
+            &TurnChanges {
+                started_at: 1,
+                ended_at: 2,
+                shared: false,
+                truncated: false,
+                files: Vec::new(),
+            },
+        )
+        .expect("capture exists even if zero files changed");
+    let current = &work(Some(first))[0];
+    assert_eq!(current.status, BotWorkStatus::Done);
+    assert_eq!(current.reports[0].id, report_id);
+    assert!(current.reports[0].has_changes);
+    assert_eq!(current.reports[0].body.chars().count(), 801);
+    assert!(!current.reports[0].body.contains('\u{7}'));
+
+    fixture
+        .orchestration
+        .assign(second, &worker.id, "Refine", "Check links")
+        .expect("reuse terminal");
+    let historical = &work(Some(first))[0];
+    let reassigned = &work(Some(second))[0];
+    assert_eq!(historical.id, initial_id);
+    assert_eq!(historical.status, BotWorkStatus::Done);
+    assert_eq!(historical.reports[0].id, report_id);
+    assert!(historical.session_id.is_none());
+    assert_ne!(reassigned.id, historical.id);
+    assert_eq!(reassigned.member_id, historical.member_id);
+    assert_eq!(reassigned.task, "Refine");
+    assert_eq!(reassigned.acceptance, "Check links");
+    assert_eq!(
+        reassigned.status,
+        BotWorkStatus::Unknown,
+        "the old Done hook is not the new task's outcome"
+    );
+    assert!(reassigned.reports.is_empty());
+    assert_eq!(reassigned.session_id.as_deref(), Some(session.as_str()));
+    assert_eq!(work(None).len(), 2);
+    assert!(
+        fixture
+            .orchestration
+            .bot_work("other", Some(first))
+            .is_err()
+    );
+
+    // The read model never consumes reports; the exact original caller still gets its unread result.
+    let unread = fixture.team.take_unread_reports(first).expect("unread");
+    assert_eq!(unread[0].id, report_id);
+    assert!(
+        fixture
+            .team
+            .take_unread_reports(second)
+            .expect("other unread")
+            .is_empty()
+    );
+    // User terminal closure dismisses the Team holder and prunes its source reports. Work, unlike
+    // the terminal, stays usable; there is correctly no link to the original capture anymore.
+    assert!(
+        fixture
+            .team
+            .dismiss_holder(&session)
+            .expect("close terminal holder")
+    );
+    assert!(
+        fixture
+            .team
+            .messages_of(&worker.id)
+            .expect("no messages")
+            .is_empty()
+    );
+    let dismissed = &work(Some(first))[0];
+    assert_eq!(dismissed.id, initial_id);
+    assert_eq!(dismissed.status, BotWorkStatus::Done);
+    assert_eq!(dismissed.reports[0].id, report_id);
+    assert!(!dismissed.reports[0].has_changes);
+    assert!(dismissed.session_id.is_none());
+    assert_eq!(work(Some(second))[0].status, BotWorkStatus::Stopped);
+    fixture
+        .team
+        .remove_bot("docs")
+        .expect("bot removal clears private history");
+    assert!(work(None).is_empty());
+}
+
+#[test]
+fn bot_work_is_bounded_and_respects_scope_without_terminal_or_exchange_text() {
+    use crate::orchestration::bot_work::BotWorkStatus;
+    use crate::team::team_model::{TeamExchange, TeamMessage};
+
+    let fixture = fixture();
+    for bot in ["docs", "different"] {
+        fixture
+            .team
+            .add_member(NewTeamMember::Bot {
+                bot_id: bot.to_owned(),
+                role: bot.to_owned(),
+                worktree: WORKTREE.to_owned(),
+            })
+            .expect("bot");
+    }
+    let origin = "bot:docs:thread-1";
+    let (worker, terminal) = bot_worker(&fixture, origin, "Writer");
+    let (other, _) = bot_worker(&fixture, "bot:different:thread-1", "Other writer");
+    let waiting = fixture
+        .orchestration
+        .add_member(
+            origin,
+            None,
+            "Review",
+            "Review",
+            "",
+            vec![worker.id.clone()],
+        )
+        .expect("queued work records origin without starting");
+    fixture
+        .team
+        .add_exchange(&TeamExchange {
+            id: "separate-questions-table".to_owned(),
+            kind: MessageKind::Question,
+            body: "private member exchange".to_owned(),
+            from_member_id: worker.id.clone(),
+            to_member_id: waiting.id.clone(),
+            created_at: 99,
+        })
+        .expect("stored exchange");
+    for number in 1..=8 {
+        fixture
+            .team
+            .add_message(&TeamMessage {
+                id: format!("notice-{number}"),
+                member_id: worker.id.clone(),
+                kind: MessageKind::NeedsYou,
+                body: format!("notice {number}"),
+                created_at: number,
+            })
+            .expect("notice");
+    }
+
+    let projected = fixture
+        .orchestration
+        .bot_work("docs", Some(origin))
+        .expect("work");
+    assert_eq!(projected.len(), 2);
+    let writer = projected
+        .iter()
+        .find(|item| item.member_id == worker.id)
+        .expect("writer");
+    let review = projected
+        .iter()
+        .find(|item| item.member_id == waiting.id)
+        .expect("review");
+    assert_eq!(review.status, BotWorkStatus::Waiting);
+    assert!(review.session_id.is_none());
+    assert_eq!(review.depends_on, [worker.id]);
+    assert_eq!(writer.reports.len(), 5);
+    assert_eq!(writer.reports[0].body, "notice 8");
+    assert_eq!(writer.reports[4].body, "notice 4");
+    assert!(projected.iter().all(|item| item.member_id != other.id));
+    let serialized = serde_json::to_string(&projected).expect("json");
+    assert!(!serialized.contains("private member exchange"));
+    assert!(!serialized.contains(&format!("the screen of {terminal}")));
+    assert!(
+        fixture
+            .orchestration
+            .bot_work("docs", Some("bot:docs:other"))
+            .expect("other origin")
+            .is_empty()
+    );
+}

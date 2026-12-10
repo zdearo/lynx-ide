@@ -42,6 +42,76 @@ use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
 
+/// The recent executions and the traces for messages in the visible page.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_activity(
+    chat: State<'_, Arc<BotChat>>,
+    channels: State<'_, Arc<ChannelChat>>,
+    conversation: String,
+    after: Option<u32>,
+    reply_ids: Vec<String>,
+) -> Result<super::bot_activity::ActivitySnapshot, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let channels = Arc::clone(channels.inner());
+    run_blocking(move || {
+        if reply_ids.len() > 100 || reply_ids.iter().any(|id| id.len() > 128) {
+            return Err(AppError::ChangeRefused("Invalid bot activity query"));
+        }
+        let key = conversation
+            .parse::<ConversationKey>()
+            .map_err(|_| AppError::ChangeRefused("Unknown conversation"))?;
+        Ok(match key {
+            ConversationKey::Thread { bot, thread } => {
+                chat.activity(&bot, &thread, after, &reply_ids)?
+            }
+            ConversationKey::Channel { id } => channels.activity(&id, after, &reply_ids)?,
+        })
+    })
+    .await
+}
+
+/// Returns at most one window of history, plus outstanding decisions.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_conversation_page(
+    chat: State<'_, Arc<BotChat>>,
+    channels: State<'_, Arc<ChannelChat>>,
+    conversation: String,
+    before: Option<String>,
+    around: Option<String>,
+    after: Option<String>,
+    limit: u32,
+) -> Result<super::bot_conversation::ConversationPage, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let channels = Arc::clone(channels.inner());
+    run_blocking(move || {
+        if [&before, &around, &after]
+            .into_iter()
+            .filter(|cursor| cursor.is_some())
+            .count()
+            > 1
+        {
+            return Err(AppError::ChangeRefused(
+                "Only one conversation cursor can be used",
+            ));
+        }
+        let key = conversation
+            .parse::<ConversationKey>()
+            .map_err(|_| AppError::ChangeRefused("Unknown conversation"))?;
+        let (before, around, after) = (before.as_deref(), around.as_deref(), after.as_deref());
+        Ok(match key {
+            ConversationKey::Thread { bot, thread } => {
+                chat.history_page(&bot, &thread, before, around, after, limit)?
+            }
+            ConversationKey::Channel { id } => {
+                channels.history_page(&id, before, around, after, limit)?
+            }
+        })
+    })
+    .await
+}
+
 /// Every bot in the bots folder, by name.
 #[tauri::command]
 #[specta::specta]
@@ -529,8 +599,8 @@ pub async fn bots_approve_access(
                     asked.kind == RequestKind::Configuration,
                 ))
             })?;
+        let session = SessionKey::thread(&id, &thread);
         if configuration {
-            let session = SessionKey::thread(&id, &thread);
             chat.wake(&session, &note);
             BotChat::kick(Arc::clone(&chat), session);
             return Ok(BotReply {
@@ -548,12 +618,26 @@ pub async fn bots_approve_access(
             }
             .emit(&app);
         };
-        let message = chat.resume(&id, &thread, &note, &mut on_text)?;
-        BotChat::kick(Arc::clone(&chat), SessionKey::thread(&id, &thread));
-        Ok::<_, AppError>(BotReply {
-            ok: message.author == Author::Bot,
-            text: message.text,
-        })
+        match chat.resume(&id, &thread, &note, &mut on_text) {
+            Ok(message) => {
+                BotChat::kick(Arc::clone(&chat), session);
+                Ok::<_, AppError>(BotReply {
+                    ok: message.author == Author::Bot,
+                    text: message.text,
+                })
+            }
+            Err(BotError::Busy) => {
+                // This request's reply is already visible, but a newer turn may be running.
+                // The approval was applied once; queue only its continuation.
+                chat.wake(&session, &note);
+                BotChat::kick(Arc::clone(&chat), session);
+                Ok(BotReply {
+                    ok: true,
+                    text: note,
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
     })
     .await
 }
@@ -786,6 +870,31 @@ pub async fn bots_workers(
 ) -> Result<Vec<WorkerRow>, IpcError> {
     let orchestration = Arc::clone(orchestration.inner());
     run_blocking(move || Ok::<_, AppError>(orchestration.workers_of_bot(&id)?)).await
+}
+
+/// The persisted work items and current worker projections for a bot or one exact origin.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_work(
+    orchestration: State<'_, Arc<Orchestration>>,
+    root: State<'_, Arc<BotsRoot>>,
+    bot: String,
+    origin: Option<String>,
+) -> Result<Vec<crate::orchestration::bot_work::BotWorkItem>, IpcError> {
+    let orchestration = Arc::clone(orchestration.inner());
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        bot_folder::BotFolder::existing(&root.0, &bot)?;
+        if let Some(origin) = &origin
+            && !origin
+                .parse::<SessionKey>()
+                .is_ok_and(|key| key.bot() == bot)
+        {
+            return Err(AppError::ChangeRefused("Unknown bot work origin"));
+        }
+        Ok(orchestration.bot_work(&bot, origin.as_deref())?)
+    })
+    .await
 }
 
 /// One bot's settings, instructions and folder, for the details tab.

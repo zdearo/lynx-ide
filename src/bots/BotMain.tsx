@@ -6,7 +6,7 @@ import {
   selectedChannelOf,
   useBotsStore,
 } from "@/bots/bots-store";
-import { ChatsIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { SidebarSimpleIcon } from "@phosphor-icons/react";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { cn } from "@/lib/utils";
 import { shortcutLabel } from "@/platform-shortcuts";
@@ -41,8 +41,6 @@ export function BotTopBar({
   activeRightPanelTab: BotPanelTabId | null;
   onToggleSidebar: () => void;
 }) {
-  const threadsOpen = useBotsStore((state) => state.threadsOpen);
-  const toggleThreads = useBotsStore((state) => state.toggleThreads);
   const tabs = visibleBotPanelTabs(bot !== null, channel !== null);
 
   function toggleSection(id: BotPanelTabId) {
@@ -62,15 +60,6 @@ export function BotTopBar({
       >
         <SidebarSimpleIcon />
       </TooltipIconButton>
-      {bot && (
-        <TooltipIconButton
-          label={threadsOpen ? copy.bots.threads.hide : copy.bots.threads.show}
-          aria-pressed={threadsOpen}
-          onClick={toggleThreads}
-        >
-          <ChatsIcon />
-        </TooltipIconButton>
-      )}
       {bot && (
         <div className="flex min-w-0 items-center gap-2">
           <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />

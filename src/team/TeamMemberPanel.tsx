@@ -1,6 +1,7 @@
 import { ArrowLeftIcon } from "@phosphor-icons/react";
 
 import type { QueryView } from "@/bindings";
+import { BotWorkList } from "@/bots/activity/BotWorkList";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { useBotsStore } from "@/bots/bots-store";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
@@ -105,6 +106,14 @@ export function TeamMemberPanel({
           report={member.lastMessage ?? null}
         />
         <TeamQueryList views={queries} roleOf={roleOf} />
+        {isBot && bot && (
+          <BotWorkList
+            key={member.id}
+            bot={bot}
+            worktree={member.worktree}
+            compact
+          />
+        )}
       </div>
     </>
   );

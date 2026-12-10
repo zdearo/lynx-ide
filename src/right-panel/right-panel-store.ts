@@ -9,6 +9,7 @@ export type RightPanelTabId =
   | "notes"
   | "bot-details"
   | "bot-agents"
+  | "bot-conversations"
   | "bot-browser";
 
 export type WorkspaceSection = Extract<

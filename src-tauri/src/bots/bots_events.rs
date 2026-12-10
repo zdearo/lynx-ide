@@ -5,6 +5,13 @@ use tauri_specta::Event;
 use super::bot_conversation::ChatMessage;
 use super::chatgpt_login::ChatGptStatus;
 
+/// The background commands of one bot changed.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BotCommandsChanged {
+    pub bot: String,
+}
+
 /// The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]

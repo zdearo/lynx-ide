@@ -240,6 +240,7 @@ pub fn run() {
                 bots_dir.join("jev.key"),
                 Arc::new(move || decider_config.config().bots.decider.enabled),
             )));
+            channel_chat.attach_activity(bots::bot_turn_ipc::activity_notify(app.handle()));
             app.manage(channel_chat);
 
             // AppDatabase::open creates the folder the file sits in.
@@ -373,6 +374,14 @@ pub fn run() {
                 lynx_home(app.path().home_dir()?).join("bots"),
             ));
             app.manage(Arc::clone(&bot_processes));
+            let changed_commands = app.handle().clone();
+            use tauri_specta::Event;
+            bot_processes.on_changed(Arc::new(move |bot| {
+                let _ = bots::bots_events::BotCommandsChanged {
+                    bot: bot.to_owned(),
+                }
+                .emit(&changed_commands);
+            }));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
             bot_processes.on_ended(Arc::new(

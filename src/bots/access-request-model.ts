@@ -1,4 +1,8 @@
-import type { AccessRequest, ConfigurationChange } from "@/bindings";
+import type {
+  AccessRequest,
+  ChatMessage,
+  ConfigurationChange,
+} from "@/bindings";
 import { copy } from "@/ui-copy";
 
 /** One labeled field of a configuration change, as the person reviews it before approving. */
@@ -45,6 +49,18 @@ export function configurationRows(change: ConfigurationChange): DetailRow[] {
         { label: fields.instructions, value: change.instructions.trim() },
       ];
   }
+}
+
+/** A stored request waits for its exact reply's text to finish visibly drawing. */
+export function visibleDecisionMessages(
+  messages: ChatMessage[],
+  draining: Readonly<Record<string, number>>,
+): ChatMessage[] {
+  if (!Object.keys(draining).length) return messages;
+  return messages.filter(({ request }) => {
+    const after = request?.afterReply;
+    return !after || typeof draining[after] !== "number";
+  });
 }
 
 /** Whether the request still waits for an answer. A request without a state is one that waits. */

@@ -5,6 +5,7 @@ import { commands, events } from "@/bindings";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
+import { invalidateBotActivity } from "@/bots/activity/bot-activity-store";
 import { useBotChatStore } from "@/bots/bot-chat-store";
 import {
   selectedBotOf,
@@ -221,6 +222,12 @@ function App() {
       },
     );
 
+    const unlistenBotActivity = events.botActivityChanged.listen(
+      ({ payload }) => {
+        invalidateBotActivity(payload.thread);
+      },
+    );
+
     const unlistenBotReply = events.botReplyDelta.listen(({ payload }) => {
       useBotChatStore
         .getState()
@@ -275,6 +282,7 @@ function App() {
       void unlistenWorktreeCreated.then((unlisten) => unlisten());
       void unlistenChatGpt.then((unlisten) => unlisten());
       void unlistenBotReply.then((unlisten) => unlisten());
+      void unlistenBotActivity.then((unlisten) => unlisten());
       void unlistenBotTurns.then((unlisten) => unlisten());
       void unlistenChannelStatus.then((unlisten) => unlisten());
       void unlistenMessageAdded.then((unlisten) => unlisten());

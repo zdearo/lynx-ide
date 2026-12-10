@@ -610,13 +610,20 @@ impl ClaudeCli {
         crate::git::git_command::hide_console_window(&mut command);
         let mut answer = None;
         let mut written = String::new();
-        let mut on_line = |line: &str| match stream_part(line) {
-            Some(StreamPart::Text(text)) => {
-                written.push_str(&text);
-                on_text(&text);
+        let mut tools = ObservedTools::default();
+        let mut on_line = |line: &str| {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                return;
+            };
+            tools.observe(&value);
+            match stream_value(value) {
+                Some(StreamPart::Text(text)) => {
+                    written.push_str(&text);
+                    on_text(&text);
+                }
+                Some(StreamPart::Done(done)) => answer = Some(done),
+                None => {}
             }
-            Some(StreamPart::Done(done)) => answer = Some(done),
-            None => {}
         };
         let finished = match input {
             Some(input) => run_streaming_input(
@@ -932,10 +939,60 @@ pub enum StreamPart {
     Done(ClaudeAnswer),
 }
 
-/// Reads one line of `--output-format stream-json`. Lines that carry neither a piece of the reply nor
-/// the answer (setup, tool and rate-limit events) give nothing.
-pub fn stream_part(line: &str) -> Option<StreamPart> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+/// Pairs provider tool events without retaining output, tool arguments, or provider-supplied labels.
+#[derive(Default)]
+struct ObservedTools(HashMap<String, Option<u16>>);
+
+impl ObservedTools {
+    fn observe(&mut self, value: &Value) {
+        let start = |block: &Value| block["type"].as_str() == Some("tool_use");
+        let event = &value["event"];
+        if value["type"] == "stream_event"
+            && event["type"] == "content_block_start"
+            && start(&event["content_block"])
+        {
+            self.tool_start(&event["content_block"]);
+        }
+        if let Some(content) = value["message"]["content"].as_array() {
+            if value["type"] == "assistant" {
+                for block in content.iter().filter(|block| start(block)) {
+                    self.tool_start(block);
+                }
+            } else if value["type"] == "user" {
+                for block in content
+                    .iter()
+                    .filter(|block| block["type"] == "tool_result")
+                {
+                    if let Some(id) = block["tool_use_id"].as_str()
+                        && let Some(step) = self.0.remove(id)
+                    {
+                        super::bot_activity::tool_finished(step, block["is_error"] != true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn tool_start(&mut self, block: &Value) {
+        if self.0.len() >= 128 {
+            return;
+        }
+        if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
+            && id.len() <= 128
+        {
+            self.0
+                .entry(id.to_owned())
+                .or_insert_with(|| super::bot_activity::tool_started(name));
+        }
+    }
+}
+
+#[cfg(test)]
+fn stream_part(line: &str) -> Option<StreamPart> {
+    stream_value(serde_json::from_str(line).ok()?)
+}
+
+fn stream_value(value: Value) -> Option<StreamPart> {
     match value.get("type")?.as_str()? {
         "stream_event" => {
             let delta = value.get("event")?.get("delta")?;

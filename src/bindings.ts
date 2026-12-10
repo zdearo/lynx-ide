@@ -72,6 +72,10 @@ export const commands = {
 	botsGet: (id: string) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_get", { id })),
 	/**  One thread of a bot, oldest message first. */
 	botsConversation: (id: string, thread: string) => typedError<ChatMessage_Serialize[], IpcError>(__TAURI_INVOKE("bots_conversation", { id, thread })),
+	/**  Returns at most one window of history, plus outstanding decisions. */
+	botsConversationPage: (conversation: string, before: string | null, around: string | null, after: string | null, limit: number) => typedError<ConversationPage_Serialize, IpcError>(__TAURI_INVOKE("bots_conversation_page", { conversation, before, around, after, limit })),
+	/**  The recent executions and the traces for messages in the visible page. */
+	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -99,6 +103,8 @@ export const commands = {
 	botsRevokeWorkers: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_workers", { id, repoId })),
 	/**  The workers a bot started, and whether each still runs, for the bot's agents tab. */
 	botsWorkers: (id: string) => typedError<WorkerRow[], IpcError>(__TAURI_INVOKE("bots_workers", { id })),
+	/**  The persisted work items and current worker projections for a bot or one exact origin. */
+	botsWork: (bot: string, origin: string | null) => typedError<BotWorkItem[], IpcError>(__TAURI_INVOKE("bots_work", { bot, origin })),
 	/**  Changes a bot's engine, model and team. Its name, colour and instructions stay as they are. */
 	botsUpdateSetup: (id: string, setup: BotSetup) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_setup", { id, setup })),
 	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
@@ -559,6 +565,8 @@ export const commands = {
 /** Events */
 export const events = {
 	agentStatusChanged: makeEvent<AgentStatusChanged>("agent-status-changed"),
+	botActivityChanged: makeEvent<BotActivityChanged>("bot-activity-changed"),
+	botCommandsChanged: makeEvent<BotCommandsChanged>("bot-commands-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
 	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
@@ -586,7 +594,10 @@ export const events = {
 
 /* Types */
 /**  A bot's request, as the chat shows it. */
-export type AccessRequest = {
+export type AccessRequest = AccessRequest_Serialize | AccessRequest_Deserialize;
+
+/**  A bot's request, as the chat shows it. */
+export type AccessRequest_Deserialize = {
 	kind?: RequestKind,
 	/**  What is asked: the project's name, or the command patterns. */
 	items?: string[],
@@ -595,10 +606,53 @@ export type AccessRequest = {
 	state?: AccessState,
 	/**  The change a configuration request proposes; applied only when the person approves it. */
 	configuration?: ConfigurationChange | null,
+	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
+	afterReply?: string | null,
+};
+
+/**  A bot's request, as the chat shows it. */
+export type AccessRequest_Serialize = {
+	kind: RequestKind,
+	/**  What is asked: the project's name, or the command patterns. */
+	items: string[],
+	/**  The project asked for, when the kind is `project`. */
+	repoId: string | null,
+	state: AccessState,
+	/**  The change a configuration request proposes; applied only when the person approves it. */
+	configuration: ConfigurationChange | null,
+	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
+	afterReply?: string | null,
 };
 
 /**  Where an access request stands. A request is answered once: pending becomes approved or denied. */
 export type AccessState = "pending" | "approved" | "denied";
+
+export type ActivityKind = "read" | "search" | "edit" | "command" | "worker" | "review" | "tool";
+
+export type ActivityOutcome = "running" | "finished" | "failed" | "stopped" | "interrupted";
+
+export type ActivityRun = {
+	id: string,
+	replyId: string,
+	author: string,
+	startedAtMs: number | null,
+	finishedAtMs: number | null,
+	state: ActivityOutcome,
+	steps: ActivityStep[],
+	omitted: number,
+};
+
+export type ActivitySnapshot = {
+	revision: number,
+	runs: ActivityRun[],
+	removedReplies: string[],
+};
+
+export type ActivityStep = {
+	id: number,
+	kind: ActivityKind,
+	state: ActivityOutcome,
+};
 
 /**  How far an agent may go in the page. */
 export type AgentBrowserAccess = 
@@ -676,6 +730,16 @@ export type Author = "user" | "bot" |
 
 /**  What a bell from a program does. Sound is left out: the terminal engine only reports the bell. */
 export type BellStyle = "none" | "visual";
+
+/**  A durable activity snapshot changed. This event is only an invalidation. */
+export type BotActivityChanged = {
+	thread: string,
+};
+
+/**  The background commands of one bot changed. */
+export type BotCommandsChanged = {
+	bot: string,
+};
 
 /**  A bot as its details tab shows it: the summary, the instructions the user wrote, and its folder. */
 export type BotDetail = {
@@ -765,6 +829,34 @@ export type BotSummary = {
 export type BotTurnsChanged = {
 	thread: string,
 };
+
+export type BotWorkItem = {
+	/**  Stable for a task through retries. A member and its terminal can be reused for another task. */
+	id: string,
+	memberId: string,
+	role: string,
+	task: string,
+	acceptance: string,
+	teamWorktree: string,
+	executionWorktree: string,
+	/**  A current terminal that can be opened, never a historical assignment's reused terminal. */
+	sessionId: string | null,
+	origin: string | null,
+	status: BotWorkStatus,
+	dependsOn: string[],
+	reports: BotWorkReport[],
+};
+
+export type BotWorkReport = {
+	id: string,
+	kind: string,
+	body: string,
+	createdAt: UnixSecs,
+	/**  A captured Team change record is available by this report id. No inferred file or test status. */
+	hasChanges: boolean,
+};
+
+export type BotWorkStatus = "queued" | "waiting" | "working" | "needsYou" | "turnEnded" | "done" | "failed" | "stopped" | "disconnected" | "unknown";
 
 /**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
 export type BotsConfig = {
@@ -985,7 +1077,7 @@ export type ChatMessage_Deserialize = {
 	at: UnixSecs,
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
-	request?: AccessRequest | null,
+	request?: AccessRequest_Deserialize | null,
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
@@ -1002,7 +1094,7 @@ export type ChatMessage_Serialize = {
 	at: UnixSecs,
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
-	request?: AccessRequest | null,
+	request?: AccessRequest_Serialize | null,
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
@@ -1077,6 +1169,27 @@ export type ConfigSnapshot = {
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
 export type ConversationKind = "thread" | "channel";
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage = ConversationPage_Serialize | ConversationPage_Deserialize;
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage_Deserialize = {
+	messages: ChatMessage_Deserialize[],
+	olderCursor: string | null,
+	newerCursor: string | null,
+	/**  Pending access requests outside the window, so paging never hides a decision. */
+	pendingRequests: ChatMessage_Deserialize[],
+};
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage_Serialize = {
+	messages: ChatMessage_Serialize[],
+	olderCursor: string | null,
+	newerCursor: string | null,
+	/**  Pending access requests outside the window, so paging never hides a decision. */
+	pendingRequests: ChatMessage_Serialize[],
+};
 
 /**  A conversation a person answers in, as the screens name it: a thread of the bot, or a channel it is in. */
 export type ConversationRef = {

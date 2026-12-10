@@ -26,6 +26,7 @@ use crate::team::team_rules::MAX_EXCHANGE_CHARS;
 use crate::team::team_service::{TeamService, new_id};
 
 use super::agent_wake::free_to_type;
+use super::bot_work::{self, BotWorkItem, WorkSessionState};
 use super::dependency_results::{DependencyResult, compose_results};
 use super::member_queries::{self, QueryView, display_of, report_request, typed_question};
 use super::note_context::{LinkedNote, compose_notes};
@@ -164,6 +165,14 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn running(&self, session: &str) -> bool;
     /// The agent status of the session, when it reports one.
     fn status(&self, session: &str) -> Option<AgentStatus>;
+    /// Read-only inventory: a transport ending need not mean the remote process ended.
+    fn work_session(&self, session: &str, _worktree: &str) -> WorkSessionState {
+        if self.running(session) {
+            WorkSessionState::Connected(self.status(session))
+        } else {
+            WorkSessionState::Unknown
+        }
+    }
     /// The state of a worktree when a worker's turn starts. A host that cannot read it leaves the turn without a summary.
     fn begin_turn(&self, _worktree: &str) -> Result<TurnSnapshot, String> {
         Err("the changes of a turn are not read here".to_owned())
@@ -506,7 +515,8 @@ impl Orchestration {
                 start_when_released: member.start && *waits,
             })
             .collect();
-        let written = self.team.add_members(inputs)?;
+        let origin = caller.parse::<SessionKey>().ok().map(|_| caller);
+        let written = self.team.add_members_from(inputs, origin)?;
         self.host.changed();
         let mut added = Vec::with_capacity(written.len());
         for ((member, request), waits) in written.into_iter().zip(&members).zip(&waits) {
@@ -949,7 +959,7 @@ impl Orchestration {
         self.check_can_start(&new)?;
         if !alive {
             self.team
-                .retask(&member.id, &task, acceptance, TaskState::Pending)?;
+                .retask(&member.id, &task, acceptance, TaskState::Pending, caller)?;
             self.host.changed();
             return Ok(Assignment::Pending);
         }
@@ -992,7 +1002,7 @@ impl Orchestration {
             .send_pasted(session, &text)
             .map_err(OrchestrationError::Host)?;
         self.team
-            .retask(&member.id, &task, acceptance, TaskState::Running)?;
+            .retask(&member.id, &task, acceptance, TaskState::Running, caller)?;
         self.team
             .set_dispatch_state(&member.id, DispatchState::Running)?;
         let worktree = member
@@ -1788,6 +1798,41 @@ impl Orchestration {
         Ok(rows)
     }
 
+    /// The selected bot's assignments, optionally restricted to an exact thread or channel session.
+    /// Does not write, consume reports, open terminals, or connect to a remote host.
+    pub fn bot_work(
+        &self,
+        bot: &str,
+        origin: Option<&str>,
+    ) -> Result<Vec<BotWorkItem>, OrchestrationError> {
+        if origin.is_some_and(|origin| {
+            !origin
+                .parse::<SessionKey>()
+                .is_ok_and(|key| key.bot() == bot)
+        }) {
+            return Err(OrchestrationError::InvalidText(
+                "the work origin does not belong to the selected bot".to_owned(),
+            ));
+        }
+        let rows = self.team.bot_work(bot, origin)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let session = row
+                    .session_id
+                    .as_deref()
+                    .filter(|_| {
+                        row.dispatch_state == Some(DispatchState::Running)
+                            && row.task_state != Some(TaskState::Pending)
+                    })
+                    .map_or(WorkSessionState::Unknown, |id| {
+                        self.host.work_session(id, &row.execution_worktree)
+                    });
+                bot_work::project(row, session)
+            })
+            .collect())
+    }
+
     /// Fills each worker member's state on a team snapshot. Members that never started a worker have none.
     pub fn fill_worker_states(&self, snapshot: &mut TeamSnapshot) {
         self.fill_states(&mut snapshot.members);
@@ -2474,7 +2519,9 @@ impl Orchestration {
         }
         let members = self.team.members()?;
         for message in messages {
-            if !matches!(message.kind, MessageKind::Done | MessageKind::Failed) {
+            if !matches!(message.kind, MessageKind::Done | MessageKind::Failed)
+                || !self.team.is_current_report(&message.id)?
+            {
                 continue;
             }
             let Some(worker) = members.iter().find(|member| member.id == message.member_id) else {

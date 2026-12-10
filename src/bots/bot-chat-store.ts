@@ -3,6 +3,7 @@ import { create } from "zustand";
 import {
   commands,
   type ChatMessage,
+  type ConversationPage,
   type ImageUpload,
   type TurnRecord,
 } from "@/bindings";
@@ -41,6 +42,8 @@ export interface AnswerStatus {
 export interface Thread {
   /** Null until the conversation has been loaded once. */
   messages: ChatMessage[] | null;
+  olderCursor?: string | null;
+  pendingRequests?: ChatMessage[];
   /** The bot's turns that are not finished: queued, running, or interrupted, oldest first. */
   turns: TurnRecord[];
   /** Someone is writing here: a request from this screen, a turn that runs, or a wake's reply. */
@@ -71,6 +74,8 @@ interface ChatState {
   load: (thread: string) => Promise<void>;
   /** Reuses a recent successful history snapshot, not a partial stream. */
   ensureHistory: (thread: string) => Promise<void>;
+  loadOlder: (thread: string) => Promise<ChatMessage[]>;
+  readAround: (thread: string, message: string) => Promise<ConversationPage>;
   /**
    * Sends a message. In a thread that is answering, the message waits in its queue and returns at once.
    * Resolves true when the message was accepted, false when it failed (the error is shown in the thread).
@@ -237,6 +242,8 @@ export function botAnswering(state: ChatState, bot: string): boolean {
 // Messages shown before the backend has saved them get a local id, until the next load.
 let localId = 0;
 
+const PAGE_LIMIT = 30;
+
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 interface ThreadReads {
@@ -244,6 +251,8 @@ interface ThreadReads {
   history: number;
   lastHistoryRead?: number;
   opening?: Promise<void>;
+  paged?: boolean;
+  more?: Promise<ChatMessage[]>;
   turns: number;
   /** The question is only optimistic until the submission returns from the backend. */
   pending: Set<string>;
@@ -345,12 +354,25 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     const key = botAndThread(thread);
     const reads = readsOf(thread);
     const version = ++reads.next;
-    const [loaded, readTurns] = await Promise.all([
-      unwrap(
-        isChannel(thread)
-          ? commands.channelsConversation(idOf(thread))
-          : commands.botsConversation(key?.bot ?? "", key?.thread ?? ""),
-      ),
+    const paged = reads.paged;
+    const hasPreviousPage = reads.lastHistoryRead !== undefined;
+    const beforeRead = threadOf(get(), thread).messages;
+    const [page, readTurns] = await Promise.all([
+      paged
+        ? unwrap(
+            commands.botsConversationPage(thread, null, null, null, PAGE_LIMIT),
+          )
+        : unwrap(
+            isChannel(thread)
+              ? commands.channelsConversation(idOf(thread))
+              : commands.botsConversation(key?.bot ?? "", key?.thread ?? ""),
+          ).then((messages) => ({
+            messages,
+            olderCursor: null,
+            newerCursor: null,
+            pendingRequests: [],
+          })),
+
       key
         ? unwrap(commands.botsTurns(key.bot, key.thread))
         : Promise.resolve<TurnRecord[]>([]),
@@ -364,16 +386,47 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     if (takesTurns) reads.turns = version;
 
     const state = threadOf(get(), thread);
+    const { messages: loaded } = page;
     const shown = state.messages ?? [];
     const loadedIds = new Set(loaded.map(({ id }) => id));
     // Keep events that arrived during the read. An optimistic question remains only while its
     // submission is pending and until its saved copy replaces it.
-    const extra = shown.filter((message) => {
+    const overlap = paged
+      ? shown.findIndex((message) => loadedIds.has(message.id))
+      : -1;
+    const pendingById = new Map(
+      page.pendingRequests.map((message) => [message.id, message]),
+    );
+    // Keep a contiguous prefix the person already paged in. A refreshed window
+    // supersedes it if there is no overlap after a long period away.
+    const prefix =
+      overlap > 0
+        ? shown
+            .slice(0, overlap)
+            .filter(
+              (message) =>
+                !loadedIds.has(message.id) &&
+                !(
+                  message.request &&
+                  isPending(message.request) &&
+                  !pendingById.has(message.id)
+                ),
+            )
+            .map((message) => pendingById.get(message.id) ?? message)
+        : [];
+    const presentBefore = new Set(beforeRead?.map(({ id }) => id));
+    const candidates =
+      paged && hasPreviousPage && overlap === -1
+        ? shown.filter(
+            ({ id }) => id.startsWith("local-") || !presentBefore.has(id),
+          )
+        : shown.slice(Math.max(0, overlap));
+    const extra = candidates.filter((message) => {
       if (!message.id.startsWith("local-")) return !loadedIds.has(message.id);
       const turn = message.id.slice("local-".length);
       return reads.pending.has(turn) && !loadedIds.has(turn);
     });
-    const messages = [...loaded, ...extra];
+    const messages = [...prefix, ...loaded, ...extra];
     const turns = takesTurns
       ? withPendingTurns(readTurns, state, reads, messages)
       : state.turns;
@@ -404,6 +457,13 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       state.streaming === "" ? state.streamId + 1 : state.streamId;
     patch(thread, {
       messages,
+      ...(paged
+        ? {
+            pendingRequests: page.pendingRequests,
+            olderCursor:
+              prefix.length > 0 ? state.olderCursor : page.olderCursor,
+          }
+        : {}),
       turns,
       draining,
       ...(saved
@@ -499,7 +559,10 @@ export const useBotChatStore = create<ChatState>((set, get) => {
     ensureHistory(thread) {
       const reads = readsOf(thread);
       if (reads.opening) return reads.opening;
+      const alreadyPaged = reads.paged;
+      reads.paged = true;
       if (
+        alreadyPaged &&
         reads.lastHistoryRead !== undefined &&
         Date.now() - reads.lastHistoryRead < 60_000 &&
         threadOf(get(), thread).messages !== null
@@ -511,6 +574,38 @@ export const useBotChatStore = create<ChatState>((set, get) => {
           reads.opening = undefined;
         });
       return reads.opening;
+    },
+
+    loadOlder(thread) {
+      const reads = readsOf(thread);
+      if (reads.more) return reads.more;
+      const cursor = threadOf(get(), thread).olderCursor;
+      if (!cursor) return Promise.resolve([]);
+      reads.more = unwrap(
+        commands.botsConversationPage(thread, cursor, null, null, PAGE_LIMIT),
+      )
+        .then((page) => {
+          const current = threadOf(get(), thread);
+          if (!stillHere(thread, reads) || cursor !== current.olderCursor)
+            return [];
+          const known = new Set(current.messages?.map((message) => message.id));
+          const older = page.messages.filter(({ id }) => !known.has(id));
+          patch(thread, {
+            messages: [...older, ...(current.messages ?? [])],
+            olderCursor: page.olderCursor,
+          });
+          return older;
+        })
+        .finally(() => {
+          reads.more = undefined;
+        });
+      return reads.more;
+    },
+
+    readAround(thread, message) {
+      return unwrap(
+        commands.botsConversationPage(thread, null, message, null, PAGE_LIMIT),
+      );
     },
 
     async send(thread, text, image) {
@@ -641,49 +736,43 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     async decideAccess(thread, bot, messageId, approve) {
       const current = threadOf(get(), thread);
-      const request = current.messages?.find(
-        (message) => message.id === messageId,
+      const request = (
+        current.messages?.find((message) => message.id === messageId) ??
+        current.pendingRequests?.find((message) => message.id === messageId)
       )?.request;
-      if (!request || current.deciding[messageId] || !isPending(request))
+      if (
+        !request ||
+        current.deciding[messageId] ||
+        !isPending(request) ||
+        (request.afterReply &&
+          typeof current.draining[request.afterReply] === "number")
+      )
         return;
       const id = botAndThread(thread)?.thread ?? "";
-      // Approving a request that is not a configuration change wakes the bot to answer like a reply.
-      const wakes = approve && request.kind !== "configuration";
-      if (wakes && current.thinking) return;
+      // An idle approval starts an answer. An approval during another turn queues
+      // its continuation on the backend and must not reset that turn's stream.
+      const writesNow =
+        approve && request.kind !== "configuration" && !isWriting(current);
       const reads = readsOf(thread);
-      patch(thread, {
-        deciding: { ...current.deciding, [messageId]: true },
-        ...(wakes
-          ? {
-              thinking: true,
-              streaming: "",
-              streamingAuthor: null,
-              status: null,
-            }
-          : {}),
-      });
+      patch(thread, { deciding: { ...current.deciding, [messageId]: true } });
+      const apply = () =>
+        approve
+          ? unwrap(commands.botsApproveAccess(bot, id, messageId))
+          : unwrap(commands.botsDenyAccess(bot, id, messageId));
       try {
-        if (approve)
-          await unwrap(commands.botsApproveAccess(bot, id, messageId));
-        else await unwrap(commands.botsDenyAccess(bot, id, messageId));
+        if (writesNow) await answer(thread, apply);
+        else {
+          try {
+            await apply();
+          } finally {
+            if (stillHere(thread, reads)) await readConversation(thread);
+          }
+        }
       } finally {
         if (stillHere(thread, reads)) {
-          if (wakes)
-            patch(thread, {
-              thinking: false,
-              streaming: "",
-              streamingAuthor: null,
-              status: null,
-            });
-          try {
-            await readConversation(thread);
-          } finally {
-            if (stillHere(thread, reads)) {
-              const deciding = { ...threadOf(get(), thread).deciding };
-              delete deciding[messageId];
-              patch(thread, { deciding });
-            }
-          }
+          const deciding = { ...threadOf(get(), thread).deciding };
+          delete deciding[messageId];
+          patch(thread, { deciding });
         }
       }
     },

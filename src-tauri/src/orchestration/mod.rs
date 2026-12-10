@@ -2,6 +2,7 @@
 //! member it was started for, so the team holds the work; this module holds the rules and the tools that act on it.
 
 pub mod agent_wake;
+pub mod bot_work;
 pub mod dependency_results;
 pub mod host;
 pub mod member_queries;

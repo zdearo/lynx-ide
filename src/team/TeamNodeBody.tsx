@@ -1,8 +1,13 @@
+import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
 import { memo, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import {
+  bindTeamBotThread,
+  useTeamBotThreads,
+} from "@/bots/activity/team-bot-threads";
 import { botThread } from "@/bots/bot-chat-store";
-import { useBotsStore } from "@/bots/bots-store";
+import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
@@ -30,6 +35,7 @@ export function TeamNodeBody({
   if (member.kind === "bot")
     return (
       <BotChatBody
+        memberId={member.id}
         botId={member.botId}
         role={member.role}
         onScreen={onScreen}
@@ -130,14 +136,16 @@ function ClosedAgentBody({ member }: { member: TeamAgent }) {
 }
 
 /**
- * A bot's conversation, in the same conversation view the Bots view uses. It shows the bot's most recent thread,
- * with no list of threads beside it. A bot with no thread gets its first one when its threads are read.
+ * A bot's conversation, in the same conversation view the Bots view uses.
+ * without its own thread list. The node keeps its own conversation when Bots changes selection.
  */
 const BotChatBody = memo(function BotChatBody({
+  memberId,
   botId,
   role,
   onScreen,
 }: {
+  memberId: string;
   botId: string;
   role: string;
   onScreen: boolean;
@@ -147,7 +155,15 @@ const BotChatBody = memo(function BotChatBody({
     (state) => state.bots?.find((candidate) => candidate.id === botId) ?? null,
   );
   const loadThreads = useBotsStore((state) => state.loadThreads);
-  const thread = useBotsStore((state) => state.threadsByBot[botId]?.[0]?.id);
+  const pinned = useTeamBotThreads((state) => state[memberId]);
+  const thread = useBotsStore((state) =>
+    state.threadsByBot[botId]?.some(({ id }) => id === pinned)
+      ? pinned
+      : shownThreadOf(state, botId),
+  );
+  useEffect(() => {
+    if (thread && thread !== pinned) bindTeamBotThread(memberId, thread);
+  }, [memberId, pinned, thread]);
   const [hasFocus, setHasFocus] = useState(false);
   const resolveBot = useCallback(() => bot, [bot]);
 
@@ -180,6 +196,16 @@ const BotChatBody = memo(function BotChatBody({
           botOf={resolveBot}
           renderActive={onScreen || hasFocus}
           wideReplies
+          boundedHistory
+          approvals={
+            onScreen || hasFocus ? (
+              <McpApprovalList
+                botId={bot.id}
+                conversation={{ kind: "thread", id: thread }}
+                className="max-h-[min(9rem,35%)] shrink-0 overflow-y-auto px-3 pt-2"
+              />
+            ) : null
+          }
         />
       )}
     </div>

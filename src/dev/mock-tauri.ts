@@ -10,7 +10,9 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AgentStatus,
   AppConfig,
+  ActivityRun,
   BotDetail,
+  BotWorkItem,
   BotModelCatalog,
   BotProfile,
   BotSetup,
@@ -661,6 +663,7 @@ export function installMockTauri(scenario: string): void {
   const mockWorkerGrants = new Map<string, { id: string; name: string }[]>();
   const mockBotWorkers = new Map<string, WorkerRow[]>();
   const mockRunning = new Map<string, RunningCommand[]>();
+  const mockActivity = new Map<string, ActivityRun[]>();
   const mockSkills = new Map<string, { name: string; description: string }[]>();
   const mockMcp = new Map<
     string,
@@ -2801,6 +2804,7 @@ export function installMockTauri(scenario: string): void {
                 : one,
             ),
           );
+          void emit("bot-commands-changed", { bot: id });
           return null;
         }
         case "bots_allowed_commands":
@@ -3080,6 +3084,94 @@ export function installMockTauri(scenario: string): void {
           });
           return null;
         }
+        case "bots_activity":
+          return {
+            revision: 0,
+            removedReplies: [],
+            runs: structuredClone(
+              mockActivity.get(String(args.conversation)) ?? [],
+            ),
+          };
+        case "bots_work": {
+          const rows = (mockBotWorkers.get(String(args.bot)) ?? []).map(
+            (row): BotWorkItem => ({
+              id: `fixture:${row.memberId}`,
+              memberId: row.memberId,
+              role: row.role,
+              task: row.task,
+              acceptance: "Report the checked behavior with an isolated test.",
+              teamWorktree: row.worktreePath,
+              executionWorktree: row.worktreePath,
+              sessionId: row.sessionId,
+              origin: args.origin == null ? null : String(args.origin),
+              status:
+                row.taskState === "done"
+                  ? "done"
+                  : row.taskState === "failed"
+                    ? "failed"
+                    : row.agentStatus === "needsYou"
+                      ? "needsYou"
+                      : row.running
+                        ? "working"
+                        : "waiting",
+              dependsOn: [],
+              reports:
+                row.taskState === "done"
+                  ? [
+                      {
+                        id: `report:${row.memberId}`,
+                        kind: "done",
+                        body: "Verified the behavior in the isolated worktree.",
+                        createdAt: Math.floor(Date.now() / 1000),
+                        hasChanges: false,
+                      },
+                    ]
+                  : [],
+            }),
+          );
+          return rows;
+        }
+        case "bots_conversation_page": {
+          const key = String(args.conversation);
+          const history = key.startsWith("channel:")
+            ? (mockChannelConversations.get(key.slice("channel:".length)) ?? [])
+            : (mockConversations.get(key.split(":")[2]) ?? []);
+          const before =
+            args.before == null
+              ? -1
+              : history.findIndex((m) => m.id === args.before);
+          const around =
+            args.around == null
+              ? -1
+              : history.findIndex((m) => m.id === args.around);
+          const after =
+            args.after == null
+              ? -1
+              : history.findIndex((m) => m.id === args.after);
+          const limit = Number(args.limit);
+          const end =
+            after >= 0
+              ? Math.min(history.length, after + limit + 1)
+              : around >= 0
+                ? Math.min(history.length, around + Math.ceil(limit / 2))
+                : before >= 0
+                  ? before
+                  : history.length;
+          const start = after >= 0 ? after + 1 : Math.max(0, end - limit);
+          const visible = history.slice(start, end);
+          return structuredClone({
+            messages: visible,
+            olderCursor: start > 0 ? (visible[0]?.id ?? null) : null,
+            newerCursor:
+              end < history.length ? (visible.at(-1)?.id ?? null) : null,
+            pendingRequests: history.filter(
+              (m, index) =>
+                (index < start || index >= end) &&
+                m.request &&
+                (m.request.state ?? "pending") === "pending",
+            ),
+          });
+        }
         case "bots_conversation":
           return structuredClone(
             mockConversations.get(String(args.thread)) ?? [],
@@ -3273,10 +3365,19 @@ export function installMockTauri(scenario: string): void {
           }
           // Asking to read a registered repository leaves a request in the chat, as the backend does.
           if (text.includes("acesso ao lynx")) {
-            // The backend keeps the answer under the question and the request after it.
-            const answer = "Pedi à pessoa para ler o lynx.";
+            // The backend retains the request while writing, then publishes the reply and
+            // its card together. Only the prefix has streamed when the text is saved.
+            const prefix = "Pedi à pessoa para ler o lynx.";
+            const answer = `${prefix}\n\n${"Vou revisar apenas os arquivos pedidos e te contar o que encontrei. ".repeat(9)}\n\nAguardo sua decisão.`;
+            const replyId = `${args.turn ?? crypto.randomUUID()}-reply`;
+            await emit("bot-reply-delta", {
+              thread: `bot:${id}:${thread}`,
+              author: id,
+              text: prefix,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 500));
             log.push({
-              id: crypto.randomUUID(),
+              id: replyId,
               author: "bot",
               text: answer,
               at: Math.floor(Date.now() / 1000),
@@ -3292,13 +3393,10 @@ export function installMockTauri(scenario: string): void {
                 items: ["lynx"],
                 repoId: "lynx",
                 state: "pending",
+                afterReply: replyId,
               },
             };
             log.push(request);
-            void emit("chat-message-added", {
-              thread: `bot:${id}:${thread}`,
-              message: request,
-            });
             return { ok: true, text: answer };
           }
           // A slow reply the person can stop: what was written stays, marked as stopped.
@@ -3351,6 +3449,7 @@ export function installMockTauri(scenario: string): void {
                 output: "listening on 8080",
               },
             ]);
+            void emit("bot-commands-changed", { bot: id });
             const answer = "Iniciei minha-cli serve.";
             log.push({
               id: crypto.randomUUID(),
@@ -4125,7 +4224,11 @@ export function installMockTauri(scenario: string): void {
   const mockedInvoke = internals.invoke;
   internals.invoke = async (...invokeArgs) => {
     pendingCommands += 1;
-    if (invokeArgs[0] === "bots_conversation") botHistoryReads.conversation++;
+    if (
+      invokeArgs[0] === "bots_conversation" ||
+      invokeArgs[0] === "bots_conversation_page"
+    )
+      botHistoryReads.conversation++;
     if (invokeArgs[0] === "bots_message_previews") botHistoryReads.previews++;
     if (invokeArgs[0] === "bots_turns") botHistoryReads.turns++;
     try {
@@ -4190,6 +4293,10 @@ export function installMockTauri(scenario: string): void {
           detail: null,
         };
         void emit("chat-gpt-auth-changed", { status: chatGptStatus });
+      },
+      setBotActivity(thread: string, runs: ActivityRun[]) {
+        mockActivity.set(thread, structuredClone(runs));
+        void emit("bot-activity-changed", { thread });
       },
       /** Simulate a bot starting workers while its chat is open. */
       setBotWorkers: (bot: string, rows: WorkerRow[]) => {

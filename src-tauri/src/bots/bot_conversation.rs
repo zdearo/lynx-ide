@@ -1,8 +1,5 @@
-//! A conversation kept in a folder as `conversation.json`: what was written and what was answered,
-//! oldest first. A bot's own chat and a channel use the same file format.
+//! Ordered messages shared by a bot thread or channel, separate from its unfinished turn queue.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -14,9 +11,13 @@ use crate::unix_secs::UnixSecs;
 use super::bot_access::AccessRequest;
 use super::bot_folder::BotError;
 use super::bot_image::ChatImage;
-use crate::private_file;
 
-const CONVERSATION_FILE: &str = "conversation.json";
+mod store;
+
+#[cfg(test)]
+use std::fs;
+
+pub(super) const LEGACY_CONVERSATION_FILE: &str = "conversation.json";
 /// The longest message the user may send, in characters.
 pub const MAX_MESSAGE: usize = 4000;
 /// How much of the earlier conversation goes back to the CLI with each message. Command lines are
@@ -90,48 +91,61 @@ impl ChatMessage {
     }
 }
 
-/// Every message so far, oldest first. A folder with no conversation yet has none.
+/// A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationPage {
+    pub messages: Vec<ChatMessage>,
+    pub older_cursor: Option<String>,
+    pub newer_cursor: Option<String>,
+    /// Pending access requests outside the window, so paging never hides a decision.
+    pub pending_requests: Vec<ChatMessage>,
+}
+
+pub fn page(dir: &Path, before: Option<&str>, limit: u32) -> Result<ConversationPage, BotError> {
+    store::page(dir, before, limit)
+}
+
+pub fn page_after(dir: &Path, after: &str, limit: u32) -> Result<ConversationPage, BotError> {
+    store::page_after(dir, after, limit)
+}
+
+/// A bounded window that includes a known message, including one from an older approval.
+pub fn page_around(dir: &Path, message: &str, limit: u32) -> Result<ConversationPage, BotError> {
+    store::page_around(dir, message, limit)
+}
+
+/// Every message so far, oldest first. Internal prompt/approval operations can still read their full history.
 pub fn read(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
-    match fs::read_to_string(dir.join(CONVERSATION_FILE)) {
-        Ok(text) => Ok(serde_json::from_str(&text)?),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
+    store::read(dir)
 }
 
-/// Adds messages to the end. A message whose id is already there is not kept twice, so a turn written
-/// again after a crash leaves one copy. A file that does not parse is an error, and is left as it is.
+/// Adds messages once, using their existing IDs when a caller retries.
 pub fn append(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
-    let mut all = read(dir)?;
-    for message in messages {
-        if !all.iter().any(|kept| kept.id == message.id) {
-            all.push(message.clone());
-        }
-    }
-    write(dir, &all)
+    store::append(dir, messages)
 }
 
-/// Writes the whole conversation again, for a message that changed, such as an answered request.
+/// Replaces the conversation atomically, for operations that modify existing messages in place.
 pub fn write(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
-    let text = serde_json::to_string_pretty(messages)?;
-    private_file::write(&dir.join(CONVERSATION_FILE), text.as_bytes())?;
-    Ok(())
+    store::write(dir, messages)
 }
 
-/// Adds a message right after the one with id `after`, so a reply sits under the message it answers
-/// even when the bot saved other messages while it wrote it. At the end when `after` is not there.
-/// A message already there, by id, is not added again.
+/// Adds a reply right below the message it answers, even when a request arrived during the turn.
 pub fn insert_after(dir: &Path, after: &str, message: &ChatMessage) -> Result<(), BotError> {
-    let mut all = read(dir)?;
-    if all.iter().any(|turn| turn.id == message.id) {
-        return Ok(());
-    }
-    let at = all
-        .iter()
-        .position(|turn| turn.id == after)
-        .map_or(all.len(), |index| index + 1);
-    all.insert(at, message.clone());
-    write(dir, &all)
+    store::insert_next_to(dir, after, message, true)
+}
+
+/// Adds a reply immediately before a follow-up associated with it, or at the end if that follow-up is gone.
+pub fn insert_before(dir: &Path, before: &str, message: &ChatMessage) -> Result<(), BotError> {
+    store::insert_next_to(dir, before, message, false)
+}
+
+pub(super) fn latest_visible(dir: &Path) -> Result<Option<ChatMessage>, BotError> {
+    store::latest_visible(dir)
+}
+
+pub(super) fn updated_at(dir: &Path) -> Result<Option<UnixSecs>, BotError> {
+    store::updated_at(dir)
 }
 
 /// What the CLI is asked in a bot's own chat: the conversation, the pessoa and the bot named in it.
@@ -205,7 +219,7 @@ mod tests {
     fn a_broken_file_is_an_error_and_is_not_overwritten() {
         let dir = TempDir::new().expect("a temporary folder");
         let folder = bot_folder(&dir);
-        let path = folder.dir().join(CONVERSATION_FILE);
+        let path = folder.dir().join(LEGACY_CONVERSATION_FILE);
         fs::write(&path, "não é json").expect("the file is written");
         let message = ChatMessage::new(Author::User, "oi");
         assert!(matches!(

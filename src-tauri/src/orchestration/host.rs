@@ -537,6 +537,23 @@ impl WorkerHost for AppWorkers {
             .map_err(|error| error.to_string())
     }
 
+    fn work_session(&self, session: &str, worktree: &str) -> super::bot_work::WorkSessionState {
+        use super::bot_work::WorkSessionState;
+        let Ok(info) = self.terminals().info(session) else {
+            return WorkSessionState::Unknown;
+        };
+        if info.worktree_path != worktree {
+            return WorkSessionState::Unknown;
+        }
+        if info.running {
+            WorkSessionState::Connected(info.agent_status)
+        } else if info.restorable && worktree.starts_with("lynx-ssh:") {
+            WorkSessionState::Disconnected
+        } else {
+            WorkSessionState::Ended
+        }
+    }
+
     fn status(&self, session: &str) -> Option<AgentStatus> {
         self.terminals()
             .info(session)

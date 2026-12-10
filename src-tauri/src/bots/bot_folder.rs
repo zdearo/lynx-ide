@@ -240,6 +240,12 @@ pub enum BotError {
     InvalidMessage,
     #[error("the conversation file cannot be read, so it was left as it is: {0}")]
     Conversation(#[from] serde_json::Error),
+    #[error("could not read or write the conversation database: {0}")]
+    ConversationStore(#[from] rusqlite::Error),
+    #[error("this conversation was created by a newer version of Lynx")]
+    ConversationVersion,
+    #[error("this position is no longer in the conversation")]
+    UnknownHistoryCursor,
 }
 
 pub struct BotFolder {

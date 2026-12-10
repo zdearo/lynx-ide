@@ -8,8 +8,8 @@ use specta::Type;
 use tauri::AppHandle;
 use tauri_specta::Event;
 
-use super::bot_chat::BotChat;
 use super::bots_events::BotReplyDelta;
+use super::{bot_activity::ActivityNotify, bot_chat::BotChat};
 
 /// A bot's turns changed: one was queued, started, answered, cancelled, or interrupted. The screen reads
 /// the turns and the conversation again. `thread` is the chat's key, `bot:<id>:<thread>`.
@@ -19,8 +19,26 @@ pub struct BotTurnsChanged {
     pub thread: String,
 }
 
+/// A durable activity snapshot changed. This event is only an invalidation.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BotActivityChanged {
+    pub thread: String,
+}
+
+pub fn activity_notify(app: &AppHandle) -> ActivityNotify {
+    let app = app.clone();
+    Arc::new(move |thread: &str| {
+        let _ = BotActivityChanged {
+            thread: thread.to_owned(),
+        }
+        .emit(&app);
+    })
+}
+
 /// Sends the turn changes and the pieces of wake replies to the screen. Connected once, at startup.
 pub fn connect(app: &AppHandle, chat: &BotChat) {
+    chat.attach_activity(activity_notify(app));
     let changed = app.clone();
     chat.attach_turns_changed(Arc::new(move |thread: &str| {
         let _ = BotTurnsChanged {

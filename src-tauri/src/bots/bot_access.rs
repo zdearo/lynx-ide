@@ -70,6 +70,9 @@ pub struct AccessRequest {
     pub state: AccessState,
     /// The change a configuration request proposes; applied only when the person approves it.
     pub configuration: Option<ConfigurationChange>,
+    /// ID of the reply this nonblocking request belongs below, if it was made during a direct turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_reply: Option<String>,
 }
 
 impl AccessRequest {
@@ -95,6 +98,7 @@ impl Default for AccessRequest {
             repo_id: None,
             state: AccessState::Pending,
             configuration: None,
+            after_reply: None,
         }
     }
 }

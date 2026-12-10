@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import type { AccessRequest, ConfigurationChange } from "@/bindings";
+import type {
+  AccessRequest,
+  ChatMessage,
+  ConfigurationChange,
+} from "@/bindings";
 import {
   configurationRows,
   isPending,
   refreshesBotsAfter,
+  visibleDecisionMessages,
 } from "@/bots/access-request-model";
 
 const request = (fields: Partial<AccessRequest>): AccessRequest =>
@@ -121,5 +126,40 @@ describe("decisions on a request", () => {
     expect(refreshesBotsAfter(create, false)).toBe(false);
     expect(refreshesBotsAfter(update, true)).toBe(false);
     expect(refreshesBotsAfter(undefined, true)).toBe(false);
+  });
+});
+
+describe("visibleDecisionMessages", () => {
+  it("waits for the exact reply and retains the saved position, including legacy cards", () => {
+    const messages: ChatMessage[] = [
+      {
+        id: "legacy",
+        author: "bot",
+        text: "old card",
+        at: 10,
+        request: request({}),
+      },
+      { id: "r1", author: "bot", text: "reply", at: 11 },
+      {
+        id: "new",
+        author: "bot",
+        text: "new card",
+        at: 12,
+        request: request({ afterReply: "r1" }),
+      },
+      {
+        id: "other",
+        author: "bot",
+        text: "another card",
+        at: 13,
+        request: request({ afterReply: "r2" }),
+      },
+    ];
+    const ids = (draining: Record<string, number>) =>
+      visibleDecisionMessages(messages, draining).map(({ id }) => id);
+
+    expect(ids({ r1: 0 })).toEqual(["legacy", "r1", "other"]);
+    expect(ids({ r2: 1 })).toEqual(["legacy", "r1", "new"]);
+    expect(visibleDecisionMessages(messages, {})).toBe(messages);
   });
 });

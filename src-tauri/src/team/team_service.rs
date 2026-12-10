@@ -28,6 +28,7 @@ use super::team_store::{
     start_worker_row, take_unread_messages, take_unread_reports, turn_changes_text,
     update_expanded, update_member, update_session, waiting_queries_of,
 };
+use super::team_work::{self, TeamWork};
 
 /// A member of a batch as it is planned: the member, what it waits for by key or id, and its key.
 struct PlannedMember {
@@ -138,19 +139,22 @@ impl TeamService {
         }
         // A shell's member is named "Shell"; an agent's takes the name the screen shows for the agent.
         let role = harness.map_or("Shell", harness_label).to_owned();
-        let mut added = self.add_members_locked(vec![NewTeamMember::Agent {
-            role,
-            harness,
-            parent_id: None,
-            orchestrator: false,
-            task: String::new(),
-            acceptance: String::new(),
-            depends_on: Vec::new(),
-            worktree,
-            session_id: Some(session_id.to_owned()),
-            key: None,
-            start_when_released: false,
-        }])?;
+        let mut added = self.add_members_locked(
+            vec![NewTeamMember::Agent {
+                role,
+                harness,
+                parent_id: None,
+                orchestrator: false,
+                task: String::new(),
+                acceptance: String::new(),
+                depends_on: Vec::new(),
+                worktree,
+                session_id: Some(session_id.to_owned()),
+                key: None,
+                start_when_released: false,
+            }],
+            None,
+        )?;
         Ok(added.remove(0))
     }
 
@@ -158,12 +162,24 @@ impl TeamService {
     /// may wait for a member of the batch by its key, and a bad key, a cycle or a bad member writes nothing.
     /// Returns the members in the order they were given.
     pub fn add_members(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
+        self.add_members_from(inputs, None)
+    }
+
+    pub(crate) fn add_members_from(
+        &self,
+        inputs: Vec<NewTeamMember>,
+        origin: Option<&str>,
+    ) -> Result<Vec<TeamMember>, TeamError> {
         let _turn = self.turn();
-        self.add_members_locked(inputs)
+        self.add_members_locked(inputs, origin)
     }
 
     /// `add_members` for a caller that already holds the turn.
-    fn add_members_locked(&self, inputs: Vec<NewTeamMember>) -> Result<Vec<TeamMember>, TeamError> {
+    fn add_members_locked(
+        &self,
+        inputs: Vec<NewTeamMember>,
+        origin: Option<&str>,
+    ) -> Result<Vec<TeamMember>, TeamError> {
         let existing = self.database.team_members()?;
         // The team as it stands, with the batch members built so far, so each check sees the ones before it.
         let mut members = existing.clone();
@@ -237,6 +253,9 @@ impl TeamService {
         self.database.team_transaction(|connection| {
             for member in &written {
                 insert_member(connection, member)?;
+                if let Some(origin) = origin {
+                    team_work::set_initial_origin(connection, &member.id, origin)?;
+                }
             }
             for member in &written {
                 replace_dependencies(connection, &member.id, &member.depends_on)?;
@@ -362,6 +381,7 @@ impl TeamService {
         let _turn = self.turn();
         let members = self.database.team_members()?;
         let mut member = member_of(&members, member_id)?.clone();
+        let previous_parent = member.parent_id.clone();
         let (tree_line, waits_for) = match parent_id {
             Some(parent_id) => {
                 check_parent(&members, &member, parent_id)?;
@@ -378,6 +398,10 @@ impl TeamService {
             }
         };
         self.database.team_transaction(|connection| {
+            if member.parent_id != previous_parent {
+                team_work::archive_assignment(connection, member_id)?;
+                team_work::rotate_assignment(connection, member_id, &new_id(), None)?;
+            }
             update_member(connection, &member)?;
             if let Some(waits_for) = &waits_for {
                 replace_dependencies(connection, member_id, waits_for)?;
@@ -454,6 +478,7 @@ impl TeamService {
         task: &str,
         acceptance: &str,
         state: TaskState,
+        origin: &str,
     ) -> Result<(), TeamError> {
         let _turn = self.turn();
         let mut member = member_of(&self.database.team_members()?, member_id)?.clone();
@@ -461,9 +486,22 @@ impl TeamService {
         member.task = clean_text(task)?;
         member.acceptance = clean_text(acceptance)?;
         member.task_state = Some(state);
-        self.database
-            .team_transaction(|connection| update_member(connection, &member))?;
+        self.database.team_transaction(|connection| {
+            team_work::archive_assignment(connection, member_id)?;
+            update_member(connection, &member)?;
+            team_work::rotate_assignment(connection, member_id, &new_id(), Some(origin))
+        })?;
         Ok(())
+    }
+
+    /// Reads current and previously assigned work without consuming reports.
+    pub(crate) fn bot_work(
+        &self,
+        bot: &str,
+        origin: Option<&str>,
+    ) -> Result<Vec<TeamWork>, TeamError> {
+        let _turn = self.turn();
+        Ok(team_work::rows(&self.database.lock(), bot, origin)?)
     }
 
     /// Every role preset as (name, prompt).
@@ -701,6 +739,12 @@ impl TeamService {
             .team_transaction(|connection| take_unread_messages(connection, parent_ids))?)
     }
 
+    /// An old unread report remains deliverable without allowing release of a newer attempt.
+    pub(crate) fn is_current_report(&self, id: &str) -> Result<bool, TeamError> {
+        let _turn = self.turn();
+        Ok(team_work::is_current_report(&self.database.lock(), id)?)
+    }
+
     /// The reports nobody has read from the workers that `notify_session` started, which are then marked read.
     pub fn take_unread_reports(&self, notify_session: &str) -> Result<Vec<TeamMessage>, TeamError> {
         let _turn = self.turn();
@@ -831,6 +875,7 @@ impl TeamService {
         let members = self.database.team_members()?;
         let session_id = member_of(&members, member_id)?.session_id.clone();
         self.database.team_transaction(|connection| {
+            team_work::preserve_dismissed_work(connection, member_id)?;
             clear_tasks_of(connection, member_id)?;
             remove_member(connection, member_id)
         })?;

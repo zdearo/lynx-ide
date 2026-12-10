@@ -3,6 +3,7 @@
 pub mod app_command_host;
 pub mod base_instructions;
 pub mod bot_access;
+pub mod bot_activity;
 pub mod bot_artifact;
 pub mod bot_artifact_flow;
 pub mod bot_branch;

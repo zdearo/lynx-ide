@@ -68,17 +68,19 @@ describe("replyParts", () => {
     ).toEqual(["markdown"]);
   });
 
-  it("holds incomplete JSON behind a placeholder and keeps the Markdown before it", () => {
+  it("hides incomplete UI without a placeholder and keeps the Markdown before it", () => {
     const text = `Vou montar.\n\n\`\`\`lynx-ui\n{"root":"a","elem`;
     expect(replyParts(text, "streaming")).toEqual([
       { kind: "markdown", text: "Vou montar.\n\n" },
-      { kind: "building" },
     ]);
   });
 
-  it("shows a finished block while the remaining reply streams", () => {
+  it("does not reveal a closed UI block while the remaining reply streams", () => {
     const text = `\`\`\`lynx-ui\n${SPEC}\n\`\`\`\nFim`;
     expect(replyParts(text, "streaming")).toEqual([
+      { kind: "markdown", text: "\nFim" },
+    ]);
+    expect(replyParts(text, "complete")).toEqual([
       { kind: "ui", raw: SPEC },
       { kind: "markdown", text: "\nFim" },
     ]);

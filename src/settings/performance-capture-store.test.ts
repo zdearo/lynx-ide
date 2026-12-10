@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   exportReport: vi.fn(),
   discard: vi.fn(),
   liveConnection: vi.fn(),
+  copyNative: vi.fn(),
   clipboard: vi.fn(),
   flush: vi.fn(),
   sync: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock("@/bindings", () => ({
     performanceExport: mocks.exportReport,
     performanceDiscard: mocks.discard,
     performanceLiveConnection: mocks.liveConnection,
+    performanceCopyLiveConnection: mocks.copyNative,
   },
 }));
 
@@ -47,6 +49,9 @@ const connection = {
   url: "http://127.0.0.1:49163/v1/live",
   token: "test-performance-connection-token",
 };
+class TestClipboardItem {
+  constructor(readonly data: Record<string, Promise<Blob>>) {}
+}
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -63,10 +68,12 @@ beforeEach(() => {
   mocks.discard.mockResolvedValue(okay(stopped(false)));
   mocks.exportReport.mockResolvedValue(okay(true));
   mocks.liveConnection.mockResolvedValue(connection);
+  mocks.copyNative.mockResolvedValue(okay(true));
   mocks.clipboard.mockResolvedValue(undefined);
+  vi.stubGlobal("ClipboardItem", undefined);
   vi.stubGlobal("navigator", {
     clipboard: { writeText: mocks.clipboard },
-    userAgent: "Linux",
+    userAgent: "Desktop",
   });
 });
 
@@ -143,6 +150,73 @@ describe("performance capture shared by settings and the footer", () => {
     await copying;
     expect(mocks.clipboard).not.toHaveBeenCalled();
     expect(state().feedback).toBeUndefined();
+  });
+
+  it("starts a clipboard write on the click, before IPC supplies the command", async () => {
+    let activeGesture = true;
+    const write = vi.fn(async ([item]: TestClipboardItem[]) => {
+      if (!activeGesture) throw new Error("Clipboard needs a user gesture");
+      expect(await (await item.data["text/plain"]).text()).toBe(
+        liveConnectionCommand(connection.url, connection.token, false),
+      );
+    });
+    vi.stubGlobal("ClipboardItem", TestClipboardItem);
+    vi.stubGlobal("navigator", { clipboard: { write }, userAgent: "Desktop" });
+    let reply!: (value: typeof connection) => void;
+    mocks.liveConnection.mockReturnValueOnce(
+      new Promise<typeof connection>((resolve) => {
+        reply = resolve;
+      }),
+    );
+    await state().initialize();
+    await state().start();
+
+    const copying = state().copyConnection();
+    activeGesture = false;
+    expect(write).toHaveBeenCalledTimes(1);
+    reply(connection);
+    expect((await copying)?.message).toBe("Live connection command copied");
+    expect(JSON.stringify(state())).not.toContain(connection.token);
+  });
+
+  it("does not resolve pending clipboard bytes when the recording changes", async () => {
+    let copied: string | undefined;
+    const write = vi.fn(async ([item]: TestClipboardItem[]) => {
+      copied = await (await item.data["text/plain"]).text();
+    });
+    vi.stubGlobal("ClipboardItem", TestClipboardItem);
+    vi.stubGlobal("navigator", { clipboard: { write }, userAgent: "Desktop" });
+    let reply!: (value: typeof connection) => void;
+    mocks.liveConnection.mockReturnValueOnce(
+      new Promise<typeof connection>((resolve) => {
+        reply = resolve;
+      }),
+    );
+    await state().initialize();
+    await state().start();
+
+    const copying = state().copyConnection();
+    usePerformanceCaptureStore.setState({
+      status: { ...recording, generation: 2 },
+    });
+    reply(connection);
+    expect(await copying).toBeUndefined();
+    expect(copied).toBeUndefined();
+  });
+
+  it("copies through the Linux desktop without requesting WebKit clipboard access or exposing the token", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    await state().initialize();
+    await state().start();
+    expect((await state().copyConnection())?.message).toBe(
+      "Live connection command copied",
+    );
+    expect(mocks.copyNative).toHaveBeenCalledExactlyOnceWith(
+      recording.generation,
+    );
+    expect(mocks.liveConnection).not.toHaveBeenCalled();
+    expect(mocks.clipboard).not.toHaveBeenCalled();
+    expect(state().status).toEqual(recording);
   });
 
   it("initializes one native recorder even with both surfaces mounted", async () => {

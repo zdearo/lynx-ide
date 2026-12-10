@@ -43,6 +43,11 @@ export const commands = {
 	url: string,
 	token: string,
 } | null>("performance_live_connection"),
+	/**
+	 *  Copy only the active recording's connection, without WebKit's clipboard
+	 *  activation or ever taking arbitrary text from the renderer.
+	 */
+	performanceCopyLiveConnection: (generation: number) => typedError<boolean, string>(__TAURI_INVOKE("performance_copy_live_connection", { generation })),
 	performanceUiDelay: (generation: number, delayMs: number) => __TAURI_INVOKE<void>("performance_ui_delay", { generation, delayMs }),
 	performanceUiObservations: (generation: number, observations: UiObservationInput[]) => __TAURI_INVOKE<void>("performance_ui_observations", { generation, observations }),
 	performanceExport: () => typedError<boolean, string>(__TAURI_INVOKE("performance_export")),

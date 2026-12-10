@@ -1186,19 +1186,13 @@ await session("?mock=full", 1200, 760, async (p) => {
     (await copyLive.count()) === 0,
   );
   await capture.getByRole("button", { name: "Start recording" }).click();
-  await p.evaluate(() => {
-    navigator.clipboard.writeText = async (value) => {
-      window.__mockLiveClipboard = {
-        local: value.includes("http://127.0.0.1:49163/v1/live"),
-        authenticated: value.includes("Authorization: Bearer "),
-      };
-    };
-  });
   await copyLive.click();
-  await p.waitForFunction(() => window.__mockLiveClipboard?.local === true);
+  await p.waitForFunction(
+    () => window.__lynxMock.probe.performanceClipboardCopied,
+  );
   check(
-    "Active capture copies a local authenticated connection for the agent",
-    await p.evaluate(() => window.__mockLiveClipboard.authenticated),
+    "Active capture copies a local connection through the desktop API",
+    await p.evaluate(() => window.__lynxMock.probe.performanceClipboardCopied),
   );
   await settingsSection(p, "Terminal").click();
   await settingsSection(p, "Advanced").click();

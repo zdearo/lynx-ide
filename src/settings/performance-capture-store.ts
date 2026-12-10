@@ -195,18 +195,67 @@ export const usePerformanceCaptureStore = create<PerformanceCaptureState>(
         });
       },
       copyConnection: () => {
-        if (!get().status?.active) return Promise.resolve(undefined);
+        const capture = get().status;
+        if (!capture?.active) return Promise.resolve(undefined);
         return run("copy", text.connectionCopyFailed, async (isCurrent) => {
-          const connection = await commands.performanceLiveConnection();
-          if (!isCurrent() || !get().status?.active) return;
-          if (!connection) return { message: text.connectionUnavailable };
-          await navigator.clipboard.writeText(
-            liveConnectionCommand(
-              connection.url,
-              connection.token,
-              /Windows/.test(navigator.userAgent),
-            ),
-          );
+          const stillRecording = () => {
+            const status = get().status;
+            return (
+              isCurrent() &&
+              status?.active &&
+              status.generation === capture.generation
+            );
+          };
+          if (/Linux/.test(navigator.userAgent)) {
+            const copied = await commands.performanceCopyLiveConnection(
+              capture.generation,
+            );
+            if (!stillRecording()) return;
+            if (copied.status === "error") throw copied.error;
+            return {
+              message: copied.data
+                ? text.connectionCopied
+                : text.connectionUnavailable,
+            };
+          }
+          const command = commands
+            .performanceLiveConnection()
+            .then((connection) => {
+              if (!stillRecording() || !connection) return null;
+              return liveConnectionCommand(
+                connection.url,
+                connection.token,
+                /Windows/.test(navigator.userAgent),
+              );
+            });
+          const clipboard = navigator.clipboard;
+          if (
+            typeof ClipboardItem !== "undefined" &&
+            typeof clipboard?.write === "function"
+          ) {
+            // WebKit must see the write during the actual click. Let the
+            // ClipboardItem receive its bytes when the native call responds.
+            const data = command.then((value) => {
+              if (value === null) throw new Error(text.connectionUnavailable);
+              return new Blob([value], { type: "text/plain" });
+            });
+            // A platform can reject before consuming this representation.
+            void data.catch(() => {});
+            const [source, write] = await Promise.allSettled([
+              command,
+              clipboard.write([new ClipboardItem({ "text/plain": data })]),
+            ]);
+            if (!stillRecording()) return;
+            if (source.status === "rejected") throw source.reason;
+            if (source.value === null)
+              return { message: text.connectionUnavailable };
+            if (write.status === "rejected") throw write.reason;
+          } else {
+            const value = await command;
+            if (!stillRecording()) return;
+            if (value === null) return { message: text.connectionUnavailable };
+            await clipboard.writeText(value);
+          }
           return { message: text.connectionCopied };
         });
       },

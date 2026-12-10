@@ -4,6 +4,7 @@ pub mod linked_folder_scan;
 pub mod linked_folders;
 pub mod linked_projection;
 pub mod registered_repos;
+pub(crate) mod sidebar_icons;
 pub mod workspace_commands;
 pub mod workspace_events;
 pub(crate) mod workspace_models;

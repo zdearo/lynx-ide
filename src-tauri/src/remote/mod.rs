@@ -99,6 +99,13 @@ impl RemoteState {
         }
     }
 
+    pub(crate) fn has_host(&self, id: &str) -> Result<bool, crate::error::AppError> {
+        self.hosts
+            .list()
+            .map(|hosts| hosts.iter().any(|host| host.id == id))
+            .map_err(crate::error::AppError::TaskFailed)
+    }
+
     fn checkouts(&self) -> Result<Vec<RemoteWorkspace>, String> {
         let file = match fs::File::open(&self.checkout_file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -306,10 +313,12 @@ pub async fn remote_host_save(
 pub async fn remote_host_remove(
     state: State<'_, Arc<RemoteState>>,
     browser: State<'_, Arc<BrowserService>>,
+    service: State<'_, WorkspaceService>,
     id: String,
 ) -> Result<bool, String> {
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
+    let service = service.inner().clone();
     work(move || {
         let _gate = state
             .registry
@@ -324,6 +333,8 @@ pub async fn remote_host_remove(
         }
         let removed = state.hosts.remove(&id)?;
         if removed {
+            use crate::workspace::sidebar_icons::{self, SidebarIconKind};
+            sidebar_icons::forget(&service, SidebarIconKind::Host, &id);
             state
                 .terminals
                 .close_workspace(&host_commands::shell_scope(&id));

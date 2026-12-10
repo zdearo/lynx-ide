@@ -71,11 +71,15 @@ pub async fn remove_repo(
     run_blocking(move || {
         if repo_id.starts_with(PROJECT_PREFIX) {
             let local = service.list_repos()?;
-            return remote
+            remote
                 .forget_project(&repo_id, &local, &terminals)
-                .map_err(AppError::TaskFailed);
+                .map_err(AppError::TaskFailed)?;
+        } else {
+            service.remove_repo(&repo_id)?;
         }
-        service.remove_repo(&repo_id)
+        use super::sidebar_icons::{self, SidebarIconKind};
+        sidebar_icons::forget(&service, SidebarIconKind::Project, &repo_id);
+        Ok(())
     })
     .await
 }

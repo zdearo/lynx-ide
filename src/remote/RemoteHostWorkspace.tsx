@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   DotsThreeIcon,
+  ImageIcon,
   LinkSimpleIcon,
   PlugsConnectedIcon,
   SidebarSimpleIcon,
@@ -48,7 +49,10 @@ import type { Host } from "@/remote/remote-contract";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { previewKey } from "@/remote/remote-store";
 import { forgetRemoteShell, remoteHostShellId } from "@/remote/remote-terminal";
+import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
+import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
 import { remoteCopy as copy } from "@/ui-copy/remote";
+import { sidebarIconCopy } from "@/ui-copy/sidebar-icons";
 
 const PREVIEW_REFRESH_MS = 2200;
 
@@ -234,6 +238,7 @@ function HostToolbar({
     s.checkouts.some((item) => item.hostId === host?.id),
   );
   const [confirm, setConfirm] = useState(false);
+  const [editingIcon, setEditingIcon] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string>();
@@ -291,7 +296,8 @@ function HostToolbar({
               <SelectContent position="popper" align="start">
                 {hosts.map((entry) => (
                   <SelectItem key={entry.id} value={entry.id}>
-                    {entry.label}
+                    <SidebarEntityIcon kind="host" id={entry.id} />
+                    <span className="truncate">{entry.label}</span>
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -338,6 +344,15 @@ function HostToolbar({
                   <WrenchIcon aria-hidden="true" />
                   {copy.setup.title}
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    openingDialog.current = true;
+                    setEditingIcon(true);
+                  }}
+                >
+                  <ImageIcon aria-hidden />
+                  {sidebarIconCopy.change}
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -360,6 +375,15 @@ function HostToolbar({
           )}
         </div>
       </header>
+      {host && editingIcon && (
+        <SidebarIconDialog
+          kind="host"
+          id={host.id}
+          name={host.label}
+          onClose={() => setEditingIcon(false)}
+          onRestoreFocus={() => menuTrigger.current?.focus()}
+        />
+      )}
       {host && (
         <PrepareHostDialog
           alias={host.alias}

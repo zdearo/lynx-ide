@@ -55,6 +55,12 @@ O clone gerenciado usa o acesso Git do usuário no host. Para origens privadas p
 
 Não há sincronização automática das alterações locais nem movimentação de processos vivos entre hosts.
 
+### Ícones dos projetos e hosts
+
+No menu `⋯` de um projeto ou host, escolha **Change icon…**. A prévia mostra o recorte quadrado antes de salvar. O Lynx aceita PNG, JPG e WebP de até 5 MB e 4.096 px por lado. A miniatura fica no perfil local, sem modificar o repositório nem enviar a imagem ao host. **Use default** restaura o ícone original.
+
+A versão que introduz os ícones atualiza o banco local na primeira abertura. Para testar sem alterar seu perfil principal, use um perfil isolado. Se precisar voltar a uma versão anterior, use uma cópia do perfil feita antes da atualização; o binário antigo não abre um banco já migrado.
+
 ## Build a partir do código
 
 ### Pré-requisitos

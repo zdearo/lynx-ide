@@ -6,6 +6,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Host } from "@/remote/remote-contract";
+import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { remoteProjectCopy as copy } from "@/ui-copy/remote-project";
 
 export const LOCAL_DESTINATION = "local";
@@ -38,7 +39,8 @@ export function RemoteHostPicker({
         )}
         {hosts.map((host) => (
           <SelectItem key={host.id} value={host.id}>
-            {host.label}
+            <SidebarEntityIcon kind="host" id={host.id} />
+            <span className="truncate">{host.label}</span>
           </SelectItem>
         ))}
       </SelectContent>

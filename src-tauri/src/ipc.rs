@@ -190,6 +190,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             workspace::add_repo,
             workspace::create_project,
             workspace::remove_repo,
+            crate::workspace::sidebar_icons::sidebar_icons_get,
+            crate::workspace::sidebar_icons::sidebar_icon_save,
             workspace::list_worktrees,
             workspace::create_worktree,
             workspace::remove_worktree,

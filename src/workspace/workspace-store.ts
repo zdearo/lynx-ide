@@ -11,6 +11,7 @@ import {
 } from "@/bindings";
 import { isSshProjectId } from "@/remote/worktree-key";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
+import { forgetSidebarIcon } from "@/sidebar-icons/sidebar-icon-store";
 import { forEachBounded } from "@/workspace/projects/bounded-concurrency";
 import {
   projectScopes,
@@ -413,6 +414,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     async removeRepo(repoId) {
       await unwrap(commands.removeRepo(repoId));
+      forgetSidebarIcon("project", repoId);
       set((state) => {
         const worktrees = { ...state.worktrees };
         delete worktrees[repoId];

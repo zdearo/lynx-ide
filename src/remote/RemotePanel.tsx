@@ -1,9 +1,8 @@
-import { PlugsConnectedIcon } from "@phosphor-icons/react";
-
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { AddHostDialog } from "@/remote/RemoteForms";
 import { useRemoteStore } from "@/remote/remote-ipc";
+import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
 type HostPhase = keyof typeof copy.hostPhase;
@@ -55,7 +54,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
                 onNavigate?.();
               }}
             >
-              <PlugsConnectedIcon aria-hidden="true" />
+              <SidebarEntityIcon kind="host" id={host.id} />
               <span
                 title={host.label}
                 className="min-w-0 flex-1 truncate text-left text-ui font-medium"

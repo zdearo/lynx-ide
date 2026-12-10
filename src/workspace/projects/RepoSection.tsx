@@ -1,5 +1,5 @@
-import { memo, useMemo } from "react";
-import { BookBookmarkIcon } from "@phosphor-icons/react";
+import { memo, useMemo, useRef, useState } from "react";
+import { ImageIcon } from "@phosphor-icons/react";
 import {
   CaretRightIcon,
   DotsThreeIcon,
@@ -21,7 +21,10 @@ import { tabTitles } from "@/terminal/terminal-tab-title";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import type { AgentItem } from "@/agents/AgentGroup";
 import { LinkedRemotePreparationRows } from "@/remote/RemoteProjectRows";
+import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
+import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
 import { copy } from "@/ui-copy";
+import { sidebarIconCopy } from "@/ui-copy/sidebar-icons";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { CollapsedSummary } from "@/workspace/projects/CollapsedSummary";
 import type { GroupSummary } from "@/workspace/projects/collapsed-summary";
@@ -58,6 +61,9 @@ function RepoSectionView({
   const askRemoveRepo = useDialogStore((state) => state.askRemoveRepo);
   const askMove = useDialogStore((state) => state.askMove);
   const sessions = useTerminalStore((state) => state.sessions);
+  const [editingIcon, setEditingIcon] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const openingIcon = useRef(false);
 
   const runningByPath = useMemo(() => {
     const counts = new Map<string, number>();
@@ -130,10 +136,7 @@ function RepoSectionView({
             "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground hover:bg-sidebar-accent/50",
           )}
         >
-          <BookBookmarkIcon
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
+          <SidebarEntityIcon kind="project" id={repo.id} />
           <span
             className={cn(
               "min-w-0 flex-1 truncate",
@@ -169,12 +172,30 @@ function RepoSectionView({
             <DropdownMenuTrigger asChild>
               <TooltipIconButton
                 label={copy.repo.actions(repo.name)}
+                ref={menuTrigger}
                 className="pointer-events-auto"
               >
                 <DotsThreeIcon />
               </TooltipIconButton>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuContent
+              align="end"
+              className="min-w-44"
+              onCloseAutoFocus={(event) => {
+                if (!openingIcon.current) return;
+                event.preventDefault();
+                openingIcon.current = false;
+              }}
+            >
+              <DropdownMenuItem
+                onSelect={() => {
+                  openingIcon.current = true;
+                  setEditingIcon(true);
+                }}
+              >
+                <ImageIcon aria-hidden />
+                {sidebarIconCopy.change}
+              </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={() => askMove({ kind: "repo", repo })}
               >
@@ -206,6 +227,15 @@ function RepoSectionView({
         </div>
       </div>
 
+      {editingIcon && (
+        <SidebarIconDialog
+          kind="project"
+          id={repo.id}
+          name={repo.name}
+          onClose={() => setEditingIcon(false)}
+          onRestoreFocus={() => menuTrigger.current?.focus()}
+        />
+      )}
       {!collapsed && (
         <ul className="grid grid-cols-1 gap-1">
           {worktrees.map((worktree) => (

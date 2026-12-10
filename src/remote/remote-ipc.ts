@@ -2,12 +2,17 @@ import { commands } from "@/bindings";
 import { unwrapRemote } from "@/remote/remote-result";
 import { RemoteFileConflict, type RemoteApi } from "@/remote/remote-contract";
 import { createRemoteStore } from "@/remote/remote-store";
+import { forgetSidebarIcon } from "@/sidebar-icons/sidebar-icon-store";
 
 const api: RemoteApi = {
   hosts: () => unwrapRemote(commands.remoteHosts()),
   saveHost: (label, alias) =>
     unwrapRemote(commands.remoteHostSave(null, label, alias)),
-  removeHost: (id) => unwrapRemote(commands.remoteHostRemove(id)),
+  async removeHost(id) {
+    const removed = await unwrapRemote(commands.remoteHostRemove(id));
+    if (removed) forgetSidebarIcon("host", id);
+    return removed;
+  },
   probeHost: (id) => unwrapRemote(commands.remoteHostProbe(id)),
   checkouts: () => unwrapRemote(commands.remoteCheckouts()),
   openCheckout: (hostId, path) =>

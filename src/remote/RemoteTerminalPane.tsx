@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { TerminalWindowIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import {
   attachRemoteShell,
   connectRemoteHostShell,
@@ -31,17 +32,37 @@ export function RemoteTerminalPane(
     if (slot.current) return attachRemoteShell(id, slot.current);
   }, [id, version]);
 
+  const connected = shell?.phase === "connected";
   return (
-    <section className="flex h-full min-h-0 flex-col">
-      {shell?.phase !== "connected" && (
-        <div className="flex shrink-0 justify-end px-3 py-2">
-          {pending ? (
-            <span role="status" className="text-meta text-muted-foreground">
-              {pending}
-            </span>
-          ) : (
+    <section className="relative flex h-full min-h-0 flex-col">
+      <div
+        aria-hidden={!connected && !shell}
+        className={cn(
+          "min-h-0 flex-1 px-2 pt-2",
+          (!shell || !!pending) && "pointer-events-none",
+        )}
+      >
+        <div className="size-full" ref={slot} />
+      </div>
+      {!connected && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center px-4">
+          <div className="pointer-events-auto flex w-fit max-w-full flex-col items-center gap-3 rounded-lg bg-background/95 p-4 text-center">
+            <p
+              role={shell?.error && !pending ? "alert" : "status"}
+              className={cn(
+                "max-w-sm break-words text-ui",
+                shell?.error && !pending
+                  ? "text-destructive"
+                  : "text-muted-foreground",
+              )}
+            >
+              {pending ??
+                shell?.error ??
+                (shell ? copy.shellEnded : copy.shellIdle)}
+            </p>
             <Button
               size="sm"
+              disabled={!!pending}
               onClick={() => {
                 if (!slot.current) return;
                 const open = hostId
@@ -51,19 +72,11 @@ export function RemoteTerminalPane(
               }}
             >
               <TerminalWindowIcon aria-hidden="true" />
-              {shell ? copy.reconnectShell : copy.openShell}
+              {copy.openShell}
             </Button>
-          )}
+          </div>
         </div>
       )}
-      {shell?.error && (
-        <p role="alert" className="px-3 py-2 text-ui text-destructive">
-          {shell.error}
-        </p>
-      )}
-      <div className="min-h-0 flex-1 px-2 pt-2">
-        <div className="size-full" ref={slot} />
-      </div>
     </section>
   );
 }

@@ -10,7 +10,62 @@ export const remoteCopy = {
   alias: "SSH alias",
   aliasPlaceholder: "gaming-pc",
   addHost: "Add host",
-  adding: "Adding…",
+  setup: {
+    step: (step: 1 | 2) => `Step ${step} of 2`,
+    continue: "Continue",
+    back: "Back",
+    title: "Prepare host",
+    description: (alias: string) =>
+      `Check and prepare ${alias} for remote development.`,
+    checking: "Checking SSH and tools…",
+    checkAgain: "Check again",
+    checkFailed: "Could not check this host",
+    installing: "Installing and checking tools…",
+    incomplete: "SSH connected · Setup incomplete",
+    ready: "Host ready",
+    install: "Install required tools",
+    installWithSudo: "Install with sudo",
+    packageManager: "Package manager",
+    manager: {
+      apt: "APT",
+      dnf: "DNF",
+      yum: "YUM",
+      pacman: "Pacman",
+      zypper: "Zypper",
+      apk: "APK",
+    },
+    sudoHint:
+      "The host will ask for its sudo password in a temporary SSH terminal. Lynx does not save it.",
+    sudoPrompt:
+      "Wait for the host’s sudo prompt before typing its password. It won’t be echoed.",
+    stopInstaller: "Close installer",
+    stoppedInstaller:
+      "Installer connection closed. Check the host before retrying.",
+    pacmanHint:
+      "If Pacman cannot download the packages or its database is missing, update Arch manually first. Lynx never performs a partial or full system upgrade.",
+    installHint:
+      "Installs only the listed missing or outdated tools using the host’s package manager.",
+    installFailed:
+      "Installation did not finish. Check the package manager on the host, then check again.",
+    manualCommand:
+      "Run this on the host as an administrator, then check again.",
+    manualOther:
+      "Install the missing tools with the host’s package manager, then check again.",
+    copyCommand: "Copy command",
+    copyFailed: "Clipboard unavailable. Select and copy the command instead.",
+    tmuxUnavailable:
+      "tmux was found but could not start a private test session. Check its installation and the host’s temporary directory, then check again.",
+    toolUnavailable:
+      "A tool was found but could not be run. Check it on the host, then check again.",
+    done: "Done",
+    tools: { tmux: "tmux 3.3+", git: "Git 2.25+", python3: "Python 3.9+" },
+    requirement: {
+      ready: "Ready",
+      missing: "Missing",
+      outdated: "Update needed",
+      unavailable: "Could not run",
+    },
+  },
   hostExample:
     "Use a trusted host from your SSH config. Lynx uses your existing SSH key and does not ask for passwords.",
   addFirstHost: "Add an SSH host to develop on another machine.",
@@ -89,8 +144,9 @@ export const remoteCopy = {
   staged: "Staged",
   unstaged: "Unstaged",
   noDiff: "There is no text diff for this selection.",
-  openShell: "Connect shell",
-  reconnectShell: "Reconnect shell",
+  openShell: "Connect",
+  shellIdle: "Open an SSH shell on this host.",
+  shellEnded: "The SSH shell is disconnected.",
   shellTransportExit: (code: number | null) =>
     code === null
       ? "The SSH transport ended. Check the terminal output before reconnecting."

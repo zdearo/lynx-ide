@@ -71,7 +71,8 @@ interface RemoteState {
   previewsError: string | undefined;
   load(): Promise<void>;
   selectHost(id: string): void;
-  addHost(label: string, alias: string): Promise<void>;
+  addHost(label: string, alias: string, prepared?: boolean): Promise<void>;
+  recordHostReachable(id: string): void;
   removeHost(id: string): Promise<void>;
   probe(id: string): Promise<void>;
   recordCheckout(checkout: Checkout): boolean;
@@ -286,7 +287,7 @@ export function createRemoteStore(api: RemoteApi) {
           set({ hostId: id });
         }
       },
-      async addHost(label, alias) {
+      async addHost(label, alias, prepared = false) {
         const host = await api.saveHost(label, alias);
         start("hosts");
         set((s) => {
@@ -297,6 +298,12 @@ export function createRemoteStore(api: RemoteApi) {
             hostList: { phase: "ready", data: hosts },
           };
         });
+        if (prepared) get().recordHostReachable(host.id);
+      },
+      recordHostReachable(id) {
+        if (!hasHost(id)) return;
+        start("probe", id);
+        set((s) => ({ probes: { ...s.probes, [id]: { phase: "reachable" } } }));
       },
       async removeHost(id) {
         if (

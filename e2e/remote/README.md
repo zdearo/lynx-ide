@@ -115,3 +115,9 @@ Há uma varredura local infrequente de recuperação caso o processo grave no
 SQLite e caia antes de sinalizar. Workers criados na versão anterior não
 sinalizam; até serem reiniciados, só esses workers são verificados localmente
 pelo relay, pelo mesmo canal SSH.
+
+## Preparação inicial de hosts
+
+`python3 e2e/remote/host-setup.py` valida o helper POSIX com executáveis de teste (não usa o APT do sistema). Cobre check sem instalar, falta de permissão, filtro de pacotes de APT/DNF/YUM/Pacman/Zypper/APK, sudo, versões, falha do socket e repetição sem reinstalar as dependências. `node e2e/remote/host-surface.mjs` valida o mesmo onboarding, os estados de falha/rechecagem, o terminal de sudo e o botão Connect em Chromium com IPC simulado; configure `CHROME_PATH` se necessário.
+
+Para testar o diagnóstico pelo OpenSSH, suba o fixture com `--host-pty`, num ambiente sem `tmux` e sem `--tmux-fixture`. Adicione o `bin` do fixture ao PATH, aponte `LYNX_REMOTE_SSH_FIXTURE` para seu `fixture.json` e execute o teste Rust `vacant_ssh_host_reports_missing_tmux_before_registering_a_project` com `--ignored`.

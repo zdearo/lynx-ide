@@ -26,6 +26,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { errorMessage } from "@/lib/error-message";
+import { RemoteHostSetup } from "@/remote/RemoteHostSetup";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
@@ -35,13 +36,23 @@ export function AddHostDialog({ compact = false }: { compact?: boolean }) {
   const [label, setLabel] = useState("");
   const [alias, setAlias] = useState("");
   const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
+  const [step, setStep] = useState<1 | 2>(1);
+  const [busy, setBusy] = useState(false);
+  const finish = async () => {
+    await useRemoteStore.getState().addHost(label.trim(), alias.trim(), true);
+    setOpen(false);
+    setStep(1);
+    setLabel("");
+    setAlias("");
+  };
+
   return (
     <Dialog
       open={open}
       onOpenChange={(value) => {
-        if (!pending) setOpen(value);
+        if (busy) return;
+        setOpen(value);
+        if (!value) setStep(1);
       }}
     >
       <DialogTrigger asChild>
@@ -56,73 +67,118 @@ export function AddHostDialog({ compact = false }: { compact?: boolean }) {
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        showCloseButton={!busy}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+      >
         <DialogHeader>
-          <DialogTitle>{copy.addHost}</DialogTitle>
-          <DialogDescription>{copy.hostExample}</DialogDescription>
+          <p className="text-meta text-muted-foreground">
+            {copy.setup.step(step)}
+          </p>
+          <DialogTitle>
+            {step === 1 ? copy.addHost : copy.setup.title}
+          </DialogTitle>
+          <DialogDescription className="break-words">
+            {step === 1
+              ? copy.hostExample
+              : copy.setup.description(alias.trim())}
+          </DialogDescription>
         </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (pending || !label.trim() || !alias.trim()) return;
-            setPending(true);
-            setError(undefined);
-            void useRemoteStore
-              .getState()
-              .addHost(label.trim(), alias.trim())
-              .then(
-                () => {
-                  setOpen(false);
-                  setLabel("");
-                  setAlias("");
-                },
-                (failure: unknown) => setError(errorMessage(failure)),
-              )
-              .finally(() => setPending(false));
-          }}
-        >
-          <div className="grid gap-2">
-            <Label htmlFor={labelId}>{copy.hostName}</Label>
-            <Input
-              id={labelId}
-              required
-              placeholder={copy.hostNamePlaceholder}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor={aliasId}>{copy.alias}</Label>
-            <Input
-              id={aliasId}
-              required
-              spellCheck={false}
-              autoCapitalize="none"
-              placeholder={copy.aliasPlaceholder}
-              value={alias}
-              onChange={(event) => setAlias(event.target.value)}
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-ui text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter showCloseButton={false}>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={() => setOpen(false)}
-            >
-              {copy.cancel}
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {pending ? copy.adding : copy.addHost}
-            </Button>
-          </DialogFooter>
-        </form>
+        {step === 2 ? (
+          <RemoteHostSetup
+            alias={alias.trim()}
+            onBack={() => setStep(1)}
+            onBusyChange={setBusy}
+            onReady={finish}
+            finishLabel={copy.addHost}
+          />
+        ) : (
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (label.trim() && alias.trim()) setStep(2);
+            }}
+          >
+            <div className="grid gap-2">
+              <Label htmlFor={labelId}>{copy.hostName}</Label>
+              <Input
+                id={labelId}
+                required
+                maxLength={80}
+                placeholder={copy.hostNamePlaceholder}
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor={aliasId}>{copy.alias}</Label>
+              <Input
+                id={aliasId}
+                required
+                maxLength={253}
+                spellCheck={false}
+                autoCapitalize="none"
+                placeholder={copy.aliasPlaceholder}
+                value={alias}
+                onChange={(event) => setAlias(event.target.value)}
+              />
+            </div>
+            <DialogFooter showCloseButton={false}>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setOpen(false)}
+              >
+                {copy.cancel}
+              </Button>
+              <Button type="submit" disabled={!label.trim() || !alias.trim()}>
+                {copy.setup.continue}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function PrepareHostDialog({
+  alias,
+  control,
+  onReady,
+}: {
+  alias: string;
+  control: RemoteDialogControl;
+  onReady: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <Dialog
+      open={control.open}
+      onOpenChange={(open) => {
+        if (!busy) control.onOpenChange(open);
+      }}
+    >
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md"
+        showCloseButton={!busy}
+        onCloseAutoFocus={control.onCloseAutoFocus}
+      >
+        <DialogHeader>
+          <DialogTitle>{copy.setup.title}</DialogTitle>
+          <DialogDescription className="break-words">
+            {copy.setup.description(alias)}
+          </DialogDescription>
+        </DialogHeader>
+        {control.open && (
+          <RemoteHostSetup
+            alias={alias}
+            finishLabel={copy.setup.done}
+            onBusyChange={setBusy}
+            onReady={onReady}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

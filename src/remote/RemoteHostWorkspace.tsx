@@ -5,6 +5,7 @@ import {
   PlugsConnectedIcon,
   SidebarSimpleIcon,
   TerminalWindowIcon,
+  WrenchIcon,
   TrashIcon,
 } from "@phosphor-icons/react";
 
@@ -34,6 +35,7 @@ import { useNavigationStore } from "@/navigation/navigation-store";
 import {
   AddHostDialog,
   ConfirmRemoteAction,
+  PrepareHostDialog,
   RemoteProblem,
 } from "@/remote/RemoteForms";
 import { HostStatus } from "@/remote/RemotePanel";
@@ -232,6 +234,7 @@ function HostToolbar({
     s.checkouts.some((item) => item.hostId === host?.id),
   );
   const [confirm, setConfirm] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string>();
   const menuTrigger = useRef<HTMLButtonElement>(null);
@@ -326,6 +329,15 @@ function HostToolbar({
                   <PlugsConnectedIcon aria-hidden="true" />
                   {copy.checkHost}
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    openingDialog.current = true;
+                    setPreparing(true);
+                  }}
+                >
+                  <WrenchIcon aria-hidden="true" />
+                  {copy.setup.title}
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -348,6 +360,23 @@ function HostToolbar({
           )}
         </div>
       </header>
+      {host && (
+        <PrepareHostDialog
+          alias={host.alias}
+          control={{
+            open: preparing,
+            onOpenChange: setPreparing,
+            onCloseAutoFocus(event) {
+              event.preventDefault();
+              menuTrigger.current?.focus();
+            },
+          }}
+          onReady={async () => {
+            useRemoteStore.getState().recordHostReachable(host.id);
+            setPreparing(false);
+          }}
+        />
+      )}
       {host && (
         <ConfirmRemoteAction
           label={copy.removeHost}

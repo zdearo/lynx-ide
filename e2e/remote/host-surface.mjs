@@ -1,0 +1,271 @@
+// Exercise Remote's machine tools against a fake IPC host registry with no checkouts.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { chromium } from "playwright-core";
+
+const require = createRequire(import.meta.url);
+const chrome = [
+  process.env.CHROME_PATH,
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+].find((path) => path && existsSync(path));
+assert.ok(chrome, "Set CHROME_PATH to a Chromium executable");
+
+const port = process.env.REMOTE_HOST_E2E_PORT ?? "1469";
+const base = `http://127.0.0.1:${port}/`;
+const server = spawn(
+  process.execPath,
+  [
+    join(dirname(require.resolve("vite/package.json")), "bin/vite.js"),
+    "--host",
+    "127.0.0.1",
+    "--port",
+    port,
+    "--strictPort",
+  ],
+  { stdio: "ignore" },
+);
+
+let browser;
+try {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if ((await fetch(base)).ok) break;
+    } catch {
+      // Vite is still starting.
+    }
+    if (attempt > 70) throw new Error("Vite did not start");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  browser = await chromium.launch({
+    executablePath: chrome,
+    args: ["--no-sandbox"],
+    headless: true,
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1370, height: 860 },
+    colorScheme: "dark",
+  });
+  page.setDefaultTimeout(10000);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+
+  const exact = (role, name) => page.getByRole(role, { name, exact: true });
+  const root = () => page.getByRole("main");
+  const button = (name) => root().getByRole("button", { name, exact: true });
+  const selectHost = (name) =>
+    exact("complementary", "Remote")
+      .getByRole("button", { name: new RegExp(`^${name}(?: |$)`) })
+      .click();
+  const tab = (name) => exact("tab", name).click();
+  const capture = async (name) => {
+    const directory = process.env.REMOTE_CAPTURE_DIR;
+    if (directory) {
+      mkdirSync(directory, { recursive: true });
+      await page.screenshot({ path: join(directory, name) });
+    }
+  };
+
+  await page.goto(`${base}?mock=full`);
+  await exact("button", "Remote").waitFor();
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke.bind(tauri);
+    const tests = {
+      calls: [],
+      hosts: [
+        { id: "desktop", label: "Build desktop", alias: "desktop" },
+        { id: "laptop", label: "Test laptop", alias: "laptop" },
+      ],
+      tunnels: [],
+      pages: [],
+    };
+    window.hostTools = tests;
+    tauri.invoke = async (command, args, ...rest) => {
+      if (command === "browser_page_show") {
+        const preview = tests.pages.find((item) => item.id === args.page);
+        if (preview) {
+          return {
+            status: "running",
+            page: preview.id,
+            url: preview.url,
+            title: "",
+            loading: false,
+            detached: false,
+            error: null,
+            canGoBack: false,
+            canGoForward: false,
+          };
+        }
+      }
+      if (!command.startsWith("remote_")) return invoke(command, args, ...rest);
+      const payload = { ...args };
+      delete payload.onOutput;
+      tests.calls.push([command, payload]);
+      switch (command) {
+        case "remote_hosts":
+          return structuredClone(tests.hosts);
+        case "remote_checkouts":
+          return [];
+        case "remote_host_terminal_open":
+          if (!tests.hosts.some((host) => host.id === args.hostId)) {
+            throw "Host not found";
+          }
+          args.onOutput.onmessage({
+            kind: "data",
+            seq: 1,
+            bytes: [...new TextEncoder().encode(`/home/${args.hostId}\r\n$ `)],
+          });
+          return `${args.hostId}-machine-shell`;
+        case "remote_terminal_write":
+        case "remote_terminal_ack":
+        case "remote_terminal_resize":
+        case "remote_terminal_close":
+          return null;
+        case "remote_host_remove":
+          tests.hosts = tests.hosts.filter((host) => host.id !== args.id);
+          tests.tunnels = tests.tunnels.filter(
+            (item) => item.hostId !== args.id,
+          );
+          return true;
+        case "remote_previews":
+          return structuredClone(tests.tunnels);
+        case "remote_preview_start": {
+          const localPort = args.hostId === "desktop" ? 15173 : 25173;
+          const record = {
+            id: `${args.hostId}-tunnel`,
+            hostId: args.hostId,
+            remotePort: args.remotePort,
+            localPort,
+            url: `http://127.0.0.1:${localPort}/`,
+            detail: null,
+            state: "ready",
+          };
+          tests.tunnels = tests.tunnels.filter((item) => item.id !== record.id);
+          tests.tunnels.push(record);
+          return structuredClone(record);
+        }
+        case "remote_preview_stop":
+          tests.tunnels = tests.tunnels.filter((item) => item.id !== args.id);
+          return null;
+        case "remote_host_preview_open_external":
+        case "remote_host_preview_open": {
+          const entry = tests.tunnels.find(
+            (item) => item.id === args.id && item.hostId === args.hostId,
+          );
+          if (!entry) throw "Not a ready tunnel for this host";
+          if (command.endsWith("_external")) return null;
+          const info = {
+            id: 1000 + tests.pages.length,
+            owner: {
+              kind: "workspace",
+              worktreePath: `lynx-remote-host:${entry.hostId}`,
+            },
+            url: entry.url,
+            title: "",
+            loading: false,
+            detached: false,
+            agent: null,
+            agentPage: false,
+            holder: "person",
+          };
+          tests.pages.push(info);
+          return info;
+        }
+        default:
+          throw `Unexpected SSH IPC: ${command}`;
+      }
+    };
+  });
+
+  await exact("button", "Remote").click();
+  await exact("tablist", "Remote host tools").waitFor();
+  assert.deepEqual(await root().getByRole("tab").allTextContents(), [
+    "Terminal",
+    "Previews",
+  ]);
+  assert.equal(await exact("combobox", "Choose checkout").count(), 0);
+
+  await button("Connect shell").click();
+  await root().getByText("Shell attached").waitFor();
+  await capture("01-machine-terminal.png");
+  await selectHost("Test laptop");
+  await button("Connect shell").click();
+  await root().getByText("Shell attached").waitFor();
+  await page.keyboard.type("pwd");
+  await page.waitForFunction(() =>
+    window.hostTools.calls.some(
+      ([command, args]) =>
+        command === "remote_terminal_write" &&
+        args.sessionId === "laptop-machine-shell",
+    ),
+  );
+
+  const forward = async (url) => {
+    await root().getByLabel("Remote port", { exact: true }).fill("5173");
+    await button("Forward port").click();
+    await root().getByText(url, { exact: true }).waitFor();
+  };
+  await tab("Previews");
+  await forward("http://127.0.0.1:25173/");
+  await button("Actions for port 5173").click();
+  await exact("menuitem", "Open in browser").click();
+  await button("Open in Lynx").click();
+  await button("Back to previews").click();
+
+  await selectHost("Build desktop");
+  await forward("http://127.0.0.1:15173/");
+  assert.equal(await button("Remote actions").count(), 1);
+  await capture("02-machine-previews.png");
+  await button("Actions for port 5173").click();
+  await exact("menuitem", "Close tunnel").click();
+  await root().getByText("This host has no forwarded ports.").waitFor();
+
+  await tab("Terminal");
+  await button("Disconnect shell").waitFor();
+  await button("Remote actions").click();
+  await exact("menuitem", "Forget host").click();
+  const confirm = exact("alertdialog", "Forget this SSH host?");
+  await confirm
+    .getByRole("button", { name: "Forget host", exact: true })
+    .click();
+  await button("Disconnect shell").waitFor();
+  await tab("Previews");
+  await root().getByText("http://127.0.0.1:25173/", { exact: true }).waitFor();
+
+  const calls = await page.evaluate(() => window.hostTools.calls);
+  assert.deepEqual(
+    calls
+      .filter(([command]) => command === "remote_host_terminal_open")
+      .map(([, args]) => args.hostId),
+    ["desktop", "laptop"],
+  );
+  assert.deepEqual(
+    calls.filter(([command]) => command.startsWith("remote_host_preview_open")),
+    [
+      [
+        "remote_host_preview_open_external",
+        { hostId: "laptop", id: "laptop-tunnel" },
+      ],
+      ["remote_host_preview_open", { hostId: "laptop", id: "laptop-tunnel" }],
+    ],
+  );
+  assert.ok(!calls.some(([command]) => command === "remote_checkout_open"));
+  assert.ok(
+    !calls.some(
+      ([command, args]) =>
+        command === "remote_terminal_close" &&
+        args.sessionId === "laptop-machine-shell",
+    ),
+  );
+  assert.deepEqual(errors, []);
+  console.log(
+    "Remote host surface: only Terminal + Previews, no checkouts, per-host sessions, both preview openers, independent tunnels and host removal passed.",
+  );
+} finally {
+  await browser?.close();
+  server.kill();
+}

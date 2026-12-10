@@ -14,6 +14,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
+import { remoteProjectCopy as remoteCopy } from "@/ui-copy/remote-project";
+import { LOCAL_DESTINATION, RemoteHostPicker } from "@/remote/RemoteHostPicker";
+import { useRemoteStore } from "@/remote/remote-ipc";
+import { useRemoteProjectState } from "@/remote/remote-project-ipc";
 import { BaseRefPicker } from "@/workspace/worktrees/BaseRefPicker";
 import { baseRefOptions } from "@/workspace/worktrees/base-ref-search";
 import {
@@ -42,11 +46,18 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
   const createWorktree = useWorkspaceStore((state) => state.createWorktree);
   const closeNewWorktree = useWorkspaceStore((state) => state.closeNewWorktree);
 
+  const hosts = useRemoteStore((state) => state.hosts);
+  const [destination, setDestination] = useState(LOCAL_DESTINATION);
+  const remoteDestination = destination !== LOCAL_DESTINATION;
   const [name, setName] = useState(draft.name);
   const [baseRef, setBaseRef] = useState<string | null>(draft.baseRef);
   const [error, setError] = useState<string | null>(draft.error);
   const [refs, setRefs] = useState<RepoRefs | null>(null);
   const options = useMemo(() => (refs ? baseRefOptions(refs) : null), [refs]);
+
+  useEffect(() => {
+    void useRemoteStore.getState().load();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,11 +72,28 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
     };
   }, [draft.repoId]);
 
-  const canSubmit = name.trim().length > 0;
+  const base = baseRef ?? refs?.defaultBase ?? "";
+  const canSubmit =
+    name.trim().length > 0 &&
+    (!remoteDestination ||
+      (base.length > 0 && hosts.some((host) => host.id === destination)));
 
   function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSubmit) return;
+    if (remoteDestination) {
+      const local = useWorkspaceStore.getState();
+      if (local.collapsedRepoIds[draft.repoId]) local.toggleRepo(draft.repoId);
+      closeNewWorktree();
+      useRemoteProjectState.getState().start({
+        kind: "worktree",
+        hostId: destination,
+        repoId: draft.repoId,
+        name: name.trim(),
+        base,
+      });
+      return;
+    }
     void createWorktree({ repoId: draft.repoId, name, baseRef, error: null });
   }
 
@@ -74,7 +102,11 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
       <form onSubmit={submit} className="grid gap-4">
         <DialogHeader>
           <DialogTitle>{copy.newWorktree.title}</DialogTitle>
-          <DialogDescription>{copy.newWorktree.description}</DialogDescription>
+          <DialogDescription>
+            {remoteDestination
+              ? remoteCopy.worktreeDescription
+              : copy.newWorktree.description}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-1.5">
@@ -110,14 +142,31 @@ function NewWorktreeForm({ draft }: { draft: WorktreeDraft }) {
           )}
         </div>
 
+        {(hosts.length > 0 || remoteDestination) && (
+          <div className="grid gap-1.5">
+            <Label htmlFor="worktree-destination">{remoteCopy.where}</Label>
+            <RemoteHostPicker
+              id="worktree-destination"
+              hosts={hosts}
+              value={destination}
+              onChange={setDestination}
+              allowLocal
+            />
+          </div>
+        )}
         <div className="grid gap-1.5">
           <Label htmlFor="worktree-base">{copy.newWorktree.baseLabel}</Label>
           <BaseRefPicker
             id="worktree-base"
-            value={baseRef ?? refs?.defaultBase ?? ""}
+            value={base}
             options={options}
             onChange={setBaseRef}
           />
+          {remoteDestination && (
+            <p className="text-meta text-muted-foreground">
+              {remoteCopy.baseHint}
+            </p>
+          )}
         </div>
 
         <DialogFooter>

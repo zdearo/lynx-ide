@@ -4,32 +4,45 @@ import { TerminalWindowIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import {
   attachRemoteShell,
+  connectRemoteHostShell,
   connectRemoteShell,
   disconnectRemoteShell,
+  remoteHostShellId,
   useRemoteShells,
 } from "@/remote/remote-terminal";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
-export function RemoteTerminalPane({ checkoutId }: { checkoutId: string }) {
+export function RemoteTerminalPane(
+  target: { checkoutId: string } | { hostId: string },
+) {
+  const hostId = "hostId" in target ? target.hostId : null;
+  const id =
+    "checkoutId" in target
+      ? target.checkoutId
+      : remoteHostShellId(target.hostId);
   const slot = useRef<HTMLDivElement>(null);
-  const shell = useRemoteShells((s) => s.status[checkoutId]);
+  const shell = useRemoteShells((s) => s.status[id]);
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
-    if (slot.current) return attachRemoteShell(checkoutId, slot.current);
-  }, [checkoutId, version]);
+    if (slot.current) return attachRemoteShell(id, slot.current);
+  }, [id, version]);
 
   return (
     <section className="flex h-full min-h-0 flex-col">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-sidebar px-3 py-2">
         <span role="status" className="text-meta text-muted-foreground">
-          {shell ? copy.shellPhase[shell.phase] : copy.shellHint}
+          {shell
+            ? copy.shellPhase[shell.phase]
+            : hostId
+              ? copy.hostShellHint
+              : copy.shellHint}
         </span>
         {shell?.mayDisconnect ? (
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void disconnectRemoteShell(checkoutId)}
+            onClick={() => void disconnectRemoteShell(id)}
           >
             {copy.closeShell}
           </Button>
@@ -39,7 +52,8 @@ export function RemoteTerminalPane({ checkoutId }: { checkoutId: string }) {
             disabled={shell?.phase === "stopping"}
             onClick={() => {
               if (!slot.current) return;
-              connectRemoteShell(checkoutId, slot.current);
+              if (hostId) connectRemoteHostShell(hostId, slot.current);
+              else connectRemoteShell(id, slot.current);
               setVersion((value) => value + 1);
             }}
           >

@@ -74,6 +74,7 @@ interface RemoteState {
   addHost(label: string, alias: string): Promise<void>;
   removeHost(id: string): Promise<void>;
   probe(id: string): Promise<void>;
+  recordCheckout(checkout: Checkout): boolean;
   selectCheckout(id: string): void;
   openCheckout(hostId: string, path: string): Promise<void>;
   forgetCheckout(id: string): Promise<void>;
@@ -352,6 +353,18 @@ export function createRemoteStore(api: RemoteApi) {
             }));
           }
         }
+      },
+      recordCheckout(checkout) {
+        if (!hasHost(checkout.hostId)) return false;
+        start("checkouts");
+        set((s) => {
+          const checkouts = itemsOf(s.checkouts, checkout);
+          return {
+            checkouts,
+            checkoutList: { phase: "ready", data: checkouts },
+          };
+        });
+        return true;
       },
       selectCheckout(id) {
         const checkout = get().checkouts.find((item) => item.id === id);

@@ -43,7 +43,19 @@ function report(id: string, status: ShellState | undefined) {
   useRemoteShells.setState((s) => ({ status: { ...s.status, [id]: status } }));
 }
 
-function createSession(id: string, parent: HTMLDivElement): Session {
+type OpenShell = (
+  cols: number,
+  rows: number,
+  output: Channel<RemoteTerminalEvent>,
+) => ReturnType<typeof commands.remoteTerminalOpen>;
+
+export const remoteHostShellId = (hostId: string) => `host:${hostId}`;
+
+function createSession(
+  id: string,
+  parent: HTMLDivElement,
+  openShell: OpenShell,
+): Session {
   const settings = currentTerminalConfig();
   const term = new Terminal({
     fontFamily: terminalFontFamily(settings.fontFamily),
@@ -188,9 +200,7 @@ function createSession(id: string, parent: HTMLDivElement): Session {
   };
 
   report(id, { phase: "connecting", mayDisconnect: true });
-  void unwrapRemote(
-    commands.remoteTerminalOpen(id, term.cols, term.rows, channel),
-  ).then(
+  void unwrapRemote(openShell(term.cols, term.rows, channel)).then(
     async (opened) => {
       sessionId = opened;
       if (closing || disposed) {
@@ -248,12 +258,28 @@ function createSession(id: string, parent: HTMLDivElement): Session {
   };
 }
 
-export function connectRemoteShell(id: string, parent: HTMLDivElement) {
+function connectShell(
+  id: string,
+  parent: HTMLDivElement,
+  openShell: OpenShell,
+) {
   const prior = sessions.get(id);
   const status = useRemoteShells.getState().status[id];
   if (status?.mayDisconnect || status?.phase === "stopping") return;
   prior?.dispose();
-  sessions.set(id, createSession(id, parent));
+  sessions.set(id, createSession(id, parent, openShell));
+}
+
+export function connectRemoteShell(id: string, parent: HTMLDivElement) {
+  connectShell(id, parent, (cols, rows, output) =>
+    commands.remoteTerminalOpen(id, cols, rows, output),
+  );
+}
+
+export function connectRemoteHostShell(hostId: string, parent: HTMLDivElement) {
+  connectShell(remoteHostShellId(hostId), parent, (cols, rows, output) =>
+    commands.remoteHostTerminalOpen(hostId, cols, rows, output),
+  );
 }
 
 export function attachRemoteShell(id: string, parent: HTMLDivElement) {

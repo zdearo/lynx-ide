@@ -46,20 +46,33 @@ import {
   NavigationSidebar,
 } from "@/navigation/NavigationSidebar";
 import { useNavigationStore } from "@/navigation/navigation-store";
+import { useRemoteProjectState } from "@/remote/remote-project-ipc";
+import { useRemoteStore } from "@/remote/remote-ipc";
 import { useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
 
 const REFRESH_ON_FOCUS_MS = 2000;
-const RemoteWorkbench = lazy(() =>
+const RemoteProjectWorkbench = lazy(() =>
   import("@/remote/RemoteWorkbench").then((module) => ({
-    default: module.RemoteWorkbench,
+    default: module.RemoteProjectWorkbench,
+  })),
+);
+const RemoteHostWorkspace = lazy(() =>
+  import("@/remote/RemoteHostWorkspace").then((module) => ({
+    default: module.RemoteHostWorkspace,
   })),
 );
 
 function App() {
-  const remoteOpen = useNavigationStore(
-    (state) => state.activeView === "remote",
+  const activeView = useNavigationStore((state) => state.activeView);
+  const remoteOpen = activeView === "remote";
+  const selectedRemoteId = useRemoteProjectState((state) => state.selectedId);
+  const remoteProject = useRemoteStore((state) =>
+    activeView === "projects"
+      ? state.checkouts.find((entry) => entry.id === selectedRemoteId)
+      : undefined,
   );
+  const localSuspended = remoteOpen || !!remoteProject;
   const selectedWorktreePath = useWorkspaceStore(
     (state) => state.selectedWorktreePath,
   );
@@ -309,17 +322,26 @@ function App() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {wide && panelVisible && <NavigationPanel />}
-            <div className={remoteOpen ? "hidden" : "contents"}>
+            <div className={localSuspended ? "hidden" : "contents"}>
               <TerminalWorkspace
                 onToggleSidebar={toggleSidebar}
-                suspended={remoteOpen}
+                suspended={localSuspended}
               />
             </div>
             {remoteOpen && (
               <Suspense fallback={null}>
-                <RemoteWorkbench
+                <RemoteHostWorkspace
                   onToggleSidebar={toggleSidebar}
                   hostsVisible={panelVisible || (!wide && drawerOpen)}
+                />
+              </Suspense>
+            )}
+            {remoteProject && (
+              <Suspense fallback={null}>
+                <RemoteProjectWorkbench
+                  key={remoteProject.id}
+                  entry={remoteProject}
+                  onToggleSidebar={toggleSidebar}
                 />
               </Suspense>
             )}

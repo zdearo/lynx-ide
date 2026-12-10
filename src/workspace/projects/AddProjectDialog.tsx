@@ -1,6 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { FolderOpenIcon, FolderPlusIcon } from "@phosphor-icons/react";
+import {
+  FolderOpenIcon,
+  FolderPlusIcon,
+  PlugsConnectedIcon,
+  DownloadSimpleIcon,
+} from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
 import { Button } from "@/components/ui/button";
@@ -18,6 +23,11 @@ import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { RemoteHostPicker } from "@/remote/RemoteHostPicker";
+import { useRemoteStore } from "@/remote/remote-ipc";
+import { useRemoteProjectState } from "@/remote/remote-project-ipc";
+import { remoteCopy } from "@/ui-copy/remote";
+import { remoteProjectCopy as remote } from "@/ui-copy/remote-project";
 import { openRepositoryFromPicker } from "@/workspace/projects/open-repository";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
@@ -48,7 +58,10 @@ function AddProjectSteps({
   onClose: () => void;
   destination: string | null;
 }) {
-  const [creating, setCreating] = useState(false);
+  const [mode, setMode] = useState<"choose" | "create" | "import" | "clone">(
+    "choose",
+  );
+  const activeScope = useWorkspaceStore((state) => state.activeWorkspaceId);
   const folder = useWorkspaceStore((state) =>
     state.folders.find(({ id }) => id === destination),
   );
@@ -56,11 +69,19 @@ function AddProjectSteps({
 
   return (
     <DialogContent className="sm:max-w-md">
-      {creating ? (
+      {mode === "create" ? (
         <CreateProjectForm
           destination={destination}
           destinationName={destinationName}
-          onBack={() => setCreating(false)}
+          onBack={() => setMode("choose")}
+          onDone={onClose}
+        />
+      ) : mode === "import" || mode === "clone" ? (
+        <RemoteProjectForm
+          key={mode}
+          mode={mode}
+          scopeId={activeScope}
+          onBack={() => setMode("choose")}
           onDone={onClose}
         />
       ) : (
@@ -70,7 +91,9 @@ function AddProjectSteps({
             onClose();
             void openRepositoryFromPicker(destination);
           }}
-          onCreate={() => setCreating(true)}
+          onCreate={() => setMode("create")}
+          onImport={() => setMode("import")}
+          onClone={() => setMode("clone")}
         />
       )}
     </DialogContent>
@@ -80,11 +103,15 @@ function AddProjectSteps({
 function ProjectChooser({
   onBrowse,
   onCreate,
+  onImport,
+  onClone,
   destinationName,
 }: {
   destinationName: string;
   onBrowse: () => void;
   onCreate: () => void;
+  onImport: () => void;
+  onClone: () => void;
 }) {
   return (
     <>
@@ -107,6 +134,18 @@ function ProjectChooser({
           title={copy.addProject.create}
           description={copy.addProject.createDescription}
           onSelect={onCreate}
+        />
+        <ProjectOption
+          icon={PlugsConnectedIcon}
+          title={remote.import}
+          description={remote.importHint}
+          onSelect={onImport}
+        />
+        <ProjectOption
+          icon={DownloadSimpleIcon}
+          title={remote.clone}
+          description={remote.cloneHint}
+          onSelect={onClone}
         />
       </div>
     </>
@@ -246,6 +285,111 @@ function CreateProjectForm({
         </Button>
         <Button type="submit" disabled={!canSubmit}>
           {copy.addProject.submit}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function RemoteProjectForm({
+  mode,
+  scopeId,
+  onBack,
+  onDone,
+}: {
+  mode: "import" | "clone";
+  scopeId: string | null;
+  onBack: () => void;
+  onDone: () => void;
+}) {
+  const id = useId();
+  const hosts = useRemoteStore((s) => s.hosts);
+  const ready = useRemoteStore((s) => s.hostList?.phase === "ready");
+  const loadError = useRemoteStore((s) =>
+    s.hostList?.phase === "error" ? s.hostList.error : undefined,
+  );
+  const [hostId, setHost] = useState("");
+  const [input, setInput] = useState("");
+  const target = hostId || hosts[0]?.id || "";
+  const available = hosts.some((host) => host.id === target);
+  const submit = mode === "import" ? remote.import : remote.clone;
+  useEffect(() => {
+    void useRemoteStore.getState().load();
+  }, []);
+
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!input.trim() || !available) return;
+        useRemoteProjectState
+          .getState()
+          .start(
+            mode === "import"
+              ? { kind: "import", hostId: target, path: input.trim(), scopeId }
+              : { kind: "clone", hostId: target, url: input.trim(), scopeId },
+          );
+        onDone();
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle>{submit}</DialogTitle>
+        <DialogDescription>
+          {mode === "import" ? remote.importHint : remote.cloneHint}
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-1.5">
+        <Label htmlFor={`${id}-host`}>{remote.remoteHost}</Label>
+        <RemoteHostPicker
+          id={`${id}-host`}
+          hosts={hosts}
+          value={target}
+          onChange={setHost}
+        />
+        {ready && hosts.length === 0 && (
+          <p className="text-meta text-muted-foreground">{remote.noHosts}</p>
+        )}
+        {loadError && (
+          <div className="flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-meta text-destructive">
+              {loadError}
+            </p>
+            <Button
+              size="xs"
+              variant="outline"
+              type="button"
+              onClick={() => void useRemoteStore.getState().load()}
+            >
+              {remoteCopy.retry}
+            </Button>
+          </div>
+        )}
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor={`${id}-input`}>
+          {mode === "import" ? remoteCopy.path : remote.repositoryUrl}
+        </Label>
+        <Input
+          id={`${id}-input`}
+          value={input}
+          required
+          autoCapitalize="none"
+          spellCheck={false}
+          onChange={(event) => setInput(event.target.value)}
+          placeholder={
+            mode === "import"
+              ? remoteCopy.pathPlaceholder
+              : remote.urlPlaceholder
+          }
+        />
+      </div>
+      <DialogFooter>
+        <Button type="button" variant="ghost" onClick={onBack}>
+          {remote.back}
+        </Button>
+        <Button type="submit" disabled={!available || !input.trim()}>
+          {submit}
         </Button>
       </DialogFooter>
     </form>

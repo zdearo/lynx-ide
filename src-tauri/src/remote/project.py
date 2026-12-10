@@ -424,6 +424,10 @@ def dispatch(request):
     operation = request["operation"]
     if operation == "inspectCheckout":
         return inspect_checkout(request["path"])
+    # The transport supplies this extension only for the bootstrap commands.
+    extension = globals().get("bootstrap_dispatch")
+    if extension is not None and operation in ("bootstrapWorktree", "cloneProject"):
+        return extension(request)
     root = bound_path(request["checkout"])
     if operation == "listDirectory":
         return list_directory(root, request["path"])

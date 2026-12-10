@@ -3594,6 +3594,10 @@ export function installMockTauri(scenario: string): void {
           repo.linkedRootId = null;
           return null;
         }
+        case "remote_hosts":
+        case "remote_checkouts":
+        case "remote_previews":
+          return [];
         case "list_repos":
           // Copies, like real IPC: the app must never share memory with the backend.
           return structuredClone(repos);

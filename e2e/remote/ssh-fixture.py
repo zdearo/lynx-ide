@@ -70,11 +70,11 @@ async def copy(source, target=None):
             await target.drain()
 
 
-async def run_command(root, env, process):
+async def run_command(root, env, process, command=None):
     child = await asyncio.create_subprocess_exec(
         "/bin/sh",
         "-c",
-        process.command or "exec /bin/sh",
+        command or process.command or "exec /bin/sh",
         cwd=root,
         env=env,
         stdin=asyncio.subprocess.PIPE,
@@ -212,7 +212,7 @@ class FixtureHost:
             await self.start()
 
 
-async def serve(directory, allow_override):
+async def serve(directory, allow_override, allow_git_origin):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if any(directory.iterdir()):
         raise ValueError("The fixture directory must be new or empty")
@@ -246,8 +246,51 @@ async def serve(directory, allow_override):
         loop.add_signal_handler(sig, stopped.set)
 
     async with contextlib.AsyncExitStack() as stack:
+        if allow_git_origin:
+            _, origin_root, origin_env = create_repo(directory, "origin")
+            origin_key = asyncssh.generate_private_key("ssh-ed25519")
+
+            async def read_only_git_origin(process):
+                # This fixture acts as Git's authenticated download endpoint.
+                if process.command != "git-upload-pack 'lynx-origin.git'":
+                    process.exit(1)
+                    return
+                command = "exec git-upload-pack " + shlex.quote(str(origin_root))
+                await run_command(origin_root, origin_env, process, command)
+
+            origin = await asyncssh.listen(
+                LOOPBACK,
+                0,
+                server_host_keys=[origin_key],
+                authorized_client_keys=str(authorized),
+                process_factory=read_only_git_origin,
+                encoding=None,
+                agent_forwarding=False,
+                x11_forwarding=False,
+            )
+            await stack.enter_async_context(origin)
+            origin_alias = "lynx-fixture-origin"
+            metadata["gitOrigin"] = {
+                "url": f"fixture@{origin_alias}:lynx-origin.git",
+                "root": str(origin_root),
+            }
+            known_keys.append(origin_alias.encode() + b" " + origin_key.export_public_key())
+            configs.append(
+                f"Host {origin_alias}\n"
+                f"  HostName {LOOPBACK}\n"
+                f"  User fixture\n"
+                f"  Port {origin.get_port()}\n"
+                f"  HostKeyAlias {origin_alias}\n"
+                f"  UserKnownHostsFile {ssh_path(known)}\n"
+                f"  GlobalKnownHostsFile {os.devnull}\n"
+                f"  IdentityFile {ssh_path(key)}\n"
+                f"  IdentitiesOnly yes\n"
+            )
+
         for name in ("alpha", "beta"):
             home, root, env = create_repo(directory, name)
+            if allow_git_origin:
+                env["PATH"] = os.pathsep.join((str(shim), env["PATH"]))
             http = await asyncio.start_server(functools.partial(http_response, name), LOOPBACK, 0)
             await stack.enter_async_context(http)
             host = FixtureHost(
@@ -299,5 +342,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Forward the test port to local Vite ports named in per-host .forward files",
     )
+    parser.add_argument(
+        "--allow-git-origin",
+        action="store_true",
+        help="Start an authenticated read-only SSH Git origin for bootstrap tests",
+    )
     args = parser.parse_args()
-    asyncio.run(serve(args.dir.resolve(), args.allow_dev_servers))
+    asyncio.run(serve(args.dir.resolve(), args.allow_dev_servers, args.allow_git_origin))

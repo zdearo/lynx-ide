@@ -18,6 +18,9 @@ export const remoteCopy = {
   removeHostTitle: "Forget this SSH host?",
   removeHostDescription:
     "This removes the host and its checkout shortcuts from Lynx. It does not delete files on the remote machine.",
+  removeHostOnlyDescription:
+    "Lynx forgets this host and disconnects its shell and tunnels. Files and shell sessions on the host are not deleted.",
+  hostHasProjects: "Remove this host’s shortcuts in Projects first.",
   removeCheckout: "Forget checkout",
   removeCheckoutTitle: "Forget this checkout?",
   removeCheckoutDescription:
@@ -49,6 +52,7 @@ export const remoteCopy = {
   terminal: "Terminal",
   preview: "Previews",
   tabs: "Remote workspace views",
+  hostTabs: "Remote host tools",
   fileList: "Directory contents",
   folderUp: "Parent folder",
   root: "Checkout root",
@@ -90,6 +94,8 @@ export const remoteCopy = {
   closeShell: "Disconnect shell",
   shellHint:
     "Use the shell on this host to run builds, tests or coding agents. Switching tabs or hosts does not disconnect the shell.",
+  hostShellHint:
+    "New shells start from the host’s home folder. Switching tabs or hosts does not disconnect the shell.",
   shellTransportExit: (code: number | null) =>
     code === null
       ? "The SSH transport ended. Check the terminal output before reconnecting."

@@ -18,6 +18,7 @@ import { BrowserSettings, EngineSetting } from "@/settings/BrowserSettings";
 import { GitSettings } from "@/settings/GitSettings";
 import { NotificationsSettings } from "@/settings/NotificationsSettings";
 import { OrchestrationSettings } from "@/settings/OrchestrationSettings";
+import { PerformanceSettings } from "@/settings/PerformanceSettings";
 import { copyConfigPath, openConfigFile } from "@/settings/settings-file";
 import {
   SETTINGS_TARGETS,
@@ -94,7 +95,26 @@ export function SettingsPanel({
         </section>
       );
     case "advanced":
-      return <Advanced />;
+      return (
+        <>
+          <Advanced />
+          <section
+            aria-labelledby="settings-performance"
+            className="grid gap-2"
+          >
+            <h3
+              id="settings-performance"
+              tabIndex={-1}
+              className="text-ui font-semibold outline-none"
+            >
+              {copy.settings.performance.label}
+            </h3>
+            <Card>
+              <PerformanceSettings />
+            </Card>
+          </section>
+        </>
+      );
     case "updates":
       return (
         <Card>

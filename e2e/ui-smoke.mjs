@@ -1160,10 +1160,172 @@ await session("?mock=full", 1200, 760, async (p) => {
     await p.evaluate(() => window.__lynxMock.probe.configFileOpened),
   );
 
+  const capture = p.getByRole("region", { name: "Performance capture" });
+  const footerCapture = p
+    .getByLabel("Status bar")
+    .getByRole("group", { name: "Performance capture" });
+  const enableCapture = capture.getByRole("switch", {
+    name: "Enable performance capture",
+  });
+  const copyLive = capture.getByRole("button", {
+    name: "Copy live connection",
+    exact: true,
+  });
+  check(
+    "Performance capture is off by default and hidden from the footer",
+    (await enableCapture.getAttribute("aria-checked")) === "false" &&
+      (await footerCapture.count()) === 0 &&
+      (await capture
+        .getByRole("button", { name: "Start recording" })
+        .count()) === 0,
+  );
+  await enableCapture.click();
+  await capture.getByRole("button", { name: "Start recording" }).waitFor();
+  check(
+    "Enabling diagnostics does not start a live connection",
+    (await copyLive.count()) === 0,
+  );
+  await capture.getByRole("button", { name: "Start recording" }).click();
+  await p.evaluate(() => {
+    navigator.clipboard.writeText = async (value) => {
+      window.__mockLiveClipboard = {
+        local: value.includes("http://127.0.0.1:49163/v1/live"),
+        authenticated: value.includes("Authorization: Bearer "),
+      };
+    };
+  });
+  await copyLive.click();
+  await p.waitForFunction(() => window.__mockLiveClipboard?.local === true);
+  check(
+    "Active capture copies a local authenticated connection for the agent",
+    await p.evaluate(() => window.__mockLiveClipboard.authenticated),
+  );
+  await settingsSection(p, "Terminal").click();
+  await settingsSection(p, "Advanced").click();
+  await p.evaluate(() => {
+    const until = performance.now() + 360;
+    while (performance.now() < until) {
+      // Block the WebView event loop long enough to miss a probe deadline.
+    }
+  });
+  await p.waitForFunction(
+    () => window.__lynxMock.probe.performanceDelayMs >= 50,
+  );
+  await p.getByRole("button", { name: "Back to workspace" }).click();
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  const stopAndExport = footerCapture.getByRole("button", {
+    name: "Stop and export",
+    exact: true,
+  });
+  const exportCapture = footerCapture.getByRole("button", {
+    name: "Export capture",
+    exact: true,
+  });
+  await stopAndExport.waitFor();
+  await nav.getByRole("button", { name: "Bots", exact: true }).click();
+  await stopAndExport.waitFor();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.evaluate((field) => {
+    field.addEventListener(
+      "keydown",
+      () => {
+        const until = performance.now() + 120;
+        while (performance.now() < until) {
+          // Simulate a short UI block during a real composer key event.
+        }
+      },
+      { once: true },
+    );
+  });
+  await composer.press("p");
+  await p.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const until = performance.now() + 120;
+            while (performance.now() < until) {
+              // Delay a frame while the composer probe is watching.
+            }
+            done();
+          }),
+        ),
+      ),
+  );
+  await p.waitForFunction(() =>
+    ["inputToFrame", "frameGap"].every((kind) =>
+      window.__lynxMock.probe.performanceObservations.some(
+        (sample) => sample.kind === kind && sample.durationMs >= 90,
+      ),
+    ),
+  );
+  check("Capture detects short composer and frame delays", true);
+  await composer.fill("");
+  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  const captureBox = await footerCapture.boundingBox();
+  check(
+    "Performance capture stays at the right end of the app footer",
+    captureBox !== null && captureBox.x > 600 && captureBox.y > 710,
+    JSON.stringify(captureBox),
+  );
+  await p.evaluate(() => {
+    window.__lynxMock.probe.performanceExportCancel = true;
+  });
+  await stopAndExport.click();
+  await exportCapture.waitFor();
+  check(
+    "Canceling the save dialog leaves a stopped capture available",
+    (await p.evaluate(() => window.__lynxMock.probe.performanceExports)) ===
+      0 &&
+      (await footerCapture
+        .getByRole("button", {
+          name: "Discard capture",
+        })
+        .count()) === 1,
+  );
+  const axeFooter = await footerCapture.evaluate(async (group, axeCode) => {
+    window.eval(axeCode);
+    const result = await window.axe.run(group, {
+      runOnly: ["wcag2a", "wcag2aa"],
+    });
+    return result.violations.map((violation) => violation.id);
+  }, axeSource);
+  check(
+    "axe: no WCAG A/AA violations on the capture footer",
+    axeFooter.length === 0,
+    axeFooter.join(", "),
+  );
+  await exportCapture.click();
+  const startFromFooter = footerCapture.getByRole("button", {
+    name: "Start recording",
+    exact: true,
+  });
+  await startFromFooter.waitFor();
+  const saved = p.getByText("Performance report saved", { exact: true });
+  await saved.waitFor();
+  check(
+    "Retrying saves the report and returns the enabled footer to idle",
+    (await p.evaluate(() => window.__lynxMock.probe.performanceExports)) === 1,
+  );
+  await startFromFooter.click();
+  await stopAndExport.waitFor();
+  await p.evaluate(() => window.__lynxMock.setPerformanceEnabled(false));
+  await footerCapture.waitFor({ state: "hidden" });
+  check("Disabling the setting hides the active capture control", true);
+  await nav.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsSection(p, "Advanced").click();
+
   const axeConfig = await p.evaluate(async (src) => {
     window.eval(src);
     const r = await window.axe.run(
-      { exclude: [".xterm"] },
+      { exclude: [".xterm", "[data-sonner-toaster]"] },
       {
         runOnly: ["wcag2a", "wcag2aa"],
       },

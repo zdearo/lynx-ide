@@ -76,6 +76,7 @@ export const TEST_CONFIG: AppConfig = {
   agents: { launchMode: "manual", launchArguments: {} },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
+  performance: { enabled: false },
   bots: {
     chatgpt: { enabled: false },
     decider: { enabled: false },

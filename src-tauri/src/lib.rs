@@ -13,6 +13,7 @@ mod git;
 mod ipc;
 mod links;
 mod orchestration;
+mod performance;
 mod persistence;
 mod private_file;
 mod process;
@@ -128,6 +129,7 @@ pub fn run() {
     }));
     application
         .on_window_event(browser::on_window_event)
+        .manage(performance::PerformanceCapture::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .invoke_handler(builder.invoke_handler())

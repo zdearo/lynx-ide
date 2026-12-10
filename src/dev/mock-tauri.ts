@@ -482,6 +482,7 @@ const DEFAULT_CONFIG: AppConfig = {
   agents: { launchMode: "manual", launchArguments: {} },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
+  performance: { enabled: false },
   bots: {
     chatgpt: { enabled: false },
     decider: { enabled: false },
@@ -746,9 +747,17 @@ export function installMockTauri(scenario: string): void {
     }
     return publishUpdate({ kind: "readyToRestart", version: "0.1.1" });
   }
-  const probe: { configFileOpened: boolean; revealed: string | null } = {
+  const probe = {
     configFileOpened: false,
-    revealed: null,
+    revealed: null as string | null,
+    performanceDelayMs: 0,
+    performanceObservations: [] as {
+      kind: string;
+      durationMs: number;
+      ageMs: number;
+    }[],
+    performanceExportCancel: false,
+    performanceExports: 0,
   };
   const repos: Repo[] = [...seeded.repos];
   // Work > Client X, with api-server inside Client X: the shape a real user would build.
@@ -1536,6 +1545,12 @@ export function installMockTauri(scenario: string): void {
     return null;
   };
 
+  let performanceCapture = { active: false, generation: 0, hasData: false };
+  const stopPerformanceIfDisabled = () => {
+    if (!configSnapshot.config.performance.enabled && performanceCapture.active)
+      performanceCapture = { ...performanceCapture, active: false };
+  };
+
   // Named, so a command can answer through another one (the queue's sends answer as bots_chat does).
   mockIPC(
     async function mockCommand(
@@ -1574,6 +1589,86 @@ export function installMockTauri(scenario: string): void {
       };
 
       switch (command) {
+        case "performance_status":
+          return performanceCapture;
+        case "performance_set_active": {
+          const active = Boolean(args.active);
+          if (active && !configSnapshot.config.performance.enabled)
+            throw "Enable performance capture in Settings first";
+          if (performanceCapture.active === active) return performanceCapture;
+          if (active) {
+            const generation = performanceCapture.generation + 1;
+            performanceCapture = { active, generation, hasData: false };
+            probe.performanceDelayMs = 0;
+            probe.performanceObservations = [];
+            // The real backend collects a native sample soon after starting.
+            setTimeout(() => {
+              if (
+                performanceCapture.active &&
+                performanceCapture.generation === generation
+              ) {
+                performanceCapture = { ...performanceCapture, hasData: true };
+              }
+            }, 60);
+          } else {
+            performanceCapture = { ...performanceCapture, active };
+          }
+          return performanceCapture;
+        }
+        case "performance_live_connection":
+          return configSnapshot.config.performance.enabled &&
+            performanceCapture.active
+            ? {
+                url: "http://127.0.0.1:49163/v1/live",
+                token: "test-performance-connection-token",
+              }
+            : null;
+        case "performance_ui_delay":
+          if (
+            performanceCapture.active &&
+            args.generation === performanceCapture.generation
+          ) {
+            probe.performanceDelayMs = Number(args.delayMs);
+            performanceCapture = { ...performanceCapture, hasData: true };
+          }
+          return null;
+        case "performance_ui_observations":
+          if (
+            performanceCapture.active &&
+            args.generation === performanceCapture.generation &&
+            Array.isArray(args.observations)
+          ) {
+            for (const item of args.observations) {
+              probe.performanceObservations.push({
+                kind: String(item.kind),
+                durationMs: Number(item.durationMs),
+                ageMs: Number(item.ageMs),
+              });
+            }
+            performanceCapture = { ...performanceCapture, hasData: true };
+          }
+          return null;
+        case "performance_export":
+          if (!performanceCapture.hasData)
+            throw "Collect a performance sample before exporting";
+          if (probe.performanceExportCancel) {
+            probe.performanceExportCancel = false;
+            return false;
+          }
+          probe.performanceExports++;
+          if (!performanceCapture.active) {
+            performanceCapture = { ...performanceCapture, hasData: false };
+          }
+          return true;
+        case "performance_discard":
+          if (
+            performanceCapture.active ||
+            args.generation !== performanceCapture.generation
+          ) {
+            throw "Stop recording before discarding, or reload the current capture";
+          }
+          performanceCapture = { ...performanceCapture, hasData: false };
+          return performanceCapture;
         case "list_directory": {
           const folder = String(args.relativePath);
           const entries = filesFor(String(args.worktreePath))[folder];
@@ -3354,6 +3449,7 @@ export function installMockTauri(scenario: string): void {
             config: structuredClone(next),
             fileExists: true,
           };
+          stopPerformanceIfDisabled();
           return structuredClone(configSnapshot);
         }
         case "open_config_file":
@@ -4217,6 +4313,16 @@ export function installMockTauri(scenario: string): void {
             terminal: { ...configSnapshot.config.terminal, ...patch },
           },
         };
+        void emit("config-changed", {
+          snapshot: structuredClone(configSnapshot),
+        });
+      },
+      setPerformanceEnabled(enabled: boolean) {
+        configSnapshot = {
+          ...configSnapshot,
+          config: { ...configSnapshot.config, performance: { enabled } },
+        };
+        stopPerformanceIfDisabled();
         void emit("config-changed", {
           snapshot: structuredClone(configSnapshot),
         });

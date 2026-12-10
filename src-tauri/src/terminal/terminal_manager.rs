@@ -580,9 +580,12 @@ impl TerminalManager {
 
     /// Memory the daemon's sessions hold, in MiB. Measured when asked: nothing samples in between.
     pub fn daemon_memory_mib(&self) -> Option<u32> {
-        let sessions = self.inner.daemon.as_ref()?.usage()?;
-        let kib: u64 = sessions.iter().map(|session| session.memory_kib).sum();
+        let kib = self.daemon_usage()?.totals.rss_kib;
         Some(u32::try_from(kib / 1024).unwrap_or(u32::MAX))
+    }
+
+    pub(crate) fn daemon_usage(&self) -> Option<lynx_pty_daemon::client::UsageSnapshot> {
+        self.inner.daemon.as_ref()?.usage()
     }
 
     /// One session as the screen sees it: whether it runs, and its agent status.

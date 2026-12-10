@@ -23,6 +23,7 @@ use crate::config::config_commands as config;
 use crate::config::config_events::ConfigChanged;
 use crate::files::files_commands as files;
 use crate::links;
+use crate::performance;
 use crate::pull_request::pull_request_commands as pull_request;
 use crate::team::team_commands as team;
 use crate::team::team_events::TeamChanged;
@@ -42,6 +43,13 @@ pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             app_info::app_info,
+            performance::performance_status,
+            performance::performance_set_active,
+            performance::performance_live_connection,
+            performance::performance_ui_delay,
+            performance::performance_ui_observations,
+            performance::performance_export,
+            performance::performance_discard,
             bots::bots_chatgpt_status,
             bots::bots_chatgpt_sign_in,
             bots::bots_chatgpt_sign_out,

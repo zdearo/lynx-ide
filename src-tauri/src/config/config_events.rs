@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use super::config_store::{ConfigSnapshot, ConfigStore};
+use crate::performance::PerformanceCapture;
 
 /// The config file changed outside the app (an editor, a dotfiles sync, a script).
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -28,6 +29,9 @@ pub fn start_config_watcher(store: Arc<ConfigStore>, app: AppHandle) {
             loop {
                 thread::sleep(POLL_INTERVAL);
                 if let Some(snapshot) = store.reload_if_changed() {
+                    if !snapshot.config.performance.enabled {
+                        app.state::<PerformanceCapture>().stop_if_disabled(&store);
+                    }
                     let _ = ConfigChanged { snapshot }.emit(&app);
                 }
             }

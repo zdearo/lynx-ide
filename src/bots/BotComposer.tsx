@@ -15,6 +15,7 @@ import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
+import { observePerformanceInput } from "@/settings/performance-probe";
 import { copy } from "@/ui-copy";
 
 interface BotComposerProps {
@@ -130,7 +131,9 @@ export const BotComposer = memo(function BotComposer({
     ) {
       event.preventDefault();
       void submit();
+      return;
     }
+    observePerformanceInput(event.timeStamp);
   }
 
   return (

@@ -16,6 +16,7 @@ import { currentPresets } from "@/agents/agent-catalog-store";
 import { type BotProvider } from "@/bots/bot-colors";
 import { isMockBackend } from "@/dev/mock-mode";
 import { errorMessage } from "@/lib/error-message";
+import { markPerformanceActivity } from "@/settings/performance-probe";
 import {
   TEAM_DOCS_MEMBERS,
   TEAM_MEMBERS,
@@ -592,9 +593,11 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   openTerminal: (id, { keepCamera = false } = {}) => {
     if (keepCamera) cameraHeldOnOpen.add(id);
     else cameraHeldOnOpen.delete(id);
-    set((state) => ({
-      openIds: [...state.openIds.filter((open) => open !== id), id],
-    }));
+    set((state) => {
+      if (!state.openIds.includes(id))
+        markPerformanceActivity("teamNodeExpand");
+      return { openIds: [...state.openIds.filter((open) => open !== id), id] };
+    });
   },
   closeTerminal: (id) => {
     cameraHeldOnOpen.delete(id);

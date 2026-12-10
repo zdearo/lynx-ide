@@ -6,6 +6,16 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	performanceStatus: () => __TAURI_INVOKE<PerformanceStatus>("performance_status"),
+	performanceSetActive: (active: boolean) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_set_active", { active })),
+	performanceLiveConnection: () => __TAURI_INVOKE<{
+	url: string,
+	token: string,
+} | null>("performance_live_connection"),
+	performanceUiDelay: (generation: number, delayMs: number) => __TAURI_INVOKE<void>("performance_ui_delay", { generation, delayMs }),
+	performanceUiObservations: (generation: number, observations: UiObservationInput[]) => __TAURI_INVOKE<void>("performance_ui_observations", { generation, observations }),
+	performanceExport: () => typedError<boolean, string>(__TAURI_INVOKE("performance_export")),
+	performanceDiscard: (generation: number) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_discard", { generation })),
 	botsChatgptStatus: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_status"),
 	/**  Opens the browser and returns at once. The outcome comes later as an event. */
 	botsChatgptSignIn: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_sign_in"),
@@ -604,6 +614,7 @@ export type AppConfig = {
 	usage: UsageConfig,
 	updates: UpdatesConfig,
 	bots: BotsConfig,
+	performance: PerformanceConfig,
 };
 
 export type AppInfo = {
@@ -1330,6 +1341,12 @@ export type LinkedFolderPreview = {
 	truncated: boolean,
 };
 
+/**  This token is capability material and intentionally not printable with Debug. */
+export type LiveCredentials = {
+	url: string,
+	token: string,
+};
+
 /**  A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again. */
 export type McpApprovalsChanged = {
 	bot: string,
@@ -1454,6 +1471,17 @@ export type PendingView = {
 	fingerprint: string,
 	/**  The exact arguments the approval would run, as JSON text. */
 	argumentsText: string,
+};
+
+/**  Offers the local recorder in the app's footer. Off until the user enables it. */
+export type PerformanceConfig = {
+	enabled: boolean,
+};
+
+export type PerformanceStatus = {
+	active: boolean,
+	generation: number,
+	hasData: boolean,
 };
 
 export type PlanUsage = {
@@ -1951,6 +1979,14 @@ export type TurnState =
 "running" | 
 /**  The answer was not written. Only the person's retry runs the turn again. */
 "interrupted";
+
+export type UiObservationInput = {
+	kind: UiObservationKind,
+	durationMs: number,
+	ageMs: number,
+};
+
+export type UiObservationKind = "frameGap" | "inputToFrame" | "teamNodeExpand" | "teamPan" | "botStream";
 
 export type UnixSecs = number;
 

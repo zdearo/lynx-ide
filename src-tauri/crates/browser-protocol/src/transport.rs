@@ -5,13 +5,20 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
+use interprocess::ConnectWaitMode;
+
+#[cfg(target_os = "linux")]
+use interprocess::local_socket::traits::StreamCommon as _;
 use interprocess::local_socket::traits::{Listener as _, Stream as _};
+use interprocess::local_socket::{
+    ConnectOptions, ListenerNonblockingMode, ListenerOptions, Name, Stream,
+};
 #[cfg(unix)]
 use interprocess::local_socket::{GenericFilePath, ToFsName};
 #[cfg(windows)]
 use interprocess::local_socket::{GenericNamespaced, ToNsName};
-use interprocess::local_socket::{ListenerNonblockingMode, ListenerOptions, Name, Stream};
 
 /// The address as a name the socket library takes: a file for a Unix socket, a pipe name on Windows.
 fn name_of(address: &str) -> io::Result<Name<'_>> {
@@ -88,6 +95,22 @@ pub struct Connection(Arc<Stream>);
 impl Connection {
     pub fn connect(address: &str) -> io::Result<Self> {
         Ok(Self(Arc::new(Stream::connect(name_of(address)?)?)))
+    }
+
+    /// For one-shot callers that manage their own read/write deadline.
+    pub fn connect_nonblocking(address: &str, timeout: Duration) -> io::Result<Self> {
+        let stream = ConnectOptions::new()
+            .name(name_of(address)?)
+            .wait_mode(ConnectWaitMode::Timeout(timeout))
+            .nonblocking_stream(true)
+            .connect_sync()?;
+        Ok(Self(Arc::new(stream)))
+    }
+
+    /// Used for diagnostic attribution, not for authorizing a peer.
+    #[cfg(target_os = "linux")]
+    pub fn peer_pid(&self) -> Option<u32> {
+        self.0.peer_creds().ok()?.pid()?.try_into().ok()
     }
 }
 

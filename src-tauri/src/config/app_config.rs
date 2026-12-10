@@ -314,6 +314,13 @@ pub struct ChatGptBotsConfig {
     pub enabled: bool,
 }
 
+/// Offers the local recorder in the app's footer. Off until the user enables it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PerformanceConfig {
+    pub enabled: bool,
+}
+
 /// The effective settings: what `~/.lynx/config.json` says, with defaults for the rest.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -328,6 +335,7 @@ pub struct AppConfig {
     pub usage: UsageConfig,
     pub updates: UpdatesConfig,
     pub bots: BotsConfig,
+    pub performance: PerformanceConfig,
 }
 
 /// One thing wrong with the config, addressed by its dotted key (`terminal.fontSize`).
@@ -456,6 +464,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     flag("bots.chatgpt.enabled"),
     flag("bots.decider.enabled"),
     flag("bots.memory.capture"),
+    flag("performance.enabled"),
     named::<AgentBrowserAccess>("browser.agentAccess", "must be off, readOnly or full"),
     Setting {
         key: "browser.allowedSites",
@@ -858,6 +867,7 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("bots.chatgpt.enabled", "true", r#""yes""#),
     ("bots.decider.enabled", "true", "1"),
     ("bots.memory.capture", "false", "1"),
+    ("performance.enabled", "true", r#""yes""#),
     ("browser.agentAccess", r#""readOnly""#, r#""sometimes""#),
     (
         "browser.allowedSites",
@@ -926,6 +936,16 @@ mod tests {
         let (config, issues) = parse(json!({}));
         assert_eq!(config, AppConfig::default());
         assert!(issues.is_empty());
+    }
+
+    #[test]
+    fn performance_capture_defaults_to_off_and_requires_a_boolean_opt_in() {
+        assert!(!parse(json!({})).0.performance.enabled);
+        let (enabled, issues) = parse(json!({ "performance": { "enabled": true } }));
+        assert!(enabled.performance.enabled && issues.is_empty());
+        let (invalid, issues) = parse(json!({ "performance": { "enabled": "true" } }));
+        assert!(!invalid.performance.enabled);
+        assert_eq!(keys(&issues), ["performance.enabled"]);
     }
 
     #[test]

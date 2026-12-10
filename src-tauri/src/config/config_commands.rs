@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::error::{AppError, IpcError};
+use crate::performance::PerformanceCapture;
 use crate::process::blocking_task::run_blocking;
 
 use super::app_config::AppConfig;
@@ -26,10 +27,19 @@ pub async fn list_shells() -> Result<Vec<String>, IpcError> {
 #[specta::specta]
 pub async fn update_config(
     store: State<'_, Arc<ConfigStore>>,
+    capture: State<'_, PerformanceCapture>,
     config: AppConfig,
 ) -> Result<ConfigSnapshot, IpcError> {
     let store = Arc::clone(store.inner());
-    run_blocking(move || Ok(store.update(config)?)).await
+    let capture = capture.inner().clone();
+    run_blocking(move || {
+        let snapshot = store.update(config)?;
+        if !snapshot.config.performance.enabled {
+            capture.stop_if_disabled(&store);
+        }
+        Ok(snapshot)
+    })
+    .await
 }
 
 /// Opens the config file in the user's default editor, creating it first if needed.

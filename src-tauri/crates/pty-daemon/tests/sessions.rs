@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lynx_pty_daemon::client::Client;
+use lynx_pty_daemon::client::{Client, request_usage};
 use lynx_pty_daemon::message::{Message, Request};
 use lynx_pty_daemon::server::{DaemonError, Options, is_running, serve};
 
@@ -496,6 +496,25 @@ fn shutdown_ends_every_session_and_the_daemon_leaves() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!is_running(daemon.dir.path()));
+}
+
+#[test]
+fn diagnostic_usage_uses_a_short_lived_client_without_ending_live_sessions() {
+    let daemon = start(Duration::from_secs(30));
+    let mut owner = connect(daemon.dir.path());
+    let id = create(&mut owner, daemon.dir.path());
+
+    for _ in 0..2 {
+        let snapshot = request_usage(daemon.dir.path(), WAIT).expect("daemon usage");
+        assert_eq!(snapshot.totals.running_sessions, 1);
+        #[cfg(target_os = "linux")]
+        assert_eq!(snapshot.linux_peer.unwrap().pid, std::process::id());
+    }
+
+    owner.send(&Request::List).expect("list");
+    assert_eq!(owner.next(WAIT), Some(Message::Sessions { ids: vec![id] }));
+    owner.send(&Request::Shutdown).expect("shutdown");
+    assert!(matches!(daemon.done.recv_timeout(WAIT), Ok(Ok(()))));
 }
 
 /// Usage tells a session that holds memory from one that does not.

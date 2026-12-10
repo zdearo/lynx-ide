@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
+use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_models::{Repo, WorktreeDestination, WorktreeInfo};
 
 use super::{RemoteState, RemoteWorkspace, hosts::RemoteHost};
@@ -22,7 +23,61 @@ pub(crate) fn worktree_id_for_key(key: &str) -> Result<Option<&str>, String> {
         .ok_or_else(|| "The SSH worktree identifier is invalid".to_owned())
 }
 
+/// Prevent forgetting the checkout between checking its identity and
+/// registering a terminal. The registry mutex is not held during SSH I/O.
+pub(crate) struct SshTerminalReservation<'a> {
+    state: &'a RemoteState,
+    id: String,
+}
+
+impl Drop for SshTerminalReservation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = self.state.terminal_starts.lock()
+            && let Some(count) = pending.get_mut(&self.id)
+        {
+            if *count > 1 {
+                *count -= 1;
+            } else {
+                pending.remove(&self.id);
+            }
+        }
+    }
+}
+
 impl RemoteState {
+    pub(crate) fn reserve_ssh_terminal(
+        &self,
+        key: &str,
+    ) -> Result<SshTerminalReservation<'_>, String> {
+        let id = worktree_id_for_key(key)?
+            .ok_or("A registered SSH worktree is required")?
+            .to_owned();
+        let _gate = self
+            .registry
+            .lock()
+            .map_err(|_| "Remote registry is unavailable")?;
+        self.workspace(&id)?;
+        let mut pending = self
+            .terminal_starts
+            .lock()
+            .map_err(|_| "SSH terminal state is unavailable")?;
+        *pending.entry(id.clone()).or_default() += 1;
+        Ok(SshTerminalReservation { state: self, id })
+    }
+
+    fn ensure_can_forget(&self, id: &str, terminals: &TerminalManager) -> Result<(), String> {
+        let starting = self
+            .terminal_starts
+            .lock()
+            .map_err(|_| "SSH terminal state is unavailable")?
+            .contains_key(id);
+        let key = format!("{WORKTREE_PREFIX}{id}");
+        if starting || terminals.has_open_ssh_in(&key) {
+            return Err("Close the SSH terminals before forgetting this checkout.".to_owned());
+        }
+        Ok(())
+    }
+
     pub(crate) fn workspace_for_key(
         &self,
         key: &str,
@@ -31,6 +86,38 @@ impl RemoteState {
             return Ok(None);
         };
         self.workspace(id).map(Some)
+    }
+
+    pub(crate) fn project_id_for_worktree(
+        &self,
+        key: &str,
+        local: &[Repo],
+    ) -> Result<Option<String>, String> {
+        let Some((_, entry)) = self.workspace_for_key(key)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            entry
+                .linked_repo_id
+                .clone()
+                .filter(|id| local.iter().any(|repo| repo.id == *id))
+                .unwrap_or_else(|| imported_repo_id(&entry)),
+        ))
+    }
+
+    pub(crate) fn create_worker_worktree(
+        &self,
+        host: &RemoteHost,
+        source: RemoteWorkspace,
+        name: &str,
+    ) -> Result<RemoteWorkspace, String> {
+        if self.checkouts()?.len() >= super::MAX_CHECKOUTS {
+            return Err(
+                "Remove an SSH checkout before starting a worker in a new worktree.".to_owned(),
+            );
+        }
+        let checkout = super::worker::create_worktree(&host.alias, &source.checkout, name)?;
+        self.remember_related(host, checkout, source)
     }
 
     pub(crate) fn projects_view(&self, local: &[Repo]) -> Result<RemoteProjectsView, String> {
@@ -51,7 +138,12 @@ impl RemoteState {
         Ok(project_catalog(self.checkouts()?, &hosts, &ids))
     }
 
-    pub(crate) fn forget_project(&self, repo_id: &str, local: &[Repo]) -> Result<(), String> {
+    pub(crate) fn forget_project(
+        &self,
+        repo_id: &str,
+        local: &[Repo],
+        terminals: &TerminalManager,
+    ) -> Result<(), String> {
         let _gate = self
             .registry
             .lock()
@@ -67,6 +159,9 @@ impl RemoteState {
         });
         if removed.is_empty() {
             return Err("That SSH project is no longer registered".to_owned());
+        }
+        for id in &removed {
+            self.ensure_can_forget(id, terminals)?;
         }
         self.store_checkouts(list)?;
         for id in removed {
@@ -100,7 +195,11 @@ impl RemoteState {
         self.store_checkouts(list)
     }
 
-    pub(crate) fn forget_worktree_key(&self, id: &str) -> Result<(), String> {
+    pub(crate) fn forget_worktree_key(
+        &self,
+        id: &str,
+        terminals: &TerminalManager,
+    ) -> Result<bool, String> {
         let _gate = self
             .registry
             .lock()
@@ -109,11 +208,12 @@ impl RemoteState {
         let before = list.len();
         list.retain(|entry| entry.id != id);
         if list.len() == before {
-            return Err("That SSH worktree is no longer registered".to_owned());
+            return Ok(false);
         }
+        self.ensure_can_forget(id, terminals)?;
         self.store_checkouts(list)?;
         self.terminals.close_workspace(id);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -290,5 +390,35 @@ mod tests {
                 .workspace_for_key(&format!("{WORKTREE_PREFIX}{}", Uuid::new_v4()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn terminal_start_reservations_record_counts_only_for_registered_ssh_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = RemoteState::new(temp.path().into());
+        let registered = state.hosts.save(None, "Build", "builder").unwrap();
+        let saved = state
+            .remember(&registered, entry(&registered, None).checkout, None)
+            .unwrap();
+        let key = format!("{WORKTREE_PREFIX}{}", saved.id);
+        assert!(state.reserve_ssh_terminal("/tmp/local").is_err());
+        assert!(
+            state
+                .reserve_ssh_terminal(&format!("{WORKTREE_PREFIX}{}", Uuid::new_v4()))
+                .is_err()
+        );
+        let first = state.reserve_ssh_terminal(&key).unwrap();
+        let second = state.reserve_ssh_terminal(&key).unwrap();
+        assert_eq!(
+            state.terminal_starts.lock().unwrap().get(&saved.id),
+            Some(&2)
+        );
+        drop(first);
+        assert_eq!(
+            state.terminal_starts.lock().unwrap().get(&saved.id),
+            Some(&1)
+        );
+        drop(second);
+        assert!(state.terminal_starts.lock().unwrap().is_empty());
     }
 }

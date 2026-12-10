@@ -63,7 +63,8 @@ function RemoveWorktreeBody({
       const result = await useWorkspaceStore
         .getState()
         .removeWorktree(target.repoId, target.worktree.path, force);
-      await useTerminalStore.getState().closeAllIn(target.worktree.path);
+      if (!remote)
+        await useTerminalStore.getState().closeAllIn(target.worktree.path);
       if (!remote && result.branch && !result.branchDeleted) {
         toast.info(
           copy.removeWorktree.branchKept(
@@ -104,7 +105,7 @@ function RemoveWorktreeBody({
         </AlertDialogTitle>
         <AlertDialogDescription>
           {remote
-            ? "The worktree and its branch stay on the SSH host. Lynx removes the shortcut and disconnects its terminals."
+            ? "The worktree and its branch stay on the SSH host. Close its SSH terminals before removing the shortcut."
             : needsForce
               ? copy.removeWorktree.changesBody
               : copy.removeWorktree.body}

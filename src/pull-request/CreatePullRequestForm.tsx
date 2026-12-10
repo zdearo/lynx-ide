@@ -1,3 +1,4 @@
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -59,6 +60,7 @@ export function CreatePullRequestForm({
 }: {
   worktreePath: string;
 }) {
+  const isSsh = isSshWorktreeKey(worktreePath);
   const info = useCreatePullRequestStore((state) => state.infos[worktreePath]);
   const fields = useCreatePullRequestStore((state) =>
     draftFieldsOf(state.drafts, worktreePath),
@@ -194,24 +196,26 @@ export function CreatePullRequestForm({
           aria-label={text.titleLabel}
           placeholder={text.titlePlaceholder}
           value={title}
-          className="pr-9"
+          className={isSsh ? undefined : "pr-9"}
           onChange={(event) => update({ title: event.target.value })}
         />
-        <TooltipIconButton
-          label={text.generate}
-          tooltipSide="top"
-          variant="outline"
-          disabled={generating || busy || sameBranch}
-          aria-busy={generating}
-          className="absolute top-1/2 right-1 size-6 -translate-y-1/2 bg-background"
-          onClick={() => void generate()}
-        >
-          {generating ? (
-            <SpinnerGapIcon className="animate-spin" />
-          ) : (
-            <SparkleIcon />
-          )}
-        </TooltipIconButton>
+        {!isSsh && (
+          <TooltipIconButton
+            label={text.generate}
+            tooltipSide="top"
+            variant="outline"
+            disabled={generating || busy || sameBranch}
+            aria-busy={generating}
+            className="absolute top-1/2 right-1 size-6 -translate-y-1/2 bg-background"
+            onClick={() => void generate()}
+          >
+            {generating ? (
+              <SpinnerGapIcon className="animate-spin" />
+            ) : (
+              <SparkleIcon />
+            )}
+          </TooltipIconButton>
+        )}
       </div>
 
       <Textarea

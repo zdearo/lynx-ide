@@ -428,21 +428,11 @@ def terminal(request):
     os.execv(tmux, [tmux, "-L", "lynx-ide", "-f", os.devnull, "new-session", "-A", "-s", session])
 
 
-def canvas_terminal(checkout):
-    import pwd
-    path = bound_path(checkout)
-    # Use the SSH account's shell, never a local user setting or a shell string
-    # from the renderer. Keep the validated directory open until fchdir.
-    shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
-    if not os.path.isabs(shell) or not os.path.isfile(shell) or not os.access(shell, os.X_OK):
-        reject("The SSH account does not have an executable login shell.")
-    with directory(path, []) as folder:
-        os.fchdir(folder)
-    os.execv(shell, ["-" + os.path.basename(shell), "-i"])
-
-
 def dispatch(request):
     operation = request["operation"]
+    extension = globals().get("persistent_terminal_wire")
+    if extension is not None and operation == "persistentTerminal":
+        return extension(request)
     if operation == "inspectCheckout":
         return inspect_checkout(request["path"])
     # The transport supplies this extension only for the bootstrap commands.
@@ -451,6 +441,12 @@ def dispatch(request):
         return extension(request)
     extension = globals().get("ui_dispatch")
     if extension is not None and operation == "worktreeUi":
+        return extension(request)
+    extension = globals().get("git_actions_dispatch")
+    if extension is not None and operation == "worktreeGit":
+        return extension(request)
+    extension = globals().get("worker_dispatch")
+    if extension is not None and operation.startswith("worker"):
         return extension(request)
     root = bound_path(request["checkout"])
     if operation == "listDirectory":
@@ -471,14 +467,10 @@ def dispatch(request):
 
 
 def main():
-    interactive = len(sys.argv) == 3 and sys.argv[1] in ("--terminal", "--canvas-terminal")
+    interactive = len(sys.argv) == 3 and sys.argv[1] == "--terminal"
     try:
         if interactive:
-            data = json.loads(sys.argv[2])
-            if sys.argv[1] == "--canvas-terminal":
-                canvas_terminal(data)
-            else:
-                terminal(data)
+            terminal(json.loads(sys.argv[2]))
             return
         raw = sys.stdin.buffer.read(WIRE_LIMIT + 1)
         if len(raw) > WIRE_LIMIT:

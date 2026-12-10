@@ -17,6 +17,7 @@ use crate::agents::activity::AgentStatus;
 use crate::agents::agent_monitor::{AgentInput, Foreground, ForegroundSource, MonitorLink};
 use crate::agents::harness::HarnessId;
 use crate::process::app_image_environment;
+use crate::remote::persistent_terminal::{NO_SESSION, PersistentTerminal};
 
 #[cfg(unix)]
 use super::foreground_job::command_line;
@@ -65,7 +66,7 @@ pub struct TerminalInfo {
     pub harness: Option<HarnessId>,
     /// The agent's status while it runs; None for a plain shell or an exited session.
     pub agent_status: Option<AgentStatus>,
-    /// Open when the app quit, so it can be relaunched with the same id. Its process is not running.
+    /// A local program can restart, or an SSH transport can rejoin the still-running remote pane.
     pub restorable: bool,
     /// The name the agent keeps for its conversation, when it has one.
     pub title: Option<String>,
@@ -101,6 +102,7 @@ pub struct TerminalSession {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The daemon runs the process: ending it is a request to the daemon, not signals from here.
     daemon_owned: bool,
+    ssh: Option<PersistentTerminal>,
     /// The daemon froze the session; typing into it runs it again.
     hibernated: AtomicBool,
 }
@@ -116,6 +118,8 @@ struct SessionShared {
     exit: Mutex<Option<Option<i32>>>,
     reader_done: Mutex<bool>,
     reader_done_signal: Condvar,
+    ssh_disconnected: AtomicBool,
+    ssh_closed: AtomicBool,
     /// The columns and rows the process was last given.
     size: Mutex<(u16, u16)>,
 }
@@ -192,6 +196,8 @@ impl TerminalSession {
         request: &SpawnRequest<'_>,
         sink: Arc<dyn TerminalEventSink>,
         monitor: MonitorLink,
+        target: PersistentTerminal,
+        lifecycle: Arc<Mutex<()>>,
     ) -> Result<Self, TerminalError> {
         check_request(request)?;
         let process = local_pty(request, true)?;
@@ -202,7 +208,7 @@ impl TerminalSession {
             sink,
             monitor,
             process,
-            false,
+            Some((target, lifecycle)),
         )
     }
 
@@ -222,7 +228,7 @@ impl TerminalSession {
             sink,
             monitor,
             process,
-            true,
+            None,
         )
     }
 
@@ -233,7 +239,7 @@ impl TerminalSession {
         sink: Arc<dyn TerminalEventSink>,
         monitor: MonitorLink,
         process: PtyProcess,
-        follow_local_foreground: bool,
+        ssh: Option<(PersistentTerminal, Arc<Mutex<()>>)>,
     ) -> Result<Self, TerminalError> {
         let PtyProcess {
             master,
@@ -258,11 +264,13 @@ impl TerminalSession {
             exit: Mutex::new(None),
             reader_done: Mutex::new(false),
             reader_done_signal: Condvar::new(),
+            ssh_disconnected: AtomicBool::new(false),
+            ssh_closed: AtomicBool::new(false),
             size: Mutex::new((request.cols, request.rows)),
         });
 
         let pty = Arc::new(Mutex::new(PtyHandles { writer, master }));
-        if follow_local_foreground {
+        if ssh.is_none() {
             attach_foreground(&monitor, &pty, shell_pid);
         }
         spawn_reader(
@@ -272,7 +280,8 @@ impl TerminalSession {
             Arc::clone(&sink),
             monitor.input.clone(),
         )?;
-        spawn_waiter(&id, wait, Arc::clone(&shared), sink)?;
+        let (ssh, lifecycle) = ssh.unzip();
+        spawn_waiter(&id, wait, Arc::clone(&shared), sink, lifecycle)?;
 
         Ok(Self {
             id,
@@ -286,6 +295,7 @@ impl TerminalSession {
             shell_pid,
             killer: Mutex::new(killer),
             daemon_owned,
+            ssh,
             hibernated: AtomicBool::new(false),
         })
     }
@@ -325,10 +335,37 @@ impl TerminalSession {
             } else {
                 None
             },
-            restorable: false,
+            restorable: !running && self.shared.ssh_disconnected.load(Ordering::Acquire),
             // The manager reads the title from the session's record, which the session does not hold.
             title: None,
         }
+    }
+
+    pub(super) fn ssh_target(&self) -> Option<&PersistentTerminal> {
+        self.ssh.as_ref()
+    }
+
+    pub(super) fn mark_ssh_closed(&self) {
+        self.shared.ssh_closed.store(true, Ordering::Release);
+    }
+
+    pub(super) fn remote_agent_event(
+        &self,
+        harness: HarnessId,
+        payload: serde_json::Value,
+    ) -> Result<(), TerminalError> {
+        if self.ssh.is_none() {
+            return Err(TerminalError::Refused(
+                "The terminal is not an SSH worker".to_owned(),
+            ));
+        }
+        if SessionShared::lock(&self.shared.exit).is_some() {
+            return Err(TerminalError::NotRunning);
+        }
+        self.monitor
+            .input
+            .send(AgentInput::Hook { harness, payload })
+            .map_err(|_| TerminalError::NotRunning)
     }
 
     /// The user has looked at this session.
@@ -438,6 +475,11 @@ fn local_pty(request: &SpawnRequest<'_>, ssh: bool) -> Result<PtyProcess, Termin
             pixel_height: 0,
         })
         .map_err(|e| spawn_error(&e))?;
+
+    #[cfg(unix)]
+    if ssh {
+        super::ssh_workspace::prepare_pty(&*pair.master)?;
+    }
 
     let mut command = CommandBuilder::new(&request.shell.program);
     command.args(&request.shell.args);
@@ -605,6 +647,7 @@ fn spawn_waiter(
     wait: impl FnOnce() -> std::io::Result<portable_pty::ExitStatus> + Send + 'static,
     shared: Arc<SessionShared>,
     sink: Arc<dyn TerminalEventSink>,
+    lifecycle: Option<Arc<Mutex<()>>>,
 ) -> Result<(), TerminalError> {
     let id = id.to_owned();
     std::thread::Builder::new()
@@ -615,8 +658,22 @@ fn spawn_waiter(
                 .map(|status| i32::try_from(status.exit_code()).unwrap_or(i32::MAX));
             // Let the reader deliver the tail of the output before announcing the exit.
             shared.wait_for_reader(OUTPUT_DRAIN_GRACE);
+            // Publish only after the old transport has drained and after a
+            // concurrent Close has either confirmed the remote kill or failed.
+            let _lifecycle = lifecycle.as_ref().map(|gate| SessionShared::lock(gate));
+            let disconnected = lifecycle.is_some() && !matches!(exit_code, Some(0 | NO_SESSION));
+            shared
+                .ssh_disconnected
+                .store(disconnected, Ordering::Release);
             *SessionShared::lock(&shared.exit) = Some(exit_code);
-            sink.exit(&id, exit_code);
+            if shared.ssh_closed.load(Ordering::Acquire) {
+                return;
+            }
+            if disconnected {
+                sink.disconnected(&id, exit_code);
+            } else {
+                sink.exit(&id, exit_code);
+            }
         })
         .map(|_| ())
         .map_err(TerminalError::Io)

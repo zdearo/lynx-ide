@@ -2,7 +2,7 @@ import type { TeamLastMessage } from "@/bindings";
 import type { AgentStatus, HarnessId, TaskState } from "@/bindings";
 
 /** A member's card status: the agent's own status while its session runs, "closed" once the session is gone or its program ended. A worker's card shows its worker state instead. */
-export type TeamStatus = AgentStatus | "closed" | "failed";
+export type TeamStatus = AgentStatus | "closed" | "failed" | "disconnected";
 
 /** A worker's state as the orchestration gives it. */
 export type WorkerState = "running" | "done" | "failed" | "stopped";

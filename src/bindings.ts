@@ -458,7 +458,7 @@ export const commands = {
 	/**  The merge methods the repository allows, for the merge button's picker. */
 	getMergeMethods: (worktreePath: string) => typedError<MergeMethod[], IpcError>(__TAURI_INVOKE("get_merge_methods", { worktreePath })),
 	/**  Merges, closes, reopens or changes the draft state of a pull request. The interface confirms a merge. */
-	runPullRequestAction: (worktreePath: string, number: number, action: PullRequestAction) => typedError<null, IpcError>(__TAURI_INVOKE("run_pull_request_action", { worktreePath, number, action })),
+	runPullRequestAction: (worktreePath: string, number: number, action: PullRequestAction, expectedHead: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("run_pull_request_action", { worktreePath, number, action, expectedHead })),
 	/**  The login and organizations `gh` is signed in with, for the account picker of the remote dialog. */
 	getGithubAccount: () => typedError<GitHubAccount, IpcError>(__TAURI_INVOKE("get_github_account")),
 	/**  Creates the GitHub repository for a local one that has no remote, and connects it as `origin`. */
@@ -1969,6 +1969,7 @@ export type TerminalCreated = {
 export type TerminalExit = {
 	id: string,
 	exitCode: number | null,
+	reconnectable?: boolean,
 };
 
 export type TerminalInfo = {
@@ -1986,7 +1987,7 @@ export type TerminalInfo = {
 	harness: HarnessId | null,
 	/**  The agent's status while it runs; None for a plain shell or an exited session. */
 	agentStatus: AgentStatus | null,
-	/**  Open when the app quit, so it can be relaunched with the same id. Its process is not running. */
+	/**  A local program can restart, or an SSH transport can rejoin the still-running remote pane. */
 	restorable: boolean,
 	/**  The name the agent keeps for its conversation, when it has one. */
 	title: string | null,

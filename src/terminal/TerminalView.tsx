@@ -16,6 +16,7 @@ import {
 } from "@/config/config-store";
 import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import {
   terminalFontFamily,
   terminalFontsReady,
@@ -387,13 +388,16 @@ const LiveTerminalView = memo(TerminalViewBase);
 export const TerminalView = memo(function TerminalView(
   props: TerminalViewProps,
 ) {
-  const restorable = useTerminalStore((state) =>
-    state.sessions.some((s) => s.id === props.terminalId && s.restorable),
+  const worktree = useTerminalStore(
+    (state) =>
+      state.sessions.find((s) => s.id === props.terminalId && s.restorable)
+        ?.worktreePath,
   );
-  if (restorable) {
+  if (worktree) {
     return (
       <RestoreNotice
         terminalId={props.terminalId}
+        remote={isSshWorktreeKey(worktree)}
         className={props.className}
       />
     );
@@ -624,5 +628,13 @@ function TerminalViewBase({
 
 // A session that is gone from the list is gone for good: its terminal is disposed here, not by the view that showed it.
 useTerminalStore.subscribe((state) => {
-  terminalHosts.prune(new Set(state.sessions.map((session) => session.id)));
+  // On SSH reconnect the same session ID gets a genuinely new output
+  // channel, sequence space, and tmux redraw. Never reuse the ended xterm.
+  terminalHosts.prune(
+    new Set(
+      state.sessions
+        .filter((session) => !session.restorable)
+        .map((session) => session.id),
+    ),
+  );
 });

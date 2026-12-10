@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { toast } from "sonner";
 
 import {
   commands,
@@ -8,6 +9,9 @@ import {
   type TerminalInfo,
 } from "@/bindings";
 import { unwrap } from "@/lib/ipc-result";
+import { errorMessage } from "@/lib/error-message";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
+import { copy } from "@/ui-copy";
 
 // The real size is sent as soon as the view fits itself.
 const INITIAL_COLS = 120;
@@ -32,7 +36,11 @@ interface TerminalState {
   closeAllIn: (worktreePath: string) => Promise<void>;
   setActive: (worktreePath: string, id: string) => void;
   requestFocus: (id: string) => void;
-  markExited: (id: string, exitCode: number | null) => void;
+  markExited: (
+    id: string,
+    exitCode: number | null,
+    reconnectable?: boolean,
+  ) => void;
   /** A session became an agent, stopped being one, or its agent changed status. */
   setAgentState: (
     id: string,
@@ -54,6 +62,12 @@ interface TerminalState {
 
 // The title events are listened to once, when the sessions first load.
 let listeningTitles = false;
+// An attach can lose SSH so quickly its exit event arrives before restore's
+// IPC response. An older "running" response must not overwrite that exit.
+const restoring = new Map<
+  string,
+  { exitCode: number | null; reconnectable: boolean } | null
+>();
 
 /** The list and the active tabs without one session. When it was the active tab, the tab next to it takes over. */
 function withoutSession(
@@ -127,11 +141,25 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   async close(id) {
-    if (!get().sessions.some((s) => s.id === id)) return;
+    const session = get().sessions.find((candidate) => candidate.id === id);
+    if (!session) return;
 
-    // Forget it first so the tab disappears at once; the backend call only cleans up.
-    set((state) => withoutSession(state, id));
-    await commands.closeTerminal(id);
+    if (isSshWorktreeKey(session.worktreePath)) {
+      // Closing is not just a local UI update: the host must confirm that
+      // tmux stopped. Keep the card and its Reconnect action on SSH failure.
+      try {
+        await unwrap(commands.closeTerminal(id));
+      } catch (error) {
+        toast.error(copy.terminal.closeFailed, {
+          description: errorMessage(error),
+        });
+        return;
+      }
+      set((state) => withoutSession(state, id));
+    } else {
+      set((state) => withoutSession(state, id));
+      await commands.closeTerminal(id);
+    }
   },
 
   dropClosed(id) {
@@ -158,10 +186,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     }));
   },
 
-  markExited(id, exitCode) {
+  markExited(id, exitCode, reconnectable = false) {
+    if (restoring.has(id)) restoring.set(id, { exitCode, reconnectable });
     set((state) => ({
       sessions: state.sessions.map((s) =>
-        s.id === id ? { ...s, running: false, exitCode, agentStatus: null } : s,
+        s.id === id
+          ? {
+              ...s,
+              running: false,
+              exitCode,
+              agentStatus: null,
+              restorable: reconnectable,
+            }
+          : s,
       ),
     }));
   },
@@ -202,10 +239,26 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   async restore(id) {
-    const session = await unwrap(commands.restoreTerminal(id));
-    set((state) => ({
-      sessions: state.sessions.map((s) => (s.id === id ? session : s)),
-    }));
+    if (restoring.has(id)) return;
+    restoring.set(id, null);
+    try {
+      const session = await unwrap(commands.restoreTerminal(id));
+      const ended = restoring.get(id);
+      const visible = ended
+        ? {
+            ...session,
+            running: false,
+            exitCode: ended.exitCode,
+            agentStatus: null,
+            restorable: ended.reconnectable,
+          }
+        : session;
+      set((state) => ({
+        sessions: state.sessions.map((s) => (s.id === id ? visible : s)),
+      }));
+    } finally {
+      restoring.delete(id);
+    }
   },
 
   setTitle(id, title) {

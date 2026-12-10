@@ -20,6 +20,7 @@ export const teamCopy = {
       idle: "Waiting",
       unknown: "Unknown",
       closed: "Closed",
+      disconnected: "SSH disconnected",
       failed: "Failed",
     },
     needsYouBadge: "needs you",

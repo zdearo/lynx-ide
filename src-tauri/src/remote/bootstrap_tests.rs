@@ -199,9 +199,11 @@ fn two_hosts_clone_and_create_published_worktrees_without_uploading() {
             "git@elsewhere.example:another.git",
         ],
     );
-    assert!(
-        clone_project(&alpha.alias, &url)
-            .unwrap_err()
-            .contains("no longer belongs")
+    let rejected = clone_project(&alpha.alias, &url);
+    // Other SSH integration scenarios can reuse this managed fixture clone.
+    command(
+        Path::new(&alpha_main.git_common_dir),
+        &["config", "--local", "remote.origin.url", &url],
     );
+    assert!(rejected.unwrap_err().contains("no longer belongs"));
 }

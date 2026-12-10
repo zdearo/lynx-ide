@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::github_remote::{GitHubRemoteError, run_gh};
@@ -13,7 +13,7 @@ const TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_LINES: usize = 400;
 const MAX_BYTES: usize = 200_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckLog {
     pub text: String,

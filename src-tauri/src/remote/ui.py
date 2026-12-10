@@ -275,12 +275,6 @@ def stage_ui(root, args, undo):
         git_run(root, [*command, *paths[offset:offset + 100]], overrides=no_filters(root))
 
 
-def branches_ui(root):
-    branch = git_line(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], ok=(0, 1)) or None
-    # Network operations aren't exposed here; don't advertise a push target.
-    return {"branch": branch, "upstream": None, "ahead": 0, "behind": 0, "remote": None, "rewritten": False}
-
-
 def history_ui(root, limit):
     limit = max(1, min(200, limit))
     data = git_run(root, ["log", f"--max-count={limit}", "-z", "--format=%H%x00%h%x00%an%x00%at%x00%s"], ok=(0, 128))
@@ -348,8 +342,6 @@ def ui_operation(root, name, args):
         return diff_ui(root, args)
     if name in ("stage", "unstage"):
         return stage_ui(root, args, name == "unstage")
-    if name == "branch":
-        return branches_ui(root)
     if name == "history":
         return history_ui(root, args["limit"])
     if name == "commitFiles":
@@ -381,5 +373,5 @@ def ui_dispatch(request):
         elif "inside the remote worktree" in text or "Invalid relative path" in text:
             kind = "invalidPath"
         else:
-            kind = "git" if request["action"] in ("status", "diff", "stage", "unstage", "branch", "history", "commitFiles") else "fileSystem"
+            kind = "git" if request["action"] in ("status", "diff", "stage", "unstage", "history", "commitFiles") else "fileSystem"
         return {"error": {"kind": kind, "message": text[:1000]}}

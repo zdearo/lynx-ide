@@ -14,7 +14,7 @@ use super::branch_sync::{
 };
 use super::change_discard::discard;
 use super::change_staging::{stage, stage_many, unstage};
-use super::commit_changes::{CommitMode, commit, last_message};
+use super::commit_changes::{CommitMode, build_message, commit, last_message};
 use super::commit_history::{CommitEntry, CommitFile, list as list_history, list_files};
 use super::commit_message_draft::{DraftedMessage, draft_message};
 use super::commit_message_prompt::style_text;
@@ -135,8 +135,17 @@ pub async fn commit_changes(
         CommitMode::New
     };
     run_blocking(move || {
-        if remote.workspace_for_key(&worktree_path).map_err(AppError::TaskFailed)?.is_some() {
-            return Err(AppError::ChangeRefused("Use the terminal in this SSH worktree to commit or amend, with your remote Git configuration and hooks."));
+        if let Some((host, entry)) = remote
+            .workspace_for_key(&worktree_path)
+            .map_err(AppError::TaskFailed)?
+        {
+            let message = build_message(&summary, &description)?;
+            return project::git(
+                &host.alias,
+                &entry.checkout,
+                "commit",
+                json!({ "message": message, "amend": amend, "allowPushed": allow_pushed }),
+            );
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         commit(&root, &summary, &description, mode)
@@ -155,14 +164,11 @@ pub async fn get_last_commit_message(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
+        if let Some((host, entry)) = remote
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
-            .is_some()
         {
-            return Err(AppError::ChangeRefused(
-                "Use the terminal in this SSH worktree to amend a commit.",
-            ));
+            return project::git(&host.alias, &entry.checkout, "lastMessage", json!({}));
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         let (summary, description) = last_message(&root)?;
@@ -174,7 +180,7 @@ pub async fn get_last_commit_message(
     .await
 }
 
-#[derive(serde::Serialize, specta::Type)]
+#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LastCommitMessage {
     pub summary: String,
@@ -259,7 +265,7 @@ pub async fn get_branch_sync(
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
         {
-            return project::ui(&host.alias, &entry.checkout, "branch", json!({}));
+            return project::git(&host.alias, &entry.checkout, "branch", json!({}));
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         read_branch_sync(&root)
@@ -278,14 +284,11 @@ pub async fn push_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
+        if let Some((host, entry)) = remote
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
-            .is_some()
         {
-            return Err(AppError::ChangeRefused(
-                "Use the terminal in this SSH worktree to push with the host’s Git configuration.",
-            ));
+            return project::git(&host.alias, &entry.checkout, "push", json!({}));
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         push(&root)
@@ -390,12 +393,11 @@ pub async fn fetch_remote(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
+        if let Some((host, entry)) = remote
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
-            .is_some()
         {
-            return Ok(()); // Do not run automatic Git network operations on the SSH host.
+            return project::git(&host.alias, &entry.checkout, "fetch", json!({}));
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         fetch(&root)
@@ -415,14 +417,16 @@ pub async fn pull_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
+        if let Some((host, entry)) = remote
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
-            .is_some()
         {
-            return Err(AppError::ChangeRefused(
-                "Use the terminal in this SSH worktree to pull with the host’s Git configuration.",
-            ));
+            return project::git(
+                &host.alias,
+                &entry.checkout,
+                "pull",
+                json!({ "kind": kind }),
+            );
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         pull(&root, kind)
@@ -442,14 +446,11 @@ pub async fn force_push_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
+        if let Some((host, entry)) = remote
             .workspace_for_key(&worktree_path)
             .map_err(AppError::TaskFailed)?
-            .is_some()
         {
-            return Err(AppError::ChangeRefused(
-                "Force push from the Lynx Git panel is not available for SSH worktrees.",
-            ));
+            return project::git(&host.alias, &entry.checkout, "forcePush", json!({}));
         }
         let root = workspace.resolve_worktree(&worktree_path)?;
         force_push_with_lease(&root)

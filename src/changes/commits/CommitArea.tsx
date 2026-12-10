@@ -1,3 +1,4 @@
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useState, type KeyboardEvent } from "react";
 
 import { commitFailurePrompt } from "@/agents/fix-prompts";
@@ -81,6 +82,7 @@ interface CommitAreaProps {
 
 /** The message box under the file list. Commit takes what is staged, with what the user wrote. */
 export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
+  const isSsh = isSshWorktreeKey(worktreePath);
   const draft = useCommitDraftStore((state) =>
     draftOf(state.drafts, worktreePath),
   );
@@ -264,7 +266,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        void (action.kind === "commit" ? commit() : remoteAction());
+        if (action.kind === "commit") void commit();
       }}
       className="shrink-0 space-y-2 border-t border-sidebar-border px-3 py-2.5"
     >
@@ -273,26 +275,28 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
           aria-label={copy.changes.summaryLabel}
           placeholder={copy.changes.summaryPlaceholder}
           value={draft.summary}
-          className="pr-9"
+          className={isSsh ? undefined : "pr-9"}
           onChange={(event) =>
             useCommitDraftStore
               .getState()
               .update(worktreePath, { summary: event.target.value })
           }
         />
-        <TooltipIconButton
-          label={copy.changes.generate}
-          tooltipSide="top"
-          disabled={busyElsewhere}
-          aria-busy={generating}
-          className={cn(
-            "absolute top-1/2 right-1 size-6 -translate-y-1/2 active:not-aria-[haspopup]:-translate-y-1/2",
-            stagedCount === 0 && "opacity-60",
-          )}
-          onClick={() => void generate()}
-        >
-          <SparkleIcon />
-        </TooltipIconButton>
+        {!isSsh && (
+          <TooltipIconButton
+            label={copy.changes.generate}
+            tooltipSide="top"
+            disabled={busyElsewhere}
+            aria-busy={generating}
+            className={cn(
+              "absolute top-1/2 right-1 size-6 -translate-y-1/2 active:not-aria-[haspopup]:-translate-y-1/2",
+              stagedCount === 0 && "opacity-60",
+            )}
+            onClick={() => void generate()}
+          >
+            <SparkleIcon />
+          </TooltipIconButton>
+        )}
       </div>
       <Textarea
         aria-label={copy.changes.descriptionLabel}
@@ -332,7 +336,8 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
         </p>
         {action.kind !== "commit" ? (
           <Button
-            type="submit"
+            type="button"
+            onClick={() => void remoteAction()}
             size="sm"
             variant={action.kind === "forcePush" ? "destructive" : "default"}
             disabled={pushing || committing}
@@ -366,7 +371,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
           <p role="alert" className="text-meta break-words text-destructive">
             {error}
           </p>
-          {commitFailed && hasFixAgent && (
+          {!isSsh && commitFailed && hasFixAgent && (
             <Button
               type="button"
               variant="outline"

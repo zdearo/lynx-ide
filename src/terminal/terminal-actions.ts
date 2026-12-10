@@ -10,6 +10,7 @@ import { currentPresets } from "@/agents/agent-catalog-store";
 import type { TerminalPreset } from "@/agents/agent-presets";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTeamStore } from "@/team/team-store";
 import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
@@ -96,7 +97,11 @@ export function requestCloseTerminal(id: string): void {
     .getState()
     .sessions.find((candidate) => candidate.id === id);
   const askFirst = currentConfig().terminal.confirmClose;
-  if (session?.running && askFirst) {
+  if (
+    (session?.running ||
+      (session?.restorable && isSshWorktreeKey(session.worktreePath))) &&
+    askFirst
+  ) {
     useDialogStore.getState().askCloseTerminal(id);
   } else {
     void useTerminalStore.getState().close(id);
@@ -111,9 +116,14 @@ export async function closeActiveTerminal(): Promise<void> {
 }
 
 /** A program ended: keep its last output, or close the tab when the setting says so. */
-export function handleTerminalExit(id: string, exitCode: number | null): void {
+export function handleTerminalExit(
+  id: string,
+  exitCode: number | null,
+  reconnectable = false,
+): void {
   const store = useTerminalStore.getState();
-  store.markExited(id, exitCode);
+  store.markExited(id, exitCode, reconnectable);
+  if (reconnectable) return;
   // An exit can arrive before the first snapshot (a restored program); then the tab keeps its output.
   const closeOnExit =
     useConfigStore.getState().snapshot?.config.terminal.closeOnExit === true;

@@ -4,10 +4,12 @@
 mod bootstrap;
 pub mod host_commands;
 pub mod hosts;
+pub(crate) mod persistent_terminal;
 pub mod preview;
 pub mod project;
 pub mod ssh;
 pub mod terminal;
+pub(crate) mod worker;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;
@@ -75,6 +77,7 @@ pub struct RemoteState {
     hosts: HostRegistry,
     checkout_file: PathBuf,
     registry: Mutex<()>,
+    terminal_starts: Mutex<BTreeMap<String, usize>>,
     previews: RemotePreviews,
     preview_pages: Mutex<BTreeMap<String, u32>>,
     terminals: RemoteTerminals,
@@ -87,6 +90,7 @@ impl RemoteState {
             hosts: HostRegistry::new(directory.join("hosts.json")),
             checkout_file: directory.join("checkouts.json"),
             registry: Mutex::new(()),
+            terminal_starts: Mutex::new(BTreeMap::new()),
             previews: RemotePreviews::default(),
             preview_pages: Mutex::new(BTreeMap::new()),
             terminals: RemoteTerminals::default(),
@@ -502,25 +506,12 @@ pub async fn remote_project_worktree_open(
 #[specta::specta]
 pub async fn remote_checkout_remove(
     state: State<'_, Arc<RemoteState>>,
+    canvas_terminals: State<'_, crate::terminal::terminal_manager::TerminalManager>,
     id: String,
 ) -> Result<bool, String> {
     let state = Arc::clone(state.inner());
-    work(move || {
-        let _gate = state
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
-        let mut workspaces = state.checkouts()?;
-        let before = workspaces.len();
-        workspaces.retain(|workspace| workspace.id != id);
-        if workspaces.len() == before {
-            return Ok(false);
-        }
-        state.store_checkouts(workspaces)?;
-        state.terminals.close_workspace(&id);
-        Ok(true)
-    })
-    .await
+    let terminals = canvas_terminals.inner().clone();
+    work(move || state.forget_worktree_key(&id, &terminals)).await
 }
 
 #[tauri::command]

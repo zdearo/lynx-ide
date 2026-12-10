@@ -15,7 +15,7 @@ import { CommitArea } from "@/changes/commits/CommitArea";
 import { CommitList } from "@/changes/commits/CommitList";
 import { useChangesViewStore } from "@/changes/changes-view-store";
 import { stageFile, stageFiles, unstageFile } from "@/changes/change-actions";
-import { useRemoteFetch } from "@/changes/use-remote-fetch";
+import { fetchWorktreeGit, useRemoteFetch } from "@/changes/use-remote-fetch";
 import { refreshWorktreeGit } from "@/changes/refresh-worktree-git";
 import { useChangesStore } from "@/changes/changes-store";
 import { useDialogStore } from "@/dialog-store";
@@ -71,7 +71,7 @@ export function ChangesPanel({
   const toggleSection = useCollapsedChangeSections((state) => state.toggle);
 
   const remote = isSshWorktreeKey(worktreePath);
-  useRemoteFetch(remote ? null : worktreePath);
+  useRemoteFetch(worktreePath);
 
   if (!selected || !worktreePath) {
     return (
@@ -175,7 +175,9 @@ export function ChangesPanel({
           </h2>
           <TooltipIconButton
             label={copy.changes.refresh}
-            onClick={() => void refreshWorktreeGit(path)}
+            onClick={() =>
+              void (remote ? fetchWorktreeGit(path) : refreshWorktreeGit(path))
+            }
           >
             <ArrowsClockwiseIcon />
           </TooltipIconButton>
@@ -365,13 +367,7 @@ export function ChangesPanel({
           </div>
         )}
       </div>
-      {remote ? (
-        <p className="border-t border-sidebar-border px-3 py-2 text-meta text-muted-foreground">
-          {copy.changes.sshActions}
-        </p>
-      ) : (
-        <CommitArea worktreePath={path} stagedCount={stagedCount} />
-      )}
+      <CommitArea key={path} worktreePath={path} stagedCount={stagedCount} />
     </div>
   );
 }

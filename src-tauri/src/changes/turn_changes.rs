@@ -25,7 +25,7 @@ pub const MAX_COMMITTED_FILES: usize = 2_000;
 pub const MAX_HASH_BYTES: u64 = 256 * 1024;
 
 /// What a file's state is, beyond its status: a digest of its content, or the place it stands in when it has none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 enum Digest {
     Content(String),
     Metadata(u64, u128),
@@ -35,7 +35,7 @@ enum Digest {
 }
 
 /// One path's state in a snapshot: its index and working-tree change, where it came from, and what is on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct PathState {
     staged: Option<ChangeKind>,
     unstaged: Option<ChangeKind>,
@@ -44,7 +44,7 @@ pub struct PathState {
 }
 
 /// The state of the worktree at one moment: its HEAD and the paths that differ from HEAD, with what is on disk for them.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct TurnSnapshot {
     pub head: Option<String>,
     states: BTreeMap<String, PathState>,
@@ -136,13 +136,35 @@ pub fn summarize(
     let end = capture(root, &watch)?;
     let (committed, committed_truncated) =
         committed_between(root, begin.head.as_deref(), end.head.as_deref())?;
-    Ok(TurnChanges {
+    Ok(summarize_snapshots(
+        begin,
+        &end,
+        window,
+        &committed,
+        committed_truncated,
+    ))
+}
+
+impl TurnSnapshot {
+    pub(crate) fn watched_paths(&self) -> impl Iterator<Item = &str> {
+        self.states.keys().map(String::as_str)
+    }
+}
+
+pub(crate) fn summarize_snapshots(
+    begin: &TurnSnapshot,
+    end: &TurnSnapshot,
+    window: TurnWindow,
+    committed: &[String],
+    committed_truncated: bool,
+) -> TurnChanges {
+    TurnChanges {
         started_at: window.started_at,
         ended_at: window.ended_at,
         shared: window.shared,
         truncated: begin.truncated || end.truncated || committed_truncated,
-        files: compare(begin, &end, &committed),
-    })
+        files: compare(begin, end, committed),
+    }
 }
 
 /// The files that differ between two snapshots, given the paths committed in between. Sorted by path.

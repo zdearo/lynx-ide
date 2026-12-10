@@ -20,7 +20,7 @@ pub enum MergeMethod {
     Rebase,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PullRequestAction {
     /// With `auto`, GitHub merges it by itself once its requirements pass.

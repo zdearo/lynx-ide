@@ -16,6 +16,8 @@ export function liveSessionOf(
 
 /** The status an agent's card shows, from its session: what the agent reports while it runs, "closed" once the session is gone or its program ended. */
 export function statusOfSession(session: TerminalInfo | undefined): TeamStatus {
+  if (session?.restorable && session.worktreePath.startsWith("lynx-ssh://"))
+    return "disconnected";
   if (!session?.running) return "closed";
   return session.agentStatus ?? "idle";
 }
@@ -42,12 +44,26 @@ function statusNow(
   member: TeamMember,
   sessions: readonly TerminalInfo[],
 ): TeamStatus {
-  if (member.workerState !== null) return statusOfWorker(member.workerState);
+  const session =
+    member.kind === "agent" && member.sessionId !== null
+      ? sessions.find((candidate) => candidate.id === member.sessionId)
+      : undefined;
+  if (member.workerState !== null) {
+    // A hook asking for approval must be visible on the remote worker card.
+    // Merely waiting at a prompt does not finish its assigned task.
+    if (
+      member.workerState === "running" &&
+      session?.running &&
+      session.worktreePath.startsWith("lynx-ssh://") &&
+      session.agentStatus === "needsYou"
+    ) {
+      return "needsYou";
+    }
+    return statusOfWorker(member.workerState);
+  }
   if (member.kind !== "agent" || member.sessionId === null)
     return member.status;
-  return statusOfSession(
-    sessions.find((session) => session.id === member.sessionId),
-  );
+  return statusOfSession(session);
 }
 
 /**

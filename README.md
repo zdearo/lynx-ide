@@ -40,13 +40,20 @@ O motor do browser (~140 MB) não vem no instalador: é baixado de dentro do app
 
 O Lynx fica no notebook; os comandos, os arquivos e o Git trabalham no host SSH escolhido. O host Linux pode rodar sem interface gráfica.
 
-1. No host, instale OpenSSH Server, Git 2.25+, Python 3.9+, as ferramentas de build e `tmux` para manter o shell entre conexões. No notebook, configure um alias OpenSSH, verifique a chave do servidor e confirme que `ssh <alias>` funciona. O Lynx usa o OpenSSH existente, sem armazenar senhas ou encaminhar chaves.
+1. No host, instale OpenSSH Server, Git 2.25+, Python 3.9+, tmux 3.3+ e as ferramentas de build. No notebook, configure um alias OpenSSH, verifique a chave do servidor e confirme que `ssh <alias>` funciona. O Lynx usa o OpenSSH existente, sem armazenar senhas ou encaminhar chaves.
 2. Em **Remote → Add host**, cadastre o alias. Essa área é da máquina: **Terminal** abre a home do usuário remoto e **Previews** encaminha portas, sem precisar de um projeto.
 3. Em **Projects → Add project**, escolha **Open from a remote host** para registrar um checkout existente pelo caminho absoluto, ou **Clone on a remote host** para preparar um repositório publicado a partir de uma URL Git HTTPS/SSH. Use **Files**, **Changes** e **Terminal** nos controles normais do mesmo canvas de Team. O ícone SSH na linha do worktree identifica o host; não existe uma tela separada para trabalhar nele.
 4. No projeto local, abra **New worktree**, escolha o host em **Run on** e selecione uma base publicada. O Lynx usa o `origin` do projeto e prepara ou reaproveita um clone gerenciado no host. Você pode continuar navegando enquanto o item aparece como **Preparing**; quando ficar pronto, abra pela própria lista. O Lynx não envia arquivos, não faz push e não substitui uma base local inédita por outra silenciosamente.
 5. Rode o servidor em `127.0.0.1` no host. Em **Remote → Previews → Forward port**, informe a porta. Cada host ganha um endereço local distinto, mesmo que todos usem 5173; nenhum túnel fica publicado na rede. **Active** indica túnel SSH aberto, não servidor web saudável. Se um host cair, use **Retry tunnel** nele; os demais continuam independentes.
 
-O clone gerenciado usa o acesso Git do usuário no host; para origens privadas por SSH, configure a chave e a confiança no servidor Git nesse host. O shell e os agentes iniciados manualmente no canvas executam no host, com as ferramentas e contas já configuradas nele. Ao reconectar um terminal SSH encerrado, o Lynx abre um shell limpo, sem repetir comandos ou prompts. As automações de bots e a integração de commits, push/pull e PR não rodam pelo app para esses worktrees; use o terminal remoto para as operações Git que não estão disponíveis em Changes. Não há sincronização automática de alterações locais. O túnel encaminha TCP, HTTP e WebSocket; a configuração de URLs absolutas do servidor precisa apontar para a origem do preview.
+O clone gerenciado usa o acesso Git do usuário no host. Para origens privadas por SSH, configure a chave e a confiança no servidor Git nesse host. O Lynx não envia senhas, tokens de provedor ou a chave privada do notebook.
+
+- **Team:** shells, agentes e workers do bot executam no worktree SSH. Instale e conecte os CLIs no host com a mesma conta usada pelo SSH. Os workers usam um canal de eventos por SSH para atualizar o estado e devolver o relatório ao Team, sem abrir um servidor de rede no host.
+- **Git e PR:** use os painéis normais para commit, fetch, push e pull. Para PRs, configure um origin direto em `github.com` e faça login com `gh` no host. O painel usa a branch do próprio repositório; PRs entre forks e GitHub Enterprise não são cobertos. Amend publicado, push com reescrita e merge exigem ação explícita. Rascunho por IA, descarte e limpeza automática do worktree ainda não estão disponíveis no painel SSH.
+- **Retomar:** o processo do worktree fica numa sessão `tmux` privada no host. Ao perder a conexão ou reabrir o app, reconecte à mesma sessão sem reenviar comando ou prompt. **Close terminal** encerra a sessão; fechar só o app não a encerra. Feche os terminais SSH antes de remover o atalho do worktree.
+- **Previews:** o túnel encaminha TCP, HTTP e WebSocket. URLs absolutas e portas anunciadas pelo servidor de desenvolvimento precisam apontar para a origem local do preview.
+
+Não há sincronização automática das alterações locais nem movimentação de processos vivos entre hosts.
 
 ## Build a partir do código
 

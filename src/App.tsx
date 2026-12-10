@@ -118,7 +118,7 @@ function App() {
     });
 
     const unlistenExit = events.terminalExit.listen(({ payload }) => {
-      handleTerminalExit(payload.id, payload.exitCode);
+      handleTerminalExit(payload.id, payload.exitCode, payload.reconnectable);
     });
 
     // A session an agent started through the backend appears in the list, not only one the screen made.

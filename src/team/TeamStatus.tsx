@@ -4,6 +4,7 @@ import {
   QuestionIcon,
   RadioButtonIcon,
   SpinnerGapIcon,
+  PlugsIcon,
   XCircleIcon,
 } from "@phosphor-icons/react";
 import type { TeamMember, TeamStatus } from "@/team/team-fixtures";
@@ -35,6 +36,10 @@ export function TeamStatusIcon({ status }: { status: TeamStatus }) {
     case "failed":
       return (
         <XCircleIcon aria-hidden className="size-3 shrink-0 text-destructive" />
+      );
+    case "disconnected":
+      return (
+        <PlugsIcon aria-hidden className="size-3 shrink-0 text-attention" />
       );
     case "unknown":
       return (

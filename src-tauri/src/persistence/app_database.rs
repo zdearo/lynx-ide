@@ -919,7 +919,7 @@ impl AppDatabase {
     }
 
     /// Sessions that can be restored, oldest first. A local agent needs a named conversation
-    /// to resume; an SSH terminal can only reconnect as a fresh shell.
+    /// to resume; an SSH terminal reattaches to the same remote pane if still alive.
     pub fn restorable_terminal_sessions(
         &self,
     ) -> Result<Vec<TerminalSessionRecord>, DatabaseError> {
@@ -942,6 +942,18 @@ impl AppDatabase {
             "UPDATE terminal_sessions SET ended_at = NULL, exit_code = NULL, open_at_quit = 0, input_draft = 0
              WHERE id = ?1",
             params![id],
+        )?;
+        Ok(())
+    }
+
+    /// Ends a remote pane after its host confirmed Close; never offer to
+    /// reconnect it again even if the transport exit arrives afterward.
+    pub fn finish_ssh_terminal(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE terminal_sessions
+             SET ended_at = coalesce(ended_at, ?2), open_at_quit = 0, input_draft = 0
+             WHERE id = ?1 AND substr(worktree_path, 1, 11) = 'lynx-ssh://'",
+            params![id, now_seconds()],
         )?;
         Ok(())
     }

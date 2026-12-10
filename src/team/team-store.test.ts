@@ -670,6 +670,23 @@ describe("team sessions", () => {
       expect(shown("builder")?.status).toBe("failed");
     });
 
+    it("shows approval needed for a running SSH worker without finishing its task", async () => {
+      const worktreePath = "lynx-ssh://worktree";
+      terminal.sessions = [
+        session("s1", { worktreePath, agentStatus: "needsYou" }),
+      ];
+      await loadTeam(workerTeam("running"));
+      expect(shown("builder")?.status).toBe("needsYou");
+
+      terminal.sessions = [
+        session("s1", { worktreePath, agentStatus: "idle" }),
+      ];
+      expect(shown("builder")?.status).toBe("working");
+
+      await loadTeam(workerTeam("done"));
+      expect(shown("builder")?.status).toBe("done");
+    });
+
     it.each<[string, TerminalInfo | undefined, TeamStatus]>([
       ["working", session("s", { agentStatus: "working" }), "working"],
       ["needs you", session("s", { agentStatus: "needsYou" }), "needsYou"],
@@ -679,6 +696,15 @@ describe("team sessions", () => {
         "closed once the program has ended",
         session("s", { running: false, exitCode: 0 }),
         "closed",
+      ],
+      [
+        "disconnected for an attachable SSH terminal",
+        session("s", {
+          running: false,
+          restorable: true,
+          worktreePath: "lynx-ssh://worktree",
+        }),
+        "disconnected",
       ],
       ["closed when the session is gone", undefined, "closed"],
     ])("maps a session to a card's status: %s", (_name, input, status) => {

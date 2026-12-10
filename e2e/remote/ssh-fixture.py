@@ -120,6 +120,116 @@ async def run_command(root, env, process, command=None):
             await child.stdin.wait_closed()
 
 
+async def run_pty_command(root, env, process):
+    """An optional real host-side PTY for terminal acceptance tests."""
+    import errno
+    import fcntl
+    import pty
+    import struct
+    import sys
+    import termios
+
+    master, slave = pty.openpty()
+    os.set_blocking(master, False)
+    loop = asyncio.get_running_loop()
+    child = None
+
+    def resize(width, height, pixel_width, pixel_height):
+        dims = (height or 24, width or 80, pixel_width, pixel_height)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", *dims))
+
+    async def fd_ready(writing):
+        ready = loop.create_future()
+
+        def notify():
+            if not ready.done():
+                ready.set_result(None)
+
+        add = loop.add_writer if writing else loop.add_reader
+        remove = loop.remove_writer if writing else loop.remove_reader
+        add(master, notify)
+        try:
+            await ready
+        finally:
+            remove(master)
+
+    async def send_input():
+        while True:
+            try:
+                data = await process.stdin.read(64 * 1024)
+            except asyncssh.TerminalSizeChanged as event:
+                resize(event.width, event.height, event.pixwidth, event.pixheight)
+                continue
+            if not data:
+                # SSH channel EOF closes the transport; it is not a Ctrl-D
+                # keystroke. Injecting one here would stop a detached tmux job.
+                return
+            block = memoryview(data)
+            while block:
+                try:
+                    block = block[os.write(master, block):]
+                except BlockingIOError:
+                    await fd_ready(True)
+
+    async def save_output():
+        while True:
+            try:
+                block = os.read(master, 64 * 1024)
+            except BlockingIOError:
+                await fd_ready(False)
+                continue
+            except OSError as error:
+                if error.errno == errno.EIO:  # The shell closed the slave side.
+                    return
+                raise
+            if not block:
+                return
+            process.stdout.write(block)
+            await process.stdout.drain()
+
+    tasks = []
+    try:
+        resize(*process.get_terminal_size())
+        tty_env = {**env, "TERM": process.get_terminal_type() or "xterm-256color"}
+        # Give the subprocess a controlling terminal, as sshd does. The
+        # launcher is fixed; the remote program remains the requested argv.
+        initialize_tty = (
+            "import fcntl,os,sys,termios;"
+            "os.setsid();fcntl.ioctl(0,termios.TIOCSCTTY,0);"
+            "os.execv('/bin/sh',['sh','-c',sys.argv[1]])"
+        )
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", initialize_tty, process.command or "exec /bin/sh",
+            cwd=root, env=tty_env, stdin=slave, stdout=slave, stderr=slave,
+        )
+        os.close(slave)
+        slave = None
+        tasks = [
+            asyncio.create_task(send_input()),
+            asyncio.create_task(save_output()),
+            asyncio.create_task(process.wait_closed()),
+        ]
+        done, _ = await asyncio.wait(tasks[1:], return_when=asyncio.FIRST_COMPLETED)
+        if tasks[1] in done:
+            tasks[1].result()
+            await child.wait()
+            process.exit(child.returncode)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if slave is not None:
+            os.close(slave)
+        os.close(master)
+        if child is not None and child.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            # Before the launcher reaches setsid(), kill its PID as well.
+            with contextlib.suppress(ProcessLookupError):
+                child.kill()
+            await child.wait()
+
+
 def create_repo(directory, name):
     home = directory / name / "home"
     home.mkdir(parents=True)
@@ -152,7 +262,7 @@ def ssh_path(path):
 
 
 class FixtureHost:
-    def __init__(self, directory, name, http_port, root, env, authorized, allow_override):
+    def __init__(self, directory, name, http_port, root, env, authorized, allow_override, host_pty):
         self.offline = directory / f"{name}.offline"
         self.state = directory / f"{name}.state"
         self.connections = set()
@@ -161,6 +271,7 @@ class FixtureHost:
         self.port = 0
         self.root = root
         self.env = env
+        self.host_pty = host_pty
         self.options = {
             "server_factory": functools.partial(
                 Host, http_port, self.connections,
@@ -182,7 +293,10 @@ class FixtureHost:
         task = asyncio.current_task()
         self.commands.add(task)
         try:
-            await run_command(self.root, self.env, process)
+            if self.host_pty and process.get_terminal_type():
+                await run_pty_command(self.root, self.env, process)
+            else:
+                await run_command(self.root, self.env, process)
         finally:
             self.commands.discard(task)
 
@@ -212,7 +326,7 @@ class FixtureHost:
             await self.start()
 
 
-async def serve(directory, allow_override, allow_git_origin):
+async def serve(directory, allow_override, allow_git_origin, allow_git_write, host_pty, tmux_fixture):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if any(directory.iterdir()):
         raise ValueError("The fixture directory must be new or empty")
@@ -235,6 +349,9 @@ async def serve(directory, allow_override, allow_git_origin):
         encoding="utf-8",
     )
     launcher.chmod(0o700)
+    if tmux_fixture:
+        double = shim / "tmux"
+        double.symlink_to(Path(__file__).resolve().with_name("tmux-fixture.py"))
 
     metadata = {"path": str(shim), "remotePort": REMOTE_PORT, "hosts": {}}
     known_keys = []
@@ -250,12 +367,16 @@ async def serve(directory, allow_override, allow_git_origin):
             _, origin_root, origin_env = create_repo(directory, "origin")
             origin_key = asyncssh.generate_private_key("ssh-ed25519")
 
-            async def read_only_git_origin(process):
-                # This fixture acts as Git's authenticated download endpoint.
-                if process.command != "git-upload-pack 'lynx-origin.git'":
+            async def git_origin(process):
+                # Accept only these literal Git commands and only the fresh fixture repo.
+                allowed = {"git-upload-pack 'lynx-origin.git'": "git-upload-pack"}
+                if allow_git_write:
+                    allowed["git-receive-pack 'lynx-origin.git'"] = "git-receive-pack"
+                service = allowed.get(process.command)
+                if service is None:
                     process.exit(1)
                     return
-                command = "exec git-upload-pack " + shlex.quote(str(origin_root))
+                command = f"exec {service} " + shlex.quote(str(origin_root))
                 await run_command(origin_root, origin_env, process, command)
 
             origin = await asyncssh.listen(
@@ -263,7 +384,7 @@ async def serve(directory, allow_override, allow_git_origin):
                 0,
                 server_host_keys=[origin_key],
                 authorized_client_keys=str(authorized),
-                process_factory=read_only_git_origin,
+                process_factory=git_origin,
                 encoding=None,
                 agent_forwarding=False,
                 x11_forwarding=False,
@@ -273,6 +394,7 @@ async def serve(directory, allow_override, allow_git_origin):
             metadata["gitOrigin"] = {
                 "url": f"fixture@{origin_alias}:lynx-origin.git",
                 "root": str(origin_root),
+                "writable": allow_git_write,
             }
             known_keys.append(origin_alias.encode() + b" " + origin_key.export_public_key())
             configs.append(
@@ -287,15 +409,31 @@ async def serve(directory, allow_override, allow_git_origin):
                 f"  IdentitiesOnly yes\n"
             )
 
+        def cleanup_terminal_doubles():
+            for pidfile in directory.glob("*/home/.lynx-tmux-fixture/*/pid"):
+                with contextlib.suppress(ValueError, OSError):
+                    os.killpg(int(pidfile.read_text(encoding="ascii")), signal.SIGTERM)
+                pidfile.unlink(missing_ok=True)
+
+        if tmux_fixture:
+            stack.callback(cleanup_terminal_doubles)
         for name in ("alpha", "beta"):
             home, root, env = create_repo(directory, name)
-            if allow_git_origin:
+            if allow_git_origin or tmux_fixture:
                 env["PATH"] = os.pathsep.join((str(shim), env["PATH"]))
+            if allow_git_write:
+                # Test account identity, not the operator's regular Git config.
+                config_path = home / ".gitconfig"
+                config_path.write_text(
+                    f"[user]\n\tname = SSH Fixture {name}\n\temail = {name}@example.invalid\n",
+                    encoding="utf-8",
+                )
+                env["GIT_CONFIG_GLOBAL"] = str(config_path)
             http = await asyncio.start_server(functools.partial(http_response, name), LOOPBACK, 0)
             await stack.enter_async_context(http)
             host = FixtureHost(
                 directory, name, http.sockets[0].getsockname()[1], root, env, authorized,
-                allow_override,
+                allow_override, host_pty,
             )
             hosts.append(host)
             stack.push_async_callback(host.stop)
@@ -347,5 +485,24 @@ if __name__ == "__main__":
         action="store_true",
         help="Start an authenticated read-only SSH Git origin for bootstrap tests",
     )
+    parser.add_argument(
+        "--allow-git-write",
+        action="store_true",
+        help="Enable test-only pushes to the disposable SSH origin (implies --allow-git-origin)",
+    )
+    parser.add_argument(
+        "--host-pty",
+        action="store_true",
+        help="Allocate an OS PTY on fixture hosts when requested by SSH (Unix-only tests)",
+    )
+    parser.add_argument(
+        "--tmux-fixture",
+        action="store_true",
+        help="Use the test-only tmux double for sandboxed terminal reconnect tests",
+    )
     args = parser.parse_args()
-    asyncio.run(serve(args.dir.resolve(), args.allow_dev_servers, args.allow_git_origin))
+    asyncio.run(serve(
+        args.dir.resolve(), args.allow_dev_servers,
+        args.allow_git_origin or args.allow_git_write, args.allow_git_write, args.host_pty,
+        args.tmux_fixture,
+    ))

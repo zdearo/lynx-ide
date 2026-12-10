@@ -272,42 +272,6 @@ pub fn terminal_invocation(
     Ok(RemoteTerminalInvocation { executable, args })
 }
 
-/// Opens a normal canvas terminal in the remote checkout using its existing SSH connection.
-/// Unlike the Remote host tool's tmux pane, the canvas owns the attached shell's lifetime.
-pub fn canvas_terminal_invocation(
-    alias: &str,
-    checkout: &RemoteCheckout,
-) -> Result<RemoteTerminalInvocation, String> {
-    let payload = serde_json::to_string(checkout).map_err(|error| error.to_string())?;
-    let mut command = command_without_forwards(alias)?;
-    command.args([
-        "-tt",
-        "-e",
-        "none",
-        "--",
-        alias,
-        &format!(
-            "{} --canvas-terminal {}",
-            helper_command(),
-            shell_word(&payload)
-        ),
-    ]);
-    let executable = command
-        .get_program()
-        .to_str()
-        .ok_or("The local SSH executable path is not UTF-8.")?
-        .to_owned();
-    let args = command
-        .get_args()
-        .map(|arg| {
-            arg.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "The local SSH options are not UTF-8.".to_owned())
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(RemoteTerminalInvocation { executable, args })
-}
-
 fn command_without_forwards(alias: &str) -> Result<Command, String> {
     let mut command = ssh::command(alias)?;
     command.args(["-o", "ClearAllForwardings=yes"]);
@@ -339,7 +303,33 @@ pub(super) fn request_with<T: DeserializeOwned>(
     request: &impl Serialize,
     timeout: Duration,
 ) -> Result<T, String> {
-    let mut command = command_without_forwards(alias)?;
+    request_on(
+        command_without_forwards(alias)?,
+        alias,
+        helper,
+        request,
+        timeout,
+    )
+}
+
+pub(super) fn request_on<T: DeserializeOwned>(
+    mut command: Command,
+    alias: &str,
+    helper: &str,
+    request: &impl Serialize,
+    timeout: Duration,
+) -> Result<T, String> {
+    // Even a user-configured OpenSSH SendEnv rule must not copy this desktop's
+    // GitHub API tokens. Git and gh use credentials already available on the host.
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GH_CONFIG_DIR",
+    ] {
+        command.env_remove(name);
+    }
     // Large helpers do not fit Windows' OpenSSH command-line limit. Transfer
     // their trusted source and request as separate values on the existing SSH
     // channel. The request becomes stdin, never part of the Python code.
@@ -502,21 +492,76 @@ pub(crate) fn ui<T: DeserializeOwned>(
     action: &'static str,
     args: serde_json::Value,
 ) -> Result<T, crate::error::AppError> {
-    use crate::error::{AppError, IpcErrorKind};
     const UI_HELPER: &str = concat!(include_str!("ui.py"), "\n", include_str!("project.py"));
+    worktree_operation(
+        alias,
+        checkout,
+        action,
+        args,
+        UI_HELPER,
+        "worktreeUi",
+        READ_TIMEOUT,
+    )
+}
+
+/// Bounded Git and GitHub CLI actions on the SSH account. This is not an IPC
+/// command: callers build fixed, typed actions in the normal Changes/PR commands.
+pub(crate) fn git<T: DeserializeOwned>(
+    alias: &str,
+    checkout: &RemoteCheckout,
+    action: &'static str,
+    args: serde_json::Value,
+) -> Result<T, crate::error::AppError> {
+    const GIT_HELPER: &str = concat!(
+        include_str!("git_actions.py"),
+        "\n",
+        include_str!("bootstrap.py"),
+        "\n",
+        include_str!("project.py"),
+    );
+    let timeout = match action {
+        "branch" | "lastMessage" => READ_TIMEOUT,
+        "createPr" => Duration::from_secs(190),
+        _ => Duration::from_secs(160),
+    };
+    worktree_operation(
+        alias,
+        checkout,
+        action,
+        args,
+        GIT_HELPER,
+        "worktreeGit",
+        timeout,
+    )
+}
+
+fn worktree_operation<T: DeserializeOwned>(
+    alias: &str,
+    checkout: &RemoteCheckout,
+    action: &'static str,
+    args: serde_json::Value,
+    helper: &str,
+    operation: &'static str,
+    timeout: Duration,
+) -> Result<T, crate::error::AppError> {
+    use crate::error::{AppError, IpcErrorKind};
     let wire = request_with(
         alias,
-        UI_HELPER,
+        helper,
         &UiRequest {
-            operation: "worktreeUi",
+            operation,
             checkout,
             action,
             args,
         },
-        READ_TIMEOUT,
+        timeout,
     )
     .map_err(|message| AppError::RemoteWorktree {
-        kind: IpcErrorKind::FileSystem,
+        kind: if operation == "worktreeGit" {
+            IpcErrorKind::Git
+        } else {
+            IpcErrorKind::FileSystem
+        },
         message,
     })?;
     match wire {

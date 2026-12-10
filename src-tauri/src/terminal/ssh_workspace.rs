@@ -70,7 +70,7 @@ const ALLOWED_ENV: &[&str] = &[
     "LC_CTYPE",
 ];
 
-pub(super) fn configure_client(command: &mut CommandBuilder) {
+pub(crate) fn configure_client(command: &mut CommandBuilder) {
     crate::process::app_image_environment::clean_terminal(command);
     let present: Vec<_> = ALLOWED_ENV
         .iter()
@@ -107,7 +107,7 @@ pub(crate) fn configure_process(command: &mut Command) {
 }
 
 #[cfg(unix)]
-pub(super) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), TerminalError> {
+pub(crate) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), TerminalError> {
     use nix::sys::termios::{SetArg, SpecialCharacterIndices, cfmakeraw, tcgetattr, tcsetattr};
     use std::os::fd::BorrowedFd;
 

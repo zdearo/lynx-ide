@@ -66,96 +66,94 @@ export function RemotePreviewPane({
   const pollingError = useRemoteStore((s) => s.previewsError);
 
   return (
-    <section className="min-h-0 flex-1 overflow-auto">
-      <div className="max-w-4xl space-y-4 p-3 sm:p-4">
-        <form
-          className="space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const number = Number(port);
-            if (
-              !/^\d+$/.test(port) ||
-              !Number.isInteger(number) ||
-              number < 1 ||
-              number > 65535
-            ) {
-              setInvalid(true);
-              return;
-            }
-            setInvalid(false);
-            void useRemoteStore.getState().startPreview(hostId, number);
-            setPort("");
-          }}
-        >
-          <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-            <div className="space-y-0.5">
-              <Label htmlFor={id}>{copy.port}</Label>
-              <p id={`${id}-hint`} className="text-meta text-muted-foreground">
-                {copy.portHint}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Input
-                id={id}
-                className="h-8 w-24"
-                value={port}
-                inputMode="numeric"
-                required
-                aria-invalid={invalid || undefined}
-                aria-describedby={
-                  invalid ? `${id}-hint ${id}-invalid` : `${id}-hint`
-                }
-                placeholder={copy.portPlaceholder}
-                onChange={(event) => {
-                  setInvalid(false);
-                  setPort(event.target.value);
-                }}
-              />
-              <Button type="submit" size="sm" variant="outline">
-                <LinkSimpleIcon aria-hidden="true" />
-                {copy.forward}
-              </Button>
-            </div>
-          </div>
-          {invalid && (
-            <p
-              id={`${id}-invalid`}
-              role="alert"
-              className="text-ui text-destructive"
-            >
-              {copy.invalidPort}
+    <section className="min-w-0 space-y-4 p-3 sm:p-4">
+      <form
+        className="space-y-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const number = Number(port);
+          if (
+            !/^\d+$/.test(port) ||
+            !Number.isInteger(number) ||
+            number < 1 ||
+            number > 65535
+          ) {
+            setInvalid(true);
+            return;
+          }
+          setInvalid(false);
+          void useRemoteStore.getState().startPreview(hostId, number);
+          setPort("");
+        }}
+      >
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+          <div className="space-y-0.5">
+            <Label htmlFor={id}>{copy.port}</Label>
+            <p id={`${id}-hint`} className="text-meta text-muted-foreground">
+              {copy.portHint}
             </p>
-          )}
-        </form>
-        {pollingError && (
-          <RemoteProblem message={pollingError}>
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => void useRemoteStore.getState().refreshPreviews()}
-            >
-              {copy.retry}
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              id={id}
+              className="h-8 w-24"
+              value={port}
+              inputMode="numeric"
+              required
+              aria-invalid={invalid || undefined}
+              aria-describedby={
+                invalid ? `${id}-hint ${id}-invalid` : `${id}-hint`
+              }
+              placeholder={copy.portPlaceholder}
+              onChange={(event) => {
+                setInvalid(false);
+                setPort(event.target.value);
+              }}
+            />
+            <Button type="submit" size="sm" variant="outline">
+              <LinkSimpleIcon aria-hidden="true" />
+              {copy.forward}
             </Button>
-          </RemoteProblem>
-        )}
-        {ports.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-hairline px-3 py-4 text-ui text-muted-foreground">
-            {copy.noPreviews}
+          </div>
+        </div>
+        {invalid && (
+          <p
+            id={`${id}-invalid`}
+            role="alert"
+            className="text-ui text-destructive"
+          >
+            {copy.invalidPort}
           </p>
-        ) : (
-          <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-card">
-            {ports.map((slot) => (
-              <PreviewRow
-                key={slot.port}
-                slot={slot}
-                checkoutId={checkoutId}
-                onBeforeOpen={onBeforeOpen}
-                onOpenPage={onOpenPage}
-              />
-            ))}
-          </ul>
         )}
-      </div>
+      </form>
+      {pollingError && (
+        <RemoteProblem message={pollingError}>
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={() => void useRemoteStore.getState().refreshPreviews()}
+          >
+            {copy.retry}
+          </Button>
+        </RemoteProblem>
+      )}
+      {ports.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-hairline px-3 py-4 text-ui text-muted-foreground">
+          {copy.noPreviews}
+        </p>
+      ) : (
+        <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-card">
+          {ports.map((slot) => (
+            <PreviewRow
+              key={slot.port}
+              slot={slot}
+              checkoutId={checkoutId}
+              onBeforeOpen={onBeforeOpen}
+              onOpenPage={onOpenPage}
+            />
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

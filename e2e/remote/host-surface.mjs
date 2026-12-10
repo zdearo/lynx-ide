@@ -61,6 +61,21 @@ try {
       .getByRole("button", { name: new RegExp(`^${name}(?: |$)`) })
       .click();
   const tab = (name) => exact("tab", name).click();
+  const expectPreviewWidth = async (child) => {
+    const panel = exact("tabpanel", "Previews");
+    await panel.waitFor();
+    await child.waitFor();
+    const bounds = await panel.boundingBox();
+    const box = await child.boundingBox();
+    const gap = bounds.x + bounds.width - (box.x + box.width);
+    assert.ok(
+      gap >= 0 && gap <= 32,
+      `Preview controls stop ${gap}px from the right edge`,
+    );
+    assert.ok(
+      await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+    );
+  };
   const capture = async (name) => {
     const directory = process.env.REMOTE_CAPTURE_DIR;
     if (directory) {
@@ -82,9 +97,17 @@ try {
       ],
       tunnels: [],
       pages: [],
+      placements: [],
     };
     window.hostTools = tests;
     tauri.invoke = async (command, args, ...rest) => {
+      if (
+        command === "browser_place" &&
+        tests.pages.some((page) => page.id === args.page)
+      ) {
+        tests.placements.push(args);
+        return null;
+      }
       if (command === "browser_page_show") {
         const preview = tests.pages.find((item) => item.id === args.page);
         if (preview) {
@@ -210,15 +233,39 @@ try {
     await root().getByText(url, { exact: true }).waitFor();
   };
   await tab("Previews");
+  await expectPreviewWidth(button("Forward port"));
   await forward("http://127.0.0.1:25173/");
   await button("Actions for port 5173").click();
   await exact("menuitem", "Open in browser").click();
   await button("Open in Lynx").click();
+  await page.waitForFunction(() => {
+    const placement = window.hostTools.placements.at(-1);
+    const bounds = document
+      .querySelector("main:has(h1)")
+      .getBoundingClientRect();
+    return (
+      placement?.width > 0 &&
+      Math.abs(placement.x + placement.width - bounds.right) <= 2
+    );
+  });
   await button("Back to previews").click();
 
   await selectHost("Build desktop");
   await forward("http://127.0.0.1:15173/");
   assert.equal(await button("Remote actions").count(), 1);
+  const previews = root()
+    .getByRole("list")
+    .filter({
+      has: exact("button", "Open in Lynx"),
+    });
+  for (const width of [1920, 860, 1370]) {
+    await page.setViewportSize({ width, height: 860 });
+    await expectPreviewWidth(previews);
+    await expectPreviewWidth(button("Forward port"));
+  }
+  await button("Hide hosts").click();
+  await expectPreviewWidth(previews);
+  await button("Show hosts").click();
   await capture("02-machine-previews.png");
   await button("Actions for port 5173").click();
   await exact("menuitem", "Close tunnel").click();

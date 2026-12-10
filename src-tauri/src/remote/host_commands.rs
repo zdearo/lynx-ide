@@ -238,6 +238,101 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires the disposable two-host SSH fixture with --host-pty and tmux"]
+    fn host_shell_controls_the_machine_without_registering_a_checkout() {
+        use std::{fs, sync::mpsc, time::Duration};
+
+        fn wait_for_marker(
+            terminals: &super::super::terminal::RemoteTerminals,
+            id: &str,
+            events: &mpsc::Receiver<RemoteTerminalEvent>,
+            prefix: &str,
+        ) -> String {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            let mut output = String::new();
+            while let Ok(event) =
+                events.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            {
+                match event {
+                    RemoteTerminalEvent::Data { seq, bytes } => {
+                        terminals.ack(id, seq).unwrap();
+                        output.push_str(&String::from_utf8_lossy(&bytes));
+                        if let Some(line) = output
+                            .split_inclusive(['\r', '\n'])
+                            .filter(|line| line.ends_with(['\r', '\n']))
+                            .find_map(|line| line.strip_prefix(prefix))
+                            && !line.contains('%')
+                        {
+                            return line.trim().to_owned();
+                        }
+                    }
+                    RemoteTerminalEvent::Exit { code } => {
+                        panic!("machine shell transport ended with {code:?}: {output}")
+                    }
+                }
+            }
+            panic!("missing machine shell marker {prefix}: {output}");
+        }
+
+        let fixture = std::env::var_os("LYNX_REMOTE_SSH_FIXTURE").expect("SSH fixture file");
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture).unwrap()).unwrap();
+        let host = &document["hosts"]["alpha"];
+        let alias = host["alias"].as_str().unwrap();
+        assert_eq!(alias, "lynx-fixture-alpha");
+        let home = host["home"].as_str().unwrap();
+        let host_id = uuid::Uuid::new_v4().to_string();
+        let terminals = super::super::terminal::RemoteTerminals::default();
+        let open = || {
+            let (send, events) = mpsc::channel();
+            let id = terminals
+                .open(
+                    &shell_scope(&host_id),
+                    shell_invocation(alias, &host_id).unwrap(),
+                    110,
+                    30,
+                    move |event| send.send(event).is_ok(),
+                )
+                .unwrap();
+            (id, events)
+        };
+        let (id, events) = open();
+        terminals
+            .write(
+                &id,
+                "test ! -e .git && printf 'AT_HOME:%s:%s:%s\\n' \"$PWD\" \"$LYNX_FIXTURE_HOST\" \"$$\"\r",
+            )
+            .unwrap();
+        let marker = wait_for_marker(&terminals, &id, &events, "AT_HOME:");
+        let pid = marker.strip_prefix(&format!("{home}:alpha:")).unwrap();
+        assert!(pid.parse::<u32>().is_ok());
+        terminals
+            .write(
+                &id,
+                "mkdir -p control && cd control && printf 'CONTROL_READY:%s\\n' \"$PWD\"\r",
+            )
+            .unwrap();
+        assert_eq!(
+            wait_for_marker(&terminals, &id, &events, "CONTROL_READY:"),
+            format!("{home}/control")
+        );
+        terminals.close(&id).unwrap();
+        let (reattached, events) = open();
+        terminals
+            .write(
+                &reattached,
+                "printf 'REATTACHED:%s:%s\\n' \"$PWD\" \"$$\"\r",
+            )
+            .unwrap();
+        assert_eq!(
+            wait_for_marker(&terminals, &reattached, &events, "REATTACHED:"),
+            format!("{home}/control:{pid}")
+        );
+        terminals.close(&reattached).unwrap();
+    }
+
     #[test]
     fn host_preview_requires_its_own_ready_tunnel_but_no_repository() {
         let preview = RemotePreview {

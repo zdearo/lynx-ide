@@ -150,7 +150,13 @@ def main(args):
             path.unlink(missing_ok=True)
         return 0
 
-    target = session(args[args.index("-t") + 1])
+    target_arg = args[args.index("-t") + 1]
+    if mode == "set-option" and not target_arg.endswith(":"):
+        # tmux parses set-option's target as a pane. A bare =name is
+        # not an exact session there, unlike the target of attach-session.
+        sys.stderr.write("no current session\n")
+        return 1
+    target = session(target_arg)
     pid = target / "pid"
     if not pid.is_file():
         sys.stderr.write(f"can't find session: {target.name}\n")
@@ -169,6 +175,7 @@ def main(args):
         append(target / "input", buf.read_bytes() + b"\r")
         buf.unlink()
     elif mode == "set-option":
+        assert args[:6] == ["set-option", "-t", "=" + target.name + ":", "status", "off", ";"]
         assert args[-4:] == ["attach-session", "-d", "-t", "=" + target.name]
         attach(target)
     else:

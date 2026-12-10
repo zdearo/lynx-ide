@@ -77,6 +77,7 @@ export const botsCopy = {
     sidebar: {
       working: "Working…",
       noMessages: "No messages yet",
+      interactiveReply: "Interactive reply",
       you: (message: string) => `You: ${message}`,
     },
     channels: {

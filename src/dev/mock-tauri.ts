@@ -2584,7 +2584,7 @@ export function installMockTauri(scenario: string): void {
                         thread,
                         author: message.author,
                         at: message.at,
-                        text: previewText(message.text).slice(0, 160),
+                        text: previewText(message).slice(0, 160),
                       },
                     ]
                   : [];

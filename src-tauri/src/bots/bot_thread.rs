@@ -43,6 +43,47 @@ pub struct BotMessagePreview {
     pub at: UnixSecs,
 }
 
+/// Omit Lynx's presentation blocks before flattening the Markdown into a sidebar line.
+fn preview_text(text: &str, author: Author) -> String {
+    let mut fence = None;
+    text.lines()
+        .filter(|line| {
+            if author != Author::Bot {
+                return true;
+            }
+            let body = line.trim_start_matches(' ');
+            if line.len() - body.len() > 3 {
+                return !fence.is_some_and(|(_, _, hidden)| hidden);
+            }
+            let marker = body.as_bytes().first().copied();
+            let length = body
+                .bytes()
+                .take_while(|byte| Some(*byte) == marker)
+                .count();
+            let is_fence = length >= 3 && matches!(marker, Some(b'`' | b'~'));
+            if let Some((opening, width, hidden)) = fence {
+                if is_fence
+                    && marker == opening
+                    && length >= width
+                    && body[length..].trim().is_empty()
+                {
+                    fence = None;
+                }
+                return !hidden;
+            }
+            if is_fence {
+                let info = body[length..].trim();
+                let hidden = matches!(info, "lynx-ui" | "lynx-progress");
+                fence = Some((marker, length, hidden));
+                return !hidden;
+            }
+            true
+        })
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePreview> {
     let (thread, message) = ids(bot_dir)
         .into_iter()
@@ -52,12 +93,8 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
             Some((thread, message))
         })
         .max_by_key(|(_, message)| message.at)?;
-    let plain = message
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut chars = if plain.is_empty() {
+    let plain = preview_text(&message.text, message.author);
+    let mut chars = if plain.is_empty() && message.image.is_some() {
         "Image attachment"
     } else {
         &plain
@@ -249,6 +286,18 @@ mod tests {
 
     fn bot() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")
+    }
+
+    #[test]
+    fn previews_skip_bot_widgets_but_preserve_code_samples_and_user_text() {
+        let reply = "Choose.\n```lynx-ui\n{ \"root\": \"form\" }\n```\n~~~lynx-progress\nDetails\n~~~\nDone.";
+        assert_eq!(preview_text(reply, Author::Bot), "Choose. Done.");
+        assert!(preview_text(reply, Author::User).contains("root"));
+        assert_eq!(preview_text("Ready.\n```lynx-ui\n{", Author::Bot), "Ready.");
+        assert_eq!(
+            preview_text("````md\n```lynx-ui\nExample\n```\n````", Author::Bot),
+            "````md ```lynx-ui Example ``` ````"
+        );
     }
 
     #[test]

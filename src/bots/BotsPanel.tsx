@@ -198,8 +198,7 @@ function BotRow({
     return latest;
   });
   const preview = live && (!saved || live.at >= saved.at) ? live : saved;
-  const label =
-    preview && (previewText(preview.text) || copy.bots.chat.imagePreview);
+  const label = preview && previewText(preview);
   const summary = label
     ? preview?.author === "user"
       ? text.you(label)

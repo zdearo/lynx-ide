@@ -651,7 +651,10 @@ mod tests {
         let request = chat(1).requesting(AccessRequest::default());
         append(dir.path(), &[request.clone(), chat(2), chat(3)]).expect("saved");
         let recent = page(dir.path(), None, 2).expect("latest");
-        assert_eq!(recent.pending_requests.as_slice(), std::slice::from_ref(&request));
+        assert_eq!(
+            recent.pending_requests.as_slice(),
+            std::slice::from_ref(&request)
+        );
         let oldest = page(dir.path(), recent.older_cursor.as_deref(), 2).expect("oldest");
         assert_eq!(oldest.messages.as_slice(), std::slice::from_ref(&request));
         assert!(oldest.pending_requests.is_empty());

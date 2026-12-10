@@ -10,6 +10,7 @@ usa chaves do usuário, GitHub Actions ou um host fora do computador de teste.
 ```sh
 CHROME_PATH=/caminho/chromium REMOTE_CAPTURE_DIR=/tmp/lynx-captures node e2e/remote/workbench-ui.mjs
 CHROME_PATH=/caminho/chromium node e2e/remote/host-surface.mjs
+CHROME_PATH=/caminho/chromium node e2e/remote/preview-open.mjs
 ```
 
 ## Integração SSH e preview
@@ -34,10 +35,11 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib remot
 ```
 
 Os testes mutam e desconectam os hosts temporários, então devem rodar em série. O origin local aceita leitura por padrão; `--allow-git-write` permite testar commit e push nesse origin descartável. Os executáveis de teste emitem os eventos locais de Claude e Codex sem acessar APIs nem contas reais.
-O caso Vite navega por dois túneis reais, salva um arquivo via SSH e só passa
-quando o navegador atualiza a página certa por WebSocket sem recarregar nenhuma
-das duas. O teste de queda interrompe só um servidor, confere o outro e
-reabre a conexão. Isso não substitui a validação do `tmux` e do CEF com um
+O caso Vite navega por dois túneis reais, salva um arquivo via SSH e verifica
+que a página certa recebe a atualização via WebSocket sem recarregar. Depois,
+derruba só um SSH e confirma que o túnel retoma no mesmo endereço, preserva
+rota, query, hash e dados locais da página, e volta a receber HMR sem afetar
+o outro host. Isso não substitui a validação do `tmux` e do CEF com um
 desktop nativo nem a verificação em hosts físicos diferentes.
 
 O teste de bootstrap clona de um Git origin descartável e autenticado por SSH,

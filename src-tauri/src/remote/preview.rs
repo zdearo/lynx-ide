@@ -21,6 +21,7 @@ const MAX_PREVIEWS: usize = 12;
 const MAX_STREAMS: usize = 12;
 const ACCEPT_BUDGET: usize = 8;
 const TICK: Duration = Duration::from_millis(40);
+const OFFLINE_TICK: Duration = Duration::from_millis(200);
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const READY_MARKER: &str = "lynx-preview-ready-v1";
@@ -116,15 +117,20 @@ impl RemotePreviews {
         // Validate the transport before reserving a socket or publishing a row.
         ssh::command(&host.alias)?;
         let mut entries = lock(&self.entries);
-        let previous = entries
-            .values()
-            .map(|entry| lock(&entry.snapshot).clone())
-            .find(|preview| preview.host_id == host.id && preview.remote_port == remote_port);
-        if let Some(previous) = previous {
-            if previous.state != RemotePreviewState::Disconnected {
-                return Ok(previous);
+        for entry in entries.values() {
+            let mut preview = lock(&entry.snapshot);
+            if preview.host_id == host.id && preview.remote_port == remote_port {
+                if preview.state == RemotePreviewState::Disconnected {
+                    // The same worker still holds the port. Waking it restarts
+                    // only SSH, not the origin already open in a browser.
+                    preview.state = RemotePreviewState::Connecting;
+                    preview.detail = None;
+                    if let Some(worker) = &entry.worker {
+                        worker.thread().unpark();
+                    }
+                }
+                return Ok(preview.clone());
             }
-            entries.remove(&previous.id);
         }
         if entries.len() >= MAX_PREVIEWS {
             return Err("Close a preview before opening another".to_owned());
@@ -153,18 +159,13 @@ impl RemotePreviews {
         let worker = thread::Builder::new()
             .name("lynx-ssh-preview".to_owned())
             .spawn(move || {
-                let result = serve(
+                run(
                     listener,
                     &host.alias,
                     remote_port,
                     &worker_state,
                     &worker_stop,
-                );
-                if !worker_stop.load(Ordering::Acquire) {
-                    let mut snapshot = lock(&worker_state);
-                    snapshot.state = RemotePreviewState::Disconnected;
-                    snapshot.detail = result.err();
-                }
+                )
             })
             .map_err(|_| "Could not start the SSH preview".to_owned())?;
         entries.insert(
@@ -220,8 +221,52 @@ fn lease(alias: &str) -> Result<(ChildGuard, ChildStdin, mpsc::Receiver<bool>), 
     Ok((child, input, receive))
 }
 
-fn serve(
+fn run(
     listener: TcpListener,
+    alias: &str,
+    remote_port: u16,
+    snapshot: &Mutex<RemotePreview>,
+    stop: &AtomicBool,
+) {
+    while !stop.load(Ordering::Acquire) {
+        let result = serve(&listener, alias, remote_port, snapshot, stop);
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        {
+            let mut state = lock(snapshot);
+            state.state = RemotePreviewState::Disconnected;
+            state.detail = result.err();
+        }
+        // Hold on to the listener while offline, but never queue requests for
+        // a future connection. Explicit Close drops the listener and origin.
+        while !stop.load(Ordering::Acquire)
+            && lock(snapshot).state == RemotePreviewState::Disconnected
+        {
+            let _ = reject_waiting(&listener);
+            thread::park_timeout(OFFLINE_TICK);
+        }
+    }
+}
+
+/// Reject connections which arrived while SSH was not ready. Always bounded:
+/// even a busy local client must not prevent closing or cancelling the tunnel.
+fn reject_waiting(listener: &TcpListener) -> Result<bool, String> {
+    for _ in 0..ACCEPT_BUDGET {
+        match listener.accept() {
+            Ok((socket, _)) => {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("The preview listener closed".to_owned()),
+        }
+    }
+    Ok(false)
+}
+
+fn serve(
+    listener: &TcpListener,
     alias: &str,
     remote_port: u16,
     snapshot: &Mutex<RemotePreview>,
@@ -233,6 +278,7 @@ fn serve(
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
+        reject_waiting(listener)?;
         match ready.recv_timeout(TICK) {
             Ok(true) => break,
             Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -244,11 +290,22 @@ fn serve(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
+    // Also discard socket attempts made during the authentication round trip.
+    // Fail closed if the queue cannot be cleared instead of forwarding it.
+    while !reject_waiting(listener)? {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("Could not clear pending preview connections".to_owned());
+        }
+        thread::park_timeout(TICK);
+    }
     lock(snapshot).state = RemotePreviewState::Ready;
     let mut streams = Vec::<Bridge>::with_capacity(MAX_STREAMS);
     while !stop.load(Ordering::Acquire) {
         if !matches!(lease.0.try_wait(), Ok(None)) {
-            return Err("SSH disconnected. Reconnect to reopen this preview.".to_owned());
+            return Err("SSH disconnected. Reconnect to resume this preview.".to_owned());
         }
         streams.retain_mut(Bridge::pending);
         for _ in 0..ACCEPT_BUDGET {

@@ -155,13 +155,36 @@ function HostTools({
   const showing =
     page?.hostId === hostId &&
     page.pageId === displayedPage &&
-    activeTunnel?.phase === "ready" &&
-    activeTunnel.tunnel?.id === page.tunnelId;
+    activeTunnel?.tunnel?.id === page.tunnelId &&
+    activeTunnel.phase !== "stopping";
 
   if (showing) {
+    // BrowserService retains the page, including its current path, across
+    // reconnect. Resuming the tunnel need not reload or resubmit a page.
+    const reconnecting =
+      activeTunnel.phase === "starting" || activeTunnel.phase === "connecting";
     return (
       <div className="relative min-h-0 flex-1">
-        <BrowserView previewOnly onReturn={() => setPage(null)} />
+        <BrowserView
+          previewOnly
+          onReturn={() => setPage(null)}
+          previewRecovery={
+            activeTunnel.phase === "ready"
+              ? undefined
+              : {
+                  reconnecting,
+                  detail: reconnecting
+                    ? undefined
+                    : (activeTunnel.error ??
+                      activeTunnel.tunnel?.detail ??
+                      undefined),
+                  reconnect: () =>
+                    void useRemoteStore
+                      .getState()
+                      .startPreview(page.hostId, page.port),
+                }
+          }
+        />
       </div>
     );
   }

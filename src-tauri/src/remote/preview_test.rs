@@ -42,6 +42,18 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
         RemotePreviewState::Ready
     );
     assert_eq!(body(&beta), "beta");
+    // The original listener reserves the address, but rejects requests while
+    // SSH is offline instead of retaining them for a future upstream.
+    assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, alpha.local_port)).is_err());
+    let mut offline_request = TcpStream::connect((Ipv4Addr::LOCALHOST, alpha.local_port)).unwrap();
+    offline_request
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    match offline_request.read(&mut [0; 1]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+        result => panic!("offline socket was not promptly closed: {result:?}"),
+    }
     std::fs::remove_file(offline).unwrap();
     until(|| {
         std::fs::read_to_string(directory.join("alpha.state"))
@@ -49,15 +61,18 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
             .trim()
             == "online"
     });
-    let replacement = previews.start(a, port).unwrap();
-    assert_ne!(replacement.id, alpha.id);
-    assert_ne!(replacement.local_port, beta.local_port);
-    until(|| previews.get(&replacement.id).unwrap().state == RemotePreviewState::Ready);
-    assert_eq!(body(&replacement), "alpha");
+    let resumed = previews.start(a.clone(), port).unwrap();
+    assert_eq!(resumed.id, alpha.id);
+    assert_eq!(resumed.local_port, alpha.local_port);
+    assert_eq!(resumed.url, alpha.url);
+    assert_eq!(previews.start(a, port).unwrap().id, alpha.id);
+    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
+    assert_eq!(body(&alpha), "alpha");
     assert_eq!(body(&beta), "beta");
 
-    previews.stop(&replacement.id);
-    assert!(previews.get(&replacement.id).is_err());
+    previews.stop(&alpha.id);
+    assert!(previews.get(&alpha.id).is_err());
+    until(|| TcpStream::connect((Ipv4Addr::LOCALHOST, alpha.local_port)).is_err());
     assert_eq!(body(&beta), "beta");
     previews.shutdown();
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, beta.local_port)).is_err());
@@ -172,6 +187,40 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
         .recv_timeout(Duration::from_secs(20))
         .expect("observed HMR update");
     assert!(outcome.starts_with("PASS:"), "{outcome}");
+    println!("{outcome}");
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(10)).unwrap(),
+        "READY_FOR_SSH_DROP"
+    );
+    let directory = fixture.parent().unwrap();
+    let offline = directory.join("alpha.offline");
+    std::fs::write(&offline, b"").unwrap();
+    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Disconnected);
+    assert_eq!(
+        previews.get(&beta.id).unwrap().state,
+        RemotePreviewState::Ready
+    );
+    std::fs::remove_file(offline).unwrap();
+    until(|| {
+        std::fs::read_to_string(directory.join("alpha.state"))
+            .unwrap_or_default()
+            .trim()
+            == "online"
+    });
+    let resumed = previews.start(a.clone(), port).unwrap();
+    assert_eq!((&resumed.id, &resumed.url), (&alpha.id, &alpha.url));
+    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
+    assert_eq!(
+        receive.recv_timeout(Duration::from_secs(22)).unwrap(),
+        "READY_FOR_SECOND_SSH_EDIT"
+    );
+    let document = project::read_file(&a.alias, &checkout, "main.js").unwrap();
+    let updated = document.content.replace("alpha-after", "alpha-recovered");
+    project::save_file(&a.alias, &checkout, "main.js", &document.revision, &updated).unwrap();
+    let outcome = receive
+        .recv_timeout(Duration::from_secs(20))
+        .expect("observed HMR after reconnect");
+    assert!(outcome.starts_with("RECOVERED:"), "{outcome}");
     println!("{outcome}");
     // Don't wait forever if an unexpected browser process hangs during cleanup.
     until(|| {

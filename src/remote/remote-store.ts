@@ -616,7 +616,7 @@ export function createRemoteStore(api: RemoteApi) {
           return;
         const key = previewKey(hostId, port);
         const before = get().previews[key];
-        // The backend atomically replaces a disconnected tunnel for this host/port.
+        // Reconnecting keeps the existing tunnel ID and browser origin.
         if (
           before &&
           before.phase !== "failed" &&
@@ -625,7 +625,12 @@ export function createRemoteStore(api: RemoteApi) {
           return;
         const latest = start("preview", key);
         changed(key);
-        setPreview(key, { hostId, port, phase: "starting" });
+        setPreview(key, {
+          hostId,
+          port,
+          phase: "starting",
+          tunnel: before?.tunnel,
+        });
         try {
           const tunnel = await api.startPreview(hostId, port);
           const slot = get().previews[key];
@@ -646,14 +651,32 @@ export function createRemoteStore(api: RemoteApi) {
           }
         } catch (error) {
           if (latest() && hasHost(hostId)) {
+            const stopping = get().previews[key]?.phase === "stopping";
+            if (stopping && before?.tunnel) {
+              // This retry failed before returning its transport. The
+              // existing reservation still belongs to the pending close.
+              try {
+                await api.stopPreview(before.tunnel.id);
+              } catch (closeError) {
+                if (latest() && hasHost(hostId)) {
+                  setPreview(key, {
+                    ...before,
+                    error: errorMessage(closeError),
+                  });
+                }
+                return;
+              }
+              if (!latest() || !hasHost(hostId)) return;
+            }
             setPreview(
               key,
-              get().previews[key]?.phase === "stopping"
+              stopping
                 ? undefined
                 : {
                     hostId,
                     port,
-                    phase: "failed",
+                    phase: before?.tunnel ? "disconnected" : "failed",
+                    tunnel: before?.tunnel,
                     error: errorMessage(error),
                   },
             );

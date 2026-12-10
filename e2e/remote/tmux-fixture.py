@@ -90,11 +90,38 @@ def attach(folder):
                 termios.tcsetattr(0, termios.TCSANOW, saved)
 
 
+def start_session(folder):
+    (folder / "input").write_bytes(b"")
+    (folder / "output").write_bytes(b"")
+    subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "supervise", str(folder)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + 3
+    while not (folder / "pid").is_file():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.015)
+    return True
+
+
 def main(args):
     if args[0] == "supervise":
         supervisor(Path(args[1]))
         return 0
     assert args[0] == "-L" and args[2:4] == ["-f", os.devnull], args
+    if args[1] == "lynx-ide":
+        # The machine shell is separate from a canvas terminal: the only
+        # accepted host operation is attach-or-create by registered host id.
+        assert args[4:7] == ["new-session", "-A", "-s"] and len(args) == 8, args
+        assert re.fullmatch(r"lynx-host-[a-f0-9]{32}", args[7]), args
+        folder = spool() / args[7]
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if not (folder / "pid").is_file() and not start_session(folder):
+            return 1
+        attach(folder)
+        return 0
     assert re.fullmatch(r"lynx-canvas-[a-f0-9]{32}", args[1]), args
     args = args[4:]
     no_start = args[0] == "-N"
@@ -112,19 +139,7 @@ def main(args):
         except FileExistsError:
             sys.stderr.write("duplicate session\n")
             return 1
-        (folder / "input").touch()
-        (folder / "output").touch()
-        subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "supervise", str(folder)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        deadline = time.monotonic() + 3
-        while not (folder / "pid").is_file():
-            if time.monotonic() > deadline:
-                return 1
-            time.sleep(0.015)
-        return 0
+        return 0 if start_session(folder) else 1
     if mode in ("load-buffer", "delete-buffer"):
         name = args[args.index("-b") + 1]
         assert re.fullmatch(r"lynx-[a-f0-9]{64}-launch", name)

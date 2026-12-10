@@ -14,6 +14,7 @@ use specta::Type;
 use uuid::Uuid;
 
 use crate::process::app_image_environment;
+use crate::terminal::ssh_workspace;
 
 use super::project::RemoteTerminalInvocation;
 
@@ -512,6 +513,12 @@ fn launch_transport(
     let pair = native_pty_system()
         .openpty(size)
         .map_err(|error| transport_error("allocate a PTY for", error))?;
+    let openssh = matches!(invocation.executable.as_str(), "ssh" | "ssh.exe");
+    #[cfg(unix)]
+    if openssh {
+        ssh_workspace::prepare_pty(&*pair.master)
+            .map_err(|error| transport_error("prepare the SSH PTY for", error))?;
+    }
     let reader = pair
         .master
         .try_clone_reader()
@@ -534,9 +541,13 @@ fn launch_transport(
 
     let mut command = CommandBuilder::new(invocation.executable);
     command.args(invocation.args);
-    app_image_environment::clean_terminal(&mut command);
-    command.env("TERM", "xterm-256color");
-    command.env("SSH_ASKPASS_REQUIRE", "never");
+    if openssh {
+        ssh_workspace::configure_client(&mut command);
+    } else {
+        app_image_environment::clean_terminal(&mut command);
+        command.env("TERM", "xterm-256color");
+        command.env("SSH_ASKPASS_REQUIRE", "never");
+    }
     let child = pair
         .slave
         .spawn_command(command)

@@ -95,7 +95,7 @@ export const remoteCopy = {
   shellHint:
     "Use the shell on this host to run builds, tests or coding agents. Switching tabs or hosts does not disconnect the shell.",
   hostShellHint:
-    "New shells start from the host’s home folder. Switching tabs or hosts does not disconnect the shell.",
+    "This SSH shell is independent of projects. New sessions start in the host’s home folder.",
   shellTransportExit: (code: number | null) =>
     code === null
       ? "The SSH transport ended. Check the terminal output before reconnecting."

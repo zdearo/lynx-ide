@@ -90,7 +90,7 @@ export function RecordingSection({ page, holding }: RecordingSectionProps) {
   if (!relevant && failure === null) return null;
 
   return (
-    <div className="max-h-80 overflow-y-auto border-b border-border px-3 py-2">
+    <div className="max-h-96 shrink-0 overflow-y-auto border-b border-hairline bg-sidebar">
       {state !== null && relevant && (
         <RecordingPanel
           // A new recording or draft starts its form fresh; the same one keeps what was typed.
@@ -119,12 +119,12 @@ export function RecordingSection({ page, holding }: RecordingSectionProps) {
         />
       )}
       {failure !== null && (
-        <p role="alert" className="text-meta text-destructive">
+        <p role="alert" className="px-3 pb-2 text-meta text-destructive">
           {failure}
         </p>
       )}
       {saved !== null && (
-        <p aria-live="polite" className="text-meta text-foreground">
+        <p aria-live="polite" className="px-3 pb-2 text-meta text-foreground">
           {saved}
         </p>
       )}

@@ -7,6 +7,7 @@ import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { ChannelDialog } from "@/bots/ChannelDialog";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
+import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { useBotsStore } from "@/bots/bots-store";
 import { PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -23,7 +24,7 @@ const row = (selected: boolean) =>
   );
 
 /** The Bots view: the channels to talk in, then the bots, each with its team beside it. */
-export function BotsPanel() {
+export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const bots = useBotsStore((state) => state.bots);
   const channels = useBotsStore((state) => state.channels);
   const selectedId = useBotsStore((state) => state.selectedId);
@@ -102,7 +103,10 @@ export function BotsPanel() {
                   <button
                     type="button"
                     aria-current={selected ? "true" : undefined}
-                    onClick={() => selectChannel(channel.id)}
+                    onClick={() => {
+                      selectChannel(channel.id);
+                      onNavigate?.();
+                    }}
                     className={row(selected)}
                   >
                     <span aria-hidden="true" className="text-muted-foreground">
@@ -145,10 +149,16 @@ export function BotsPanel() {
                   <BotRow
                     bot={bot}
                     selected={bot.id === selectedId}
-                    onSelect={() => select(bot.id)}
+                    onSelect={() => {
+                      select(bot.id);
+                      onNavigate?.();
+                    }}
                     saved={previews?.find((preview) => preview.bot === bot.id)}
                     previewsLoaded={previews !== null}
                   />
+                  {bot.id === selectedId && (
+                    <ThreadSidebar bot={bot} onPicked={onNavigate} />
+                  )}
                 </li>
               ))}
             </ul>
@@ -198,8 +208,7 @@ function BotRow({
     return latest;
   });
   const preview = live && (!saved || live.at >= saved.at) ? live : saved;
-  const label =
-    preview && (previewText(preview.text) || copy.bots.chat.imagePreview);
+  const label = preview && previewText(preview);
   const summary = label
     ? preview?.author === "user"
       ? text.you(label)

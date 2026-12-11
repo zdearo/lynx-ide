@@ -23,10 +23,24 @@ export const BotReplyContent = memo(function BotReplyContent({
   onRespond,
   wideReplies = false,
 }: BotReplyContentProps) {
-  const parts = useMemo(() => replyParts(text, state), [text, state]);
+  const parts = useMemo(() => {
+    const immediate = [];
+    const decisions = [];
+    for (const [index, part] of replyParts(text, state).entries()) {
+      const spec = part.kind === "ui" ? parseGeneratedUiSpec(part.raw) : null;
+      const item = { index, part, spec };
+      if (
+        spec &&
+        Object.values(spec.elements).some((element) => element.type === "Form")
+      )
+        decisions.push(item);
+      else immediate.push(item);
+    }
+    return [...immediate, ...decisions];
+  }, [text, state]);
   return (
     <>
-      {parts.map((part, index) => {
+      {parts.map(({ part, index, spec }) => {
         if (part.kind === "markdown") {
           return (
             <ChatMarkdown key={index} wideReplies={wideReplies}>
@@ -47,44 +61,25 @@ export const BotReplyContent = memo(function BotReplyContent({
             </LocalDisclosure>
           );
         }
-        if (part.kind === "building") {
-          return <UiNotice key={index}>{copy.bots.chat.uiBuilding}</UiNotice>;
-        }
         if (part.kind === "cut") {
           return <UiNotice key={index}>{copy.bots.chat.uiCut}</UiNotice>;
         }
-        return (
-          <ReplyWidget
-            key={index}
-            raw={part.raw}
-            interactive={state === "complete"}
-            onRespond={state === "complete" ? onRespond : undefined}
-          />
-        );
+        return <ReplyWidget key={index} spec={spec} onRespond={onRespond} />;
       })}
     </>
   );
 });
 
-/** A closed block stays the same as the prose after it streams in. */
+/** Only a completed reply can expose a generated widget. */
 const ReplyWidget = memo(function ReplyWidget({
-  raw,
-  interactive,
+  spec,
   onRespond,
 }: {
-  raw: string;
-  interactive: boolean;
+  spec: ReturnType<typeof parseGeneratedUiSpec>;
   onRespond?: (response: string) => Promise<void>;
 }) {
-  const spec = useMemo(() => parseGeneratedUiSpec(raw), [raw]);
   if (spec === null) return <UiNotice>{copy.bots.chat.uiInvalid}</UiNotice>;
-  return (
-    <GeneratedBotUi
-      spec={spec}
-      interactive={interactive}
-      onRespond={onRespond}
-    />
-  );
+  return <GeneratedBotUi spec={spec} interactive onRespond={onRespond} />;
 });
 
 function UiNotice({ children }: { children: string }) {

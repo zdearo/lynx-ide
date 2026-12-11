@@ -124,6 +124,7 @@ esac
         == "ready ready apt sudo checked"
     ), "an already ready host should not run apt again"
     assert log.read_text().splitlines() == apt_actions
+    (root / "git_installed").unlink()
     assert (
         call("check", TEST_GIT="2.24.0")
         == "outdated ready apt sudo_prompt checked"
@@ -168,6 +169,7 @@ esac
             (tools / "dnf5").unlink()
         release.write_text(f'ID="{dist}"\n' + ('ID_LIKE="arch"\n' if dist == "omarchy" else ""), encoding="utf-8")
         log.unlink()
+        (root / "git_installed").unlink(missing_ok=True)
         (tools / "gh").unlink()
         assert (
             call("install", "git", "gh", TEST_UID="0", TEST_GIT="2.24.0")

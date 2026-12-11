@@ -90,6 +90,10 @@ pub fn run() {
         std::process::exit(code);
     }
     let arguments: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    if let Some(code) = bots::trigger_headless::run_if_requested(&arguments) {
+        std::process::exit(code);
+    }
     if let Some(code) = agents::hook_relay::run_if_requested(&arguments)
         .or_else(|| agents::tool_cli::run_if_requested(&arguments))
         .or_else(|| {
@@ -111,6 +115,15 @@ pub fn run() {
         })
     {
         std::process::exit(code);
+    }
+
+    #[cfg(target_os = "linux")]
+    if lynx_home(std::env::home_dir().unwrap_or_default())
+        .join("headless-profile.json")
+        .exists()
+    {
+        eprintln!("An enrolled host profile must run with --bot-host, not the desktop.");
+        return;
     }
 
     let builder = ipc::builder();
@@ -205,7 +218,25 @@ pub fn run() {
             // Every bot has its own folder under Lynx's data. Each bot's Claude runs from there, and
             // the user's home is kept out of its memory.
             let bots_dir = lynx_home(app.path().home_dir()?).join("bots");
-            app.manage(Arc::new(bots::bot_folder::BotsRoot(bots_dir.clone())));
+            let bots_root = Arc::new(bots::bot_folder::BotsRoot(bots_dir.clone()));
+            app.manage(Arc::clone(&bots_root));
+            let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
+                bots_dir.with_file_name("bot-connections.json"),
+            ));
+            let changed_connections = app.handle().clone();
+            bot_connections.on_changed(Arc::new(move |bot| {
+                let _ = bots::bots_events::BotConnectionsChanged {
+                    bot: bot.to_owned(),
+                }
+                .emit(&changed_connections);
+            }));
+            bot_connections.start(bots_root);
+            let bot_triggers = Arc::new(bots::bot_triggers::BotTriggers::new(
+                bots_dir.clone(),
+                Arc::clone(&bot_connections),
+            ));
+            app.manage(Arc::clone(&bot_triggers));
+            app.manage(bot_connections);
             let claude_cli = Arc::new(bots::claude_cli::ClaudeCli::new(
                 bots_dir.clone(),
                 app.path().home_dir()?,
@@ -238,6 +269,7 @@ pub fn run() {
                 bots_dir.join("jev.key"),
                 Arc::new(move || decider_config.config().bots.decider.enabled),
             )));
+            channel_chat.attach_activity(bots::bot_turn_ipc::activity_notify(app.handle()));
             app.manage(channel_chat);
 
             // AppDatabase::open creates the folder the file sits in.
@@ -294,20 +326,13 @@ pub fn run() {
             app.manage(Arc::clone(&registered));
             // Decides a bot's calls to its protected MCP servers. The hub answers it and the bridge registers each turn.
             let mcp_gate = Arc::new(bots::mcp_gate::McpGate::default());
-            // The approval rules and the confidential grants sit beside the bots folder, where no bot's tool
-            // reaches them. The CLI decides each turn from them, and the screens change them through the state.
+            // Tool approvals remain independent of historical conversation privacy.
             let approval_rules = Arc::new(bots::mcp_policy_store::McpPolicyStore::new(
                 lynx_home(app.path().home_dir()?).join(bots::mcp_policy_store::FILE_NAME),
             ));
-            let grants = Arc::new(bots::mcp_confidential::ConfidentialSources::new(
-                lynx_home(app.path().home_dir()?).join(bots::mcp_confidential::FILE_NAME),
-            ));
             app.state::<Arc<bots::claude_cli::ClaudeCli>>()
                 .attach_policy(Arc::clone(&approval_rules));
-            app.state::<Arc<bots::claude_cli::ClaudeCli>>()
-                .attach_confidential(Arc::clone(&grants));
             app.manage(approval_rules);
-            app.manage(grants);
             // The screens that answer a held call reach the gate through the app's state.
             app.manage(Arc::clone(&mcp_gate));
             bots::mcp_commands::connect(app.handle(), &mcp_gate);
@@ -377,6 +402,14 @@ pub fn run() {
                 lynx_home(app.path().home_dir()?).join("bots"),
             ));
             app.manage(Arc::clone(&bot_processes));
+            let changed_commands = app.handle().clone();
+            use tauri_specta::Event;
+            bot_processes.on_changed(Arc::new(move |bot| {
+                let _ = bots::bots_events::BotCommandsChanged {
+                    bot: bot.to_owned(),
+                }
+                .emit(&changed_commands);
+            }));
             // A command a bot left running that ends by itself wakes the bot, as a finished worker does.
             let waking = Arc::clone(&bot_chat_for_commands);
             bot_processes.on_ended(Arc::new(
@@ -385,13 +418,24 @@ pub fn run() {
                     bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
                 },
             ));
-            let bot_tools = Arc::new(bots::bot_tools::BotTools::new(
-                bot_chat,
+            let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
+            app.manage(Arc::clone(&bot_catalog));
+            let trigger_runtime = Arc::new(bots::bot_trigger_runtime::TriggerRuntime::new(
+                bot_triggers,
+                Arc::clone(&bot_chat),
+                Arc::clone(&bot_catalog),
                 Arc::clone(&registered),
-                announce,
-                bot_processes,
-                bots_dir.clone(),
             ));
+            let bot_tools = Arc::new(
+                bots::bot_tools::BotTools::new(
+                    bot_chat,
+                    Arc::clone(&registered),
+                    announce,
+                    bot_processes,
+                    bots_dir.clone(),
+                )
+                .with_catalog(bot_catalog),
+            );
             app.manage(Arc::clone(&bot_tools));
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(
@@ -403,10 +447,12 @@ pub fn run() {
                     )),
                     orchestration,
                 )
-                .with_bots(bot_tools),
+                .with_bots(bot_tools)
+                .with_triggers(trigger_runtime.clone()),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());
+            trigger_runtime.start();
 
             let output_channels = Arc::new(terminal::output_channels::OutputChannels::default());
             app.manage(Arc::clone(&output_channels));
@@ -467,8 +513,10 @@ pub fn run() {
             ));
             app.manage(Arc::clone(&wakes));
             // Restore after both are managed: a restored session's status event reaches them from its own thread.
-            terminals.restore();
-            wakes.resume_reports();
+            match orchestration::host::restore_terminals(app.handle()) {
+                Ok(()) => wakes.resume_reports(),
+                Err(error) => log::error!("Terminal restore was skipped: {error}"),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -476,6 +524,7 @@ pub fn run() {
         .run(|app, event| {
             // Local shells end with the app. The daemon's sessions end too, unless the user kept them.
             if let RunEvent::Exit = event {
+                orchestration::host::close_one_task_workers_on_exit(app);
                 app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<browser::BrowserService>>().shutdown();

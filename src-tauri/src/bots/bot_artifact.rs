@@ -310,7 +310,7 @@ fn dir(bot_dir: &Path, artifact: &str) -> Result<PathBuf, ArtifactError> {
     Ok(bot_dir.join(ARTIFACTS_DIR).join(artifact))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
         && name

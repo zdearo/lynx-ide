@@ -15,6 +15,7 @@ import { BotMcpSection } from "@/bots/BotMcpSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
 import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
+import { BotDefaultProject } from "@/bots/BotDefaultProject";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
@@ -51,15 +52,20 @@ import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
+import { botTriggers } from "@/ui-copy/bot-triggers";
 
 // The same limit the backend enforces on instructions.
 const MAX_INSTRUCTIONS = 8000;
 
 /** The right panel's details tab: the picked channel's members, or the picked bot's setup, instructions and folder. */
-export function BotDetailsPanel() {
+export function BotDetailsPanel({
+  onOpenTriggers,
+}: {
+  onOpenTriggers: () => void;
+}) {
   const channel = useBotsStore(selectedChannelOf);
   if (channel) return <ChannelDetails channel={channel} />;
-  return <PickedBotDetails />;
+  return <PickedBotDetails onOpenTriggers={onOpenTriggers} />;
 }
 
 /** The projects a bot may read and orchestrate, with a way to revoke each grant. */
@@ -202,7 +208,7 @@ function BotApproval({ botId }: { botId: string }) {
   );
 }
 
-function PickedBotDetails() {
+function PickedBotDetails({ onOpenTriggers }: { onOpenTriggers: () => void }) {
   const bot = useBotsStore(selectedBotOf);
   const botId = bot?.id ?? null;
   // The detail is kept with the id it belongs to, so the panel never shows another bot's detail.
@@ -247,6 +253,7 @@ function PickedBotDetails() {
       key={detail.id}
       detail={detail}
       answering={answering}
+      onOpenTriggers={onOpenTriggers}
       onSaved={(saved) => setLoaded({ id: saved.id, detail: saved })}
     />
   );
@@ -255,10 +262,12 @@ function PickedBotDetails() {
 function BotDetails({
   detail,
   answering,
+  onOpenTriggers,
   onSaved,
 }: {
   detail: BotDetail;
   answering: boolean;
+  onOpenTriggers: () => void;
   onSaved: (saved: BotDetail) => void;
 }) {
   const text = copy.bots.details;
@@ -509,6 +518,14 @@ function BotDetails({
 
       <BotMemorySection botId={detail.id} />
       <BotSkillsSection botId={detail.id} />
+      <div data-bot-trigger-entry>
+        <BotConfigRow
+          label={botTriggers.title}
+          summary={botTriggers.summary}
+          onClick={onOpenTriggers}
+        />
+      </div>
+      <BotDefaultProject key={detail.id} botId={detail.id} />
       <BotAccess botId={detail.id} />
       <BotCommandsSection botId={detail.id} />
       <BotMcpSection botId={detail.id} />

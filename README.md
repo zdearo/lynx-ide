@@ -122,6 +122,19 @@ Se o executável não estiver no PATH, passe o caminho para ele ou para o AppIma
 
 A CLI devolve o bot criado em JSON, com o ID. O bot fica disponível na lista Bots ao abri-la, no mesmo perfil do Lynx (ou no perfil indicado por `LYNX_HOME`). Ele não recebe acesso a projetos nem começa a rodar.
 
+## Área de Bots
+
+A sidebar de um bot reúne **Activity**, **Files**, **Tools** e **Connections**. O chat permanece aberto enquanto você navega entre elas.
+
+- **Activity**: acompanhe pedidos, workers e entregas de integrações. As tarefas de código abrem no Team da worktree onde o worker executa, inclusive quando ela está em outro projeto ou host.
+- **Files**: revise as instruções e a memória do bot, edite os tópicos e abra relatórios Markdown. Essa pasta pertence ao bot, não ao projeto. Credenciais, histórico interno e arquivos de configuração não aparecem no painel.
+- **Tools**: adicione servidores MCP por URL, comando ou JSON, teste a conexão e revise uma skill antes de instalá-la. A interface mostra as permissões e as condições de execução. As regras antigas de comandos continuam disponíveis em **Advanced permissions**.
+- **Connections**: receba avisos de falha de CI do GitHub e webhooks assinados. As conexões nascem pausadas, precisam passar pelo teste da entrega e têm histórico. O [relay é separado e auto-hospedável](services/bot-relay/README.md); não é preciso abrir uma porta no desktop.
+
+O **projeto padrão** é opcional e serve como contexto. Selecioná-lo não dá acesso ao código nem troca o destino de uma tarefa já atribuída.
+
+**Worktree only** requer isolamento fornecido pelo ambiente de execução. A pasta de uma worktree não é uma caixa de isolamento por si só. Quando a máquina não oferece suporte à execução isolada, o Lynx não recorre sozinho a acesso amplo. Permitir acesso a um host expõe o que a conta do sistema naquele host já pode ler ou alterar, e não se estende a outros hosts. O isolamento de comandos também não se aplica a servidores MCP que você instalou separadamente; testar um servidor por comando inicia o programa configurado.
+
 ## Stack
 
 Tauri 2 · Rust (edition 2024) · React 19 · TypeScript · Vite · Tailwind 4 · shadcn/ui · xterm.js · CodeMirror 6 · SQLite · CEF.

@@ -1,7 +1,8 @@
 //! The app's side of the orchestration: its terminals, worktrees, prompt files and settings, read
 //! from the managed services when a call needs them.
 
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -13,8 +14,15 @@ use crate::agents::harness::HarnessId;
 use crate::agents::hook_install::HookInstallState;
 use crate::agents::hook_targets::HookTargets;
 use crate::agents::launch_line::launch_line_with_effort;
+use crate::bots::bot_access::{ProjectTarget, RegisteredRepos, target_worktree};
 use crate::bots::bot_bridge::bot_of_session;
 use crate::bots::bot_chat::BotChat;
+use crate::bots::bot_execution_commands::host_for;
+use crate::bots::bot_execution_policy::{
+    self as execution_policy, ExecutionMode, Once, WorkerAccess,
+};
+use crate::bots::bot_folder::{BotFolder, BotsRoot};
+use crate::bots::bots_commands::ensure_bot_worktree_team;
 use crate::bots::conversation_key::SessionKey;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
@@ -22,6 +30,7 @@ use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
 use crate::remote::RemoteState;
 use crate::remote::workspace_view::info as remote_worktree;
 use crate::team::team_events::TeamChanged;
+use crate::team::team_service::TeamService;
 use crate::terminal::Shell;
 use crate::terminal::pasted_text::as_paste;
 use crate::terminal::session_members::Owner;
@@ -41,11 +50,16 @@ const SUBMIT_TRIES: u32 = 60;
 pub struct AppWorkers {
     app: AppHandle,
     config: Arc<ConfigStore>,
+    one_task_workers: Mutex<HashMap<String, String>>,
 }
 
 impl AppWorkers {
     pub fn new(app: AppHandle, config: Arc<ConfigStore>) -> Self {
-        Self { app, config }
+        Self {
+            app,
+            config,
+            one_task_workers: Default::default(),
+        }
     }
 
     fn terminals(&self) -> tauri::State<'_, TerminalManager> {
@@ -164,6 +178,50 @@ impl WorkerHost for AppWorkers {
         self.app.state::<HookTargets>().status(harness).state == HookInstallState::Installed
     }
 
+    fn bot_target(
+        &self,
+        caller: &str,
+        target: Option<&ProjectTarget>,
+    ) -> Result<Option<String>, String> {
+        let Some(bot) = bot_of_session(caller) else {
+            return if target.is_some() {
+                Err("Only bots can select a project target; use an existing Team parent.".into())
+            } else {
+                Ok(None)
+            };
+        };
+        let root = self.app.state::<Arc<BotsRoot>>();
+        let folder = BotFolder::existing(&root.0, &bot).map_err(|error| error.to_string())?;
+        let settings = folder.settings().map_err(|error| error.to_string())?;
+        let Some(project_id) = target
+            .map(|route| route.project_id.as_str())
+            .or(settings.default_project_id.as_deref())
+        else {
+            return Ok(None);
+        };
+        let repos = self.app.state::<Arc<dyn RegisteredRepos>>();
+        if !repos.repos().iter().any(|repo| repo.id == project_id) {
+            return Err("The selected/default project is no longer registered. Choose a project explicitly; work was not routed elsewhere.".into());
+        }
+        if !settings.projects.iter().any(|grant| grant.id == project_id) {
+            return Err(
+                "Project context is not access. Ask for access to this project before delegating."
+                    .into(),
+            );
+        }
+        let trees = repos.project_worktrees(project_id)?;
+        let tree = target_worktree(
+            &trees,
+            target.and_then(|route| route.worktree.as_deref()),
+            target.and_then(|route| route.host_id.as_deref()),
+        )?;
+        self.allow_start(caller, &tree.path)?;
+        let team = self.app.state::<Arc<TeamService>>();
+        ensure_bot_worktree_team(&root.0, &team, &bot, &tree.path)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(tree.path.clone()))
+    }
+
     fn allow_start(&self, coordinator: &str, worktree: &str) -> Result<(), String> {
         let target = WorktreeTarget::for_app(&self.app, worktree)?;
         let Some(bot) = bot_of_session(coordinator) else {
@@ -178,17 +236,123 @@ impl WorkerHost for AppWorkers {
         } else {
             workspace.repo_id_of_worktree(worktree)
         };
-        let allowed = self
-            .app
-            .state::<Arc<BotChat>>()
-            .grants(&bot)
-            .is_ok_and(|grants| {
-                repo.is_some_and(|repo| grants.iter().any(|grant| grant.id == repo))
-            });
-        if allowed {
+        let chat = self.app.state::<Arc<BotChat>>();
+        // The project grant is shared by reading and delegation. Exact registered checkout
+        // lookup above and the independent host/worktree execution policy still apply.
+        if repo.as_ref().is_some_and(|repo| {
+            chat.grants(&bot)
+                .is_ok_and(|grants| grants.iter().any(|grant| grant.id == *repo))
+        }) {
             Ok(())
         } else {
-            Err("Você ainda não tem acesso a este projeto. Peça à pessoa com bot_request, kind \"project\" e o projeto em items; explique que precisa ler e coordenar workers nesse projeto.".to_owned())
+            Err("Você ainda não tem acesso a este projeto. Peça à pessoa com bot_request, kind \"project\" e o projeto em items; explique que precisa ler o contexto e coordenar workers nele.".to_owned())
+        }
+    }
+
+    fn worker_access(
+        &self,
+        caller: &str,
+        member: &str,
+        worktree: &str,
+        consume: bool,
+    ) -> Result<bool, String> {
+        let Some(bot) = bot_of_session(caller) else {
+            return Ok(false);
+        };
+        let bots = self.app.state::<Arc<BotsRoot>>();
+        if execution_policy::mode_for(&bots.0, &bot)? == ExecutionMode::Legacy {
+            return Ok(false);
+        }
+        let work = self
+            .app
+            .state::<Arc<TeamService>>()
+            .bot_work(&bot, Some(caller))
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|row| {
+                !row.archived && row.member_id == member && row.execution_worktree == worktree
+            });
+        let host = host_for(&self.app.state::<Arc<RemoteState>>(), worktree)?;
+        let request = Once {
+            host,
+            origin: caller.to_owned(),
+            member: member.to_owned(),
+            worktree: worktree.to_owned(),
+        };
+        execution_policy::access(
+            &bots.0,
+            &bot,
+            &request,
+            work.as_ref().map(|row| row.id.as_str()),
+            consume,
+        )
+        .map(|access| access == WorkerAccess::Once)
+    }
+
+    fn task_command(
+        &self,
+        caller: &str,
+        worktree: &str,
+        argv: &[String],
+    ) -> Result<std::process::Output, String> {
+        let Ok(SessionKey::Thread { bot, .. }) = caller.parse() else {
+            return Err("Isolated task commands are available only in a bot's direct chat.".into());
+        };
+        let bots = self.app.state::<Arc<BotsRoot>>();
+        if execution_policy::mode_for(&bots.0, &bot)? != ExecutionMode::Worktree {
+            return Err("Choose Worktree only in the bot's execution settings first.".into());
+        }
+        if WorktreeTarget::is_ssh_key(worktree) {
+            return Err(
+                "Isolated commands require a local Linux worktree; no SSH command was started."
+                    .into(),
+            );
+        }
+        let path = self
+            .app
+            .state::<WorkspaceService>()
+            .resolve_worktree(worktree)
+            .map_err(|error| error.to_string())?;
+        crate::bots::worktree_command::run(&path, argv)
+    }
+
+    fn check_worker_continuation(
+        &self,
+        caller: &str,
+        worktree: &str,
+        session: &str,
+        retask: bool,
+        running_task: bool,
+    ) -> Result<(), String> {
+        if let Some(origin) = self
+            .one_task_workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)
+        {
+            if !retask && running_task && origin == caller {
+                return Ok(());
+            }
+            return Err("The worker's host access applies only to its original task.".into());
+        }
+        let bots = self.app.state::<Arc<BotsRoot>>();
+        if execution_policy::one_task_sessions(&bots.0)?.contains(session) {
+            return Err("A one-task host approval cannot survive an app restart.".into());
+        }
+        self.worker_access(caller, "", worktree, false).map(|_| ())
+    }
+
+    fn close_one_task_session(&self, session: &str) {
+        if self
+            .one_task_workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session)
+            .is_some()
+        {
+            let app = self.app.clone();
+            let session = session.to_owned();
+            std::thread::spawn(move || close_expired_session(&app, &session, true));
         }
     }
 
@@ -231,6 +395,35 @@ impl WorkerHost for AppWorkers {
             )
             .map(|info| info.id)
             .map_err(|error| error.to_string())
+    }
+
+    fn start_one_task(
+        &self,
+        caller: &str,
+        member: &str,
+        worktree: &str,
+        command: &str,
+    ) -> Result<String, String> {
+        let session = uuid::Uuid::new_v4().to_string();
+        let bots = self.app.state::<Arc<BotsRoot>>();
+        execution_policy::set_one_task_session(&bots.0, &session, true)?;
+        self.one_task_workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session.clone(), caller.to_owned());
+        match self.terminals().create_with_id(
+            session.clone(),
+            worktree,
+            Some(command),
+            (120, 32),
+            Owner::Member(member.to_owned()),
+        ) {
+            Ok(_) => Ok(session),
+            Err(error) => {
+                self.close_one_task_session(&session);
+                Err(error.to_string())
+            }
+        }
     }
 
     fn ensure_agent(&self, worktree: &str, harness: HarnessId) -> Result<bool, String> {
@@ -283,6 +476,23 @@ impl WorkerHost for AppWorkers {
         WorktreeTarget::for_app(&self.app, worktree)?.end_turn(begin, window)
     }
 
+    fn work_session(&self, session: &str, worktree: &str) -> super::bot_work::WorkSessionState {
+        use super::bot_work::WorkSessionState;
+        let Ok(info) = self.terminals().info(session) else {
+            return WorkSessionState::Unknown;
+        };
+        if info.worktree_path != worktree {
+            return WorkSessionState::Unknown;
+        }
+        if info.running {
+            WorkSessionState::Connected(info.agent_status)
+        } else if info.restorable && WorktreeTarget::is_ssh_key(worktree) {
+            WorkSessionState::Disconnected
+        } else {
+            WorkSessionState::Ended
+        }
+    }
+
     fn status(&self, session: &str) -> Option<AgentStatus> {
         self.terminals()
             .info(session)
@@ -304,6 +514,10 @@ impl WorkerHost for AppWorkers {
     }
 
     fn stop_checked(&self, session: &str) -> Result<(), String> {
+        self.one_task_workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
         let is_remote = self
             .terminals()
             .info(session)
@@ -316,7 +530,60 @@ impl WorkerHost for AppWorkers {
                 Ok(())
             };
         }
+        let bots = self.app.state::<Arc<BotsRoot>>();
+        execution_policy::set_one_task_session(&bots.0, session, false)?;
         Ok(())
+    }
+}
+
+fn close_expired_session(app: &AppHandle, session: &str, notify_team: bool) {
+    match app.state::<TerminalManager>().expire_one_task(session) {
+        Ok(()) => {
+            let bots = app.state::<Arc<BotsRoot>>();
+            if let Err(error) = execution_policy::set_one_task_session(&bots.0, session, false) {
+                log::warn!("Could not clear an expired worker record: {error}");
+            }
+            if notify_team
+                && let Some(orchestration) = app.try_state::<Arc<super::service::Orchestration>>()
+                && let Err(error) = orchestration.worker_status_changed(session)
+            {
+                log::warn!("Could not update an expired worker status: {error}");
+            }
+        }
+        Err(error) => log::warn!("Could not close one-task host worker: {error}"),
+    }
+}
+
+/// Never restore a worker that held temporary access in a previous app process.
+pub(crate) fn restore_terminals(app: &AppHandle) -> Result<(), String> {
+    let bots = app.state::<Arc<BotsRoot>>();
+    let expired = execution_policy::one_task_sessions(&bots.0)?;
+    app.state::<TerminalManager>().restore_excluding(&expired);
+    close_one_task_workers(app, expired, false);
+    Ok(())
+}
+
+pub(crate) fn close_one_task_workers_on_exit(app: &AppHandle) {
+    let bots = app.state::<Arc<BotsRoot>>();
+    if let Ok(sessions) = execution_policy::one_task_sessions(&bots.0) {
+        close_one_task_workers(app, sessions, true);
+    }
+}
+
+fn close_one_task_workers(app: &AppHandle, sessions: BTreeSet<String>, exiting: bool) {
+    let terminals = app.state::<TerminalManager>();
+    for id in sessions {
+        if exiting {
+            // Offline workers that were already excluded at startup remain excluded next time.
+            if terminals.info(&id).is_ok() {
+                close_expired_session(app, &id, false);
+            }
+        } else if terminals.is_remote_record(&id) {
+            let app = app.clone();
+            std::thread::spawn(move || close_expired_session(&app, &id, true));
+        } else {
+            close_expired_session(app, &id, true);
+        }
     }
 }
 

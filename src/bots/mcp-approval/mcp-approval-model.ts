@@ -57,6 +57,20 @@ export function ruleProblem(
   return invalid.length > 0 ? { kind: "invalid", names: invalid } : null;
 }
 
+/** A different order is not a policy change; the store treats tool names as a set. */
+export function ruleHasChanges(
+  saved: McpServerRule,
+  mode: McpRuleMode,
+  names: readonly string[],
+): boolean {
+  if (saved.mode !== mode) return true;
+  if (mode !== "tools") return false;
+  const previous = new Set(saved.tools);
+  return (
+    names.length !== previous.size || names.some((name) => !previous.has(name))
+  );
+}
+
 /**
  * Whether an answer may be sent for a request now. A request answered twice is refused by the app, so the
  * screen sends one answer at a time: a second click on the same request waits for the first to settle.

@@ -11,7 +11,6 @@ export type ReplyPart =
   | { kind: "ui"; raw: string }
   /** A `lynx-ui` block that cannot be shown: the reply was cut short, or the block never closed. */
   | { kind: "cut" }
-  | { kind: "building" }
   | { kind: "progress"; text: string };
 
 const parser = unified().use(remarkParse);
@@ -37,8 +36,8 @@ function mightContainDirectiveFence(text: string): boolean {
 
 /**
  * Splits a bot's reply into its Markdown and its `lynx-ui` blocks. Only a fence at the root of the
- * Markdown counts. While a reply streams, closed UI blocks are ready to show; an open one holds
- * its JSON back. A progress block contains a short summary written for the user.
+ * Markdown counts. UI waits for the visible reply to finish so that it never appears disabled. A
+ * progress block contains a short summary written for the user and can still appear live.
  */
 export function replyParts(text: string, state: ReplyState): ReplyPart[] {
   // The Markdown renderer will parse ordinary replies itself. Don't build a
@@ -68,10 +67,12 @@ export function replyParts(text: string, state: ReplyState): ReplyPart[] {
         .trim()
         .slice(0, 600);
       if (summary) parts.push({ kind: "progress", text: summary });
-    } else if (closed && state !== "cut") {
-      parts.push({ kind: "ui", raw: node.value });
-    } else {
-      parts.push({ kind: state === "streaming" ? "building" : "cut" });
+    } else if (state !== "streaming") {
+      parts.push(
+        state === "complete" && closed
+          ? { kind: "ui", raw: node.value }
+          : { kind: "cut" },
+      );
     }
     from = end;
   }

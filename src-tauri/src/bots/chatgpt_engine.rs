@@ -252,8 +252,17 @@ fn run_turn(
                     .to_owned()
                     .into());
             }
-            let result = (tools.invoke)(name, &arguments)
-                .unwrap_or_else(|error| json!({"ok": false, "error": error}).to_string());
+            let step = super::bot_activity::tool_started(name);
+            let result = (tools.invoke)(name, &arguments);
+            let ok = result.as_ref().is_ok_and(|text| {
+                serde_json::from_str::<Value>(text).map_or(true, |value| {
+                    value.get("ok").and_then(Value::as_bool) != Some(false)
+                        && value.get("isError").and_then(Value::as_bool) != Some(true)
+                })
+            });
+            super::bot_activity::tool_finished(step, ok);
+            let result =
+                result.unwrap_or_else(|error| json!({"ok": false, "error": error}).to_string());
             results.push(json!({
                 "type": "function_call_output",
                 "call_id": call_id,

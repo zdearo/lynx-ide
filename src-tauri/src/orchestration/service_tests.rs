@@ -34,6 +34,7 @@ pub struct FakeHost {
     /// Whether orchestration is off in Lynx's settings.
     pub off: bool,
     remote_available: bool,
+    targeted_worktrees: HashMap<String, String>,
     running: Mutex<Vec<String>>,
     statuses: Mutex<HashMap<String, AgentStatus>>,
     drafts: Mutex<Vec<String>>,
@@ -250,6 +251,21 @@ impl WorkerHost for FakeHost {
             enabled: !self.off,
             release_finished_workers: self.release,
         }
+    }
+
+    fn bot_target(
+        &self,
+        _caller: &str,
+        target: Option<&crate::bots::bot_access::ProjectTarget>,
+    ) -> Result<Option<String>, String> {
+        target
+            .map(|target| {
+                self.targeted_worktrees
+                    .get(&target.project_id)
+                    .cloned()
+                    .ok_or_else(|| "target not available".to_owned())
+            })
+            .transpose()
     }
 
     fn new_worktree(&self, from: &str, name: &str) -> Result<String, String> {
@@ -961,6 +977,174 @@ fn a_finished_worker_closes_when_the_setting_says_so() {
     assert_eq!(
         fixture.member(&writer.id).dispatch_state,
         Some(DispatchState::Stopped)
+    );
+}
+
+#[test]
+fn one_bot_routes_two_tasks_to_authoritative_teams_and_continues_the_existing_worker() {
+    use crate::bots::bot_access::ProjectTarget;
+    let fixture = fixture_with(FakeHost {
+        targeted_worktrees: [
+            ("alpha".to_owned(), WORKTREE.to_owned()),
+            ("beta".to_owned(), OTHER_WORKTREE.to_owned()),
+        ]
+        .into(),
+        ..FakeHost::default()
+    });
+    for worktree in [WORKTREE, OTHER_WORKTREE] {
+        fixture
+            .team
+            .add_member(NewTeamMember::Bot {
+                bot_id: "docs".into(),
+                role: "Docs".into(),
+                worktree: worktree.into(),
+            })
+            .unwrap();
+    }
+    let bot = "bot:docs:thread-multi-project";
+    let route = |project_id: &str| ProjectTarget {
+        project_id: project_id.into(),
+        worktree: None,
+        host_id: None,
+    };
+    let writer = |title: &str| batch_member("writer", title, &[], true);
+    let a = fixture
+        .orchestration
+        .add_members_at(bot, None, Some(&route("alpha")), vec![writer("Alpha")])
+        .unwrap()
+        .remove(0);
+    let b = fixture
+        .orchestration
+        .add_members_at(bot, None, Some(&route("beta")), vec![writer("Beta")])
+        .unwrap()
+        .remove(0);
+    assert_eq!(a.member.worktree, WORKTREE);
+    assert_eq!(b.member.worktree, OTHER_WORKTREE);
+    assert!(a.started.unwrap().is_ok());
+    let started = b.started.unwrap().unwrap();
+    let original_session = started.session_id;
+    fixture
+        .orchestration
+        .report(
+            &original_session,
+            Outcome::Done,
+            "The first change is ready.",
+        )
+        .unwrap();
+    fixture
+        .host
+        .set_status(&original_session, AgentStatus::Done);
+    assert!(matches!(
+        fixture
+            .orchestration
+            .assign(bot, &b.member.id, "Continue this change", ""),
+        Ok(Assignment::Sent)
+    ));
+    assert_eq!(
+        fixture.member(&b.member.id).session_id.as_deref(),
+        Some(original_session.as_str())
+    );
+    let count = fixture.team.members().unwrap().len();
+    assert!(
+        fixture
+            .orchestration
+            .add_members_at(bot, None, Some(&route("missing")), vec![writer("Wrong")])
+            .is_err()
+    );
+    assert!(
+        fixture
+            .orchestration
+            .add_members_at(
+                bot,
+                Some("parent"),
+                Some(&route("beta")),
+                vec![writer("Conflict")]
+            )
+            .is_err()
+    );
+    assert_eq!(fixture.team.members().unwrap().len(), count);
+}
+
+#[test]
+fn previous_placement_resumes_in_the_same_checkout_after_the_worker_closes() {
+    let fixture = fixture();
+    let member = fixture.add("Writer", "Prepare a patch", Vec::new());
+    let started = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &member.id,
+            HarnessId::Claude,
+            WorkerWorktree::New,
+            LaunchSetup::default(),
+        )
+        .unwrap();
+    assert_ne!(started.worktree_path, WORKTREE);
+    fixture
+        .orchestration
+        .report(&started.session_id, Outcome::Done, "Ready.")
+        .unwrap();
+    fixture.host.end(&started.session_id);
+    assert!(matches!(
+        fixture.orchestration.assign(
+            LEAD_SESSION,
+            &member.id,
+            "Keep working on the same patch",
+            ""
+        ),
+        Ok(Assignment::Pending)
+    ));
+    let resumed = fixture
+        .orchestration
+        .start_worker(
+            LEAD_SESSION,
+            &member.id,
+            HarnessId::Claude,
+            WorkerWorktree::Same,
+            LaunchSetup::default(),
+        )
+        .unwrap();
+    assert_eq!(resumed.worktree_path, started.worktree_path);
+    assert_ne!(resumed.session_id, started.session_id);
+}
+
+#[test]
+fn a_bot_dependency_releases_a_worker_to_the_chat_that_requested_it() {
+    let fixture = fixture();
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".into(),
+            role: "Docs".into(),
+            worktree: WORKTREE.into(),
+        })
+        .unwrap();
+    let bot = "bot:docs:dependency-thread";
+    let added = fixture
+        .orchestration
+        .add_members(
+            bot,
+            None,
+            vec![
+                batch_member("first", "Researcher", &[], true),
+                batch_member("second", "Tester", &["first"], true),
+            ],
+        )
+        .unwrap();
+    let first = fixture.member(&added[0].member.id).session_id.unwrap();
+    assert!(fixture.member(&added[1].member.id).session_id.is_none());
+    fixture
+        .orchestration
+        .report(&first, Outcome::Done, "Ready.")
+        .unwrap();
+    let second = fixture.member(&added[1].member.id).session_id.unwrap();
+    fixture
+        .orchestration
+        .report(&second, Outcome::Done, "Tests passed.")
+        .unwrap();
+    assert_eq!(
+        fixture.host.notified(),
+        vec![bot.to_owned(), bot.to_owned()]
     );
 }
 
@@ -3862,4 +4046,245 @@ fn a_bot_launches_remote_workers_through_the_common_path_and_receives_their_repo
             Some(DispatchState::Stopped)
         );
     }
+}
+
+#[test]
+fn bot_work_preserves_reports_without_reusing_an_old_assignments_terminal() {
+    use crate::orchestration::bot_work::BotWorkStatus;
+
+    let fixture = fixture();
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".to_owned(),
+            role: "Docs".to_owned(),
+            worktree: WORKTREE.to_owned(),
+        })
+        .expect("the bot joins");
+    let first = "bot:docs:thread-1";
+    let second = "bot:docs:ch-dev";
+    let (worker, session) = bot_worker(&fixture, first, "Writer");
+    let work = |origin| {
+        fixture
+            .orchestration
+            .bot_work("docs", origin)
+            .expect("work")
+    };
+    assert_eq!(
+        work(Some(first))[0].session_id.as_deref(),
+        Some(session.as_str())
+    );
+    assert_eq!(work(Some(first))[0].team_worktree, WORKTREE);
+    let initial_id = work(Some(first))[0].id.clone();
+    fixture.host.set_status(&session, AgentStatus::Done);
+    let report_text = format!("worker result\u{7} {}", "á".repeat(1000));
+    fixture
+        .orchestration
+        .report(&session, Outcome::Done, &report_text)
+        .expect("done");
+    let report_id = fixture.team.messages_of(&worker.id).expect("reports")[0]
+        .id
+        .clone();
+    fixture
+        .team
+        .record_turn_changes(
+            &report_id,
+            &TurnChanges {
+                started_at: 1,
+                ended_at: 2,
+                shared: false,
+                truncated: false,
+                files: Vec::new(),
+            },
+        )
+        .expect("capture exists even if zero files changed");
+    let current = &work(Some(first))[0];
+    assert_eq!(current.status, BotWorkStatus::Done);
+    assert_eq!(current.reports[0].id, report_id);
+    assert!(current.reports[0].has_changes);
+    assert_eq!(current.reports[0].body.chars().count(), 801);
+    assert!(!current.reports[0].body.contains('\u{7}'));
+
+    fixture
+        .orchestration
+        .assign(second, &worker.id, "Refine", "Check links")
+        .expect("reuse terminal");
+    let historical = &work(Some(first))[0];
+    let reassigned = &work(Some(second))[0];
+    assert_eq!(historical.id, initial_id);
+    assert_eq!(historical.status, BotWorkStatus::Done);
+    assert_eq!(historical.reports[0].id, report_id);
+    assert!(historical.session_id.is_none());
+    assert_ne!(reassigned.id, historical.id);
+    assert_eq!(reassigned.member_id, historical.member_id);
+    assert_eq!(reassigned.task, "Refine");
+    assert_eq!(reassigned.acceptance, "Check links");
+    assert_eq!(
+        reassigned.status,
+        BotWorkStatus::Unknown,
+        "the old Done hook is not the new task's outcome"
+    );
+    assert!(reassigned.reports.is_empty());
+    assert_eq!(reassigned.session_id.as_deref(), Some(session.as_str()));
+    assert_eq!(work(None).len(), 2);
+    assert!(
+        fixture
+            .orchestration
+            .bot_work("other", Some(first))
+            .is_err()
+    );
+
+    // The read model never consumes reports; the exact original caller still gets its unread result.
+    let unread = fixture.team.take_unread_reports(first).expect("unread");
+    assert_eq!(unread[0].id, report_id);
+    assert!(
+        fixture
+            .team
+            .take_unread_reports(second)
+            .expect("other unread")
+            .is_empty()
+    );
+    // User terminal closure dismisses the Team holder and prunes its source reports. Work, unlike
+    // the terminal, stays usable; there is correctly no link to the original capture anymore.
+    assert!(
+        fixture
+            .team
+            .dismiss_holder(&session)
+            .expect("close terminal holder")
+    );
+    assert!(
+        fixture
+            .team
+            .messages_of(&worker.id)
+            .expect("no messages")
+            .is_empty()
+    );
+    let dismissed = &work(Some(first))[0];
+    assert_eq!(dismissed.id, initial_id);
+    assert_eq!(dismissed.status, BotWorkStatus::Done);
+    assert_eq!(dismissed.reports[0].id, report_id);
+    assert!(!dismissed.reports[0].has_changes);
+    assert!(dismissed.session_id.is_none());
+    assert_eq!(work(Some(second))[0].status, BotWorkStatus::Stopped);
+    fixture
+        .team
+        .remove_bot("docs")
+        .expect("bot removal clears private history");
+    assert!(work(None).is_empty());
+}
+
+#[test]
+fn bot_work_is_bounded_and_respects_scope_without_terminal_or_exchange_text() {
+    use crate::orchestration::bot_work::BotWorkStatus;
+    use crate::team::team_model::{TeamExchange, TeamMessage};
+
+    let fixture = fixture();
+    for bot in ["docs", "different"] {
+        fixture
+            .team
+            .add_member(NewTeamMember::Bot {
+                bot_id: bot.to_owned(),
+                role: bot.to_owned(),
+                worktree: WORKTREE.to_owned(),
+            })
+            .expect("bot");
+    }
+    let origin = "bot:docs:thread-1";
+    let (worker, terminal) = bot_worker(&fixture, origin, "Writer");
+    let (other, _) = bot_worker(&fixture, "bot:different:thread-1", "Other writer");
+    let waiting = fixture
+        .orchestration
+        .add_member(
+            origin,
+            None,
+            "Review",
+            "Review",
+            "",
+            vec![worker.id.clone()],
+        )
+        .expect("queued work records origin without starting");
+    fixture
+        .team
+        .add_exchange(&TeamExchange {
+            id: "separate-questions-table".to_owned(),
+            kind: MessageKind::Question,
+            body: "private member exchange".to_owned(),
+            from_member_id: worker.id.clone(),
+            to_member_id: waiting.id.clone(),
+            created_at: 99,
+        })
+        .expect("stored exchange");
+    for number in 1..=8 {
+        fixture
+            .team
+            .add_message(&TeamMessage {
+                id: format!("notice-{number}"),
+                member_id: worker.id.clone(),
+                kind: MessageKind::NeedsYou,
+                body: format!("notice {number}"),
+                created_at: number,
+            })
+            .expect("notice");
+    }
+
+    let projected = fixture
+        .orchestration
+        .bot_work("docs", Some(origin))
+        .expect("work");
+    assert_eq!(projected.len(), 2);
+    let writer = projected
+        .iter()
+        .find(|item| item.member_id == worker.id)
+        .expect("writer");
+    let review = projected
+        .iter()
+        .find(|item| item.member_id == waiting.id)
+        .expect("review");
+    assert_eq!(review.status, BotWorkStatus::Waiting);
+    assert!(review.session_id.is_none());
+    assert_eq!(review.depends_on, [worker.id]);
+    assert_eq!(writer.reports.len(), 5);
+    assert_eq!(writer.reports[0].body, "notice 8");
+    assert_eq!(writer.reports[4].body, "notice 4");
+    assert!(projected.iter().all(|item| item.member_id != other.id));
+    let serialized = serde_json::to_string(&projected).expect("json");
+    assert!(!serialized.contains("private member exchange"));
+    assert!(!serialized.contains(&format!("the screen of {terminal}")));
+    assert!(
+        fixture
+            .orchestration
+            .bot_work("docs", Some("bot:docs:other"))
+            .expect("other origin")
+            .is_empty()
+    );
+}
+
+#[test]
+fn isolated_task_commands_bind_exact_assignment_and_conversation() {
+    let fixture = fixture();
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".to_owned(),
+            role: "Docs".to_owned(),
+            worktree: WORKTREE.to_owned(),
+        })
+        .expect("bot team");
+    let session = "bot:docs:thread-1";
+    let member = fixture
+        .orchestration
+        .add_member(session, None, "Build", "Run the tests", "", Vec::new())
+        .expect("pending task");
+    let argv = ["make".to_owned(), "test".to_owned()];
+    let run = |origin: &str, worktree: &str| {
+        fixture
+            .orchestration
+            .run_task_command(origin, &member.id, worktree, &argv)
+            .expect_err("this fixture cannot execute command")
+            .to_string()
+    };
+    assert!(run(session, WORKTREE).contains("not available on this host"));
+    assert!(run(session, "/different").contains("exact registered worktree"));
+    assert!(run("bot:docs:thread-2", WORKTREE).contains("this conversation"));
+    assert!(run(LEAD_SESSION, WORKTREE).contains("orchestrator"));
 }

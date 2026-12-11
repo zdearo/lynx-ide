@@ -40,7 +40,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         definition(
             "lynx_worker_start",
-            "Starts an agent for one of your members whose task is pending and whose waits are done, with the agent and model the user chose. The worker's worktree is new for work that stands apart, or current to share the team's files.",
+            "Starts an agent for one of your members whose task is pending and whose waits are done, with the agent and model the user chose. Choose new for independent work, current to share the team's files, or previous to use this member's last registered checkout.",
             json!({
                 "type": "object",
                 "properties": {
@@ -48,7 +48,7 @@ pub fn definitions() -> Vec<Value> {
                     "agent": { "type": "string", "enum": AGENTS },
                     "worktree": {
                         "type": "string",
-                        "enum": ["new", "current"],
+                        "enum": ["new", "current", "previous"],
                         "description": "new: a worktree of its own. current: the worktree of the team the member is in."
                     },
                     "model": { "type": "string", "description": "A model name the agent accepts, if the user named one. Not for OpenCode." },

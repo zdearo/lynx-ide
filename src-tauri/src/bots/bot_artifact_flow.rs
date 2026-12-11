@@ -2,7 +2,7 @@
 //! thread on disk, not taken from the screen, and the draft comes from the same engine path the memory uses:
 //! the CLI in the bot's folder with no tools and no servers, so a revision cannot act outside the conversation.
 //!
-//! Confidentiality: a bot with confidential sources cannot export a reply, nor ask for a revision. The caller
+//! Confidentiality: a private conversation cannot export a reply or ask for a revision. The caller
 //! decides that and says so; nothing is written when it is true. A reply that cannot be read is an error too,
 //! never a reply that is exported anyway.
 
@@ -31,7 +31,7 @@ static GENERATING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 #[derive(Debug, thiserror::Error)]
 pub enum FlowError {
-    #[error("this bot has confidential sources, so its replies cannot become artifacts")]
+    #[error("this conversation is marked private, so its replies cannot become artifacts")]
     Confidential,
     #[error("only a reply the bot wrote can become an artifact")]
     NotAReply,

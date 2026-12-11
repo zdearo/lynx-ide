@@ -11,10 +11,33 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::bot_folder::BotError;
-use super::mcp_confidential::TurnPlan;
 use crate::private_file;
 
 const LEDGER_FILE: &str = "confidential.json";
+
+/// The privacy bit of a pending turn saved by older versions. Former source grants are not
+/// deserialized: the flag can prevent a dispatch but never authorize any tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnPlan {
+    pub confidential: bool,
+}
+
+impl TurnPlan {
+    pub fn open() -> Self {
+        Self::default()
+    }
+
+    pub fn sealed() -> Self {
+        Self { confidential: true }
+    }
+}
+
+/// A queued private turn may not become public after being restored.
+pub fn narrow(given: &TurnPlan, current: &TurnPlan) -> TurnPlan {
+    TurnPlan {
+        confidential: given.confidential || current.confidential,
+    }
+}
 
 /// The marks of one conversation. Missing fields read as empty, so a file written by an older version still reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,21 +108,7 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bots::mcp_confidential::GrantedServer;
     use tempfile::TempDir;
-
-    fn plan() -> TurnPlan {
-        TurnPlan {
-            confidential: true,
-            grants: BTreeMap::from([(
-                "crm".to_owned(),
-                GrantedServer {
-                    identity: "h".to_owned(),
-                    tools: BTreeSet::from(["get_contact".to_owned()]),
-                },
-            )]),
-        }
-    }
 
     #[test]
     fn a_conversation_with_no_marks_file_has_none() {
@@ -116,13 +125,13 @@ mod tests {
         let dir = TempDir::new().expect("a temporary folder");
         let mut ledger = Ledger::default();
         ledger.mark("q1");
-        ledger.set_plan("t1", plan());
+        ledger.set_plan("t1", TurnPlan::sealed());
         write(dir.path(), &ledger).expect("written");
 
         let back = read(dir.path()).expect("reads");
 
         assert!(back.is_marked("q1"));
-        assert_eq!(back.plan_of("t1"), Some(&plan()));
+        assert_eq!(back.plan_of("t1"), Some(&TurnPlan::sealed()));
         let mut back = back;
         back.drop_plan("t1");
         assert!(
@@ -139,6 +148,28 @@ mod tests {
         fs::write(dir.path().join(LEDGER_FILE), "{}").expect("the file");
 
         assert!(!read(dir.path()).expect("reads").is_confidential());
+    }
+
+    #[test]
+    fn old_source_data_in_a_pending_turn_is_not_loaded_or_rewritten_as_a_grant() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let file = dir.path().join(LEDGER_FILE);
+        fs::write(
+            &file,
+            r#"{"marked":["reply-1"],"plans":{"turn-2":{
+            "confidential":true,"grants":{"crm":{"identity":"old-id","tools":["read_private"]}}
+        }}}"#,
+        )
+        .expect("a legacy ledger");
+
+        let ledger = read(dir.path()).expect("reads");
+        assert!(ledger.is_marked("reply-1"));
+        assert_eq!(ledger.plan_of("turn-2"), Some(&TurnPlan::sealed()));
+        assert!(ledger.is_confidential());
+        write(dir.path(), &ledger).expect("written");
+        let written = fs::read_to_string(file).expect("written ledger");
+        assert!(!written.contains("grants"));
+        assert!(!written.contains("read_private"));
     }
 
     #[test]
@@ -162,7 +193,7 @@ mod tests {
         ledger.set_plan("t1", TurnPlan::open());
         assert!(!ledger.is_confidential());
 
-        ledger.set_plan("t2", plan());
+        ledger.set_plan("t2", TurnPlan::sealed());
         assert!(ledger.is_confidential());
     }
 }

@@ -1,20 +1,9 @@
 import { create } from "zustand";
 
-/** The tabs of the right-hand panel. The bot tabs show in the Bots view instead of the others. */
-export type RightPanelTabId =
-  | "files"
-  | "changes"
-  | "pull-request"
-  | "browser"
-  | "notes"
-  | "bot-details"
-  | "bot-agents"
-  | "bot-browser";
-
-export type WorkspaceSection = Extract<
-  RightPanelTabId,
-  "files" | "changes" | "pull-request" | "browser" | "notes"
->;
+/** The sections of the Projects right-hand panel. */
+export type WorkspaceSection =
+  "files" | "changes" | "pull-request" | "browser" | "notes";
+export type RightPanelTabId = WorkspaceSection;
 export type ExpandedSection = Extract<
   WorkspaceSection,
   "changes" | "pull-request" | "notes"
@@ -72,7 +61,7 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
       set({
         activeTab: tab,
         dockedOpen: true,
-        workspaceSection: workspaceSectionOf(tab),
+        workspaceSection: tab,
       });
       remember(true);
     } else {
@@ -98,14 +87,4 @@ function remember(open: boolean) {
   } catch {
     // Not remembering is fine.
   }
-}
-
-function workspaceSectionOf(tab: RightPanelTabId): WorkspaceSection | null {
-  return tab === "files" ||
-    tab === "changes" ||
-    tab === "pull-request" ||
-    tab === "browser" ||
-    tab === "notes"
-    ? tab
-    : null;
 }

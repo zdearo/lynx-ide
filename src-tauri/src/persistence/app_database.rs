@@ -979,6 +979,17 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// A task-scoped permission cannot reopen a terminal after the task or the app ends.
+    pub(crate) fn expire_terminal_session(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE terminal_sessions
+             SET ended_at = coalesce(ended_at, ?2), open_at_quit = 0, input_draft = 0
+             WHERE id = ?1",
+            params![id, now_seconds()],
+        )?;
+        Ok(())
+    }
+
     /// Forgets a session that waits to be restored. A session that does not wait is left alone.
     pub fn delete_terminal_session(&self, id: &str) -> Result<(), DatabaseError> {
         self.lock().execute(

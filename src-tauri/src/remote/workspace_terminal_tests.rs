@@ -1,5 +1,6 @@
 //! End-to-end: registered logical keys feed the ordinary Team and terminal
 //! lifecycle, with actual OpenSSH transports to the test-only loopback hosts.
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -311,4 +312,43 @@ done
         third_run.info(&fresh.id).is_err(),
         "Close must not resurrect a pane on restart"
     );
+}
+
+#[test]
+#[ignore = "requires the disposable two-host fixture via LYNX_REMOTE_SSH_FIXTURE"]
+fn an_expired_one_task_worker_is_closed_without_reattaching() {
+    let path = std::env::var("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path");
+    let fixture = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let remote = Arc::new(server_fixture::state(&profile.path().join("profile")));
+    let database = Arc::new(AppDatabase::open(&profile.path().join("pty.sqlite")).unwrap());
+    let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
+    let checkout = register(&remote, &fixture, "alpha");
+    let terminals = manager(&remote, &database, &team);
+    let ordinary = terminals
+        .create(&checkout.key, None, 80, 24, Owner::Loose)
+        .unwrap();
+    let expired = terminals
+        .create(&checkout.key, None, 80, 24, Owner::Loose)
+        .unwrap();
+    terminals.quit();
+    drop(terminals);
+
+    let restarted = manager(&remote, &database, &team);
+    restarted.restore_excluding(&BTreeSet::from([expired.id.clone()]));
+    assert!(restarted.info(&ordinary.id).unwrap().running);
+    assert!(restarted.info(&expired.id).is_err());
+    restarted.expire_one_task(&expired.id).unwrap();
+
+    let (host, _) = remote.workspace_for_key(&checkout.key).unwrap().unwrap();
+    let endpoint = remote.endpoint(&host).unwrap();
+    let held: Vec<String> = endpoint
+        .call(lynx_server::rpc::Request::TerminalList)
+        .unwrap();
+    assert!(!held.contains(&expired.id));
+    assert!(held.contains(&ordinary.id));
+    let record = database.terminal_session(&expired.id).unwrap().unwrap();
+    assert!(record.ended_at.is_some());
+    assert!(!record.open_at_quit);
+    restarted.close(&ordinary.id).unwrap();
 }

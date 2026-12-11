@@ -1,5 +1,5 @@
 use crate::unix_secs::UnixSecs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -126,7 +126,23 @@ impl TerminalManager {
         rows: u16,
         owner: Owner,
     ) -> Result<TerminalInfo, TerminalError> {
-        let id = uuid::Uuid::new_v4().to_string();
+        self.create_with_id(
+            uuid::Uuid::new_v4().to_string(),
+            worktree_path,
+            command,
+            (cols, rows),
+            owner,
+        )
+    }
+
+    pub(crate) fn create_with_id(
+        &self,
+        id: String,
+        worktree_path: &str,
+        command: Option<&str>,
+        (cols, rows): (u16, u16),
+        owner: Owner,
+    ) -> Result<TerminalInfo, TerminalError> {
         let _workspace_lease = self.reserve_ssh_worktree(worktree_path)?;
         let target = ssh_workspace::resolve(
             self.inner.remote.get().map(Arc::as_ref),
@@ -476,7 +492,12 @@ impl TerminalManager {
     /// Brings back what the last run of the app left: sessions the daemon still runs are joined,
     /// the ones it lost are recorded as ended, and the daemon's sessions the app does not know are
     /// ended. Called once, before the screen opens.
+    #[cfg(all(test, unix))]
     pub fn restore(&self) {
+        self.restore_excluding(&BTreeSet::new());
+    }
+
+    pub(crate) fn restore_excluding(&self, expired: &BTreeSet<String>) {
         self.retire_outdated_daemon();
         let Some(database) = self.inner.database.as_ref() else {
             return;
@@ -491,7 +512,7 @@ impl TerminalManager {
         // Remote sessions: connect only to hosts that have open sessions or workers in the
         // database, and only reattach. Nothing new is launched at startup.
         let mut ssh_by_host: BTreeMap<String, Vec<TerminalSessionRecord>> = BTreeMap::new();
-        for record in &open {
+        for record in open.iter().filter(|record| !expired.contains(&record.id)) {
             if record.worktree_path.starts_with("lynx-ssh:") {
                 match self.inner.remote.get().and_then(|remote| {
                     crate::workspace::worktree_target::WorktreeTarget::from_key(
@@ -532,12 +553,14 @@ impl TerminalManager {
             .unwrap_or_default()
             .iter()
             .chain(&waiting)
+            .filter(|record| !expired.contains(&record.id))
         {
             self.ensure_member(&record.id, &record.worktree_path, record.harness.as_deref());
         }
         self.restorable().extend(
             waiting
                 .into_iter()
+                .filter(|record| !expired.contains(&record.id))
                 .map(|record| (record.id.clone(), record)),
         );
     }
@@ -1142,6 +1165,52 @@ impl TerminalManager {
             return Ok(());
         }
         self.close_restorable(id)
+    }
+
+    /// Expired one-task terminals are closed without ever reattaching their streams.
+    pub(crate) fn expire_one_task(&self, id: &str) -> Result<(), TerminalError> {
+        match self.close_and_announce(id) {
+            Ok(()) => return Ok(()),
+            Err(TerminalError::NotFound(_)) => {}
+            Err(error) => return Err(error),
+        }
+        let Some(record) = self.read_record(id) else {
+            return Ok(());
+        };
+        if crate::workspace::worktree_target::WorktreeTarget::is_ssh_key(&record.worktree_path) {
+            let endpoint = self.remote_endpoint(&record.worktree_path).ok_or_else(|| {
+                TerminalError::Refused("The one-task worker host is unavailable.".into())
+            })?;
+            endpoint
+                .call::<()>(lynx_server::rpc::Request::TerminalKill {
+                    session: id.to_owned(),
+                })
+                .map_err(|error| TerminalError::Refused(error.to_string()))?;
+            self.forget_ssh_record(id)?;
+        } else {
+            if let Some(daemon) = self.inner.daemon.as_ref()
+                && daemon
+                    .live_sessions()
+                    .is_some_and(|ids| ids.iter().any(|live| live == id))
+            {
+                daemon
+                    .command(&Request::Kill { id: id.to_owned() })
+                    .map_err(TerminalError::Refused)?;
+            }
+            if let Some(database) = self.inner.database.as_ref() {
+                database
+                    .expire_terminal_session(id)
+                    .map_err(|error| TerminalError::Refused(error.to_string()))?;
+            }
+        }
+        self.inner.sink.closed(id);
+        Ok(())
+    }
+
+    pub(crate) fn is_remote_record(&self, id: &str) -> bool {
+        self.read_record(id).is_some_and(|record| {
+            crate::workspace::worktree_target::WorktreeTarget::is_ssh_key(&record.worktree_path)
+        })
     }
 
     fn forget_ssh_record(&self, id: &str) -> Result<(), TerminalError> {

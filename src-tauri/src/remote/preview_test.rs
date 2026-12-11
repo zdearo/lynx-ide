@@ -1,11 +1,15 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Stdio};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(unix)]
 struct ChildGuard(Child);
 
+#[cfg(unix)]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -241,11 +245,13 @@ fn body(preview: &RemotePreview) -> String {
     String::from_utf8(body).unwrap()
 }
 
+#[cfg(unix)]
 fn fixture_host(metadata: &serde_json::Value) -> RemoteHost {
     let alias = metadata["alias"].as_str().expect("fixture SSH alias");
     host(&Uuid::new_v4().to_string(), alias)
 }
 
+#[cfg(unix)]
 #[track_caller]
 fn wait_for_fixture_preview(previews: &RemotePreviews, preview: &RemotePreview) {
     // The first connection may need to install the server before opening stdio.
@@ -271,6 +277,7 @@ fn fixture_opener(host: &RemoteHost) -> Arc<dyn TunnelOpener> {
     ))
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires the authenticated, disposable e2e/remote SSH fixture"]
 fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
@@ -352,6 +359,7 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, beta.local_port)).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires the SSH fixture with --allow-dev-servers, Node, and Chromium"]
 fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {

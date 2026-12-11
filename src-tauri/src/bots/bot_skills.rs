@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -16,6 +17,7 @@ const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;
 const MAX_FILES: usize = 200;
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
+static MUTATION: Mutex<()> = Mutex::new(());
 
 /// A skill as the details tab lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -35,46 +37,176 @@ struct Source {
 /// Every skill of a bot, by name. A folder without a readable `SKILL.md` is left out, so one broken
 /// skill does not hide the others.
 pub fn list(bot_dir: &Path) -> Vec<BotSkill> {
-    let Ok(entries) = fs::read_dir(skills_dir(bot_dir)) else {
+    list_at(bot_dir, &skills_dir(bot_dir))
+}
+
+fn list_at(bot_dir: &Path, path: &Path) -> Vec<BotSkill> {
+    if !real_skill_path(bot_dir, path) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(path) else {
         return Vec::new();
     };
     let mut skills: Vec<BotSkill> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let text = fs::read_to_string(entry.path().join(SKILL_FILE)).ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            if !valid_name(&name) || name == RESERVED || !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let file = entry.path().join(SKILL_FILE);
+            if !fs::symlink_metadata(&file).ok()?.is_file() {
+                return None;
+            }
+            let text = read_preview(&file).ok()?;
             let (fields, _) = split(&text);
             let description = field(&fields, "description")?;
-            (valid_name(&name) && name != RESERVED).then_some(BotSkill { name, description })
+            Some(BotSkill { name, description })
         })
         .collect();
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     skills
 }
 
-/// Copies the skill folder at `source` into the bot, under the name it declares. Returns the bot's
-/// skills after the copy.
+/// Copies a skill folder the person picked into the bot. Returns the bot's active skills.
 pub fn add(bot_dir: &Path, source: &Path) -> Result<Vec<BotSkill>, BotError> {
-    let skill = read_source(source)?;
-    if skill.name == RESERVED {
-        return Err(BotError::ReservedSkill);
-    }
-    let skills = skills_dir(bot_dir);
-    fs::create_dir_all(&skills)?;
-    let target = skills.join(&skill.name);
-    if target.exists() {
+    let skill = proposal(source)?;
+    if skills_dir(bot_dir).join(&skill.name).exists()
+        || inactive_dir(bot_dir).join(&skill.name).exists()
+    {
         return Err(BotError::SkillExists);
     }
-    // Copied under a name the listing skips, then renamed, so a half-copied skill never shows.
-    let staging = skills.join(format!(".{}.partial", skill.name));
-    let _ = fs::remove_dir_all(&staging);
-    let staged = copy_tree(source, &staging).and_then(|()| write_skill(&staging, &skill));
-    if let Err(error) = staged {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    fs::rename(&staging, &target)?;
+    install_proposal(bot_dir, source, &skill.name, &skill.digest)?;
     Ok(list(bot_dir))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedBotSkill {
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSkillPreview {
+    pub name: String,
+    pub markdown: String,
+    pub files: Vec<String>,
+    /// Pins the reviewed contents to what install will write.
+    pub digest: String,
+}
+
+pub fn inventory(bot_dir: &Path) -> Vec<ManagedBotSkill> {
+    let mut all: Vec<_> = [
+        (&skills_dir(bot_dir), true),
+        (&inactive_dir(bot_dir), false),
+    ]
+    .into_iter()
+    .flat_map(|(dir, enabled)| {
+        list_at(bot_dir, dir)
+            .into_iter()
+            .map(move |s| ManagedBotSkill {
+                name: s.name,
+                description: s.description,
+                enabled,
+            })
+    })
+    .collect();
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    all
+}
+
+pub fn preview(source: &Path) -> Result<BotSkillPreview, BotError> {
+    let staging = tempfile::tempdir()?;
+    let checked = stage_proposal(source, staging.path())?;
+    Ok(BotSkillPreview {
+        name: checked.name,
+        markdown: read_preview(&staging.path().join(SKILL_FILE))?,
+        files: checked.files,
+        digest: checked.digest,
+    })
+}
+
+pub fn inspect(bot_dir: &Path, name: &str) -> Result<BotSkillPreview, BotError> {
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let folder = installed_path(bot_dir, name)?;
+    preview(&folder)
+}
+
+pub fn set_enabled(
+    bot_dir: &Path,
+    name: &str,
+    enabled: bool,
+) -> Result<Vec<ManagedBotSkill>, BotError> {
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let source = installed_path(bot_dir, name)?;
+    let target_dir = if enabled {
+        skills_dir(bot_dir)
+    } else {
+        inactive_dir(bot_dir)
+    };
+    if source.parent() != Some(target_dir.as_path()) {
+        create_skill_dir(bot_dir, &target_dir)?;
+        let target = target_dir.join(name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(BotError::SkillExists);
+        }
+        fs::rename(source, target)?;
+    }
+    Ok(inventory(bot_dir))
+}
+
+fn installed_path(bot_dir: &Path, name: &str) -> Result<PathBuf, BotError> {
+    if !valid_name(name) || name == RESERVED {
+        return Err(BotError::UnknownSkill);
+    }
+    for dir in [skills_dir(bot_dir), inactive_dir(bot_dir)] {
+        let path = dir.join(name);
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir())
+            && real_skill_path(bot_dir, &path)
+        {
+            return Ok(path);
+        }
+    }
+    Err(BotError::UnknownSkill)
+}
+
+fn real_skill_path(bot_dir: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(bot_dir) else {
+        return false;
+    };
+    fs::canonicalize(bot_dir)
+        .is_ok_and(|bot| fs::canonicalize(path).is_ok_and(|actual| actual == bot.join(relative)))
+}
+
+fn create_skill_dir(bot_dir: &Path, dir: &Path) -> Result<(), BotError> {
+    let base = fs::canonicalize(bot_dir)?;
+    let relative = dir.strip_prefix(bot_dir).map_err(std::io::Error::other)?;
+    let mut path = base;
+    for part in relative {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&path)?,
+            Ok(_) => return Err(BotError::SkillLink),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn read_preview(path: &Path) -> Result<String, BotError> {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(BotError::SkillTooLarge);
+    }
+    Ok(text)
 }
 
 /// What installing a skill folder would write: its name, the digest of every byte, and its files.
@@ -99,8 +231,15 @@ pub(super) fn install_proposal(
     name: &str,
     digest: &str,
 ) -> Result<(), BotError> {
+    if !valid_name(name) || name == RESERVED {
+        return Err(BotError::InvalidSkill);
+    }
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
     let skills = skills_dir(bot_dir);
-    fs::create_dir_all(&skills)?;
+    if fs::symlink_metadata(inactive_dir(bot_dir).join(name)).is_ok() {
+        return Err(BotError::SkillExists);
+    }
+    create_skill_dir(bot_dir, &skills)?;
     let staging = tempfile::Builder::new()
         .prefix(".skill-")
         .tempdir_in(&skills)?;
@@ -111,8 +250,8 @@ pub(super) fn install_proposal(
         ));
     }
     let target = skills.join(name);
-    if target.exists() {
-        return if fingerprint(&target, &files_of(&target)?)? == digest {
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        return if metadata.is_dir() && fingerprint(&target, &files_of(&target)?)? == digest {
             Ok(())
         } else {
             Err(BotError::SkillExists)
@@ -126,6 +265,14 @@ fn stage_proposal(source: &Path, staging: &Path) -> Result<Proposal, BotError> {
     if !source.is_absolute() || !fs::symlink_metadata(source)?.is_dir() {
         return Err(BotError::InvalidSkill);
     }
+    let declared =
+        fs::symlink_metadata(source.join(SKILL_FILE)).map_err(|_| BotError::InvalidSkill)?;
+    if !declared.is_file() {
+        return Err(BotError::SkillLink);
+    }
+    if declared.len() > MAX_BYTES {
+        return Err(BotError::SkillTooLarge);
+    }
     copy_tree(source, staging)?;
     let skill = read_source_with_name(staging, source.file_name())?;
     if skill.name == RESERVED {
@@ -138,8 +285,10 @@ fn stage_proposal(source: &Path, staging: &Path) -> Result<Proposal, BotError> {
         .map(|file| {
             file.strip_prefix(staging)
                 .unwrap_or(file)
-                .to_string_lossy()
-                .into_owned()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
         })
         .collect();
     Ok(Proposal {
@@ -198,10 +347,8 @@ pub fn remove(bot_dir: &Path, name: &str) -> Result<Vec<BotSkill>, BotError> {
     if !valid_name(name) || name == RESERVED {
         return Err(BotError::UnknownSkill);
     }
-    let dir = skills_dir(bot_dir).join(name);
-    if !dir.is_dir() {
-        return Err(BotError::UnknownSkill);
-    }
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = installed_path(bot_dir, name)?;
     fs::remove_dir_all(&dir)?;
     Ok(list(bot_dir))
 }
@@ -218,12 +365,12 @@ fn skills_dir(bot_dir: &Path) -> PathBuf {
     bot_dir.join(".claude").join("skills")
 }
 
-/// The skill a folder declares, read the way the copy will keep it. A folder that is not a skill is
-/// refused, so the person hears why.
-fn read_source(source: &Path) -> Result<Source, BotError> {
-    read_source_with_name(source, source.file_name())
+fn inactive_dir(bot_dir: &Path) -> PathBuf {
+    bot_dir.join(".claude").join("inactive-skills")
 }
 
+/// The skill a folder declares, read the way the copy will keep it. A folder that is not a skill is
+/// refused, so the person hears why.
 fn read_source_with_name(
     source: &Path,
     folder: Option<&std::ffi::OsStr>,
@@ -232,7 +379,7 @@ fn read_source_with_name(
     if !is_folder {
         return Err(BotError::InvalidSkill);
     }
-    let text = fs::read_to_string(source.join(SKILL_FILE)).map_err(|_| BotError::InvalidSkill)?;
+    let text = read_preview(&source.join(SKILL_FILE))?;
     let (fields, body) = split(&text);
     let folder = folder.map(|name| name.to_string_lossy().into_owned());
     let name = field(&fields, "name").or(folder).unwrap_or_default();
@@ -411,6 +558,65 @@ mod tests {
             fs::read_to_string(copied.join("reference").join("guia.md")).expect("reference"),
             "guia"
         );
+    }
+
+    #[test]
+    fn review_and_activation_are_bot_scoped_and_reject_changes_after_review() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let source = skill_folder(
+            root.path(),
+            "review",
+            "---\nname: code-review\ndescription: Review changes\n---\nReview first.\n",
+        );
+        let bot = bot_folder(root.path());
+        let before = preview(&source).expect("preview");
+        assert!(before.markdown.contains("Review first."));
+        assert_eq!(before.files, ["SKILL.md", "reference/guia.md"]);
+        assert!(inventory(&bot).is_empty());
+
+        fs::write(source.join("reference").join("guia.md"), "new").expect("change");
+        assert!(install_proposal(&bot, &source, &before.name, &before.digest).is_err());
+        assert!(inventory(&bot).is_empty());
+
+        let after = preview(&source).expect("preview after change");
+        install_proposal(&bot, &source, &after.name, &after.digest).expect("install");
+        assert_eq!(list(&bot).len(), 1);
+        assert!(!set_enabled(&bot, &after.name, false).expect("disable")[0].enabled);
+        assert!(
+            list(&bot).is_empty(),
+            "no provider should load a disabled skill"
+        );
+        assert_eq!(
+            inspect(&bot, &after.name).expect("inspect").digest,
+            after.digest
+        );
+        assert!(set_enabled(&bot, &after.name, true).expect("enable")[0].enabled);
+        set_enabled(&bot, &after.name, false).expect("disable again");
+        remove(&bot, &after.name).expect("can remove disabled skill");
+        assert!(inventory(&bot).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_skill_directory_does_not_surface_another_bots_skills() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let bot = bot_folder(root.path());
+        let source = skill_folder(
+            root.path(),
+            "source",
+            "---\nname: private\ndescription: private notes\n---\nSensitive.\n",
+        );
+        let outside = root.path().join("someone-elses-skills");
+        fs::create_dir(&outside).expect("directory");
+        fs::rename(source, outside.join("private")).expect("move");
+        fs::create_dir(bot.join(".claude")).expect("configuration");
+        std::os::unix::fs::symlink(&outside, skills_dir(&bot)).expect("link");
+        assert!(list(&bot).is_empty());
+        assert!(inventory(&bot).is_empty());
+        assert!(matches!(
+            inspect(&bot, "private"),
+            Err(BotError::UnknownSkill)
+        ));
     }
 
     #[test]

@@ -4,6 +4,7 @@ import {
   MAX_RULE_TOOLS,
   canAnswer,
   parseToolNames,
+  ruleHasChanges,
   ruleProblem,
   withoutAnswered,
   type McpApprovalView,
@@ -67,6 +68,26 @@ describe("ruleProblem", () => {
         "A1_b",
       ]),
     ).toBeNull();
+  });
+});
+
+describe("ruleHasChanges", () => {
+  it("does not resave an unchanged selection just because the names were reordered", () => {
+    expect(
+      ruleHasChanges(
+        { server: "crm", mode: "tools", tools: ["read", "send"] },
+        "tools",
+        ["send", "read"],
+      ),
+    ).toBe(false);
+  });
+
+  it("detects a changed mode or a different set of tools", () => {
+    const saved = { server: "crm", mode: "tools", tools: ["send"] } as const;
+    const rule = { ...saved, tools: [...saved.tools] };
+    expect(ruleHasChanges(rule, "all", [])).toBe(true);
+    expect(ruleHasChanges(rule, "tools", ["read"])).toBe(true);
+    expect(ruleHasChanges(rule, "tools", ["read", "send"])).toBe(true);
   });
 });
 

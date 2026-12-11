@@ -76,6 +76,11 @@ impl SessionKey {
         }
     }
 
+    /// Automated threads use a reserved prefix and are always routed through trigger permissions.
+    pub fn is_trigger_thread(&self) -> bool {
+        matches!(self, Self::Thread { thread, .. } if trigger_thread_id(thread))
+    }
+
     pub fn bot(&self) -> &str {
         match self {
             Self::Thread { bot, .. } | Self::Channel { bot, .. } => bot,
@@ -100,6 +105,15 @@ impl SessionKey {
             Self::Channel { id, .. } => ConversationKey::Channel { id: id.clone() },
         }
     }
+}
+
+pub(super) fn trigger_thread_id(thread: &str) -> bool {
+    thread.strip_prefix("auto-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 impl fmt::Display for SessionKey {

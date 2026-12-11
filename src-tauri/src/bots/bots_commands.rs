@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
@@ -17,6 +17,7 @@ use crate::team::team_model::NewTeamMember;
 use crate::team::team_service::TeamService;
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
+use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration;
 use super::bot_conversation::{Author, ChatMessage};
@@ -41,6 +42,76 @@ use super::conversation_key::{ConversationKey, SessionKey};
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
+
+/// The recent executions and the traces for messages in the visible page.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_activity(
+    chat: State<'_, Arc<BotChat>>,
+    channels: State<'_, Arc<ChannelChat>>,
+    conversation: String,
+    after: Option<u32>,
+    reply_ids: Vec<String>,
+) -> Result<super::bot_activity::ActivitySnapshot, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let channels = Arc::clone(channels.inner());
+    run_blocking(move || {
+        if reply_ids.len() > 100 || reply_ids.iter().any(|id| id.len() > 128) {
+            return Err(AppError::ChangeRefused("Invalid bot activity query"));
+        }
+        let key = conversation
+            .parse::<ConversationKey>()
+            .map_err(|_| AppError::ChangeRefused("Unknown conversation"))?;
+        Ok(match key {
+            ConversationKey::Thread { bot, thread } => {
+                chat.activity(&bot, &thread, after, &reply_ids)?
+            }
+            ConversationKey::Channel { id } => channels.activity(&id, after, &reply_ids)?,
+        })
+    })
+    .await
+}
+
+/// Returns at most one window of history, plus outstanding decisions.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_conversation_page(
+    chat: State<'_, Arc<BotChat>>,
+    channels: State<'_, Arc<ChannelChat>>,
+    conversation: String,
+    before: Option<String>,
+    around: Option<String>,
+    after: Option<String>,
+    limit: u32,
+) -> Result<super::bot_conversation::ConversationPage, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let channels = Arc::clone(channels.inner());
+    run_blocking(move || {
+        if [&before, &around, &after]
+            .into_iter()
+            .filter(|cursor| cursor.is_some())
+            .count()
+            > 1
+        {
+            return Err(AppError::ChangeRefused(
+                "Only one conversation cursor can be used",
+            ));
+        }
+        let key = conversation
+            .parse::<ConversationKey>()
+            .map_err(|_| AppError::ChangeRefused("Unknown conversation"))?;
+        let (before, around, after) = (before.as_deref(), around.as_deref(), after.as_deref());
+        Ok(match key {
+            ConversationKey::Thread { bot, thread } => {
+                chat.history_page(&bot, &thread, before, around, after, limit)?
+            }
+            ConversationKey::Channel { id } => {
+                channels.history_page(&id, before, around, after, limit)?
+            }
+        })
+    })
+    .await
+}
 
 /// Every bot in the bots folder, by name.
 #[tauri::command]
@@ -123,6 +194,52 @@ pub async fn bots_update_profile(
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::update_profile(&root.0, &id, profile)?))
         .await
+}
+
+/// Reads the optional project context; an absent project never implies authority.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_default_project(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<Option<String>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let folder = bot_folder::BotFolder::existing(&root.0, &id)?;
+        Ok::<_, AppError>(
+            folder
+                .settings()
+                .map_err(BotError::from)?
+                .default_project_id,
+        )
+    })
+    .await
+}
+
+/// Sets project context independently of project grants and team membership.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_set_default_project(
+    root: State<'_, Arc<BotsRoot>>,
+    repos: State<'_, Arc<dyn RegisteredRepos>>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<(), IpcError> {
+    let root = Arc::clone(root.inner());
+    let repos = Arc::clone(repos.inner());
+    run_blocking(move || {
+        if project_id
+            .as_ref()
+            .is_some_and(|id| !repos.repos().iter().any(|repo| &repo.id == id))
+        {
+            return Err(BotError::UnknownRepo.into());
+        }
+        bot_folder::edit_settings(&root.0, &id, |settings| {
+            settings.default_project_id = project_id;
+        })?;
+        Ok::<_, AppError>(())
+    })
+    .await
 }
 
 /// Changes a bot's engine, model and team. Its name, colour and instructions stay as they are.
@@ -341,6 +458,99 @@ pub async fn bots_skill_add(
     .await
 }
 
+/// Lists installed skills and their activation state. The runtime only loads enabled copies.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skills_inventory(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::inventory(&dir))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_preview(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    path: String,
+) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        bot_folder::folder_of(&root.0, &id)?;
+        let source = checked_skill_source(&root.0, Path::new(&path))?;
+        Ok::<_, AppError>(bot_skills::preview(&source)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_inspect(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::inspect(&dir, &name)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_install_reviewed(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    path: String,
+    name: String,
+    digest: String,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        let source = checked_skill_source(&root.0, Path::new(&path))?;
+        bot_skills::install_proposal(&dir, &source, &name, &digest)?;
+        Ok::<_, AppError>(bot_skills::inventory(&dir))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_set_enabled(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+    enabled: bool,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::set_enabled(&dir, &name, enabled)?)
+    })
+    .await
+}
+
+fn checked_skill_source(root: &Path, chosen: &Path) -> Result<std::path::PathBuf, BotError> {
+    if !chosen.is_absolute() || !std::fs::symlink_metadata(chosen)?.is_dir() {
+        return Err(BotError::InvalidSkill);
+    }
+    let actual = std::fs::canonicalize(chosen)?;
+    let data = std::fs::canonicalize(root.parent().unwrap_or(root))?;
+    if actual.starts_with(&data) || data.starts_with(&actual) {
+        return Err(BotError::InvalidSkill);
+    }
+    Ok(actual)
+}
+
 /// Takes a skill out of the bot. Returns the bot's skills after it.
 #[tauri::command]
 #[specta::specta]
@@ -357,13 +567,24 @@ pub async fn bots_skill_remove(
     .await
 }
 
+/// MCP commands carry secrets, so only the main window may call them, like `bots_connections`.
+fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(AppError::ChangeRefused("Open the bot in Lynx to manage its MCP servers.").into())
+    }
+}
+
 /// The MCP servers a bot has, by name and where each runs. Their secrets are not listed.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_servers(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -372,18 +593,68 @@ pub async fn bots_mcp_servers(
     .await
 }
 
-/// Adds the MCP servers in a `{"mcpServers": {...}}` config to a bot. Returns the bot's servers after it.
+/// Reviews the configured endpoint(s) without launching anything or returning authentication data.
 #[tauri::command]
 #[specta::specta]
-pub async fn bots_mcp_add(
+pub async fn bots_mcp_review(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     config: String,
-) -> Result<Vec<BotMcpServer>, IpcError> {
+) -> Result<bot_mcp::BotMcpReview, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
-        Ok::<_, AppError>(bot_mcp::add(&dir, &config)?)
+        Ok::<_, AppError>(bot_mcp::review(&dir, &config)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_mcp_add_reviewed(
+    window: WebviewWindow,
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    config: String,
+    digest: String,
+) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_mcp::add_reviewed(&dir, &config, &digest)?)
+    })
+    .await
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum BotMcpProbe {
+    Connected { tools: Vec<String> },
+    Failed { message: String },
+}
+
+/// Tests a saved server by initialization and tool discovery, not by calling the tools.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_mcp_probe(
+    window: WebviewWindow,
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+) -> Result<BotMcpProbe, IpcError> {
+    main_window(&window)?;
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        let servers = bot_mcp::servers(&dir)?;
+        let server = servers.get(&name).ok_or(BotError::UnknownMcp)?;
+        Ok::<_, AppError>(match super::chatgpt_mcp::probe(&dir, server) {
+            Ok(tools) => BotMcpProbe::Connected { tools },
+            Err(message) => BotMcpProbe::Failed { message },
+        })
     })
     .await
 }
@@ -392,10 +663,12 @@ pub async fn bots_mcp_add(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_remove(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -485,7 +758,7 @@ pub fn announce_message(app: AppHandle) -> Announce {
     })
 }
 
-/// The repositories a bot may read, as the person granted them.
+/// The projects in which the person let a bot read and coordinate workers.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_grants(
@@ -506,6 +779,7 @@ pub async fn bots_approve_access(
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
     team: State<'_, Arc<TeamService>>,
+    catalog: State<'_, Arc<BotCatalog>>,
     id: String,
     thread: String,
     message_id: String,
@@ -514,9 +788,17 @@ pub async fn bots_approve_access(
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     let team = Arc::clone(team.inner());
+    let catalog = Arc::clone(catalog.inner());
     run_blocking(move || {
-        let (note, configuration) =
+        let (note, configuration, review) =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
+                if asked.kind == RequestKind::GithubReview {
+                    let draft = asked
+                        .github_review
+                        .clone()
+                        .ok_or(BotError::UnknownRequest)?;
+                    return Ok((String::new(), false, Some(draft)));
+                }
                 Ok((
                     apply_access(
                         &root.0,
@@ -527,10 +809,27 @@ pub async fn bots_approve_access(
                         asked,
                     )?,
                     asked.kind == RequestKind::Configuration,
+                    None,
                 ))
             })?;
+        let session = SessionKey::thread(&id, &thread);
+        if let Some(review) = review {
+            // The stored request has been consumed. A lost remote response cannot make the
+            // same chat card send a second time; the broker also reserves this exact SHA.
+            let result = tauri::async_runtime::block_on(catalog.publish_direct(&id, *review));
+            let (ok, note) = match result {
+                Ok(receipt) => (true, format!("GitHub review posted: {}", receipt.url)),
+                Err(error) => (false, error),
+            };
+            let message = chat.record_github_review_result(&id, &thread, ok, &note)?;
+            let _ = ChatMessageAdded {
+                thread: bot_thread::key_of(&id, &thread),
+                message,
+            }
+            .emit(&app);
+            return Ok(BotReply { ok, text: note });
+        }
         if configuration {
-            let session = SessionKey::thread(&id, &thread);
             chat.wake(&session, &note);
             BotChat::kick(Arc::clone(&chat), session);
             return Ok(BotReply {
@@ -548,12 +847,26 @@ pub async fn bots_approve_access(
             }
             .emit(&app);
         };
-        let message = chat.resume(&id, &thread, &note, &mut on_text)?;
-        BotChat::kick(Arc::clone(&chat), SessionKey::thread(&id, &thread));
-        Ok::<_, AppError>(BotReply {
-            ok: message.author == Author::Bot,
-            text: message.text,
-        })
+        match chat.resume(&id, &thread, &note, &mut on_text) {
+            Ok(message) => {
+                BotChat::kick(Arc::clone(&chat), session);
+                Ok::<_, AppError>(BotReply {
+                    ok: message.author == Author::Bot,
+                    text: message.text,
+                })
+            }
+            Err(BotError::Busy) => {
+                // This request's reply is already visible, but a newer turn may be running.
+                // The approval was applied once; queue only its continuation.
+                chat.wake(&session, &note);
+                BotChat::kick(Arc::clone(&chat), session);
+                Ok(BotReply {
+                    ok: true,
+                    text: note,
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
     })
     .await
 }
@@ -568,30 +881,46 @@ fn apply_access(
 ) -> Result<String, BotError> {
     Ok(match asked.kind {
         RequestKind::Project | RequestKind::Workers => {
-            let repo_id = asked.repo_id.clone().unwrap_or_default();
-            if !repos.repos().iter().any(|repo| repo.id == repo_id) {
-                return Err(BotError::UnknownRepo);
+            let repo_id = asked.repo_id.as_deref().ok_or(BotError::UnknownRepo)?;
+            let project = repos
+                .repos()
+                .into_iter()
+                .find(|repo| repo.id == repo_id)
+                .ok_or(BotError::UnknownRepo)?;
+            if asked.kind == RequestKind::Workers {
+                // A legacy card requested only worker coordination on an already-approved project.
+                // It can be settled, but must never create new access if that project was revoked.
+                if !bot_folder::grants(root, id)?
+                    .iter()
+                    .any(|grant| grant.id == repo_id)
+                {
+                    return Err(BotError::ProjectAccessRequired);
+                }
+                return Ok(format!(
+                    "Seu acesso a {} já permite ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
+                    project.name
+                ));
             }
-            let name = asked.items.first().cloned().unwrap_or_default();
-            let had_access = bot_folder::grants(root, id)?
-                .iter()
-                .any(|grant| grant.id == repo_id);
-            bot_folder::grant(
+            let worktree = main_team_worktree(repos, repo_id)?;
+            bot_folder::grant_after_preparing(
                 root,
                 id,
                 Grant {
-                    id: repo_id.clone(),
-                    name: name.clone(),
+                    id: project.id,
+                    name: project.name.clone(),
+                },
+                || prepare_bot_worktree_team(root, team, id, &worktree),
+                |created| {
+                    if let Some(member) = created
+                        && let Err(error) = team.dismiss_member(&member)
+                    {
+                        log::error!("could not remove an uncommitted project team member: {error}");
+                    }
                 },
             )?;
-            if let Err(error) = ensure_bot_project_team(root, repos, team, id, &repo_id) {
-                if !had_access {
-                    let _ = bot_folder::revoke(root, id, &repo_id);
-                }
-                return Err(error);
-            }
             format!(
-                "A pessoa aprovou seu acesso a {name}: você pode ler o projeto e coordenar workers nele. Retome a tarefa de onde parou."
+                "A pessoa aprovou seu acesso a {} para ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
+                project.name
             )
         }
         RequestKind::Commands => {
@@ -601,6 +930,7 @@ fn apply_access(
                 asked.items.join(", ")
             )
         }
+        RequestKind::GithubReview => return Err(BotError::UnknownRequest),
         RequestKind::Configuration => asked
             .configuration
             .as_ref()
@@ -617,27 +947,55 @@ pub fn ensure_bot_project_team(
     bot: &str,
     repo_id: &str,
 ) -> Result<(), BotError> {
-    let (worktree, _) = repos
+    let worktree = main_team_worktree(repos, repo_id)?;
+    ensure_bot_worktree_team(bots_dir, team, bot, &worktree)
+}
+
+fn main_team_worktree(repos: &dyn RegisteredRepos, repo_id: &str) -> Result<String, BotError> {
+    let worktrees = repos
         .team_worktrees(repo_id)
-        .map_err(|error| BotError::ProjectTeam(error.to_string()))?
-        .into_iter()
-        .find(|(_, is_main)| *is_main)
-        .ok_or_else(|| BotError::ProjectTeam("the project has no main worktree".to_owned()))?;
+        .map_err(BotError::ProjectTeam)?;
+    let mut mains = worktrees.into_iter().filter(|(_, is_main)| *is_main);
+    match (mains.next(), mains.next()) {
+        (Some((worktree, _)), None) => Ok(worktree),
+        _ => Err(BotError::ProjectTeam(
+            "the project does not have exactly one registered main worktree".to_owned(),
+        )),
+    }
+}
+
+/// Used only for an exact, already-authorized registered checkout.
+pub(crate) fn ensure_bot_worktree_team(
+    bots_dir: &Path,
+    team: &TeamService,
+    bot: &str,
+    worktree: &str,
+) -> Result<(), BotError> {
+    prepare_bot_worktree_team(bots_dir, team, bot, worktree).map(|_| ())
+}
+
+/// Prepare the coordinator in the exact Team, returning its ID only if this call created it.
+fn prepare_bot_worktree_team(
+    bots_dir: &Path,
+    team: &TeamService,
+    bot: &str,
+    worktree: &str,
+) -> Result<Option<String>, BotError> {
     if team
         .members()
         .map_err(|error| BotError::ProjectTeam(error.to_string()))?
         .iter()
         .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree)
     {
-        return Ok(());
+        return Ok(None);
     }
     let role = bot_folder::detail(bots_dir, bot)?.name;
     match team.add_member(NewTeamMember::Bot {
         bot_id: bot.to_owned(),
         role,
-        worktree: worktree.clone(),
+        worktree: worktree.to_owned(),
     }) {
-        Ok(_) => Ok(()),
+        Ok(member) => Ok(Some(member.id)),
         Err(error)
             if team.members().is_ok_and(|members| {
                 members.iter().any(|member| {
@@ -646,7 +1004,7 @@ pub fn ensure_bot_project_team(
             }) =>
         {
             let _ = error;
-            Ok(())
+            Ok(None)
         }
         Err(error) => Err(BotError::ProjectTeam(error.to_string())),
     }
@@ -681,7 +1039,7 @@ pub fn reconcile_project_teams(bots_dir: &Path, repos: &dyn RegisteredRepos, tea
     }
 }
 
-/// Refuses a bot's request to read a repository. The bot sees the refusal in the conversation.
+/// Refuses a bot's access request. The bot sees the refusal in the conversation.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_deny_access(
@@ -692,13 +1050,16 @@ pub async fn bots_deny_access(
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
-        let configuration =
+        let kind =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Denied, |asked| {
-                Ok(asked.kind == RequestKind::Configuration)
+                Ok(asked.kind)
             })?;
-        if configuration {
+        if matches!(kind, RequestKind::Configuration | RequestKind::GithubReview) {
             let session = SessionKey::thread(&id, &thread);
-            chat.wake(&session, bot_configuration::REFUSED);
+            let note = if kind == RequestKind::GithubReview {
+                "The owner refused to post this review. Do not publish or ask again without a new request."
+            } else { bot_configuration::REFUSED };
+            chat.wake(&session, note);
             BotChat::kick(Arc::clone(&chat), session);
         }
         Ok::<_, AppError>(())
@@ -706,34 +1067,7 @@ pub async fn bots_deny_access(
     .await
 }
 
-/// The repositories where a bot may start agents.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_worker_grants(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-) -> Result<Vec<Grant>, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || Ok::<_, AppError>(bot_folder::worker_grants(&root.0, &id)?)).await
-}
-
-/// Takes back the right to start agents in a repository. Returns where the bot still may.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_revoke_workers(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-    repo_id: String,
-) -> Result<Vec<Grant>, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || {
-        bot_folder::revoke_workers(&root.0, &id, &repo_id)?;
-        Ok::<_, AppError>(bot_folder::worker_grants(&root.0, &id)?)
-    })
-    .await
-}
-
-/// Takes back a repository a bot could read. Returns what it can still read.
+/// Takes back project access, including worker coordination. Returns the remaining projects.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_revoke_access(
@@ -786,6 +1120,31 @@ pub async fn bots_workers(
 ) -> Result<Vec<WorkerRow>, IpcError> {
     let orchestration = Arc::clone(orchestration.inner());
     run_blocking(move || Ok::<_, AppError>(orchestration.workers_of_bot(&id)?)).await
+}
+
+/// The persisted work items and current worker projections for a bot or one exact origin.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_work(
+    orchestration: State<'_, Arc<Orchestration>>,
+    root: State<'_, Arc<BotsRoot>>,
+    bot: String,
+    origin: Option<String>,
+) -> Result<Vec<crate::orchestration::bot_work::BotWorkItem>, IpcError> {
+    let orchestration = Arc::clone(orchestration.inner());
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        bot_folder::BotFolder::existing(&root.0, &bot)?;
+        if let Some(origin) = &origin
+            && !origin
+                .parse::<SessionKey>()
+                .is_ok_and(|key| key.bot() == bot)
+        {
+            return Err(AppError::ChangeRefused("Unknown bot work origin"));
+        }
+        Ok(orchestration.bot_work(&bot, origin.as_deref())?)
+    })
+    .await
 }
 
 /// One bot's settings, instructions and folder, for the details tab.
@@ -1329,6 +1688,95 @@ mod tests {
         let processes = BotProcesses::new(Arc::new(NoTerminals), bots);
         let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("open"));
         (chat, processes, database)
+    }
+
+    struct ProjectRepos(Vec<(String, bool)>);
+
+    impl RegisteredRepos for ProjectRepos {
+        fn repos(&self) -> Vec<crate::bots::bot_access::RepoRef> {
+            vec![crate::bots::bot_access::RepoRef {
+                id: "repo".into(),
+                name: "Documentation".into(),
+            }]
+        }
+
+        fn folders_of(&self, _: &str) -> Vec<std::path::PathBuf> {
+            vec![]
+        }
+
+        fn team_worktrees(&self, _: &str) -> Result<Vec<(String, bool)>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn project_approval_waits_for_the_team_and_legacy_cards_cannot_restore_access() {
+        let dir = TempDir::new().unwrap();
+        let (_, _, database) = parts(&dir);
+        let bots = dir.path().join("bots");
+        let project = dir.path().join("project").to_string_lossy().into_owned();
+        let repos = ProjectRepos(vec![(project.clone(), true)]);
+        let request = AccessRequest {
+            repo_id: Some("repo".into()),
+            ..AccessRequest::default()
+        };
+        let failing = TeamService::new(Arc::clone(&database), Box::new(|_| false));
+        assert!(matches!(
+            apply_access(&bots, "docs", "card", &repos, &failing, &request),
+            Err(BotError::ProjectTeam(_))
+        ));
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
+        assert!(failing.members().unwrap().is_empty());
+
+        let team = team_over(&database, &bots);
+        let legacy = AccessRequest {
+            kind: RequestKind::Workers,
+            ..request.clone()
+        };
+        assert!(matches!(
+            apply_access(&bots, "docs", "old-card", &repos, &team, &legacy),
+            Err(BotError::ProjectAccessRequired)
+        ));
+        let answer = apply_access(&bots, "docs", "card", &repos, &team, &request).unwrap();
+        assert!(answer.contains("ler o contexto e coordenar workers"));
+        assert_eq!(
+            bot_folder::grants(&bots, "docs").unwrap(),
+            [Grant {
+                id: "repo".into(),
+                name: "Documentation".into(),
+            }]
+        );
+        let members = team.members().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].worktree, project);
+        assert_eq!(members[0].bot_id.as_deref(), Some("docs"));
+        apply_access(&bots, "docs", "old-card", &repos, &team, &legacy).unwrap();
+        assert_eq!(team.members().unwrap().len(), 1);
+        bot_folder::revoke(&bots, "docs", "repo").unwrap();
+        assert!(matches!(
+            apply_access(&bots, "docs", "old-card", &repos, &team, &legacy),
+            Err(BotError::ProjectAccessRequired)
+        ));
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_failure_does_not_leave_a_new_project_team_member_or_grant() {
+        let dir = TempDir::new().unwrap();
+        let (_, _, database) = parts(&dir);
+        let bots = dir.path().join("bots");
+        let worktree = dir.path().join("project").to_string_lossy().into_owned();
+        let repos = ProjectRepos(vec![(worktree, true)]);
+        let team = team_over(&database, &bots);
+        // The destination of the atomic write is unavailable, but the old settings still read.
+        std::fs::create_dir(bots.join("docs").join("bot.json.tmp")).unwrap();
+        let request = AccessRequest {
+            repo_id: Some("repo".into()),
+            ..AccessRequest::default()
+        };
+        assert!(apply_access(&bots, "docs", "card", &repos, &team, &request).is_err());
+        assert!(team.members().unwrap().is_empty());
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
     }
 
     #[test]

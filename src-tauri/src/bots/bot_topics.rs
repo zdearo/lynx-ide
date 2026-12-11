@@ -17,9 +17,9 @@ const RESERVED: &str = "archive";
 const MAX_NAME: usize = 48;
 const MAX_INDEXED: usize = 40;
 const MAX_INDEX_CHARS: usize = 2000;
-const MAX_TOPIC_BYTES: usize = 64 * 1024;
+pub(super) const MAX_TOPIC_BYTES: usize = 64 * 1024;
 /// Keeps two writes from reading the same file and losing one of them.
-static WRITING: Mutex<()> = Mutex::new(());
+pub(super) static WRITING: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topic {
@@ -102,7 +102,7 @@ fn split(text: &str) -> (&str, &str) {
     }
 }
 
-fn topic_of(name: &str, text: &str) -> Topic {
+pub(super) fn topic_of(name: &str, text: &str) -> Topic {
     let field = |key: &str| {
         split(text)
             .0

@@ -17,6 +17,7 @@ pub struct ToolRouter {
     /// Handles the `bot_*` tools. Absent until the bots are connected, and their calls then fall
     /// through to the browser, which answers them as unknown.
     bots: Option<Arc<dyn ToolHandler>>,
+    triggers: Option<Arc<dyn ToolHandler>>,
 }
 
 impl ToolRouter {
@@ -25,6 +26,7 @@ impl ToolRouter {
             browser,
             orchestration,
             bots: None,
+            triggers: None,
         }
     }
 
@@ -32,10 +34,25 @@ impl ToolRouter {
         self.bots = Some(bots);
         self
     }
+    pub fn with_triggers(mut self, triggers: Arc<dyn ToolHandler>) -> Self {
+        self.triggers = Some(triggers);
+        self
+    }
 }
 
 impl ToolHandler for ToolRouter {
     fn call(&self, session_id: &str, agent: &str, tool: &str, arguments: Value) -> Value {
+        if session_id
+            .parse::<crate::bots::conversation_key::SessionKey>()
+            .is_ok_and(|key| key.is_trigger_thread())
+        {
+            return match &self.triggers {
+                Some(handler) => handler.call(session_id, agent, tool, arguments),
+                None => {
+                    serde_json::json!({"isError":true,"content":[{"type":"text","text":"The trigger runtime is unavailable."}]})
+                }
+            };
+        }
         if let Some(bots) = self
             .bots
             .as_ref()

@@ -45,15 +45,50 @@ describe("BotReplyContent", () => {
     expect(markup).not.toContain(copy.bots.chat.uiCut);
   });
 
-  it("shows an expandable thinking summary and closed UI during streaming", () => {
+  it("shows an expandable thinking summary but not closed UI during streaming", () => {
     const markup = render(
       `\`\`\`lynx-progress\nChecking totals.\n\`\`\`\n\n\`\`\`lynx-ui\n${SPEC}\n\`\`\`\n\nNext…`,
       "streaming",
     );
     expect(markup).toContain('aria-expanded="false"');
     expect(markup).toContain(copy.bots.chat.thinkingSummary);
-    expect(markup).toContain("Escolha uma opção");
+    expect(markup).not.toContain("Escolha uma opção");
     expect(markup).toContain("Next…");
+  });
+
+  it("reveals a usable form without showing an earlier disabled version", () => {
+    const form = JSON.stringify({
+      root: "form",
+      elements: {
+        form: {
+          type: "Form",
+          props: { title: "Prazo", submitLabel: "Confirmar" },
+          children: ["day"],
+        },
+        day: {
+          type: "ChoiceField",
+          props: { label: "Dia", options: ["Hoje", "Sexta"] },
+          children: [],
+        },
+      },
+    });
+    const text = `Qual dia funciona?\n\n\`\`\`lynx-ui\n${form}\n\`\`\`\n\nConfirme o dia a seguir.`;
+    const atState = (state: "streaming" | "complete") =>
+      renderToStaticMarkup(
+        createElement(BotReplyContent, {
+          text,
+          state,
+          onRespond: async () => undefined,
+        }),
+      );
+
+    expect(atState("streaming")).not.toContain("<form");
+    const completed = atState("complete");
+    expect(completed).toMatch(/<button[^>]*type="submit"/);
+    expect(completed.indexOf("Confirme o dia a seguir.")).toBeLessThan(
+      completed.indexOf("<form"),
+    );
+    expect(atState("complete")).not.toMatch(/<button[^>]*\sdisabled(?:[=>\s])/);
   });
 
   it("shows a readable notice, not the JSON, for a block that never closed", () => {
@@ -95,6 +130,6 @@ describe("BotReplyContent", () => {
 
     expect(markup).not.toContain("max-w-prose");
     expect(markup).toContain("min-w-0");
-    expect(markup).toContain("Escolha uma opção");
+    expect(markup).not.toContain("Escolha uma opção");
   });
 });

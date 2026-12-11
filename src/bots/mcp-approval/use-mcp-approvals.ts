@@ -14,7 +14,10 @@ import { unwrap } from "@/lib/ipc-result";
  * they changed. An answer is sent once: its request leaves the list when the app accepts it. A read that finishes
  * after a newer one is dropped, so an old reply never brings back a request that was already answered.
  */
-export function useMcpApprovals(botId: string, conversation: ConversationRef) {
+export function useMcpApprovals(
+  botId: string | null,
+  conversation: ConversationRef,
+) {
   const { kind, id } = conversation;
   const key = `${botId}:${kind}:${id}`;
   const [state, setState] = useState<{
@@ -26,10 +29,12 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
     null,
   );
   const reads = useRef(0);
+  const invalidate = useCallback(() => ++reads.current, []);
   const flying = useRef(new Set<string>());
 
   const read = useCallback(() => {
-    const turn = ++reads.current;
+    if (!botId) return;
+    const turn = invalidate();
     unwrap(commands.botsMcpPending(botId, { kind, id }))
       .then((found) => {
         if (turn === reads.current) setState({ key, items: found });
@@ -38,9 +43,10 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
         if (turn === reads.current)
           setError({ key, message: errorMessage(failure) });
       });
-  }, [botId, kind, id, key]);
+  }, [botId, kind, id, key, invalidate]);
 
   useEffect(() => {
+    if (!botId) return;
     void read();
     let stop: (() => void) | undefined;
     let cancelled = false;
@@ -61,13 +67,14 @@ export function useMcpApprovals(botId: string, conversation: ConversationRef) {
       });
     return () => {
       cancelled = true;
+      invalidate();
       stop?.();
     };
-  }, [botId, kind, id, read]);
+  }, [botId, kind, id, read, invalidate]);
 
   const answer = useCallback(
     async (requestId: string, approve: boolean) => {
-      if (!canAnswer(flying.current, requestId)) return;
+      if (!botId || !canAnswer(flying.current, requestId)) return;
       flying.current.add(requestId);
       setBusy(new Set(flying.current));
       setError(null);

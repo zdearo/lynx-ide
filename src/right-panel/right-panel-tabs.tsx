@@ -1,8 +1,5 @@
 import type { ComponentType } from "react";
 import { BrowserTabPanel } from "@/browser/BrowserTabPanel";
-import { BotAgentsPanel } from "@/bots/BotAgentsPanel";
-import { BotBrowserPanel } from "@/bots/BotBrowserPanel";
-import { BotDetailsPanel } from "@/bots/BotDetailsPanel";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import {
   GitDiffIcon,
@@ -15,10 +12,6 @@ import type { IconComponent } from "@/components/icons/icon-component";
 
 import { FilesPanel } from "@/files/FilesPanel";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
-import {
-  BOT_PANEL_TAB_META,
-  type BotPanelTabId,
-} from "@/right-panel/bot-panel-tabs";
 import type {
   RightPanelTabId,
   WorkspaceSection,
@@ -69,16 +62,3 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
     panel: WorkspaceNotes,
   },
 ];
-
-const BOT_PANELS: Record<BotPanelTabId, ComponentType> = {
-  "bot-details": BotDetailsPanel,
-  "bot-agents": BotAgentsPanel,
-  "bot-browser": BotBrowserPanel,
-};
-
-/** The side panel while the Bots view is open: what the picked bot is set up to do, and its browser. */
-export const BOT_RIGHT_PANEL_TABS: readonly RightPanelTab[] =
-  BOT_PANEL_TAB_META.map((tab) => ({
-    ...tab,
-    panel: BOT_PANELS[tab.id],
-  }));

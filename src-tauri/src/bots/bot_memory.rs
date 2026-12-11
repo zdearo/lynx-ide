@@ -24,9 +24,9 @@ pub const MAX_BYTES: usize = 24 * 1024;
 const MAX_ENTRY_CHARS: usize = 1000;
 const MAX_ENTRY_LINES: usize = 20;
 /// The most the person may save by hand, so the file cannot grow without end.
-const MAX_FILE_BYTES: usize = 256 * 1024;
+pub(super) const MAX_FILE_BYTES: usize = 256 * 1024;
 /// Keeps two writes from reading the same file and losing one of them.
-static WRITING: Mutex<()> = Mutex::new(());
+pub(super) static WRITING: Mutex<()> = Mutex::new(());
 
 /// The memory as the details tab shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

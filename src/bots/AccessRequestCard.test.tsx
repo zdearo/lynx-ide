@@ -41,6 +41,37 @@ describe("AccessRequestCard", () => {
     expect(markup).toContain("Refuse");
   });
 
+  it("shows the exact repository, revision and outgoing comment", () => {
+    const markup = render({
+      kind: "githubReview",
+      githubReview: {
+        repository: "demo/service",
+        generation: "revision-guard",
+        review: {
+          number: 42,
+          revision: { headSha: "expectedhead", baseSha: "expectedbase" },
+          draft: {
+            body: "<demo issue>",
+            comments: [
+              {
+                path: "src/sample.rs",
+                line: 7,
+                side: "RIGHT",
+                body: "Please add a test.",
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(markup).toContain("demo/service #42");
+    expect(markup).toContain("expectedhead");
+    expect(markup).toContain("&lt;demo issue&gt;");
+    expect(markup).toContain("src/sample.rs:7");
+    expect(markup).toContain("Post review");
+    expect(markup).not.toContain("revision-guard");
+  });
+
   it("disables both answers while its decision is on its way, so it cannot be sent twice", () => {
     const markup = render(
       { configuration: { operation: "updateInstructions", instructions: "x" } },

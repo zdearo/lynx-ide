@@ -28,7 +28,26 @@ export function AccessRequestCard({
   const state = request.state ?? "pending";
   const change = request.configuration ?? null;
   const operation = change?.operation;
-  const rows = change ? configurationRows(change) : null;
+  const review = kind === "githubReview" ? request.githubReview : null;
+  const rows = review
+    ? [
+        {
+          label: text.githubReview.pull,
+          value: `${review.repository} #${review.review.number}`,
+        },
+        {
+          label: text.githubReview.head,
+          value: review.review.revision.headSha,
+        },
+        { label: text.githubReview.comment, value: review.review.draft.body },
+        ...(review.review.draft.comments ?? []).map((comment) => ({
+          label: `${comment.path}:${comment.line} · ${comment.side}`,
+          value: comment.body,
+        })),
+      ]
+    : change
+      ? configurationRows(change)
+      : null;
   const title = operation
     ? text.configuration[operation]
     : (text.kinds[kind] ?? text.kindFallback);
@@ -75,12 +94,16 @@ export function AccessRequestCard({
       )}
       <p className="whitespace-pre-wrap">{reason}</p>
       <p className="text-meta text-muted-foreground">
-        {applied ? text.configuration.applied : text.states[state]}
+        {review && state === "approved"
+          ? text.githubReview.requested
+          : applied
+            ? text.configuration.applied
+            : text.states[state]}
       </p>
       {isPending(request) && (
         <div className="flex gap-2" aria-busy={busy}>
           <Button size="sm" disabled={busy} onClick={() => onDecide(true)}>
-            {text.approve}
+            {review ? text.githubReview.post : text.approve}
           </Button>
           <Button
             size="sm"

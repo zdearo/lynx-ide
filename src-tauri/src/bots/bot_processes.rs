@@ -67,11 +67,14 @@ struct Started {
 /// for it. The app wakes the bot.
 pub type Ended = Arc<dyn Fn(&SessionKey, &str) + Send + Sync>;
 
+type Changed = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub struct BotProcesses {
     host: Arc<dyn CommandHost>,
     bots_dir: std::path::PathBuf,
     started: Mutex<HashMap<String, Vec<Started>>>,
     ended: Arc<OnceLock<Ended>>,
+    changed: OnceLock<Changed>,
     poll: Duration,
 }
 
@@ -82,6 +85,7 @@ impl BotProcesses {
             bots_dir,
             started: Mutex::new(HashMap::new()),
             ended: Arc::new(OnceLock::new()),
+            changed: OnceLock::new(),
             poll: POLL,
         }
     }
@@ -89,6 +93,16 @@ impl BotProcesses {
     /// Says what to do when a command ends by itself. Set once the app can wake a bot.
     pub fn on_ended(&self, hook: Ended) {
         let _ = self.ended.set(hook);
+    }
+
+    pub fn on_changed(&self, notify: Changed) {
+        let _ = self.changed.set(notify);
+    }
+
+    fn notify(&self, bot: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(bot);
+        }
     }
 
     /// Looks at a command until it ends, and tells the hook if nobody stopped it.
@@ -151,6 +165,8 @@ impl BotProcesses {
                 list.remove(index);
             }
         }
+        drop(started);
+        self.notify(bot);
         Ok(session)
     }
 
@@ -186,6 +202,8 @@ impl BotProcesses {
         // Before the terminal closes, so the watcher sees a stop and not an end.
         one.stopped.store(true, Ordering::SeqCst);
         self.host.stop(session);
+        drop(started);
+        self.notify(bot);
         Ok(())
     }
 

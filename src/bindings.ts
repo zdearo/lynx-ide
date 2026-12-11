@@ -61,6 +61,12 @@ export const commands = {
 	botsGet: (id: string) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_get", { id })),
 	/**  One thread of a bot, oldest message first. */
 	botsConversation: (id: string, thread: string) => typedError<ChatMessage_Serialize[], IpcError>(__TAURI_INVOKE("bots_conversation", { id, thread })),
+	/**  Returns at most one window of history, plus outstanding decisions. */
+	botsConversationPage: (conversation: string, before: string | null, around: string | null, after: string | null, limit: number) => typedError<ConversationPage_Serialize, IpcError>(__TAURI_INVOKE("bots_conversation_page", { conversation, before, around, after, limit })),
+	/**  The recent executions and the traces for messages in the visible page. */
+	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
+	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate_Serialize, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
+	botsTriggers: (botId: string, request: TriggerRequest_Deserialize) => typedError<BotTriggerView_Serialize, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -74,22 +80,24 @@ export const commands = {
 	botsDelete: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_delete", { id })),
 	/**  What deleting a bot takes with it, for the confirmation. Changes nothing. */
 	botsDeleteImpact: (id: string) => typedError<DeleteImpact, IpcError>(__TAURI_INVOKE("bots_delete_impact", { id })),
-	/**  The repositories a bot may read, as the person granted them. */
+	/**  The projects in which the person let a bot read and coordinate workers. */
 	botsGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_grants", { id })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
-	/**  Refuses a bot's request to read a repository. The bot sees the refusal in the conversation. */
+	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
 	botsDenyAccess: (id: string, thread: string, messageId: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_deny_access", { id, thread, messageId })),
-	/**  Takes back a repository a bot could read. Returns what it can still read. */
+	/**  Takes back project access, including worker coordination. Returns the remaining projects. */
 	botsRevokeAccess: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_access", { id, repoId })),
-	/**  The repositories where a bot may start agents. */
-	botsWorkerGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_worker_grants", { id })),
-	/**  Takes back the right to start agents in a repository. Returns where the bot still may. */
-	botsRevokeWorkers: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_workers", { id, repoId })),
 	/**  The workers a bot started, and whether each still runs, for the bot's agents tab. */
 	botsWorkers: (id: string) => typedError<WorkerRow[], IpcError>(__TAURI_INVOKE("bots_workers", { id })),
+	/**  The persisted work items and current worker projections for a bot or one exact origin. */
+	botsWork: (bot: string, origin: string | null) => typedError<BotWorkItem[], IpcError>(__TAURI_INVOKE("bots_work", { bot, origin })),
 	/**  Changes a bot's engine, model and team. Its name, colour and instructions stay as they are. */
 	botsUpdateSetup: (id: string, setup: BotSetup) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_setup", { id, setup })),
+	/**  Reads the optional project context; an absent project never implies authority. */
+	botsDefaultProject: (id: string) => typedError<string | null, IpcError>(__TAURI_INVOKE("bots_default_project", { id })),
+	/**  Sets project context independently of project grants and team membership. */
+	botsSetDefaultProject: (id: string, projectId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("bots_set_default_project", { id, projectId })),
 	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
 	botsSetApprovalMode: (id: string, mode: ApprovalMode) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_set_approval_mode", { id, mode })),
 	/**  Whether a Jev key is saved. */
@@ -102,6 +110,9 @@ export const commands = {
 	botsJevTest: () => typedError<JevTest, IpcError>(__TAURI_INVOKE("bots_jev_test")),
 	/**  The command patterns a bot may run, for the details tab. */
 	botsAllowedCommands: (id: string) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_allowed_commands", { id })),
+	botsExecutionSettings: (bot: string) => typedError<ExecutionSettings, string>(__TAURI_INVOKE("bots_execution_settings", { bot })),
+	botsExecutionSetMode: (bot: string, mode: ExecutionMode) => typedError<null, string>(__TAURI_INVOKE("bots_execution_set_mode", { bot, mode })),
+	botsExecutionHostGrant: (bot: string, hostId: string, change: HostGrantChange, taskId: string | null) => typedError<null, string>(__TAURI_INVOKE("bots_execution_host_grant", { bot, hostId, change, taskId })),
 	/**  Lets a bot run the command patterns, one per entry. Returns the patterns after it. */
 	botsAllowCommands: (id: string, patterns: string[]) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_allow_commands", { id, patterns })),
 	/**  Takes a command pattern back from a bot. Returns the patterns after it. */
@@ -114,6 +125,14 @@ export const commands = {
 	botsMemory: (id: string) => typedError<MemoryView, IpcError>(__TAURI_INVOKE("bots_memory", { id })),
 	/**  Replaces the bot's memory with what the person wrote. */
 	botsMemorySave: (id: string, text: string) => typedError<MemoryView, IpcError>(__TAURI_INVOKE("bots_memory_save", { id, text })),
+	botsHomeList: (id: string) => typedError<BotHomeIndex, BotHomeFailure>(__TAURI_INVOKE("bots_home_list", { id })),
+	botsHomeRead: (id: string, file: BotHomeFile) => typedError<BotHomeDocument, BotHomeFailure>(__TAURI_INVOKE("bots_home_read", { id, file })),
+	botsHomeSave: (id: string, file: BotHomeFile, expected: string, text: string) => typedError<BotHomeDocument, BotHomeFailure>(__TAURI_INVOKE("bots_home_save", { id, file, expected, text })),
+	/**
+	 *  Saves one finished, non-confidential reply as a new published Markdown report. Never accepts
+	 *  frontend-supplied Markdown: the chosen message has to exist in the exact direct thread.
+	 */
+	botsHomeSaveReply: (id: string, thread: string, message: string, name: string) => typedError<null, BotHomeFailure>(__TAURI_INVOKE("bots_home_save_reply", { id, thread, message, name })),
 	/**  The threads of a bot, the most recently active first. A bot with none gets its first. */
 	botsThreads: (id: string) => typedError<ThreadSummary[], IpcError>(__TAURI_INVOKE("bots_threads", { id })),
 	/**  Starts a new thread with a bot. */
@@ -157,14 +176,24 @@ export const commands = {
 	channelsStop: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("channels_stop", { id })),
 	/**  The skills a bot has, for the details tab. */
 	botsSkills: (id: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skills", { id })),
+	/**  Lists installed skills and their activation state. The runtime only loads enabled copies. */
+	botsSkillsInventory: (id: string) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skills_inventory", { id })),
+	botsSkillPreview: (id: string, path: string) => typedError<BotSkillPreview, IpcError>(__TAURI_INVOKE("bots_skill_preview", { id, path })),
+	botsSkillInspect: (id: string, name: string) => typedError<BotSkillPreview, IpcError>(__TAURI_INVOKE("bots_skill_inspect", { id, name })),
+	botsSkillInstallReviewed: (id: string, path: string, name: string, digest: string) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_install_reviewed", { id, path, name, digest })),
+	botsSkillSetEnabled: (id: string, name: string, enabled: boolean) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_set_enabled", { id, name, enabled })),
 	/**  Copies a skill folder the person picked into the bot. Returns the bot's skills after it. */
 	botsSkillAdd: (id: string, path: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_add", { id, path })),
 	/**  Takes a skill out of the bot. Returns the bot's skills after it. */
 	botsSkillRemove: (id: string, name: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_remove", { id, name })),
+	botsCatalog: (botId: string, request: CatalogRequest) => typedError<CatalogView, IpcError>(__TAURI_INVOKE("bots_catalog", { botId, request })),
 	/**  The MCP servers a bot has, by name and where each runs. Their secrets are not listed. */
 	botsMcpServers: (id: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_servers", { id })),
-	/**  Adds the MCP servers in a `{"mcpServers": {...}}` config to a bot. Returns the bot's servers after it. */
-	botsMcpAdd: (id: string, config: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add", { id, config })),
+	/**  Reviews the configured endpoint(s) without launching anything or returning authentication data. */
+	botsMcpReview: (id: string, config: string) => typedError<BotMcpReview, IpcError>(__TAURI_INVOKE("bots_mcp_review", { id, config })),
+	botsMcpAddReviewed: (id: string, config: string, digest: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add_reviewed", { id, config, digest })),
+	/**  Tests a saved server by initialization and tool discovery, not by calling the tools. */
+	botsMcpProbe: (id: string, name: string) => typedError<BotMcpProbe, IpcError>(__TAURI_INVOKE("bots_mcp_probe", { id, name })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
 	botsMcpRemove: (id: string, name: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_remove", { id, name })),
 	botsMcpRules: (bot: string) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_rules", { bot })),
@@ -173,11 +202,7 @@ export const commands = {
 	 *  `tools` holds only the named ones.
 	 */
 	botsMcpSetRule: (bot: string, server: string, mode: RuleMode, tools: string[]) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_set_rule", { bot, server, mode, tools })),
-	botsMcpGrants: (bot: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grants", { bot })),
-	/**  Grants the named tools of one of a bot's servers, for the connection the server has now. */
-	botsMcpGrant: (bot: string, server: string, tools: string[]) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grant", { bot, server, tools })),
-	botsMcpRevokeGrant: (bot: string, server: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_revoke_grant", { bot, server })),
-	/**  The requests a conversation's bot waits on. A channel shows none for a bot with a confidential source. */
+	/**  The pending requests for this conversation, never requests from another conversation. */
 	botsMcpPending: (bot: string, conversation: ConversationRef) => typedError<PendingView[], IpcError>(__TAURI_INVOKE("bots_mcp_pending", { bot, conversation })),
 	/**
 	 *  Answers a request in its own conversation. A literal configuration proposal is dispatched
@@ -556,6 +581,9 @@ export const commands = {
 /** Events */
 export const events = {
 	agentStatusChanged: makeEvent<AgentStatusChanged>("agent-status-changed"),
+	botActivityChanged: makeEvent<BotActivityChanged>("bot-activity-changed"),
+	botCommandsChanged: makeEvent<BotCommandsChanged>("bot-commands-changed"),
+	botConnectionsChanged: makeEvent<BotConnectionsChanged>("bot-connections-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
 	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
@@ -583,7 +611,10 @@ export const events = {
 
 /* Types */
 /**  A bot's request, as the chat shows it. */
-export type AccessRequest = {
+export type AccessRequest = AccessRequest_Serialize | AccessRequest_Deserialize;
+
+/**  A bot's request, as the chat shows it. */
+export type AccessRequest_Deserialize = {
 	kind?: RequestKind,
 	/**  What is asked: the project's name, or the command patterns. */
 	items?: string[],
@@ -592,10 +623,55 @@ export type AccessRequest = {
 	state?: AccessState,
 	/**  The change a configuration request proposes; applied only when the person approves it. */
 	configuration?: ConfigurationChange | null,
+	githubReview?: PreparedGitHubReview | null,
+	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
+	afterReply?: string | null,
+};
+
+/**  A bot's request, as the chat shows it. */
+export type AccessRequest_Serialize = {
+	kind: RequestKind,
+	/**  What is asked: the project's name, or the command patterns. */
+	items: string[],
+	/**  The project asked for, when the kind is `project`. */
+	repoId: string | null,
+	state: AccessState,
+	/**  The change a configuration request proposes; applied only when the person approves it. */
+	configuration: ConfigurationChange | null,
+	githubReview?: PreparedGitHubReview | null,
+	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
+	afterReply?: string | null,
 };
 
 /**  Where an access request stands. A request is answered once: pending becomes approved or denied. */
 export type AccessState = "pending" | "approved" | "denied";
+
+export type ActivityKind = "read" | "search" | "edit" | "command" | "worker" | "review" | "tool";
+
+export type ActivityOutcome = "running" | "finished" | "failed" | "stopped" | "interrupted";
+
+export type ActivityRun = {
+	id: string,
+	replyId: string,
+	author: string,
+	startedAtMs: number | null,
+	finishedAtMs: number | null,
+	state: ActivityOutcome,
+	steps: ActivityStep[],
+	omitted: number,
+};
+
+export type ActivitySnapshot = {
+	revision: number,
+	runs: ActivityRun[],
+	removedReplies: string[],
+};
+
+export type ActivityStep = {
+	id: number,
+	kind: ActivityKind,
+	state: ActivityOutcome,
+};
 
 /**  How far an agent may go in the page. */
 export type AgentBrowserAccess = 
@@ -674,6 +750,21 @@ export type Author = "user" | "bot" |
 /**  What a bell from a program does. Sound is left out: the terminal engine only reports the bell. */
 export type BellStyle = "none" | "visual";
 
+/**  A durable activity snapshot changed. This event is only an invalidation. */
+export type BotActivityChanged = {
+	thread: string,
+};
+
+/**  The background commands of one bot changed. */
+export type BotCommandsChanged = {
+	bot: string,
+};
+
+/**  A bot's connection state or deliveries changed. The UI reads the snapshot through IPC. */
+export type BotConnectionsChanged = {
+	bot: string,
+};
+
 /**  A bot as its details tab shows it: the summary, the instructions the user wrote, and its folder. */
 export type BotDetail = {
 	id: string,
@@ -685,6 +776,42 @@ export type BotDetail = {
 	instructions: string,
 	folder: string,
 	team: string | null,
+};
+
+export type BotHomeDocument = {
+	text: string,
+	revision: string,
+};
+
+export type BotHomeFailure = {
+	kind: BotHomeFailureKind,
+};
+
+export type BotHomeFailureKind = "unknownBot" | "conflict" | "notFound" | "tooLarge" | "invalidName" | "invalidRequest" | "confidential" | "stopped" | "other";
+
+export type BotHomeFile = { kind: "instructions" } | { kind: "memory" } | { kind: "topic"; name: string } | { kind: "report"; name: string; version: number };
+
+export type BotHomeIndex = {
+	topics: BotHomeTopic[],
+	reports: BotHomeReport[],
+};
+
+export type BotHomeReport = {
+	name: string,
+	versions: number[],
+};
+
+export type BotHomeTopic = {
+	name: string,
+	title: string,
+};
+
+export type BotMcpProbe = { status: "connected"; tools: string[] } | { status: "failed"; message: string };
+
+export type BotMcpReview = {
+	servers: BotMcpServer[],
+	replacing: string[],
+	digest: string,
 };
 
 /**  A server as the details tab lists it. Its environment and headers stay out of it. */
@@ -745,6 +872,14 @@ export type BotSkill = {
 	description: string,
 };
 
+export type BotSkillPreview = {
+	name: string,
+	markdown: string,
+	files: string[],
+	/**  Pins the reviewed contents to what install will write. */
+	digest: string,
+};
+
 /**  A bot as the bots screen lists it. */
 export type BotSummary = {
 	id: string,
@@ -755,6 +890,22 @@ export type BotSummary = {
 	team: string | null,
 };
 
+export type BotTriggerView = BotTriggerView_Serialize | BotTriggerView_Deserialize;
+
+export type BotTriggerView_Deserialize = {
+	triggers: TriggerView_Deserialize[],
+	sources: TriggerSource[],
+	runs: TriggerRunView[],
+	projectionCleanupPending: boolean | null,
+};
+
+export type BotTriggerView_Serialize = {
+	triggers: TriggerView_Serialize[],
+	sources: TriggerSource[],
+	runs: TriggerRunView[],
+	projectionCleanupPending?: boolean | null,
+};
+
 /**
  *  A bot's turns changed: one was queued, started, answered, cancelled, or interrupted. The screen reads
  *  the turns and the conversation again. `thread` is the chat's key, `bot:<id>:<thread>`.
@@ -762,6 +913,34 @@ export type BotSummary = {
 export type BotTurnsChanged = {
 	thread: string,
 };
+
+export type BotWorkItem = {
+	/**  Stable for a task through retries. A member and its terminal can be reused for another task. */
+	id: string,
+	memberId: string,
+	role: string,
+	task: string,
+	acceptance: string,
+	teamWorktree: string,
+	executionWorktree: string,
+	/**  A current terminal that can be opened, never a historical assignment's reused terminal. */
+	sessionId: string | null,
+	origin: string | null,
+	status: BotWorkStatus,
+	dependsOn: string[],
+	reports: BotWorkReport[],
+};
+
+export type BotWorkReport = {
+	id: string,
+	kind: string,
+	body: string,
+	createdAt: UnixSecs,
+	/**  A captured Team change record is available by this report id. No inferred file or test status. */
+	hasChanges: boolean,
+};
+
+export type BotWorkStatus = "queued" | "waiting" | "working" | "needsYou" | "turnEnded" | "done" | "failed" | "stopped" | "disconnected" | "unknown";
 
 /**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
 export type BotsConfig = {
@@ -884,6 +1063,42 @@ export type BrowserThumbnailChanged = {
 	png: string,
 };
 
+export type CatalogAccountView = {
+	id: string,
+	provider: CatalogProvider,
+	label: string,
+	assigned: boolean,
+	officialGithub: boolean,
+	repository: string | null,
+};
+
+export type CatalogPrompt = {
+	id: string,
+	provider: CatalogProvider,
+	url: string,
+	code: string | null,
+	needsConnectionCode: boolean,
+	retryAfterSecs: number,
+};
+
+export type CatalogProvider = "github" | "linear" | "sentry";
+
+export type CatalogRepositoryView = {
+	id: string,
+	label: string,
+};
+
+export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider; clientId: string | null } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
+
+export type CatalogView = {
+	accounts: CatalogAccountView[],
+	prompt: CatalogPrompt | null,
+	repositories: CatalogRepositoryView[],
+	githubConfigured: boolean,
+	officialGithubReady: boolean,
+	remoteRevoked: boolean,
+};
+
 export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
 
 /**  One path as Git reports it: what is staged and what is not, which can differ. */
@@ -982,7 +1197,7 @@ export type ChatMessage_Deserialize = {
 	at: UnixSecs,
 	speaker?: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
-	request?: AccessRequest | null,
+	request?: AccessRequest_Deserialize | null,
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
@@ -999,7 +1214,7 @@ export type ChatMessage_Serialize = {
 	at: UnixSecs,
 	speaker: string | null,
 	/**  Set on a message that asks the person for access to a repository. */
-	request?: AccessRequest | null,
+	request?: AccessRequest_Serialize | null,
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
@@ -1073,9 +1288,81 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
+export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "createDirect"; publicOrigin: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
+
+export type ConnectionDelivery = {
+	id: number,
+	at: number,
+	kind: DeliveryKind,
+	runId: string | null,
+};
+
+export type ConnectionKind = "generic" | "github" | "githubEvents";
+
 export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "offline" | "unsupported";
 
+export type ConnectionUpdate = ConnectionUpdate_Serialize | ConnectionUpdate_Deserialize;
+
+export type ConnectionUpdate_Deserialize = {
+	connections: ConnectionView_Deserialize[],
+	signingSecret: string | null,
+};
+
+export type ConnectionUpdate_Serialize = {
+	connections: ConnectionView_Serialize[],
+	signingSecret: string | null,
+};
+
+export type ConnectionView = ConnectionView_Serialize | ConnectionView_Deserialize;
+
+export type ConnectionView_Deserialize = {
+	id: string,
+	relay: string,
+	url: string,
+	localUrl?: string | null,
+	kind: ConnectionKind,
+	signingVersion?: number | null,
+	repo: string,
+	enabled: boolean,
+	tested: boolean,
+	recent: ConnectionDelivery[],
+};
+
+export type ConnectionView_Serialize = {
+	id: string,
+	relay: string,
+	url: string,
+	localUrl?: string | null,
+	kind: ConnectionKind,
+	signingVersion?: number | null,
+	repo: string,
+	enabled: boolean,
+	tested: boolean,
+	recent: ConnectionDelivery[],
+};
+
 export type ConversationKind = "thread" | "channel";
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage = ConversationPage_Serialize | ConversationPage_Deserialize;
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage_Deserialize = {
+	messages: ChatMessage_Deserialize[],
+	olderCursor: string | null,
+	newerCursor: string | null,
+	/**  Pending access requests outside the window, so paging never hides a decision. */
+	pendingRequests: ChatMessage_Deserialize[],
+};
+
+/**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
+export type ConversationPage_Serialize = {
+	messages: ChatMessage_Serialize[],
+	olderCursor: string | null,
+	newerCursor: string | null,
+	/**  Pending access requests outside the window, so paging never hides a decision. */
+	pendingRequests: ChatMessage_Serialize[],
+};
 
 /**  A conversation a person answers in, as the screens name it: a thread of the bot, or a channel it is in. */
 export type ConversationRef = {
@@ -1131,6 +1418,8 @@ export type DeleteImpact = {
 	/**  The workers the bot started that still run; deleting the bot stops them. */
 	runningWorkers: number,
 };
+
+export type DeliveryKind = "test" | "received";
 
 /**  What a file's diff compares. Every source gives the two texts the interface shows side by side. */
 export type DiffSource = 
@@ -1210,6 +1499,24 @@ export type EngineStatus = {
 	path: string,
 };
 
+export type ExecutionMode = "legacy" | "worktree";
+
+export type ExecutionSettings = {
+	mode: ExecutionMode,
+	isolationError: string | null,
+	alwaysHosts: string[],
+	tasks: ExecutionTask[],
+};
+
+export type ExecutionTask = {
+	id: string,
+	title: string,
+	hostId: string,
+	worktree: string,
+	accessGranted: boolean,
+	hostError: string | null,
+};
+
 /**  A side that is `None` does not exist there: a new file has no original, a deleted one no modified. */
 export type FileDiff = {
 	original: string | null,
@@ -1272,21 +1579,29 @@ export type GitHubAccount = {
 	organizations: string[],
 };
 
-/**  A repository the person let a bot read. The name is kept from the approval, for the screen. */
+export type GitHubInlineComment = {
+	path: string,
+	line: number,
+	side: GitHubReviewSide,
+	body: string,
+};
+
+export type GitHubPrRevision = {
+	headSha: string,
+	baseSha: string,
+};
+
+export type GitHubReviewDraft = {
+	body: string,
+	comments?: GitHubInlineComment[],
+};
+
+export type GitHubReviewSide = "LEFT" | "RIGHT";
+
+/**  A project the person let a bot read and coordinate workers in. */
 export type Grant = {
 	id: string,
 	name: string,
-};
-
-/**
- *  One confidential grant of a bot's server, as the grant screen shows it. `current` says whether the connection
- *  is still the one the grant was made for; a stale grant does nothing until the person grants again.
- */
-export type GrantView = {
-	server: string,
-	tools: string[],
-	fingerprint: string,
-	current: boolean,
 };
 
 export type HarnessId = "claude" | "codex" | "opencode" | "omp";
@@ -1304,6 +1619,8 @@ export type HookInstallStatus = {
 	events: string[],
 	detail: string | null,
 };
+
+export type HostGrantChange = "allow" | "allowTask" | "revoke" | "revokeTask";
 
 export type HostSetupManager = "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk";
 
@@ -1401,6 +1718,12 @@ export type LinkedFolderPreview = {
 export type LiveCredentials = {
 	url: string,
 	token: string,
+};
+
+export type ManagedBotSkill = {
+	name: string,
+	description: string,
+	enabled: boolean,
 };
 
 /**  One person's answer to one held request: which bot and conversation, which request, and the decision. */
@@ -1575,6 +1898,16 @@ export type PlanWindow = {
 	usedPercent: number,
 	/**  Unix seconds when the window starts over. */
 	resetsAt: UnixSecs | null,
+};
+
+/**
+ *  The exact review shown in the one-shot owner's approval card. `generation` is an opaque
+ *  identifier, never a bearer credential. Re-linking invalidates a prepared review.
+ */
+export type PreparedGitHubReview = {
+	repository: string,
+	generation: string,
+	review: Review,
 };
 
 export type PresetKind = "shell" | "agent";
@@ -1771,10 +2104,16 @@ export type RequestKind =
 "project" | 
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
-/**  Legacy request kind; old requests now grant the same full project access as `Project`. */
-"workers" | "configuration";
+/**  Legacy card: acknowledge existing project access, but never restore a revoked grant. */
+"workers" | "configuration" | "githubReview";
 
 export type RequirementState = "ready" | "missing" | "outdated" | "unavailable";
+
+export type Review = {
+	number: number | null,
+	revision: GitHubPrRevision,
+	draft: GitHubReviewDraft,
+};
 
 export type ReviewDecision = "approved" | "changesRequested" | "reviewRequired";
 
@@ -2040,6 +2379,79 @@ export type ThreadSummary = {
 	updatedAt: UnixSecs,
 };
 
+export type TriggerConfig = TriggerConfig_Serialize | TriggerConfig_Deserialize;
+
+export type TriggerConfig_Deserialize = {
+	name: string,
+	sourceId: string,
+	events: TriggerEventKind[],
+	targetBranch: string | null,
+	label: string | null,
+	ignoreDrafts: boolean,
+	instructions: string,
+	skill: string | null,
+	allowPublish?: boolean,
+	checkProfile?: string | null,
+	webhookPayload?: WebhookPayloadConfig | null,
+};
+
+export type TriggerConfig_Serialize = {
+	name: string,
+	sourceId: string,
+	events: TriggerEventKind[],
+	targetBranch: string | null,
+	label: string | null,
+	ignoreDrafts: boolean,
+	instructions: string,
+	skill: string | null,
+	allowPublish: boolean,
+	checkProfile: string | null,
+	webhookPayload?: WebhookPayloadConfig | null,
+};
+
+export type TriggerEventKind = "github.pull_request.opened" | "github.pull_request.reopened" | "github.pull_request.synchronize" | "github.pull_request.ready_for_review" | "github.workflow_run.failed" | "webhook.received";
+
+export type TriggerRequest = TriggerRequest_Serialize | TriggerRequest_Deserialize;
+
+export type TriggerRequest_Deserialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Deserialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
+
+export type TriggerRequest_Serialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Serialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
+
+export type TriggerRunView = {
+	id: string,
+	triggerId: string,
+	event: TriggerEventKind,
+	status: TriggerStatus,
+	at: number,
+	conversation: string | null,
+	detail: string | null,
+};
+
+export type TriggerSource = {
+	id: string,
+	label: string,
+	kind: ConnectionKind,
+	active: boolean,
+};
+
+export type TriggerStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted" | "skipped";
+
+export type TriggerView = TriggerView_Serialize | TriggerView_Deserialize;
+
+export type TriggerView_Deserialize = {
+	id: string,
+	enabled: boolean,
+	config: TriggerConfig_Deserialize,
+	lastError: string | null,
+};
+
+export type TriggerView_Serialize = {
+	id: string,
+	enabled: boolean,
+	config: TriggerConfig_Serialize,
+	lastError?: string | null,
+};
+
 export type TurnChangeKind = "added" | "modified" | 
 /**  Only the index changed: the file was staged during the turn. */
 "staged" | "deleted" | 
@@ -2153,6 +2565,21 @@ export type UsageDisplay = "used" | "remaining";
 
 /**  How much of each plan the footer shows: a percentage per plan, or every window with its bar. */
 export type UsageLayout = "compact" | "detailed";
+
+export type WebhookFilter = {
+	path: string,
+	op: WebhookFilterOp,
+	value?: WebhookScalar | null,
+};
+
+export type WebhookFilterOp = "equals" | "notEquals" | "exists";
+
+export type WebhookPayloadConfig = {
+	filters: WebhookFilter[],
+	contextPaths: string[],
+};
+
+export type WebhookScalar = { kind: "string"; value: string } | { kind: "number"; value: number | null } | { kind: "boolean"; value: boolean } | { kind: "null" };
 
 export type WindowKind = "session" | "weekly" | "monthly" | 
 /**  A window of a length Lynx does not name; the minutes still say how long it is. */

@@ -9,6 +9,7 @@ use tauri::{AppHandle, Manager};
 use crate::bots::bot_access::{RegisteredRepos, RepoRef};
 use crate::remote::RemoteState;
 
+use super::workspace_models::WorktreeInfo;
 use super::workspace_service::WorkspaceService;
 
 pub struct RegisteredWorkspaces(pub AppHandle);
@@ -31,7 +32,7 @@ impl RegisteredRepos for RegisteredWorkspaces {
             .collect()
     }
 
-    fn team_worktrees(&self, repo_id: &str) -> Result<Vec<(String, bool)>, String> {
+    fn project_worktrees(&self, repo_id: &str) -> Result<Vec<WorktreeInfo>, String> {
         let service = self.0.state::<WorkspaceService>();
         let local = service.list_repos().map_err(|error| error.to_string())?;
         let mut remote = self
@@ -48,7 +49,12 @@ impl RegisteredRepos for RegisteredWorkspaces {
             vec![]
         };
         worktrees.extend(remote.worktrees.remove(repo_id).unwrap_or_default());
-        Ok(worktrees
+        Ok(worktrees)
+    }
+
+    fn team_worktrees(&self, repo_id: &str) -> Result<Vec<(String, bool)>, String> {
+        Ok(self
+            .project_worktrees(repo_id)?
             .into_iter()
             .map(|tree| (tree.path, tree.is_main))
             .collect())

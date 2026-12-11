@@ -45,14 +45,9 @@ impl BotBridge {
     }
 
     /// Registers a turn's gated servers with the gate until the guard drops, so the gate answers for its
-    /// calls only while the turn runs. `confidential` marks a turn that runs in protected mode.
-    pub fn open_turn(
-        &self,
-        session: &str,
-        servers: HashMap<String, GatedServer>,
-        confidential: bool,
-    ) -> TurnGuard {
-        self.gate.open_turn(session, servers, confidential)
+    /// calls only while the turn runs.
+    pub fn open_turn(&self, session: &str, servers: HashMap<String, GatedServer>) -> TurnGuard {
+        self.gate.open_turn(session, servers)
     }
 
     pub fn repos(&self) -> &dyn RegisteredRepos {
@@ -81,6 +76,25 @@ impl BotBridge {
         self.hub.session_env(session)
     }
 
+    /// Applies the same exact-call decision used by Claude's tool hook before an app-side MCP call.
+    pub(super) fn check_mcp_function(
+        &self,
+        session: &str,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<(), String> {
+        let verdict = self.gate.decide(
+            session,
+            &json!({"tool_name": format!("mcp__{server}__{tool}"), "tool_input": arguments}),
+        );
+        if verdict.allow {
+            Ok(())
+        } else {
+            Err(verdict.reason)
+        }
+    }
+
     /// Responses API functions use the same registered turn and approval gate as the CLI.
     /// Do not route a model-provided name outside the bot's own tool catalog.
     pub(super) fn call_bot_function(
@@ -90,8 +104,16 @@ impl BotBridge {
         arguments: &Value,
         ask: bool,
     ) -> Result<String, String> {
+        let definitions = if session
+            .parse::<SessionKey>()
+            .is_ok_and(|s| s.is_trigger_thread())
+        {
+            super::bot_trigger_runtime::definitions()
+        } else {
+            bot_tools::definitions()
+        };
         if !arguments.is_object()
-            || !bot_tools::definitions()
+            || !definitions
                 .iter()
                 .any(|definition| definition["name"].as_str() == Some(tool))
         {
@@ -211,6 +233,59 @@ mod tests {
     }
 
     #[test]
+    fn custom_api_mcp_tools_cannot_run_outside_their_turn_or_reuse_an_approval() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = HookHub::start(home.path());
+        let gate = Arc::new(McpGate::default());
+        let bridge = BotBridge::new(hub, PathBuf::from("lynx"), Arc::new(Nothing), gate.clone());
+        let session = "bot:ada:t1";
+        let arguments = json!({"note": "demo"});
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        let server = GatedServer {
+            identity: connection_identity("crm", &json!({"command": "test-server"})),
+            target: "demo".to_owned(),
+            protection: Protection::All,
+        };
+        let live = bridge.open_turn(session, HashMap::from([("crm".to_owned(), server)]));
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        let held = gate.pending_for(session, Instant::now());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].server, "crm");
+        assert_eq!(held[0].arguments, arguments);
+        gate.answer(session, &held[0].id, Decision::Approve, Instant::now())
+            .unwrap();
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &json!({"note": "changed"}))
+                .is_err()
+        );
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_ok()
+        );
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        drop(live);
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn chatgpt_functions_use_the_live_bot_session_and_spend_one_exact_approval() {
         let home = tempfile::tempdir().expect("temp dir");
         let hub = HookHub::start(home.path());
@@ -221,7 +296,6 @@ mod tests {
             identity: connection_identity("lynx-actions", &json!({"bot":"ada"})),
             target: "Lynx actions".to_owned(),
             protection: Protection::All,
-            authorized: None,
         };
         let bridge = BotBridge::new(hub, PathBuf::from("lynx"), Arc::new(Nothing), gate.clone());
         let session = "bot:ada:t1";
@@ -229,7 +303,6 @@ mod tests {
         let _turn = bridge.open_turn(
             session,
             HashMap::from([("lynx-actions".to_owned(), server)]),
-            false,
         );
         assert!(
             bridge

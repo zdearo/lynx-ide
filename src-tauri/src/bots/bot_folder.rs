@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -21,8 +22,10 @@ pub const COLORS: [&str; 8] = [
 ];
 /// The providers a bot can name. Grok is reserved until an engine is connected.
 pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
-const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
+pub(super) static INSTRUCTIONS_WRITING: Mutex<()> = Mutex::new(());
+pub(super) const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
 const SETTINGS_FILE: &str = "bot.json";
+static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 const MAX_NAME: usize = 40;
 const MAX_TITLE: usize = 120;
 const MAX_INSTRUCTIONS: usize = 8000;
@@ -47,16 +50,19 @@ pub struct BotSettings {
     pub approval_mode: ApprovalMode,
     /// The team the bot belongs to, a label shown beside it. Absent: no team.
     pub team: Option<String>,
-    /// The registered projects the person let this bot access, including reading and orchestration.
+    /// Optional routing context. This never gives the bot access to a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_project_id: Option<String>,
+    /// The registered projects the person let this bot read and coordinate workers in.
     #[serde(default)]
     pub projects: Vec<Grant>,
     /// The command patterns the person let this bot run, like `minha-cli *`.
     pub commands: Vec<String>,
-    /// Old split grants are read once for migration, then omitted from future writes.
+    /// Old profiles had split grants. Only an absent canonical projects list reads these.
     #[serde(default, skip_serializing)]
-    pub repos: Vec<Grant>,
+    repos: Vec<Grant>,
     #[serde(default, skip_serializing)]
-    pub workers: Vec<Grant>,
+    workers: Vec<Grant>,
 }
 
 impl Default for BotSettings {
@@ -69,6 +75,7 @@ impl Default for BotSettings {
             model: None,
             approval_mode: ApprovalMode::Ask,
             team: None,
+            default_project_id: None,
             projects: Vec::new(),
             commands: Vec::new(),
             repos: Vec::new(),
@@ -186,6 +193,8 @@ pub enum BotError {
     NotQueued,
     #[error("that project is no longer registered in Lynx")]
     UnknownRepo,
+    #[error("this old request cannot restore project access; ask for project access again")]
+    ProjectAccessRequired,
     #[error("could not update the bot's project team: {0}")]
     ProjectTeam(String),
     #[error("the model name is longer than 256 characters")]
@@ -214,8 +223,6 @@ pub enum BotError {
     UnknownApproval,
     #[error("the approval rule is not valid: {0}")]
     InvalidApprovalRule(String),
-    #[error("the confidential source cannot be changed: {0}")]
-    ConfidentialSource(String),
     #[error("the key is empty, has spaces, or is longer than 512 characters")]
     InvalidKey,
     #[error("that command pattern is not allowed: {0}")]
@@ -240,6 +247,12 @@ pub enum BotError {
     InvalidMessage,
     #[error("the conversation file cannot be read, so it was left as it is: {0}")]
     Conversation(#[from] serde_json::Error),
+    #[error("could not read or write the conversation database: {0}")]
+    ConversationStore(#[from] rusqlite::Error),
+    #[error("this conversation was created by a newer version of Lynx")]
+    ConversationVersion,
+    #[error("this position is no longer in the conversation")]
+    UnknownHistoryCursor,
 }
 
 pub struct BotFolder {
@@ -317,7 +330,17 @@ pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
     let base = slug(&settings.name);
     fs::create_dir_all(bots_dir)?;
     let (id, dir) = claim_folder(bots_dir, &base)?;
-    write_new(&dir, &settings, &bot.instructions)?;
+    // IDs can be reused after deletion, but owner-approved machine access never transfers.
+    if let Err(error) = super::bot_execution_policy::initialize_new_bot(bots_dir, &id) {
+        let _ = fs::remove_dir(&dir);
+        return Err(io::Error::other(error).into());
+    }
+    // A half-written bot leaves no folder and no policy record behind.
+    if let Err(error) = write_new(&dir, &settings, &bot.instructions) {
+        let _ = fs::remove_dir_all(&dir);
+        let _ = super::bot_execution_policy::remove_bot(bots_dir, &id);
+        return Err(error);
+    }
     Ok(summary(id, settings))
 }
 
@@ -335,11 +358,20 @@ pub(super) fn create_for_request(
         let folder = BotFolder::existing(bots_dir, &id)?;
         return Ok(summary(id, folder.settings()?));
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".new-bot-")
-        .tempdir_in(bots_dir)?;
-    write_new(staging.path(), &settings, &bot.instructions)?;
-    fs::rename(staging.path(), destination)?;
+    super::bot_execution_policy::initialize_new_bot(bots_dir, &id).map_err(io::Error::other)?;
+    // The staging folder is dropped with its tempdir; the policy record must go with it.
+    let staged = (|| -> Result<(), BotError> {
+        let staging = tempfile::Builder::new()
+            .prefix(".new-bot-")
+            .tempdir_in(bots_dir)?;
+        write_new(staging.path(), &settings, &bot.instructions)?;
+        fs::rename(staging.path(), destination)?;
+        Ok(())
+    })();
+    if let Err(error) = staged {
+        let _ = super::bot_execution_policy::remove_bot(bots_dir, &id);
+        return Err(error);
+    }
     Ok(summary(id, settings))
 }
 
@@ -369,6 +401,7 @@ fn settings_for_new(bot: &NewBot) -> Result<BotSettings, BotError> {
         model,
         approval_mode: ApprovalMode::Ask,
         team,
+        default_project_id: None,
         projects: Vec::new(),
         commands: Vec::new(),
         repos: Vec::new(),
@@ -400,6 +433,9 @@ pub fn update_instructions(
 ) -> Result<BotDetail, BotError> {
     check_instructions(instructions)?;
     let folder = BotFolder::existing(bots_dir, id)?;
+    let _guard = INSTRUCTIONS_WRITING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     private_file::write(
         &folder.dir().join(INSTRUCTIONS_FILE),
         instructions.trim().as_bytes(),
@@ -414,13 +450,11 @@ pub fn update_setup(bots_dir: &Path, id: &str, setup: BotSetup) -> Result<BotDet
     }
     let model = model_of(setup.model)?;
     let team = team_of(setup.team)?;
-    let folder = BotFolder::existing(bots_dir, id)?;
-    let mut settings = folder.settings()?;
-    settings.provider = setup.provider;
-    settings.model = model;
-    settings.team = team;
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
-    private_file::write(&folder.dir().join(SETTINGS_FILE), text.as_bytes())?;
+    edit_settings(bots_dir, id, |settings| {
+        settings.provider = setup.provider;
+        settings.model = model;
+        settings.team = team;
+    })?;
     detail(bots_dir, id)
 }
 
@@ -524,36 +558,41 @@ pub fn set_approval_mode(
     approval_mode(bots_dir, id)
 }
 
-/// Lets a bot read a repository. Granting one it already has changes nothing.
+/// Lets a bot read a project and coordinate workers there.
 pub fn grant(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        if !settings.projects.iter().any(|known| known.id == grant.id) {
-            settings.projects.push(grant);
-        }
-    })
+    grant_after_preparing(bots_dir, id, grant, || Ok(()), |_| {})
 }
 
-/// Takes back a repository a bot could read. A repository it never had changes nothing.
+/// Prepare the Team before making a new grant visible. If the settings write fails, undo only
+/// the Team membership created for this attempt, not a pre-existing member or grant.
+pub(super) fn grant_after_preparing<T>(
+    bots_dir: &Path,
+    id: &str,
+    grant: Grant,
+    prepare: impl FnOnce() -> Result<T, BotError>,
+    rollback: impl FnOnce(T),
+) -> Result<(), BotError> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let folder = BotFolder::existing(bots_dir, id)?;
+    let mut settings = folder.settings()?;
+    let prepared = prepare()?;
+    if !settings.projects.iter().any(|known| known.id == grant.id) {
+        settings.projects.push(grant);
+        if let Err(error) = write_settings(&folder, &settings) {
+            rollback(prepared);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Takes back all project access, including worker coordination.
 pub fn revoke(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
     edit_settings(bots_dir, id, |settings| {
-        settings.projects.retain(|known| known.id != repo_id)
+        settings.projects.retain(|known| known.id != repo_id);
     })
-}
-
-/// The repositories where a bot may start agents.
-pub fn worker_grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
-    grants(bots_dir, id)
-}
-
-/// Lets a bot start agents in a repository. Granting one it already has changes nothing.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn grant_workers(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    self::grant(bots_dir, id, grant)
-}
-
-/// Takes back the right to start agents in a repository.
-pub fn revoke_workers(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
-    revoke(bots_dir, id, repo_id)
 }
 
 /// Changes a bot's `bot.json` in one step and keeps the rest of it as it was.
@@ -562,10 +601,17 @@ pub(super) fn edit_settings(
     id: &str,
     change: impl FnOnce(&mut BotSettings),
 ) -> Result<(), BotError> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let folder = BotFolder::existing(bots_dir, id)?;
     let mut settings = folder.settings()?;
     change(&mut settings);
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+    write_settings(&folder, &settings)
+}
+
+fn write_settings(folder: &BotFolder, settings: &BotSettings) -> Result<(), BotError> {
+    let text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     private_file::write(&folder.dir().join(SETTINGS_FILE), text.as_bytes())?;
     Ok(())
 }
@@ -686,9 +732,27 @@ pub fn slug(name: &str) -> String {
 fn read_settings(path: &Path) -> io::Result<BotSettings> {
     let text = fs::read_to_string(path)?;
     let mut settings: BotSettings = serde_json::from_str(&text).map_err(io::Error::other)?;
-    for grant in settings.repos.drain(..).chain(settings.workers.drain(..)) {
-        if !settings.projects.iter().any(|known| known.id == grant.id) {
-            settings.projects.push(grant);
+    if !settings.repos.is_empty() || !settings.workers.is_empty() {
+        // A present projects field, even empty, is authoritative. Do not give access back from
+        // obsolete split fields after the user has removed it from the canonical list.
+        #[derive(Deserialize)]
+        struct ProjectMarker {
+            #[serde(default)]
+            projects: Option<serde::de::IgnoredAny>,
+        }
+        let legacy = serde_json::from_str::<ProjectMarker>(&text)
+            .map_err(io::Error::other)?
+            .projects
+            .is_none();
+        let split = settings.repos.drain(..).chain(settings.workers.drain(..));
+        if legacy {
+            for grant in split {
+                if !settings.projects.iter().any(|known| known.id == grant.id) {
+                    settings.projects.push(grant);
+                }
+            }
+        } else {
+            drop(split);
         }
     }
     Ok(settings)
@@ -803,6 +867,79 @@ mod tests {
             DEFAULT_INSTRUCTIONS
         );
         assert_eq!(folder.settings().expect("settings"), BotSettings::default());
+    }
+
+    #[test]
+    fn split_project_lists_migrate_but_never_override_the_canonical_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = BotFolder::open(dir.path(), DEFAULT_BOT).unwrap();
+        let file = bot.dir().join(SETTINGS_FILE);
+        fs::write(
+            &file,
+            r#"{"repos":[{"id":"one","name":"One"}],"workers":[{"id":"one","name":"Alias"},{"id":"two","name":"Two"}]}"#,
+        )
+        .unwrap();
+        let ids = |grants: Vec<Grant>| grants.into_iter().map(|g| g.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(grants(dir.path(), DEFAULT_BOT).unwrap()),
+            ["one", "two"]
+        );
+        revoke(dir.path(), DEFAULT_BOT, "two").unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(written.get("repos").is_none());
+        assert!(written.get("workers").is_none());
+        assert_eq!(ids(grants(dir.path(), DEFAULT_BOT).unwrap()), ["one"]);
+
+        fs::write(
+            &file,
+            r#"{"projects":[],"repos":[{"id":"old","name":"Old"}],"workers":[{"id":"two","name":"Two"}]}"#,
+        )
+        .unwrap();
+        assert!(grants(dir.path(), DEFAULT_BOT).unwrap().is_empty());
+    }
+
+    #[test]
+    fn default_project_is_context_only_and_survives_other_profile_changes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bot = BotFolder::open(dir.path(), DEFAULT_BOT).expect("open");
+        assert!(bot.settings().unwrap().default_project_id.is_none());
+        edit_settings(dir.path(), DEFAULT_BOT, |settings| {
+            settings.default_project_id = Some("project-two".into());
+        })
+        .unwrap();
+        assert!(grants(dir.path(), DEFAULT_BOT).unwrap().is_empty());
+        update_setup(
+            dir.path(),
+            DEFAULT_BOT,
+            BotSetup {
+                provider: "claude".into(),
+                model: None,
+                team: Some("Docs".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bot.settings().unwrap().default_project_id.as_deref(),
+            Some("project-two")
+        );
+
+        grant(
+            dir.path(),
+            DEFAULT_BOT,
+            Grant {
+                id: "project-two".into(),
+                name: "Docs".into(),
+            },
+        )
+        .unwrap();
+        revoke(dir.path(), DEFAULT_BOT, "project-two").unwrap();
+        let reloaded = BotFolder::existing(dir.path(), DEFAULT_BOT)
+            .unwrap()
+            .settings()
+            .unwrap();
+        assert_eq!(reloaded.default_project_id.as_deref(), Some("project-two"));
+        assert!(reloaded.projects.is_empty());
     }
 
     #[test]

@@ -108,7 +108,6 @@ describe("nextPacedText", () => {
     expect(last).toBe(open);
     expect(replyParts(last ?? "", "streaming")).toEqual([
       { kind: "markdown", text: "Antes.\n\n" },
-      { kind: "building" },
     ]);
   });
 

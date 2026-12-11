@@ -347,9 +347,11 @@ pub(super) fn insert_message(
     connection: &Connection,
     message: &TeamMessage,
 ) -> Result<(), DatabaseError> {
-    connection.execute(
-        "INSERT INTO team_messages (id, member_id, kind, body, unread, created_at)
-         VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+    let written = connection.execute(
+        "INSERT INTO team_messages
+            (id, member_id, kind, body, unread, created_at, work_item_id, report_origin, report_session)
+         SELECT ?1, id, ?3, ?4, 1, ?5, COALESCE(work_item_id, id), notify_session, session_id
+         FROM team_members WHERE id = ?2",
         params![
             message.id,
             message.member_id,
@@ -358,6 +360,20 @@ pub(super) fn insert_message(
             message.created_at
         ],
     )?;
+    // The SELECT writes nothing when the member was dismissed after the caller checked it existed.
+    if written != 1 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: 0,
+            },
+            Some(format!(
+                "team member {} no longer exists",
+                message.member_id
+            )),
+        )
+        .into());
+    }
     Ok(())
 }
 
@@ -440,7 +456,8 @@ pub(super) fn take_unread_reports(
     let mut statement = connection.prepare(
         "SELECT m.id, m.member_id, m.kind, m.body, m.created_at
          FROM team_messages m JOIN team_members t ON t.id = m.member_id
-         WHERE m.unread = 1 AND t.notify_session = ?1
+         WHERE m.unread = 1
+           AND (m.report_origin = ?1 OR (m.work_item_id IS NULL AND t.work_item_id IS NULL AND t.notify_session = ?1))
            AND m.kind IN ('done', 'failed', 'noReport', 'needsYou')
          ORDER BY m.created_at, m.rowid",
     )?;
@@ -466,10 +483,14 @@ pub(super) fn reports_started_by(
     let mut statement = connection.prepare(
         "SELECT t.id,
                 (SELECT m.kind FROM team_messages m
-                 WHERE m.member_id = t.id AND m.kind IN ('done', 'failed', 'noReport', 'needsYou')
+                 WHERE m.member_id = t.id
+                   AND ((m.work_item_id = COALESCE(t.work_item_id, t.id)
+                         AND m.report_origin = t.notify_session AND m.report_session = t.session_id)
+                        OR (m.work_item_id IS NULL AND t.work_item_id IS NULL))
+                   AND m.kind IN ('done', 'failed', 'noReport', 'needsYou')
                  ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1)
          FROM team_members t
-         WHERE t.notify_session = ?1
+         WHERE t.notify_session = ?1 AND t.dispatch_state IS NOT NULL AND t.task_state <> 'pending'
          ORDER BY t.rowid",
     )?;
     let rows = statement.query_map([notify_session], |row| {
@@ -524,7 +545,9 @@ pub(super) fn clear_tasks_of(
     parent_id: &str,
 ) -> Result<(), DatabaseError> {
     connection.execute(
-        "UPDATE team_members SET task = '', acceptance = '', task_state = NULL WHERE parent_id = ?1",
+        "UPDATE team_members
+         SET task = '', acceptance = '', task_state = NULL, work_item_id = lower(hex(randomblob(16))), notify_session = NULL
+         WHERE parent_id = ?1",
         [parent_id],
     )?;
     Ok(())

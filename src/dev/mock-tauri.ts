@@ -10,7 +10,9 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AgentStatus,
   AppConfig,
+  ActivityRun,
   BotDetail,
+  BotWorkItem,
   BotModelCatalog,
   BotProfile,
   BotSetup,
@@ -23,6 +25,9 @@ import type {
   RunningCommand,
   ThreadSummary,
   ConfigSnapshot,
+  ConnectionAction,
+  ConnectionKind,
+  ConnectionView,
   Folder,
   HarnessId,
   MergeState,
@@ -37,6 +42,11 @@ import type {
   TeamNoteLink,
   TeamSnapshot,
   TerminalInfo,
+  TriggerRequest,
+  TriggerRunView,
+  TriggerSource,
+  TriggerView,
+  TriggerView_Serialize,
   TurnRecord,
   UpdateStatus,
   WorkerRow,
@@ -51,6 +61,7 @@ import {
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
 import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
+import { allowsPrFilters, eventOptions } from "@/bots/triggers/trigger-model";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
@@ -599,8 +610,12 @@ function seedBenchmark(seeded: ReturnType<typeof seedRepos>): void {
 
 export function installMockTauri(scenario: string): void {
   // `restore` is the full mock plus a session that was open when the app quit.
+  const triggerFixture = scenario === "triggers";
   const full =
-    scenario === "full" || scenario === "restore" || scenario === "linked";
+    scenario === "full" ||
+    scenario === "restore" ||
+    scenario === "linked" ||
+    triggerFixture;
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
@@ -778,25 +793,25 @@ export function installMockTauri(scenario: string): void {
     }
     return list;
   };
+  const mockDefaultProjects = new Map<string, string>();
   const mockGrants = new Map<string, { id: string; name: string }[]>();
   let mockJevKey = false;
   const mockCommands = new Map<string, string[]>();
-  const mockWorkerGrants = new Map<string, { id: string; name: string }[]>();
   const mockBotWorkers = new Map<string, WorkerRow[]>();
   const mockRunning = new Map<string, RunningCommand[]>();
-  const mockSkills = new Map<string, { name: string; description: string }[]>();
+  const mockActivity = new Map<string, ActivityRun[]>();
+  const mockSkills = new Map<
+    string,
+    { name: string; description: string; enabled: boolean }[]
+  >();
   const mockMcp = new Map<
     string,
     { name: string; kind: "command" | "url"; target: string }[]
   >();
-  // The approval rule of each server, and the confidential grants, of each bot.
+  // Each bot’s approval rules by server.
   const mockMcpRules = new Map<
     string,
     Map<string, { mode: "none" | "all" | "tools"; tools: string[] }>
-  >();
-  const mockMcpGrants = new Map<
-    string,
-    { server: string; tools: string[]; fingerprint: string; current: boolean }[]
   >();
   const mcpRulesOf = (bot: string) =>
     (mockMcp.get(bot) ?? []).map((server) => {
@@ -807,6 +822,116 @@ export function installMockTauri(scenario: string): void {
         tools: [...(rule?.tools ?? [])],
       };
     });
+  type DemoApp = "github" | "linear" | "sentry";
+  const demoAccounts = new Map<string, { provider: DemoApp; label: string }>();
+  const demoAssignments = new Map<string, Map<string, string | null>>();
+  const demoFlows = new Map<
+    string,
+    {
+      bot: string;
+      provider: DemoApp;
+      id: string;
+      url: string;
+      code: string | null;
+      needsConnectionCode: boolean;
+      retryAfterSecs: number;
+    }
+  >();
+  const demoRepo = { id: "4:12", label: "demo/checkout" };
+  const demoCatalog = (bot: string) => ({
+    accounts: Array.from(demoAccounts, ([id, account]) => ({
+      ...account,
+      id,
+      assigned: demoAssignments.get(bot)?.has(id) ?? false,
+      officialGithub: false,
+      repository: demoAssignments.get(bot)?.get(id) ?? null,
+    })),
+    prompt:
+      Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
+    repositories: [] as (typeof demoRepo)[],
+    githubConfigured: false,
+    officialGithubReady: false,
+    remoteRevoked: false,
+  });
+  const demoTriggerRows = new Map<string, TriggerView[]>();
+  const demoTriggerRuns = new Map<string, TriggerRunView[]>();
+  const demoRelayRows = new Map<string, ConnectionView[]>();
+
+  const demoRelay = (
+    id: string,
+    kind: ConnectionKind,
+    repo: string,
+    enabled: boolean,
+  ): ConnectionView => ({
+    id,
+    kind,
+    repo,
+    enabled,
+    tested: enabled,
+    relay: "https://relay.example.test",
+    url: `https://relay.example.test/hooks/${id}`,
+    recent: [],
+  });
+  const demoSources = (bot: string): TriggerSource[] =>
+    (demoRelayRows.get(bot) ?? []).flatMap((row): TriggerSource[] => {
+      if (row.kind === "github") return [];
+      return [
+        {
+          id: row.id,
+          kind: row.kind === "githubEvents" ? "githubEvents" : "generic",
+          label: row.repo || "Signed webhook",
+          active: row.enabled,
+        },
+      ];
+    });
+  if (triggerFixture) {
+    demoRelayRows.set("lead", [
+      demoRelay("fixture-events", "githubEvents", "demo/checkout", true),
+      demoRelay("fixture-inbound", "generic", "", false),
+      demoRelay("fixture-ci", "github", "demo/notice-only", true),
+    ]);
+    mockSkills.set("lead", [
+      {
+        name: "ci-summary",
+        description: "Explain failed checks.",
+        enabled: true,
+      },
+      { name: "draft-skill", description: "Not enabled.", enabled: false },
+    ]);
+    const thread = newMockThread();
+    thread.title = "Previous workflow";
+    threadsOfMockBot("lead").push(thread);
+    const at = Math.floor(Date.now() / 1000);
+    demoTriggerRows.set("lead", [
+      {
+        id: "fixture-history-trigger",
+        enabled: false,
+        config: {
+          name: "Previous workflow summary",
+          sourceId: "fixture-events",
+          events: ["github.workflow_run.failed"],
+          targetBranch: null,
+          label: null,
+          ignoreDrafts: false,
+          instructions: "Summarize the failed workflow.",
+          skill: null,
+          allowPublish: false,
+          checkProfile: null,
+        },
+      },
+    ]);
+    demoTriggerRuns.set("lead", [
+      {
+        id: "fixture-completed",
+        triggerId: "fixture-history-trigger",
+        event: "github.workflow_run.failed",
+        status: "succeeded",
+        at,
+        detail: null,
+        conversation: `bot:lead:${thread.id}`,
+      },
+    ]);
+  }
   let chatGptStatus: ChatGptStatus = {
     phase: "signedOut",
     email: null,
@@ -2704,7 +2829,7 @@ export function installMockTauri(scenario: string): void {
                         thread,
                         author: message.author,
                         at: message.at,
-                        text: previewText(message.text).slice(0, 160),
+                        text: previewText(message).slice(0, 160),
                       },
                     ]
                   : [];
@@ -2788,6 +2913,221 @@ export function installMockTauri(scenario: string): void {
           };
           return detail;
         }
+        case "bots_home_list":
+          return { topics: [], reports: [] };
+        case "bots_home_read":
+          return {
+            text: mockInstructions.get(String(args.id)) ?? "",
+            revision: "fixture-revision",
+          };
+        case "bots_catalog": {
+          const bot = String(args.botId);
+          let remoteRevoked = false;
+          const action = args.request as {
+            action: string;
+            provider?: DemoApp;
+            flowId?: string;
+            accountId?: string;
+            repositoryId?: string | null;
+          };
+          if (action.action === "start" && action.provider) {
+            const provider = action.provider;
+            const id = `fixture-flow-${provider}`;
+            const urls = {
+              github: "https://github.com/login/device",
+              linear: "https://mcp.linear.app/authorize",
+              sentry: "https://mcp.sentry.dev/oauth/authorize",
+            };
+            demoFlows.set(id, {
+              bot,
+              provider,
+              id,
+              url: urls[provider],
+              code: provider === "github" ? "QA00-ONLY" : null,
+              needsConnectionCode: false,
+              retryAfterSecs: 2,
+            });
+          }
+          if (action.flowId) {
+            const flow = demoFlows.get(action.flowId);
+            if (
+              flow?.bot === bot &&
+              ["cancel", "poll"].includes(action.action)
+            ) {
+              demoFlows.delete(flow.id);
+              if (action.action === "poll")
+                demoAccounts.set(`fixture-account-${flow.provider}`, {
+                  provider: flow.provider,
+                  label: `Demo ${flow.provider}`,
+                });
+            }
+          }
+          if (action.accountId && demoAccounts.has(action.accountId)) {
+            const assignments =
+              demoAssignments.get(bot) ?? new Map<string, string | null>();
+            if (action.action === "assign") {
+              assignments.set(
+                action.accountId,
+                action.repositoryId === demoRepo.id ? demoRepo.label : null,
+              );
+              demoAssignments.set(bot, assignments);
+            } else if (action.action === "revoke")
+              assignments.delete(action.accountId);
+            else if (action.action === "disconnect") {
+              // Exercise both a confirmed provider revocation and a local-only removal.
+              remoteRevoked =
+                demoAccounts.get(action.accountId)?.provider === "linear";
+              demoAccounts.delete(action.accountId);
+              for (const rows of demoAssignments.values())
+                rows.delete(action.accountId);
+            }
+          }
+          const result = demoCatalog(bot);
+          result.remoteRevoked = remoteRevoked;
+          if (action.action === "repositories")
+            result.repositories = [demoRepo];
+          return result;
+        }
+        case "bots_triggers": {
+          const bot = String(args.botId);
+          const request = args.request as TriggerRequest;
+          const sources = demoSources(bot);
+          const triggers = demoTriggerRows.get(bot) ?? [];
+          if (request.action === "save") {
+            const source = sources.find(
+              (row) => row.id === request.config.sourceId,
+            );
+            if (
+              !source ||
+              !request.config.events.length ||
+              request.config.events.some(
+                (event) => !eventOptions(source).includes(event),
+              ) ||
+              ((request.config.label ||
+                request.config.ignoreDrafts ||
+                request.config.allowPublish ||
+                request.config.checkProfile) &&
+                !allowsPrFilters(request.config.events))
+            ) {
+              throw {
+                kind: "invalidBot",
+                message: "Choose matching events from a source.",
+              };
+            }
+            if (request.id) {
+              const saved = triggers.find((row) => row.id === request.id);
+              if (saved) {
+                saved.config = request.config;
+                saved.enabled = false;
+              }
+            } else {
+              triggers.push({
+                id: crypto.randomUUID(),
+                enabled: false,
+                config: request.config as TriggerView_Serialize["config"],
+                lastError: null,
+              });
+            }
+          } else if (request.action === "enable") {
+            const saved = triggers.find((row) => row.id === request.id);
+            if (
+              saved &&
+              request.enabled &&
+              !sources.some(
+                (source) =>
+                  source.id === saved.config.sourceId && source.active,
+              )
+            )
+              throw {
+                kind: "invalidBot",
+                message: "The event source is paused.",
+              };
+            if (saved) saved.enabled = request.enabled;
+          } else if (request.action === "remove") {
+            const index = triggers.findIndex((row) => row.id === request.id);
+            if (index >= 0) triggers.splice(index, 1);
+          }
+          demoTriggerRows.set(bot, triggers);
+          return structuredClone({
+            triggers,
+            sources,
+            runs: demoTriggerRuns.get(bot) ?? [],
+          });
+        }
+        case "bots_connections": {
+          if (!triggerFixture) return { connections: [], signingSecret: null };
+          const bot = String(args.botId);
+          const request = args.request as ConnectionAction;
+          const connections = demoRelayRows.get(bot) ?? [];
+          let signingSecret: string | null = null;
+          if (request.action === "create") {
+            connections.push({
+              ...demoRelay(
+                crypto.randomUUID(),
+                request.kind,
+                request.repo,
+                false,
+              ),
+              ...(request.kind === "generic" ? { signingVersion: 2 } : {}),
+            });
+            signingSecret = "fixture-signing-secret";
+          } else if (request.action === "createDirect") {
+            const id = crypto.randomUUID().replaceAll("-", "");
+            const endpoint = `/hooks/${id}`;
+            const localUrl = `http://127.0.0.1:47180${endpoint}`;
+            connections.push({
+              ...demoRelay(id, "generic", "", false),
+              relay: "",
+              localUrl,
+              signingVersion: 2,
+              url: request.publicOrigin
+                ? `${new URL(request.publicOrigin).origin}${endpoint}`
+                : localUrl,
+            });
+            signingSecret = "fixture-signing-secret";
+          } else if (request.action !== "list") {
+            const index = connections.findIndex((row) => row.id === request.id);
+            const row = connections[index];
+            if (row && request.action === "test") row.tested = true;
+            if (row?.tested && request.action === "setEnabled")
+              row.enabled = request.enabled;
+            if (row && request.action === "rotate") {
+              row.enabled = false;
+              row.tested = false;
+              if (row.kind === "generic") row.signingVersion = 2;
+              signingSecret = "fixture-rotated-signing-secret";
+            }
+            if (row && request.action === "remove")
+              connections.splice(index, 1);
+          }
+          demoRelayRows.set(bot, connections);
+          if (request.action !== "list")
+            void emit("bot-connections-changed", { bot });
+          return structuredClone({ connections, signingSecret });
+        }
+        case "bots_execution_settings":
+          return {
+            mode: "worktree",
+            isolationError: "Isolation is unavailable in the browser fixture.",
+            alwaysHosts: [],
+            tasks: [],
+          };
+        case "bots_default_project":
+          return mockDefaultProjects.get(String(args.id)) ?? null;
+        case "bots_set_default_project": {
+          const id = String(args.id);
+          const project =
+            typeof args.projectId === "string" ? args.projectId : null;
+          if (project && !repos.some((repo) => repo.id === project)) {
+            throw {
+              kind: "unknownRepo",
+              message: "The project is not registered.",
+            };
+          }
+          if (project) mockDefaultProjects.set(id, project);
+          else mockDefaultProjects.delete(id);
+          return null;
+        }
         case "bots_update_setup": {
           const id = String(args.id);
           const setup = args.setup as BotSetup;
@@ -2837,28 +3177,35 @@ export function installMockTauri(scenario: string): void {
                 "there is no access request waiting for an answer with that id",
             };
           }
+          const { kind, repoId, items = [] } = turn.request;
+          const previous = mockGrants.get(id) ?? [];
+          if (
+            kind === "workers" &&
+            !previous.some((grant) => grant.id === repoId)
+          ) {
+            throw {
+              kind: "invalidBot",
+              message:
+                "this old request cannot restore project access; ask for project access again",
+            };
+          }
           turn.request = { ...turn.request, state: "approved" };
-          const items = turn.request.items ?? [];
-          if (turn.request.kind === "workers") {
-            mockWorkerGrants.set(id, [
-              ...(mockWorkerGrants.get(id) ?? []),
-              { id: turn.request.repoId ?? "", name: items[0] ?? "" },
-            ]);
-          } else if (turn.request.kind === "commands") {
+          if (kind === "commands") {
             mockCommands.set(id, [
               ...new Set([...(mockCommands.get(id) ?? []), ...items]),
             ]);
-          } else {
+          } else if (
+            kind === "project" &&
+            repoId &&
+            !previous.some((grant) => grant.id === repoId)
+          ) {
             mockGrants.set(id, [
-              ...(mockGrants.get(id) ?? []),
-              { id: turn.request.repoId ?? "", name: items[0] ?? "" },
+              ...previous,
+              { id: repoId, name: items[0] ?? "" },
             ]);
           }
           // The bot goes on once it is approved, and its answer is kept in the conversation.
-          const answer =
-            turn.request.kind === "workers"
-              ? `Certo! Vou lançar agentes em ${items[0] ?? ""}.`
-              : `Obrigado! Vou usar ${items.join(", ")}.`;
+          const answer = `Obrigado! Vou usar ${items.join(", ")}.`;
           (mockConversations.get(String(args.thread)) ?? []).push({
             id: crypto.randomUUID(),
             author: "bot",
@@ -2902,16 +3249,6 @@ export function installMockTauri(scenario: string): void {
           return mockJevKey
             ? { ok: true, latencyMs: 340, reason: null }
             : { ok: false, latencyMs: 0, reason: "no key saved" };
-        case "bots_worker_grants":
-          return structuredClone(mockWorkerGrants.get(String(args.id)) ?? []);
-        case "bots_revoke_workers": {
-          const id = String(args.id);
-          const kept = (mockWorkerGrants.get(id) ?? []).filter(
-            (grant) => grant.id !== String(args.repoId),
-          );
-          mockWorkerGrants.set(id, kept);
-          return structuredClone(kept);
-        }
         case "bots_running_commands":
           return structuredClone(mockRunning.get(String(args.id)) ?? []);
         case "bots_stop_command": {
@@ -2924,6 +3261,7 @@ export function installMockTauri(scenario: string): void {
                 : one,
             ),
           );
+          void emit("bot-commands-changed", { bot: id });
           return null;
         }
         case "bots_allowed_commands":
@@ -2955,11 +3293,31 @@ export function installMockTauri(scenario: string): void {
           return structuredClone(kept);
         }
         case "bots_skills":
+          return structuredClone(
+            (mockSkills.get(String(args.id)) ?? []).filter(
+              (skill) => skill.enabled,
+            ),
+          );
+        case "bots_skills_inventory":
           return structuredClone(mockSkills.get(String(args.id)) ?? []);
-        case "bots_skill_add": {
+        case "bots_skill_preview":
+        case "bots_skill_inspect": {
+          const name = String(
+            args.name ?? String(args.path).split("/").pop() ?? "skill",
+          );
+          return {
+            name,
+            files: ["SKILL.md", "examples/review.md"],
+            markdown: `---\nname: ${name}\ndescription: Skill ${name}\n---\nReview the change and summarize the checks.`,
+            digest: `review:${name}`,
+          };
+        }
+        case "bots_skill_add":
+        case "bots_skill_install_reviewed": {
           const id = String(args.id);
-          // The mock names the skill after the folder the picker returned.
-          const name = String(args.path).split("/").pop() ?? "skill";
+          const name = String(
+            args.name ?? String(args.path).split("/").pop() ?? "skill",
+          );
           const skills = mockSkills.get(id) ?? [];
           if (skills.some((skill) => skill.name === name)) {
             throw {
@@ -2967,7 +3325,29 @@ export function installMockTauri(scenario: string): void {
               message: "the bot already has a skill with that name",
             };
           }
-          const next = [...skills, { name, description: `Skill ${name}` }];
+          if (
+            command === "bots_skill_install_reviewed" &&
+            args.digest !== `review:${name}`
+          ) {
+            throw {
+              kind: "invalidBot",
+              message: "the skill changed after review",
+            };
+          }
+          const next = [
+            ...skills,
+            { name, description: `Skill ${name}`, enabled: true },
+          ];
+          mockSkills.set(id, next);
+          return structuredClone(next);
+        }
+        case "bots_skill_set_enabled": {
+          const id = String(args.id);
+          const next = (mockSkills.get(id) ?? []).map((skill) =>
+            skill.name === args.name
+              ? { ...skill, enabled: Boolean(args.enabled) }
+              : skill,
+          );
           mockSkills.set(id, next);
           return structuredClone(next);
         }
@@ -3000,46 +3380,6 @@ export function installMockTauri(scenario: string): void {
           mockMcpRules.set(bot, rules);
           return structuredClone(mcpRulesOf(bot));
         }
-        case "bots_mcp_grants":
-          return structuredClone(mockMcpGrants.get(String(args.bot)) ?? []);
-        case "bots_mcp_grant": {
-          const bot = String(args.bot);
-          const server = String(args.server);
-          const tools = [...(args.tools as string[])];
-          if (
-            !(mockMcp.get(bot) ?? []).some((known) => known.name === server)
-          ) {
-            throw {
-              kind: "unknownMcp",
-              message: "the bot has no MCP server with that name",
-            };
-          }
-          if (tools.length === 0) {
-            throw {
-              kind: "invalidBot",
-              message: "the approval rule is not valid: name at least one tool",
-            };
-          }
-          const kept = (mockMcpGrants.get(bot) ?? []).filter(
-            (grant) => grant.server !== server,
-          );
-          kept.push({
-            server,
-            tools,
-            fingerprint: "mock1234abcd",
-            current: true,
-          });
-          mockMcpGrants.set(bot, kept);
-          return structuredClone(kept);
-        }
-        case "bots_mcp_revoke_grant": {
-          const bot = String(args.bot);
-          const kept = (mockMcpGrants.get(bot) ?? []).filter(
-            (grant) => grant.server !== String(args.server),
-          );
-          mockMcpGrants.set(bot, kept);
-          return structuredClone(kept);
-        }
         // The dev mock holds no request for a bot to wait on, so none is listed and no answer is needed.
         case "bots_mcp_pending":
           return [];
@@ -3047,7 +3387,19 @@ export function installMockTauri(scenario: string): void {
           return null;
         case "bots_mcp_servers":
           return structuredClone(mockMcp.get(String(args.id)) ?? []);
-        case "bots_mcp_add": {
+        case "bots_mcp_probe": {
+          const found = (mockMcp.get(String(args.id)) ?? []).find(
+            (server) => server.name === args.name,
+          );
+          return found
+            ? { status: "connected", tools: ["read_docs"] }
+            : {
+                status: "failed",
+                message: "The MCP server is not configured.",
+              };
+        }
+        case "bots_mcp_review":
+        case "bots_mcp_add_reviewed": {
           const id = String(args.id);
           let parsed: {
             mcpServers?: Record<string, { command?: string; url?: string }>;
@@ -3063,13 +3415,34 @@ export function installMockTauri(scenario: string): void {
           const servers = new Map(
             (mockMcp.get(id) ?? []).map((server) => [server.name, server]),
           );
-          for (const [name, entry] of Object.entries(parsed.mcpServers ?? {})) {
-            servers.set(name, {
+          const incoming = Object.entries(parsed.mcpServers ?? {}).map(
+            ([name, entry]) => ({
               name,
-              kind: entry.url ? "url" : "command",
-              target: entry.url ?? entry.command ?? "",
-            });
+              kind: entry.url ? ("url" as const) : ("command" as const),
+              target: entry.url
+                ? new URL(entry.url).origin
+                : (entry.command ?? ""),
+            }),
+          );
+          if (command === "bots_mcp_review") {
+            return {
+              servers: incoming,
+              replacing: incoming
+                .filter((server) => servers.has(server.name))
+                .map((server) => server.name),
+              digest: "mock-reviewed-mcp",
+            };
           }
+          if (
+            command === "bots_mcp_add_reviewed" &&
+            args.digest !== "mock-reviewed-mcp"
+          ) {
+            throw {
+              kind: "invalidBot",
+              message: "the config changed after review",
+            };
+          }
+          for (const entry of incoming) servers.set(entry.name, entry);
           const next = [...servers.values()].sort((a, b) =>
             a.name.localeCompare(b.name),
           );
@@ -3202,6 +3575,97 @@ export function installMockTauri(scenario: string): void {
             waiting: [],
           });
           return null;
+        }
+        case "bots_activity":
+          return {
+            revision: 0,
+            removedReplies: [],
+            runs: structuredClone(
+              mockActivity.get(String(args.conversation)) ?? [],
+            ),
+          };
+        case "bots_work": {
+          const rows = (mockBotWorkers.get(String(args.bot)) ?? []).map(
+            (row): BotWorkItem => ({
+              id: `fixture:${row.memberId}`,
+              memberId: row.memberId,
+              role: row.role,
+              task: row.task,
+              acceptance: "Report the checked behavior with an isolated test.",
+              teamWorktree: row.worktreePath,
+              executionWorktree: row.worktreePath,
+              sessionId: row.sessionId,
+              origin: args.origin == null ? null : String(args.origin),
+              status:
+                row.taskState === "done"
+                  ? "done"
+                  : row.taskState === "failed"
+                    ? "failed"
+                    : row.agentStatus === "needsYou"
+                      ? "needsYou"
+                      : row.running
+                        ? "working"
+                        : "waiting",
+              dependsOn: [],
+              reports:
+                row.taskState === "done"
+                  ? [
+                      {
+                        id: `report:${row.memberId}`,
+                        kind: "done",
+                        body: "Verified the behavior in the isolated worktree.",
+                        createdAt: Math.floor(Date.now() / 1000),
+                        hasChanges: false,
+                      },
+                    ]
+                  : [],
+            }),
+          );
+          return rows;
+        }
+        case "bots_conversation_page": {
+          const key = String(args.conversation);
+          const history = key.startsWith("channel:")
+            ? (mockChannelConversations.get(key.slice("channel:".length)) ?? [])
+            : (mockConversations.get(key.split(":")[2]) ?? []);
+          const before =
+            args.before == null
+              ? -1
+              : history.findIndex((m) => m.id === args.before);
+          const around =
+            args.around == null
+              ? -1
+              : history.findIndex((m) => m.id === args.around);
+          const after =
+            args.after == null
+              ? -1
+              : history.findIndex((m) => m.id === args.after);
+          const limit = Number(args.limit);
+          const end =
+            after >= 0
+              ? Math.min(history.length, after + limit + 1)
+              : around >= 0
+                ? Math.min(
+                    history.length,
+                    Math.max(0, around - Math.floor(limit / 2)) + limit,
+                  )
+                : before >= 0
+                  ? before
+                  : history.length;
+          const start = after >= 0 ? after + 1 : Math.max(0, end - limit);
+          const visible = history.slice(start, end);
+          return structuredClone({
+            messages: visible,
+            olderCursor: start > 0 ? (visible[0]?.id ?? null) : null,
+            newerCursor:
+              end < history.length ? (visible.at(-1)?.id ?? null) : null,
+            pendingRequests: history.filter(
+              (m, index) =>
+                (index < start || index >= end) &&
+                m.request &&
+                (m.request.state ?? "pending") === "pending",
+            ),
+          });
         }
         case "bots_conversation":
           return structuredClone(
@@ -3396,10 +3860,19 @@ export function installMockTauri(scenario: string): void {
           }
           // Asking to read a registered repository leaves a request in the chat, as the backend does.
           if (text.includes("acesso ao lynx")) {
-            // The backend keeps the answer under the question and the request after it.
-            const answer = "Pedi à pessoa para ler o lynx.";
+            // The backend retains the request while writing, then publishes the reply and
+            // its card together. Only the prefix has streamed when the text is saved.
+            const prefix = "Pedi à pessoa para ler o lynx.";
+            const answer = `${prefix}\n\n${"Vou revisar apenas os arquivos pedidos e te contar o que encontrei. ".repeat(9)}\n\nAguardo sua decisão.`;
+            const replyId = `${args.turn ?? crypto.randomUUID()}-reply`;
+            await emit("bot-reply-delta", {
+              thread: `bot:${id}:${thread}`,
+              author: id,
+              text: prefix,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 500));
             log.push({
-              id: crypto.randomUUID(),
+              id: replyId,
               author: "bot",
               text: answer,
               at: Math.floor(Date.now() / 1000),
@@ -3415,13 +3888,10 @@ export function installMockTauri(scenario: string): void {
                 items: ["lynx"],
                 repoId: "lynx",
                 state: "pending",
+                afterReply: replyId,
               },
             };
             log.push(request);
-            void emit("chat-message-added", {
-              thread: `bot:${id}:${thread}`,
-              message: request,
-            });
             return { ok: true, text: answer };
           }
           // A slow reply the person can stop: what was written stays, marked as stopped.
@@ -3474,6 +3944,7 @@ export function installMockTauri(scenario: string): void {
                 output: "listening on 8080",
               },
             ]);
+            void emit("bot-commands-changed", { bot: id });
             const answer = "Iniciei minha-cli serve.";
             log.push({
               id: crypto.randomUUID(),
@@ -3483,33 +3954,37 @@ export function installMockTauri(scenario: string): void {
             });
             return { ok: true, text: answer };
           }
-          // Asking to start agents leaves the same card, for one project.
+          // A granted project lets the bot read and coordinate workers without asking again.
           if (text.includes("lançar um agente")) {
-            const answer = "Pedi à pessoa: lançar agentes em lynx";
+            const granted = (mockGrants.get(id) ?? []).some(
+              (grant) => grant.id === "lynx",
+            );
+            const answer = granted
+              ? "Certo! Vou lançar agentes em lynx."
+              : "Pedi acesso ao projeto lynx para lançar agentes.";
+            const replyId = crypto.randomUUID();
             log.push({
-              id: crypto.randomUUID(),
+              id: replyId,
               author: "bot",
               text: answer,
               at: Math.floor(Date.now() / 1000),
             });
-            const request: ChatMessage = {
-              id: crypto.randomUUID(),
-              author: "bot",
-              text: "Vou pedir a um agente para revisar o PR.",
-              at: Math.floor(Date.now() / 1000),
-              speaker: id,
-              request: {
-                kind: "workers",
-                items: ["lynx"],
-                repoId: "lynx",
-                state: "pending",
-              },
-            };
-            log.push(request);
-            void emit("chat-message-added", {
-              thread: `bot:${id}:${thread}`,
-              message: request,
-            });
+            if (!granted) {
+              log.push({
+                id: crypto.randomUUID(),
+                author: "bot",
+                text: "Vou pedir a um agente para revisar o PR.",
+                at: Math.floor(Date.now() / 1000),
+                speaker: id,
+                request: {
+                  kind: "project",
+                  items: ["lynx"],
+                  repoId: "lynx",
+                  state: "pending",
+                  afterReply: replyId,
+                },
+              });
+            }
             return { ok: true, text: answer };
           }
           // Asking to run commands leaves the same kind of card, listing the patterns.
@@ -4307,7 +4782,11 @@ export function installMockTauri(scenario: string): void {
   const mockedInvoke = internals.invoke;
   internals.invoke = async (...invokeArgs) => {
     pendingCommands += 1;
-    if (invokeArgs[0] === "bots_conversation") botHistoryReads.conversation++;
+    if (
+      invokeArgs[0] === "bots_conversation" ||
+      invokeArgs[0] === "bots_conversation_page"
+    )
+      botHistoryReads.conversation++;
     if (invokeArgs[0] === "bots_message_previews") botHistoryReads.previews++;
     if (invokeArgs[0] === "bots_turns") botHistoryReads.turns++;
     try {
@@ -4372,6 +4851,10 @@ export function installMockTauri(scenario: string): void {
           detail: null,
         };
         void emit("chat-gpt-auth-changed", { status: chatGptStatus });
+      },
+      setBotActivity(thread: string, runs: ActivityRun[]) {
+        mockActivity.set(thread, structuredClone(runs));
+        void emit("bot-activity-changed", { thread });
       },
       /** Simulate a bot starting workers while its chat is open. */
       setBotWorkers: (bot: string, rows: WorkerRow[]) => {

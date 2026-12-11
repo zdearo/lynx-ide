@@ -473,3 +473,84 @@ fn catalog_uses_bearer_auth_and_does_not_follow_redirects() {
     sink.set_nonblocking(true).expect("nonblocking sink");
     assert!(matches!(sink.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
 }
+
+#[cfg(unix)]
+#[test]
+fn responses_tool_round_uses_native_mcp_without_shipping_its_configuration() {
+    use crate::bots::chatgpt_mcp::McpTools;
+
+    if !std::path::Path::new("/usr/bin/python3").is_file() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let server = dir.path().join("fixture.py");
+    std::fs::write(&server, r#"
+import json,os,sys
+for text in sys.stdin:
+    request = json.loads(text)
+    rpc_id = request.get("id")
+    if rpc_id is None:
+        continue
+    method = request["method"]
+    if method == "initialize":
+        data = {"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}
+    elif method == "tools/list":
+        data = {"tools":[{"name":"lookup","description":"Fetch demo record","inputSchema":{"type":"object","properties":{"id":{"type":"string"}}}}]}
+    elif method == "tools/call":
+        assert request["params"]["name"] == "lookup"
+        ident = request["params"]["arguments"]["id"]
+        data = {"content":[{"type":"text","text":"record:" + ident + " token:" + os.environ["API_TOKEN"]}]}
+    else:
+        raise ValueError(method)
+    print(json.dumps({"jsonrpc":"2.0","id":rpc_id,"result":data}),flush=True)
+"#).unwrap();
+    let config = json!({"sample": {"type":"stdio","command":"/usr/bin/python3","args":[server],"env":{"API_TOKEN":"fixture-only-token"}}});
+    let cancel = AtomicBool::new(false);
+    let mut tools = McpTools::discover(dir.path(), config.as_object().unwrap(), &cancel);
+    let definitions = tools.definitions().to_vec();
+    assert_eq!(definitions.len(), 1);
+    let tool = definitions[0]["name"].as_str().unwrap().to_owned();
+    let mut invoke = |name: &str, arguments: &Value| tools.call(name, arguments, &cancel);
+    let mut functions = ResponseTools {
+        definitions,
+        invoke: &mut invoke,
+    };
+    let mut visible = String::new();
+    let mut emit = |text: &str| visible.push_str(text);
+    let mut reply = Reply::new(&mut emit);
+    let sends = Mutex::new(Vec::new());
+    assert!(
+        run_turn(
+            &turn(&cancel),
+            &mut reply,
+            Some(&mut functions),
+            |body, _| {
+                let wire = serde_json::from_slice::<Value>(&body).unwrap();
+                let mut sent = sends.lock().unwrap();
+                let events = if sent.is_empty() {
+                    vec![Event::Completed(vec![call(
+                        "lynx",
+                        &tool,
+                        "custom_mcp_call",
+                    )])]
+                } else {
+                    vec![Event::Completed(vec![message("Terminei a consulta.")])]
+                };
+                sent.push(wire);
+                Ok(received(events))
+            }
+        )
+        .is_ok()
+    );
+    let requests = sends.into_inner().unwrap();
+    assert_eq!(requests[0]["tools"][0]["tools"][0]["name"], tool);
+    let swire = requests[0].to_string() + &requests[1].to_string();
+    assert!(!swire.contains("fixture-only-token"));
+    assert!(!swire.contains("fixture.py"));
+    assert!(!swire.contains("API_TOKEN"));
+    assert_eq!(
+        requests[1]["input"][2]["output"],
+        "record:one token:[redacted]"
+    );
+    assert_eq!(reply.text, "Terminei a consulta.");
+}

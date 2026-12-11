@@ -1,5 +1,5 @@
 //! A bot's threads: separate conversations with the same bot. Each lives in
-//! `bots/<id>/threads/<thread>/`, with its own `conversation.json` and a `thread.json` holding its
+//! `bots/<id>/threads/<thread>/`, with its own history and a `thread.json` holding its
 //! title. What belongs to the bot (its instructions, memory, skills, commands) is shared by all of
 //! its threads. A thread with no title yet shows as untitled, and takes its title from its first message.
 
@@ -18,7 +18,6 @@ use crate::unix_secs::UnixSecs;
 
 const THREADS_DIR: &str = "threads";
 const META_FILE: &str = "thread.json";
-const CONVERSATION_FILE: &str = "conversation.json";
 const MAX_TITLE: usize = 60;
 /// How much of a first message becomes the title.
 const TITLE_FROM_MESSAGE: usize = 40;
@@ -44,28 +43,58 @@ pub struct BotMessagePreview {
     pub at: UnixSecs,
 }
 
+/// Omit Lynx's presentation blocks before flattening the Markdown into a sidebar line.
+fn preview_text(text: &str, author: Author) -> String {
+    let mut fence = None;
+    text.lines()
+        .filter(|line| {
+            if author != Author::Bot {
+                return true;
+            }
+            let body = line.trim_start_matches(' ');
+            if line.len() - body.len() > 3 {
+                return !fence.is_some_and(|(_, _, hidden)| hidden);
+            }
+            let marker = body.as_bytes().first().copied();
+            let length = body
+                .bytes()
+                .take_while(|byte| Some(*byte) == marker)
+                .count();
+            let is_fence = length >= 3 && matches!(marker, Some(b'`' | b'~'));
+            if let Some((opening, width, hidden)) = fence {
+                if is_fence
+                    && marker == opening
+                    && length >= width
+                    && body[length..].trim().is_empty()
+                {
+                    fence = None;
+                }
+                return !hidden;
+            }
+            if is_fence {
+                let info = body[length..].trim();
+                let hidden = matches!(info, "lynx-ui" | "lynx-progress");
+                fence = Some((marker, length, hidden));
+                return !hidden;
+            }
+            true
+        })
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePreview> {
     let (thread, message) = ids(bot_dir)
         .into_iter()
         .filter_map(|thread| {
             let dir = dir(bot_dir, &thread).ok()?;
-            let message = bot_conversation::read(&dir)
-                .ok()?
-                .into_iter()
-                .rev()
-                .find(|message| {
-                    message.author != Author::Error
-                        && (!message.text.trim().is_empty() || message.image.is_some())
-                })?;
+            let message = bot_conversation::latest_visible(&dir).ok()??;
             Some((thread, message))
         })
         .max_by_key(|(_, message)| message.at)?;
-    let plain = message
-        .text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut chars = if plain.is_empty() {
+    let plain = preview_text(&message.text, message.author);
+    let mut chars = if plain.is_empty() && message.image.is_some() {
         "Image attachment"
     } else {
         &plain
@@ -130,19 +159,39 @@ pub fn list(bot_dir: &Path) -> Result<Vec<ThreadSummary>, BotError> {
 /// Starts a new, untitled thread.
 pub fn create(bot_dir: &Path) -> Result<ThreadSummary, BotError> {
     let id = uuid::Uuid::new_v4().simple().to_string();
+    create_with_id(bot_dir, id, "")
+}
+
+pub(super) fn create_trigger(
+    bot_dir: &Path,
+    job: &str,
+    title: &str,
+) -> Result<ThreadSummary, BotError> {
+    let id = format!("auto-{job}");
+    if !super::conversation_key::trigger_thread_id(&id) {
+        return Err(BotError::UnknownThread);
+    }
+    create_with_id(bot_dir, id, title)
+}
+
+fn create_with_id(bot_dir: &Path, id: String, title: &str) -> Result<ThreadSummary, BotError> {
+    if title.chars().count() > MAX_TITLE {
+        return Err(BotError::InvalidThreadTitle);
+    }
     let dir = bot_dir.join(THREADS_DIR).join(&id);
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(bot_dir.join(THREADS_DIR))?;
+    fs::create_dir(&dir)?;
     let now = UnixSecs::now();
     write_meta(
         &dir,
         &Meta {
-            title: String::new(),
+            title: title.to_owned(),
             created_at: now,
         },
     )?;
     Ok(ThreadSummary {
         id,
-        title: String::new(),
+        title: title.to_owned(),
         created_at: now,
         updated_at: now,
     })
@@ -224,16 +273,32 @@ fn read_all(bot_dir: &Path) -> Vec<ThreadSummary> {
 
 fn summary(id: &str, dir: &Path) -> Option<ThreadSummary> {
     let meta = read_meta(dir)?;
-    let updated = fs::metadata(dir.join(CONVERSATION_FILE))
-        .and_then(|file| file.modified())
-        .map(UnixSecs::from_system_time)
-        .unwrap_or(meta.created_at);
+    // A failed read falls back to the folder's own time, never to the epoch: a thread whose
+    // meta has no creation time (0) would otherwise sort as the oldest forever.
+    let updated = match bot_conversation::updated_at(dir) {
+        Ok(Some(at)) => at,
+        Ok(None) => meta.created_at,
+        Err(error) => {
+            log::warn!("thread {id}: could not read its last activity: {error}");
+            folder_time(dir).unwrap_or(meta.created_at)
+        }
+    };
+    let updated = updated
+        .max(meta.created_at)
+        .max(folder_time(dir).unwrap_or(meta.created_at));
     Some(ThreadSummary {
         id: id.to_owned(),
         title: meta.title,
         created_at: meta.created_at,
-        updated_at: updated.max(meta.created_at),
+        updated_at: updated,
     })
+}
+
+fn folder_time(dir: &Path) -> Option<UnixSecs> {
+    fs::metadata(dir)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(UnixSecs::from_system_time)
 }
 
 fn read_meta(dir: &Path) -> Option<Meta> {
@@ -247,7 +312,8 @@ fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
 
 /// 32 lowercase hex digits: what `create` makes, and nothing that could name another folder.
 fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    (id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+        || super::conversation_key::trigger_thread_id(id)
 }
 
 #[cfg(test)]
@@ -260,6 +326,18 @@ mod tests {
     }
 
     #[test]
+    fn previews_skip_bot_widgets_but_preserve_code_samples_and_user_text() {
+        let reply = "Choose.\n```lynx-ui\n{ \"root\": \"form\" }\n```\n~~~lynx-progress\nDetails\n~~~\nDone.";
+        assert_eq!(preview_text(reply, Author::Bot), "Choose. Done.");
+        assert!(preview_text(reply, Author::User).contains("root"));
+        assert_eq!(preview_text("Ready.\n```lynx-ui\n{", Author::Bot), "Ready.");
+        assert_eq!(
+            preview_text("````md\n```lynx-ui\nExample\n```\n````", Author::Bot),
+            "````md ```lynx-ui Example ``` ````"
+        );
+    }
+
+    #[test]
     fn a_bot_with_no_thread_gets_its_first_one_untitled() {
         let dir = bot();
 
@@ -267,11 +345,11 @@ mod tests {
 
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title, "");
-        assert_eq!(
-            list(dir.path()).expect("again"),
-            listed,
-            "asking twice makes no second thread"
-        );
+        let again = list(dir.path()).expect("again");
+        assert_eq!(again.len(), 1, "asking twice makes no second thread");
+        assert_eq!(again[0].id, listed[0].id);
+        assert_eq!(again[0].title, listed[0].title);
+        assert_eq!(again[0].created_at, listed[0].created_at);
     }
 
     #[test]
@@ -288,7 +366,7 @@ mod tests {
         // The conversation file's time is what orders them.
         let touched = super::dir(dir.path(), &first.id)
             .expect("dir")
-            .join(CONVERSATION_FILE);
+            .join(bot_conversation::LEGACY_CONVERSATION_FILE);
         fs::write(&touched, "[]").expect("write");
         let file = fs::File::options()
             .write(true)

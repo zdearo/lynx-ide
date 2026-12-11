@@ -334,6 +334,15 @@ mod tests {
     use super::*;
     use lynx_server::rpc::RemoteCheckout;
 
+    fn test_state(profile: &std::path::Path) -> RemoteState {
+        let database = crate::persistence::AppDatabase::open(&profile.join("app.db")).unwrap();
+        RemoteState::new(
+            profile.to_path_buf(),
+            std::sync::Arc::new(database),
+            profile.to_path_buf(),
+        )
+    }
+
     fn entry(host: &RemoteHost, anchor: Option<&str>) -> RemoteWorkspace {
         RemoteWorkspace {
             id: Uuid::new_v4().to_string(),
@@ -404,7 +413,7 @@ mod tests {
     #[test]
     fn remote_namespace_cannot_fall_back_to_local_or_use_an_unregistered_key() {
         let temp = tempfile::tempdir().unwrap();
-        let state = super::super::server_fixture::state(temp.path());
+        let state = test_state(temp.path());
         assert!(state.workspace_for_key("/home/dev/same").unwrap().is_none());
         assert!(
             state
@@ -421,7 +430,7 @@ mod tests {
     #[test]
     fn terminal_start_reservations_record_counts_only_for_registered_ssh_keys() {
         let temp = tempfile::tempdir().unwrap();
-        let state = super::super::server_fixture::state(temp.path());
+        let state = test_state(temp.path());
         let registered = state.hosts.save(None, "Build", "builder", None).unwrap();
         let saved = state
             .remember(&registered, entry(&registered, None).checkout, None)

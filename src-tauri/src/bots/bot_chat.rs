@@ -13,6 +13,7 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::bot_access::{AccessRequest, AccessState, Grant};
+use super::bot_activity::{self, ActivityNotify, ActivitySnapshot, TurnTrace};
 use super::bot_configuration::ConfigurationChange;
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
 use super::bot_folder::{self, BotError, BotFolder, BotSettings};
@@ -26,9 +27,8 @@ use super::bot_topics;
 use super::bot_turn::{self, TurnRecord, TurnState};
 use super::claude_cli::{ClaudeAnswer, ClaudeCli};
 use super::command_permissions;
-use super::confidential_ledger::{self, Ledger};
+use super::confidential_ledger::{self, Ledger, TurnPlan, narrow};
 use super::conversation_key::SessionKey;
-use super::mcp_confidential::{TurnPlan, narrow};
 use super::turn_note;
 use crate::orchestration::reports::{ReportSource, Reports};
 
@@ -66,6 +66,7 @@ pub struct BotChat {
     turns_changed: OnceLock<TurnsChanged>,
     /// Shows the pieces of the replies a wake writes, since no request streams them.
     stream: OnceLock<StreamSink>,
+    activity: OnceLock<ActivityNotify>,
     /// What each thread of a bot must hear about its runs, in order, until it has time to look. The key
     /// is `<bot>:<label>`, the label being the thread, or the channel a run came from.
     wakes: Mutex<HashMap<SessionKey, VecDeque<Wake>>>,
@@ -130,7 +131,8 @@ pub trait Engine: Send + Sync {
         if plan.confidential {
             return ClaudeAnswer {
                 ok: false,
-                text: "This bot's confidential sources cannot run in this engine.".to_owned(),
+                text: "This private turn cannot be restarted. Start a new chat to continue."
+                    .to_owned(),
                 stopped: false,
             };
         }
@@ -148,8 +150,8 @@ impl Engine for ClaudeCli {
         ClaudeCli::ask_streaming(self, session, message, on_text)
     }
 
-    fn plan_of(&self, bot: &str) -> TurnPlan {
-        ClaudeCli::plan_of(self, bot)
+    fn plan_of(&self, _bot: &str) -> TurnPlan {
+        TurnPlan::open()
     }
 
     fn ask_planned(
@@ -204,6 +206,7 @@ impl BotChat {
             runs: Mutex::new(HashMap::new()),
             turns_changed: OnceLock::new(),
             stream: OnceLock::new(),
+            activity: OnceLock::new(),
             wakes: Mutex::new(HashMap::new()),
             reports: OnceLock::new(),
             announce: OnceLock::new(),
@@ -308,6 +311,22 @@ impl BotChat {
     /// Connects the chat to the chat screen, which shows the replies a bot writes on its own.
     pub fn attach_announce(&self, announce: Announce) {
         let _ = self.announce.set(announce);
+    }
+
+    /// Record native publication, including definitive and uncertain refusals. This does not
+    /// start another model turn or depend on the bot accurately relaying the result.
+    pub(super) fn record_github_review_result(
+        &self,
+        bot: &str,
+        thread: &str,
+        ok: bool,
+        note: &str,
+    ) -> Result<ChatMessage, BotError> {
+        let dir = self.thread_dir(bot, thread)?;
+        let _guard = self.lock();
+        let message = ChatMessage::new(if ok { Author::Bot } else { Author::Error }, note);
+        bot_conversation::append(&dir, std::slice::from_ref(&message))?;
+        Ok(message)
     }
 
     /// Queues a note for a bot, for the thread (or channel) the run came from: what changed in its
@@ -502,6 +521,20 @@ impl BotChat {
         let _ = self.stream.set(stream);
     }
 
+    pub fn attach_activity(&self, notify: ActivityNotify) {
+        let _ = self.activity.set(notify);
+    }
+
+    pub fn activity(
+        &self,
+        id: &str,
+        thread: &str,
+        after: Option<u32>,
+        replies: &[String],
+    ) -> Result<ActivitySnapshot, BotError> {
+        bot_activity::snapshot(&self.thread_dir(id, thread)?, after, replies)
+    }
+
     fn stream_piece(&self, bot: &str, thread: &str, piece: &str) {
         if let Some(stream) = self.stream.get() {
             stream(&bot_thread::key_of(bot, thread), bot, piece);
@@ -524,11 +557,46 @@ impl BotChat {
         bot_thread::dir(BotFolder::existing(&self.bots_dir, id)?.dir(), thread)
     }
 
+    pub fn history_page(
+        &self,
+        id: &str,
+        thread: &str,
+        before: Option<&str>,
+        around: Option<&str>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> Result<bot_conversation::ConversationPage, BotError> {
+        let dir = self.thread_dir(id, thread)?;
+        let _guard = self.lock();
+        let mut page = match (around, after) {
+            (Some(anchor), _) => bot_conversation::page_around(&dir, anchor, limit)?,
+            (None, Some(cursor)) => bot_conversation::page_after(&dir, cursor, limit)?,
+            (None, None) => bot_conversation::page(&dir, before, limit)?,
+        };
+        if let Some(reply) = self.unpublished_reply(id, thread) {
+            page.messages
+                .retain(|message| !request_follows(message, &reply));
+            page.pending_requests
+                .retain(|message| !request_follows(message, &reply));
+        }
+        Ok(page)
+    }
+
     /// The conversation of a thread, oldest message first.
     pub fn history(&self, id: &str, thread: &str) -> Result<Vec<ChatMessage>, BotError> {
         let dir = self.thread_dir(id, thread)?;
         let _guard = self.lock();
-        bot_conversation::read(&dir)
+        let mut history = bot_conversation::published_history(&dir)?;
+        if let Some(reply) = self.unpublished_reply(id, thread) {
+            history.retain(|message| !request_follows(message, &reply));
+        }
+        Ok(history)
+    }
+
+    /// The direct reply still being produced, including the interval between engine completion and its
+    /// durable write. History also checks the stored reply, so losing this live state never publishes a request.
+    pub(super) fn unpublished_reply(&self, id: &str, thread: &str) -> Option<String> {
+        lock(&self.runs).get(&turn_key(id, thread))?.reply.clone()
     }
 
     /// Sends the user's message in a thread and waits for the bot's answer. `on_text` gets each piece
@@ -926,7 +994,15 @@ impl BotChat {
                 &next.text
             };
             let prompt = engine_prompt(folder.dir(), &settings, text, &history);
-            let answer = match next.image {
+            let trace = TurnTrace::begin(
+                &dir,
+                bot_thread::key_of(id, thread),
+                id,
+                bot_turn::reply_id(&next.turn),
+                plan.confidential,
+                self.activity.get().cloned(),
+            );
+            let answer = trace.observe(|| match next.image {
                 None => self.ask(id, thread, &prompt, &plan, on_text),
                 Some(image) => match (image.provider, bot_image::read(&dir, &image.id)) {
                     (Some(provider), Ok(file)) => self.ask_with_image(
@@ -944,8 +1020,10 @@ impl BotChat {
                         "The attached image is no longer available. Please attach it again.",
                     ),
                 },
-            };
+            });
             self.record_answer(&dir, &next.turn, &answer)?;
+            claim.published();
+            trace.finish(&answer);
             self.notify(id, thread);
         }
         Ok(())
@@ -978,11 +1056,16 @@ impl BotChat {
     ) -> Result<(TurnPlan, Ledger), BotError> {
         let _guard = self.lock();
         let mut ledger = confidential_ledger::read(dir)?;
-        let given = ledger.plan_of(turn).cloned().unwrap_or_else(TurnPlan::open);
+        let reply = bot_turn::reply_id(turn);
+        let given = if ledger.is_marked(turn) || ledger.is_marked(&reply) {
+            TurnPlan::sealed()
+        } else {
+            ledger.plan_of(turn).cloned().unwrap_or_else(TurnPlan::open)
+        };
         let plan = narrow(&given, &self.claude.plan_of(id));
         if plan.confidential {
             ledger.mark(turn);
-            ledger.mark(&bot_turn::reply_id(turn));
+            ledger.mark(&reply);
         }
         ledger.set_plan(turn, plan.clone());
         confidential_ledger::write(dir, &ledger)?;
@@ -1145,12 +1228,12 @@ impl BotChat {
         let settings = folder.settings()?;
         // A resume is no queued turn: it runs under the bot's plan now, and its reply is marked before the engine runs.
         let plan = self.claude.plan_of(id);
-        let reply_turn = Uuid::new_v4().to_string();
+        let reply_id = bot_turn::reply_id(&Uuid::new_v4().to_string());
         let prompt = {
             let _guard = self.lock();
             let mut ledger = confidential_ledger::read(&dir)?;
             if plan.confidential {
-                ledger.mark(&bot_turn::reply_id(&reply_turn));
+                ledger.mark(&reply_id);
                 confidential_ledger::write(&dir, &ledger)?;
             }
             let history = visible(&ledger, &plan, bot_conversation::read(&dir)?);
@@ -1168,11 +1251,20 @@ impl BotChat {
                 "{now}\n\nConversa até agora, da mais antiga para a mais nova:\n{lines}\n\n[Lynx] {note}"
             )
         };
-        claim.answering(None);
-        let answer = self.ask(id, thread, &prompt, &plan, on_text);
+        claim.answering(None, reply_id.clone());
+        let trace = TurnTrace::begin(
+            &dir,
+            bot_thread::key_of(id, thread),
+            id,
+            reply_id.clone(),
+            plan.confidential,
+            self.activity.get().cloned(),
+        );
+        let answer = trace.observe(|| self.ask(id, thread, &prompt, &plan, on_text));
         let mut reply = reply_of(&answer);
-        reply.id = bot_turn::reply_id(&reply_turn);
-        self.record(&dir, std::slice::from_ref(&reply))?;
+        reply.id = reply_id;
+        self.record_wake_reply(&dir, &claim, &reply)?;
+        trace.finish(&answer);
         self.notify(id, thread);
         if let Err(error) = self.drain(&mut claim, &folder, id, thread, on_text) {
             log::error!("could not run the queue of {id}: {error}");
@@ -1224,13 +1316,7 @@ impl BotChat {
         command_permissions::allowed(&self.bots_dir, id)
     }
 
-    /// The repositories where a bot may start agents.
-    #[allow(dead_code)]
-    pub fn worker_grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
-        bot_folder::worker_grants(&self.bots_dir, id)
-    }
-
-    /// The repositories a bot may read.
+    /// The projects a bot may read and coordinate workers in.
     pub fn grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
         bot_folder::grants(&self.bots_dir, id)
     }
@@ -1249,7 +1335,7 @@ impl BotChat {
     pub fn request_access(
         &self,
         session: &SessionKey,
-        request: AccessRequest,
+        mut request: AccessRequest,
         reason: &str,
     ) -> Result<RequestOutcome, BotError> {
         let id = session.bot();
@@ -1257,18 +1343,40 @@ impl BotChat {
         let dir = self.thread_dir(id, &thread)?;
         let _guard = self.lock();
         let history = bot_conversation::read(&dir)?;
+        let unpublished = self.unpublished_reply(id, &thread);
         let waiting = history.iter().any(|turn| {
             turn.request.as_ref().is_some_and(|asked| {
-                asked.state == AccessState::Pending && asked.same_ask(&request)
+                asked.state == AccessState::Pending
+                    && asked.same_ask(&request)
+                    && (asked
+                        .after_reply
+                        .as_deref()
+                        .is_some_and(|reply| unpublished.as_deref() == Some(reply))
+                        || request_has_completed_reply(asked, &history))
             })
         });
         if waiting {
             return Ok(RequestOutcome::AlreadyAsked);
         }
+        // Channel requests returned to a direct chat are not part of a direct reply there.
+        request.after_reply = if matches!(session, SessionKey::Thread { thread: label, .. } if *label == thread)
+        {
+            unpublished
+        } else {
+            None
+        };
+        let after_reply = request.after_reply.clone();
         let message = ChatMessage::new(Author::Bot, reason)
             .spoken_by(id)
             .requesting(request);
         bot_conversation::append(&dir, std::slice::from_ref(&message))?;
+        if let Some(reply) = after_reply {
+            self.with_run(&turn_key(id, &thread), |run| {
+                if run.reply.as_ref() == Some(&reply) && run.first_request.is_none() {
+                    run.first_request = Some(message.id.clone());
+                }
+            });
+        }
         Ok(RequestOutcome::Asked(Box::new(message), thread))
     }
 
@@ -1285,14 +1393,30 @@ impl BotChat {
         let dir = self.thread_dir(id, thread)?;
         let _guard = self.lock();
         let mut history = bot_conversation::read(&dir)?;
-        let asked = history
-            .iter_mut()
-            .find(|turn| turn.id == message_id)
-            .and_then(|turn| turn.request.as_mut())
-            .filter(|asked| asked.state == AccessState::Pending)
+        if self.unpublished_reply(id, thread).is_some_and(|reply| {
+            history
+                .iter()
+                .any(|message| message.id == message_id && request_follows(message, &reply))
+        }) {
+            return Err(BotError::Busy);
+        }
+        let index = history
+            .iter()
+            .position(|turn| turn.id == message_id)
+            .ok_or(BotError::UnknownRequest)?;
+        let asked = history[index]
+            .request
+            .as_ref()
+            .filter(|asked| {
+                asked.state == AccessState::Pending && request_has_completed_reply(asked, &history)
+            })
             .ok_or(BotError::UnknownRequest)?;
         let outcome = apply(asked)?;
-        asked.state = state;
+        history[index]
+            .request
+            .as_mut()
+            .ok_or(BotError::UnknownRequest)?
+            .state = state;
         bot_conversation::write(&dir, &history)?;
         Ok(outcome)
     }
@@ -1323,6 +1447,26 @@ impl BotChat {
         Ok((folder, self.claim_locked(&mut busy, key)))
     }
 
+    fn record_wake_reply(
+        &self,
+        dir: &Path,
+        claim: &Claim<'_>,
+        reply: &ChatMessage,
+    ) -> Result<(), BotError> {
+        let _guard = self.lock();
+        let first = lock(&self.runs)
+            .get(&claim.key)
+            .and_then(|run| run.first_request.clone());
+        if let Some(first) = first {
+            bot_conversation::insert_before(dir, &first, reply)?;
+        } else {
+            bot_conversation::append(dir, std::slice::from_ref(reply))?;
+        }
+        claim.published();
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn record(&self, dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
         let _guard = self.lock();
         bot_conversation::append(dir, messages)
@@ -1331,6 +1475,19 @@ impl BotChat {
     fn lock(&self) -> MutexGuard<'_, ()> {
         self.file.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+pub(super) fn request_follows(message: &ChatMessage, reply: &str) -> bool {
+    message
+        .request
+        .as_ref()
+        .and_then(|request| request.after_reply.as_deref())
+        == Some(reply)
+}
+
+fn request_has_completed_reply(request: &AccessRequest, history: &[ChatMessage]) -> bool {
+    // A stopped or failed reply still settles its card; only a reply that never landed hides it.
+    bot_conversation::reply_settles(request, history)
 }
 
 /// A reply, as it is kept: what the bot wrote, what it wrote before the person stopped it, or the
@@ -1352,6 +1509,10 @@ struct Run {
     answering: bool,
     /// The queued turn last dispatched, which a stop aimed at a turn is checked against. A wake has none.
     current: Option<String>,
+    /// Identity of the reply while it is produced and written, for ordering its requests.
+    reply: Option<String>,
+    /// The first request produced by the reply. Wakes insert their answer before it.
+    first_request: Option<String>,
     /// The person asked to stop the answer.
     stop: bool,
     /// The engine has been asked for this answer, so a stop reaches it through the engine.
@@ -1369,11 +1530,17 @@ struct Claim<'a> {
 
 impl Claim<'_> {
     /// Marks the claimed thread as answering `turn`, or a wake with no turn: a stop reaches it from now on.
-    fn answering(&self, turn: Option<String>) {
+    fn answering(&self, turn: Option<String>, reply: String) {
         self.chat.with_run(&self.key, |run| {
             run.answering = true;
             run.current = turn;
+            run.reply = Some(reply);
+            run.first_request = None;
         });
+    }
+
+    fn published(&self) {
+        self.chat.with_run(&self.key, |run| run.reply = None);
     }
 
     /// The next queued turn, which is now running, or None when none is left: the thread is then given back.
@@ -1398,6 +1565,7 @@ impl Claim<'_> {
         };
         record.state = TurnState::Running;
         let question = record.question.clone();
+        bot_conversation::discard_unpublished_requests(dir)?;
         let history = bot_conversation::read(dir)?;
         let before = match history.iter().position(|message| message.id == question.id) {
             Some(at) => history[..at].to_vec(),
@@ -1413,7 +1581,7 @@ impl Claim<'_> {
                 .map_or(question.text.as_str(), |image| image.name.as_str());
             bot_thread::title_from_first_message(bot_dir, thread, title);
         }
-        self.answering(Some(question.id.clone()));
+        self.answering(Some(question.id.clone()), bot_turn::reply_id(&question.id));
         Ok(Some(Dispatch {
             turn: question.id,
             text: question.text,
@@ -1499,6 +1667,7 @@ fn lookup(dir: &Path, turn: &str) -> Result<Found, BotError> {
 /// Settles the turns a thread left running: nothing answers for them now, so each is interrupted, or is done
 /// when its answer is in the conversation. Queued turns wait as they are. The caller holds the file lock.
 fn settle_thread(dir: &Path) -> Result<(), BotError> {
+    bot_conversation::discard_unpublished_requests(dir)?;
     let mut turns = bot_turn::read(dir)?;
     if !turns.iter().any(|turn| turn.state == TurnState::Running) {
         return Ok(());
@@ -2091,6 +2260,156 @@ mod tests {
         chat.history("ada", thread).expect("the history reads")
     }
 
+    fn request_for(chat: &BotChat, thread: &str) -> ChatMessage {
+        let session = SessionKey::thread("ada", thread);
+        match chat
+            .request_access(
+                &session,
+                AccessRequest::default(),
+                "May I read this project?",
+            )
+            .expect("request recorded")
+        {
+            RequestOutcome::Asked(message, _) => *message,
+            RequestOutcome::AlreadyAsked => panic!("expected a new request"),
+        }
+    }
+
+    #[test]
+    fn a_nonblocking_access_request_is_durable_but_not_shown_or_resolved_until_its_reply() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, engine, thread) = engine_chat(&dir);
+        let (release, sent) = hold_answer(&chat, &engine, &thread, "turn-1", "Review this");
+        let card = request_for(&chat, &thread);
+        let reply = bot_turn::reply_id("turn-1");
+        assert!(request_follows(&card, &reply));
+        let persisted = chat.thread_dir("ada", &thread).expect("thread folder");
+        assert!(
+            bot_conversation::read(&persisted)
+                .expect("read")
+                .contains(&card)
+        );
+        assert_eq!(conversation(&chat, &thread).len(), 1);
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| {
+                panic!("must not apply a request still hidden")
+            }),
+            Err::<(), _>(BotError::Busy)
+        ));
+
+        release.send(()).expect("release the reply");
+        sent.join().expect("joined").expect("answered");
+        let shown = conversation(&chat, &thread);
+        assert_eq!(
+            shown
+                .iter()
+                .map(|message| message.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["turn-1", reply.as_str(), card.id.as_str()]
+        );
+
+        let (release, sent) = hold_answer(&chat, &engine, &thread, "turn-2", "Check this too");
+        assert!(conversation(&chat, &thread).contains(&card));
+        chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| Ok(()))
+            .expect("a different run does not re-hide or block the earlier card");
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Denied, |_| Ok(())),
+            Err(BotError::UnknownRequest)
+        ));
+        release.send(()).expect("release the next reply");
+        sent.join().expect("joined").expect("answered");
+    }
+
+    #[test]
+    fn restarting_does_not_publish_a_request_from_an_unfinished_reply() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, _engine, thread) = engine_chat(&dir);
+        let question = ChatMessage::with_id("cut-short", Author::User, "Review the project");
+        let card =
+            ChatMessage::new(Author::Bot, "May I read the project?").requesting(AccessRequest {
+                after_reply: Some(bot_turn::reply_id(&question.id)),
+                ..AccessRequest::default()
+            });
+        left_behind(
+            &chat,
+            &thread,
+            &[question.clone(), card.clone()],
+            &[running(&question)],
+        );
+
+        // A stale renderer cannot bypass the durable check even before startup cleanup.
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| {
+                panic!("a request without a completed reply must not apply");
+            }),
+            Err::<(), _>(BotError::UnknownRequest)
+        ));
+        chat.recover();
+
+        let page = chat
+            .history_page("ada", &thread, None, None, None, 1)
+            .expect("history after reopening");
+        assert_eq!(page.messages.as_slice(), std::slice::from_ref(&question));
+        assert!(page.pending_requests.is_empty());
+        assert_eq!(
+            conversation(&chat, &thread).as_slice(),
+            std::slice::from_ref(&question)
+        );
+        assert!(matches!(
+            chat.resolve_request("ada", &thread, &card.id, AccessState::Approved, |_| {
+                panic!("an interrupted request must never apply");
+            }),
+            Err::<(), _>(BotError::UnknownRequest)
+        ));
+
+        // A deliberate retry reuses the reply ID, but not the interrupted attempt's request.
+        chat.retry("ada", &thread, &question.id, &mut |_| {})
+            .expect("retry");
+        assert_eq!(conversation(&chat, &thread).len(), 2);
+        assert!(
+            conversation(&chat, &thread)
+                .iter()
+                .all(|item| item.request.is_none())
+        );
+        assert_ne!(request_for(&chat, &thread).id, card.id);
+    }
+
+    #[test]
+    fn a_wake_saves_its_reply_before_the_requests_it_makes() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, engine, thread) = engine_chat(&dir);
+        let (started, started_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        *engine.hold.lock().expect("hold") = Some((started, release_rx));
+        let waking = Arc::clone(&chat);
+        let wake_thread = thread.clone();
+        let answer =
+            std::thread::spawn(move || waking.resume("ada", &wake_thread, "Wake", &mut |_| {}));
+        started_rx.recv().expect("wake started");
+        let first = request_for(&chat, &thread);
+        let session = SessionKey::thread("ada", &thread);
+        let RequestOutcome::Asked(second, _) = chat
+            .request_access(
+                &session,
+                AccessRequest {
+                    items: vec!["Another project".into()],
+                    ..AccessRequest::default()
+                },
+                "May I also read this other project?",
+            )
+            .expect("second request")
+        else {
+            panic!("expected another request");
+        };
+        assert!(conversation(&chat, &thread).is_empty());
+
+        release.send(()).expect("release the wake");
+        let reply = answer.join().expect("joined").expect("answered");
+        assert!(request_follows(&first, &reply.id));
+        assert!(request_follows(&second, &reply.id));
+        assert_eq!(conversation(&chat, &thread), vec![reply, first, *second]);
+    }
+
     #[test]
     fn a_turn_sent_again_after_its_answer_gives_that_answer_back_and_asks_nothing() {
         let dir = TempDir::new().expect("a temporary folder");
@@ -2535,7 +2854,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_removed_later_keeps_protected_history_out_of_open_turns() {
+    fn old_private_messages_are_not_passed_to_an_open_turn() {
         let dir = TempDir::new().expect("a temporary folder");
         let (chat, engine, thread) = engine_chat(&dir);
         *engine.plan.lock().expect("plan") = TurnPlan::sealed();
@@ -2603,6 +2922,25 @@ mod tests {
         chat.send_turn("ada", &thread, "turno-1", "nova", &mut |_| {})
             .expect("answered");
         assert!(engine.asked.lock().expect("asked")[0].contains("antiga"));
+    }
+
+    #[test]
+    fn a_marked_queued_turn_cannot_become_open_after_losing_its_plan() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, _, thread) = engine_chat(&dir);
+        let folder = chat.thread_dir("ada", &thread).expect("thread");
+        for message in ["old-question".to_owned(), bot_turn::reply_id("old-reply")] {
+            let mut ledger = confidential_ledger::read(&folder).expect("ledger");
+            ledger.mark(&message);
+            confidential_ledger::write(&folder, &ledger).expect("mark");
+        }
+
+        for turn in ["old-question", "old-reply"] {
+            let (plan, ledger) = chat.plan_for_turn("ada", &folder, turn).expect("plan");
+            assert_eq!(plan, TurnPlan::sealed());
+            assert!(ledger.is_marked(turn));
+            assert!(ledger.is_marked(&bot_turn::reply_id(turn)));
+        }
     }
 
     #[test]
@@ -2706,7 +3044,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_queued_before_its_grant_changed_still_runs_protected() {
+    fn a_queued_private_turn_never_becomes_open() {
         let dir = TempDir::new().expect("a temporary folder");
         let (chat, engine, thread) = engine_chat(&dir);
         let folder = watch_marks(&chat, &engine, &thread);
@@ -2803,7 +3141,7 @@ mod tests {
         let dir = TempDir::new().expect("a temporary folder");
         let (chat, engine, thread) = engine_chat(&dir);
         let (_folder, claim) = chat.begin("ada", &thread).expect("claimed");
-        claim.answering(None);
+        claim.answering(None, "wake-reply".to_owned());
 
         assert!(chat.stop("ada", &thread), "a turn is being answered");
         let answer = chat.ask("ada", &thread, "Pergunta", &TurnPlan::open(), &mut |_| {});

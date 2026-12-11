@@ -64,6 +64,17 @@ Agent logos
     https://github.com/can1357/oh-my-pi, MIT License, Copyright (c) 2025 Mario
     Zechner and Copyright (c) 2025-2026 Can Bölük.
 
+Connector logos
+
+  Each logo is a trademark of its owner, shown only to identify the connector.
+
+  GitHub (src/assets/connectors/github.svg): Primer Octicons, MIT License,
+    Copyright (c) 2026 GitHub Inc. https://github.com/primer/octicons
+    Full licence text: src/assets/connectors/LICENSE-octicons.txt.
+
+  Linear and Sentry (src/assets/connectors/): Simple Icons, CC0 1.0 for the
+    drawings. https://github.com/simple-icons/simple-icons
+
 Browser engine
 
   Chromium Embedded Framework (CEF)

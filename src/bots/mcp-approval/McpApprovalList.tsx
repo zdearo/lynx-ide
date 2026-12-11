@@ -54,12 +54,17 @@ export function McpApprovalCards({
         </p>
       )}
       {waiting.map((approval) => (
-        <McpApprovalCard
+        <div
           key={approval.id}
-          approval={approval}
-          busy={busy.has(approval.id)}
-          onAnswer={onAnswer}
-        />
+          data-bot-tool-approval={approval.id}
+          tabIndex={-1}
+        >
+          <McpApprovalCard
+            approval={approval}
+            busy={busy.has(approval.id)}
+            onAnswer={onAnswer}
+          />
+        </div>
       ))}
     </div>
   );

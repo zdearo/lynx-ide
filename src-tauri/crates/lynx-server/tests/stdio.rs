@@ -21,6 +21,9 @@ struct Server {
 
 impl Server {
     fn start(journal: &Path) -> Self {
+        // The server refuses a journal other accounts can read; tempdir follows the umask.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(journal, fs::Permissions::from_mode(0o700)).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_lynx-server"))
             .arg("--stdio")
             .env("LYNX_SERVER_STATE_DIR", journal)

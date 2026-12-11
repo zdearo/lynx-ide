@@ -18,9 +18,10 @@ export function HostStatus({ phase }: { phase: HostPhase }) {
         aria-hidden="true"
         className={cn(
           "size-1.5 rounded-full border border-current",
-          phase === "reachable" && "border-live bg-live",
-          phase === "offline" && "border-destructive bg-destructive",
-          phase === "checking" && "motion-safe:animate-pulse",
+          phase === "connected" && "border-live bg-live",
+          phase === "unsupported" && "border-destructive bg-destructive",
+          (phase === "connecting" || phase === "reconnecting") &&
+            "motion-safe:animate-pulse",
         )}
       />
       {copy.hostPhase[phase]}
@@ -31,7 +32,6 @@ export function HostStatus({ phase }: { phase: HostPhase }) {
 export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
   const hosts = useRemoteStore((s) => s.hosts);
   const selected = useRemoteStore((s) => s.hostId);
-  const probes = useRemoteStore((s) => s.probes);
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-sidebar">
@@ -61,7 +61,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
               >
                 {host.label}
               </span>
-              <HostStatus phase={probes[host.id]?.phase ?? "unknown"} />
+              <HostStatus phase={host.status ?? "offline"} />
             </Button>
           </li>
         ))}

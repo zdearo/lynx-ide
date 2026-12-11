@@ -1,6 +1,6 @@
-use serde_json::json;
+use lynx_server::rpc::Operation;
 
-use super::{WorktreeTarget, ssh_ui};
+use super::{WorktreeTarget, rpc};
 use crate::error::AppError;
 
 use lynx_core::files::directory_listing::{DirectoryListing, list_directory as list};
@@ -17,27 +17,39 @@ impl WorktreeTarget {
     ) -> Result<DirectoryListing, AppError> {
         match self {
             Self::Local(root) => Ok(list(root, &relative_path)?),
-            Self::Remote(host, entry) => {
-                ssh_ui(host, entry, "directory", json!({ "path": relative_path }))
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Directory {
+                    path: relative_path,
+                },
+            ),
         }
     }
 
     pub(crate) fn read_file(&self, relative_path: String) -> Result<FileText, AppError> {
         match self {
             Self::Local(root) => Ok(read_text(root, &relative_path)?),
-            Self::Remote(host, entry) => {
-                ssh_ui(host, entry, "read", json!({ "path": relative_path }))
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Read {
+                    path: relative_path,
+                },
+            ),
         }
     }
 
     pub(crate) fn read_file_image(&self, relative_path: String) -> Result<FileImage, AppError> {
         match self {
             Self::Local(root) => Ok(read_image(root, &relative_path)?),
-            Self::Remote(host, entry) => {
-                ssh_ui(host, entry, "image", json!({ "path": relative_path }))
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Image {
+                    path: relative_path,
+                },
+            ),
         }
     }
 
@@ -54,11 +66,14 @@ impl WorktreeTarget {
                 &content,
                 expected_hash.as_deref(),
             )?),
-            Self::Remote(host, entry) => ssh_ui(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "write",
-                json!({ "path": relative_path, "content": content, "expectedHash": expected_hash }),
+                Operation::Write {
+                    path: relative_path,
+                    content,
+                    expected_hash,
+                },
             ),
         }
     }
@@ -102,11 +117,15 @@ impl WorktreeTarget {
                 include_ignored,
                 include_hidden,
             )?),
-            Self::Remote(host, entry) => ssh_ui(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "search",
-                json!({ "directory": directory, "query": query, "includeIgnored": include_ignored, "includeHidden": include_hidden }),
+                Operation::Search {
+                    directory,
+                    query,
+                    include_ignored,
+                    include_hidden,
+                },
             ),
         }
     }
@@ -119,11 +138,14 @@ impl WorktreeTarget {
     ) -> Result<String, AppError> {
         match self {
             Self::Local(root) => Ok(file_navigation::create(root, &directory, &name, folder)?),
-            Self::Remote(host, entry) => ssh_ui(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "create",
-                json!({ "directory": directory, "name": name, "folder": folder }),
+                Operation::Create {
+                    directory,
+                    name,
+                    folder,
+                },
             ),
         }
     }
@@ -135,11 +157,13 @@ impl WorktreeTarget {
     ) -> Result<String, AppError> {
         match self {
             Self::Local(root) => Ok(file_navigation::rename_file(root, &relative_path, &name)?),
-            Self::Remote(host, entry) => ssh_ui(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "rename",
-                json!({ "path": relative_path, "name": name }),
+                Operation::Rename {
+                    path: relative_path,
+                    name,
+                },
             ),
         }
     }
@@ -147,9 +171,13 @@ impl WorktreeTarget {
     pub(crate) fn delete_worktree_file(&self, relative_path: String) -> Result<(), AppError> {
         match self {
             Self::Local(root) => Ok(file_navigation::delete_file(root, &relative_path)?),
-            Self::Remote(host, entry) => {
-                ssh_ui(host, entry, "delete", json!({ "path": relative_path }))
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Delete {
+                    path: relative_path,
+                },
+            ),
         }
     }
 }

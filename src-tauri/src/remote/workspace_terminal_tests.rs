@@ -19,7 +19,8 @@ use crate::terminal::terminal_events::TerminalEventSink;
 use crate::terminal::terminal_manager::TerminalManager;
 
 use super::{
-    RemoteState, persistent_terminal::PersistentTerminal, project, workspace_view::WORKTREE_PREFIX,
+    RemoteState, persistent_terminal::PersistentTerminal, server_fixture,
+    workspace_view::WORKTREE_PREFIX,
 };
 
 struct Sink;
@@ -64,9 +65,9 @@ fn register(remote: &RemoteState, fixture: &serde_json::Value, fixture_name: &st
     assert_eq!(alias, format!("lynx-fixture-{fixture_name}"));
     let host = remote
         .hosts
-        .save(None, fixture_name, alias)
+        .save(None, fixture_name, alias, None)
         .expect("register SSH host");
-    let checkout = project::inspect_checkout(alias, path).expect("inspect actual remote Git");
+    let checkout = server_fixture::inspect(&host, path).expect("inspect actual remote Git");
     let saved = remote
         .remember(&host, checkout, None)
         .expect("register SSH checkout");
@@ -109,7 +110,7 @@ fn team_terminal_shell_and_agent_use_ssh_and_rejoin_same_remote_process() {
     let fixture: serde_json::Value =
         serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
     let fallback = tempfile::tempdir().unwrap();
-    let remote = Arc::new(RemoteState::new(fallback.path().join("profile")));
+    let remote = Arc::new(server_fixture::state(&fallback.path().join("profile")));
     let database = Arc::new(AppDatabase::open(&fallback.path().join("pty.sqlite")).unwrap());
     let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
 

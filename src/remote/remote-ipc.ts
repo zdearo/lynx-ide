@@ -6,8 +6,10 @@ import { forgetSidebarIcon } from "@/sidebar-icons/sidebar-icon-store";
 
 const api: RemoteApi = {
   hosts: () => unwrapRemote(commands.remoteHosts()),
-  saveHost: (label, alias) =>
-    unwrapRemote(commands.remoteHostSave(null, label, alias)),
+  saveHost: (label, alias, directory, id) =>
+    unwrapRemote(
+      commands.remoteHostSave(id ?? null, label, alias, directory || null),
+    ),
   async removeHost(id) {
     const removed = await unwrapRemote(commands.remoteHostRemove(id));
     if (removed) forgetSidebarIcon("host", id);

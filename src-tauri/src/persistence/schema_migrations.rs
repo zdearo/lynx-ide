@@ -374,6 +374,26 @@ const MIGRATIONS: &[&str] = &[
          png       BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 49152),
          PRIMARY KEY (kind, target_id)
      ) WITHOUT ROWID;",
+    "CREATE TABLE remote_hosts (
+         id TEXT PRIMARY KEY,
+         label TEXT NOT NULL,
+         alias TEXT NOT NULL UNIQUE COLLATE NOCASE,
+         server_directory TEXT
+     );
+     CREATE TABLE remote_checkouts (
+         id TEXT PRIMARY KEY,
+         host_id TEXT NOT NULL REFERENCES remote_hosts(id),
+         path TEXT NOT NULL,
+         git_common_dir TEXT NOT NULL,
+         git_identity TEXT NOT NULL,
+         branch TEXT,
+         head TEXT NOT NULL,
+         linked_repo_id TEXT,
+         scope_id TEXT,
+         display_name TEXT,
+         UNIQUE(host_id, path)
+     );
+     CREATE TABLE remote_registry_import (id INTEGER PRIMARY KEY CHECK (id = 1));",
 ];
 
 #[derive(Debug, thiserror::Error)]

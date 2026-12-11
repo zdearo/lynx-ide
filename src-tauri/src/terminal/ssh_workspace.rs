@@ -34,7 +34,7 @@ pub(super) fn resolve(
         .map_err(TerminalError::Refused)?
     {
         WorktreeTarget::Local(_) => Ok(LaunchTarget::Local(local_shell())),
-        WorktreeTarget::Remote(host, saved) => PersistentTerminal::new(&host, &saved, id)
+        WorktreeTarget::Remote(host, saved, _) => PersistentTerminal::new(&host, &saved, id)
             .map(LaunchTarget::Ssh)
             .map_err(TerminalError::Refused),
     }

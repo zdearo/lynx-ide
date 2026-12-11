@@ -25,7 +25,7 @@ pub struct PullRequestFile {
     pub patch: Option<String>,
 }
 
-#[derive(Debug, Serialize, Type)]
+#[derive(Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestFilePage {
     pub files: Vec<PullRequestFile>,
@@ -69,6 +69,16 @@ pub fn read(
     number: u32,
     head: &str,
     page: u32,
+) -> Result<PullRequestFilePage, WorktreeError> {
+    read_for_branch(root, number, head, page, lookup)
+}
+
+pub fn read_for_branch(
+    root: &Path,
+    number: u32,
+    head: &str,
+    page: u32,
+    lookup: impl Fn(&Path) -> Result<Option<PullRequest>, super::pull_request_lookup::PullRequestError>,
 ) -> Result<PullRequestFilePage, WorktreeError> {
     let endpoint = endpoint(number, page)?;
     let verify_head = || {

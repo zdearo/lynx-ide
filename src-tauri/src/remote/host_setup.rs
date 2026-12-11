@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::{
-    project::{self, RemoteTerminalInvocation},
+    legacy_ssh::{self, RemoteTerminalInvocation},
     ssh,
     terminal::{RemoteTerminalEvent, RemoteTerminals},
 };
@@ -155,7 +155,7 @@ fn interactive_invocation(
     ]);
     command.arg(format!(
         "exec sh -c {} lynx-setup install_interactive {}",
-        project::shell_word(SCRIPT),
+        ssh::shell_word(SCRIPT),
         approved_tokens(approved),
     ));
     let as_utf8 = |arg: &std::ffi::OsStr| {
@@ -210,7 +210,7 @@ fn run(
             approved_tokens(approved)
         ));
     }
-    let output = project::run_capped(&mut command, SCRIPT.as_bytes().to_vec(), timeout)
+    let output = legacy_ssh::run_capped(&mut command, SCRIPT.as_bytes().to_vec(), timeout)
         .map_err(|_| "Host setup could not finish. Check again before retrying.".to_owned())?;
     if !output.status.success() {
         return Err(ssh::probe_failure(

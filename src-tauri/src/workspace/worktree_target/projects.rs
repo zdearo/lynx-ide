@@ -1,12 +1,13 @@
 use crate::error::AppError;
 use crate::remote::{
-    RemoteState, project,
+    RemoteState,
     workspace_view::{self, PROJECT_PREFIX},
 };
 use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_models::{RemoveWorktreeResult, WorktreeInfo};
 
-use super::{WorkspaceService, WorktreeTarget};
+use super::{WorkspaceService, WorktreeTarget, rpc};
+use lynx_server::rpc::Operation;
 
 impl WorktreeTarget {
     pub(crate) fn create_worktree(
@@ -26,7 +27,7 @@ impl WorktreeTarget {
             .get(&repo_id)
             .and_then(|items| items.first())
             .ok_or_else(|| AppError::RepoNotFound(repo_id.clone()))?;
-        let Self::Remote(host, source) =
+        let Self::Remote(host, source, endpoint) =
             Self::from_key(Some(remote), &main.path, "SSH worktrees are unavailable.")
                 .map_err(AppError::TaskFailed)?
         else {
@@ -66,8 +67,14 @@ impl WorktreeTarget {
         .simple()
         .to_string();
         let path = format!("{parent}/lynx-{slug}-{}", &suffix[..8]);
-        let checkout = project::create_worktree(&host.alias, &source.checkout, &path, branch)
-            .map_err(AppError::TaskFailed)?;
+        let checkout = rpc(
+            &endpoint,
+            &source,
+            Operation::CreateWorktree {
+                path,
+                branch: branch.to_owned(),
+            },
+        )?;
         let next = remote
             .remember_related(&host, checkout, *source)
             .map_err(AppError::TaskFailed)?;

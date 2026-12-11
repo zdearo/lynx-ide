@@ -51,7 +51,7 @@ pub struct PullRequestForm {
     pub suggested_title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePullRequestRequest {
     pub base: String,
@@ -277,9 +277,22 @@ pub fn create(
         branch_sync::push(root)?;
     }
 
+    create_published(root, request, None)
+}
+
+/// Opens a PR for a branch the caller has already validated and published.
+pub fn create_published(
+    root: &Path,
+    request: &CreatePullRequestRequest,
+    head: Option<&str>,
+) -> Result<CreatedPullRequest, WorktreeError> {
+    let mut args = create_args(request);
+    if let Some(head) = head {
+        args.push(format!("--head={head}"));
+    }
     let mut command = Command::new("gh");
     command
-        .args(create_args(request))
+        .args(args)
         .current_dir(root)
         .env("GH_PROMPT_DISABLED", "1");
     app_image_environment::clean_command(&mut command);

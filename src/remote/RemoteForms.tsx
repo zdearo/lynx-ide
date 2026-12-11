@@ -26,23 +26,30 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RemoteHostSetup } from "@/remote/RemoteHostSetup";
+import { errorMessage } from "@/lib/error-message";
+import type { Host } from "@/remote/remote-contract";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
 export function AddHostDialog({ compact = false }: { compact?: boolean }) {
   const labelId = useId();
   const aliasId = useId();
+  const directoryId = useId();
   const [label, setLabel] = useState("");
   const [alias, setAlias] = useState("");
+  const [directory, setDirectory] = useState("");
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
   const [busy, setBusy] = useState(false);
   const finish = async () => {
-    await useRemoteStore.getState().addHost(label.trim(), alias.trim(), true);
+    await useRemoteStore
+      .getState()
+      .addHost(label.trim(), alias.trim(), true, directory.trim());
     setOpen(false);
     setStep(1);
     setLabel("");
     setAlias("");
+    setDirectory("");
   };
 
   return (
@@ -123,6 +130,11 @@ export function AddHostDialog({ compact = false }: { compact?: boolean }) {
                 onChange={(event) => setAlias(event.target.value)}
               />
             </div>
+            <ServerDirectoryField
+              id={directoryId}
+              value={directory}
+              onChange={setDirectory}
+            />
             <DialogFooter showCloseButton={false}>
               <Button
                 type="button"
@@ -137,6 +149,111 @@ export function AddHostDialog({ compact = false }: { compact?: boolean }) {
             </DialogFooter>
           </form>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ServerDirectoryField({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  onChange(value: string): void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id}>{copy.serverDirectory}</Label>
+      <Input
+        id={id}
+        value={value}
+        maxLength={4096}
+        spellCheck={false}
+        autoCapitalize="none"
+        aria-describedby={`${id}-description`}
+        placeholder={copy.serverDirectoryPlaceholder}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <p id={`${id}-description`} className="text-meta text-muted-foreground">
+        {copy.serverDirectoryDescription}
+      </p>
+    </div>
+  );
+}
+
+export function EditServerDirectoryDialog({
+  host,
+  control,
+}: {
+  host: Host;
+  control: RemoteDialogControl;
+}) {
+  const id = useId();
+  const [directory, setDirectory] = useState(host.serverDirectory ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await useRemoteStore
+        .getState()
+        .setServerDirectory(host.id, directory.trim());
+      control.onOpenChange(false);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={control.open}
+      onOpenChange={(open) => {
+        if (!busy) control.onOpenChange(open);
+      }}
+    >
+      <DialogContent
+        showCloseButton={!busy}
+        onCloseAutoFocus={control.onCloseAutoFocus}
+      >
+        <DialogHeader>
+          <DialogTitle>{copy.editServerDirectory}</DialogTitle>
+          <DialogDescription>{host.label}</DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <ServerDirectoryField
+            id={id}
+            value={directory}
+            onChange={setDirectory}
+          />
+          {error && (
+            <p role="alert" className="text-ui text-destructive">
+              {error}
+            </p>
+          )}
+          <DialogFooter showCloseButton={false}>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy}
+              onClick={() => control.onOpenChange(false)}
+            >
+              {copy.cancel}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {copy.saveServerDirectory}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

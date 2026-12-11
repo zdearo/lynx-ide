@@ -83,6 +83,9 @@ fn host(id: &str, alias: &str) -> RemoteHost {
         id: id.to_owned(),
         label: id.to_owned(),
         alias: alias.to_owned(),
+        server_directory: None,
+        status: Default::default(),
+        connection_detail: None,
     }
 }
 
@@ -136,7 +139,9 @@ fn body(preview: &RemotePreview) -> String {
 #[test]
 #[ignore = "requires the SSH fixture with --allow-dev-servers, Node, and Chromium"]
 fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
-    use crate::remote::project;
+    use crate::remote::server_fixture;
+    use lynx_core::files::file_content::FileText;
+    use lynx_server::rpc::Operation;
 
     let fixture = PathBuf::from(std::env::var_os("LYNX_REMOTE_FIXTURE").expect("fixture path"));
     let meta: serde_json::Value =
@@ -177,29 +182,25 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
         .recv_timeout(Duration::from_secs(30))
         .expect("both HMR sockets ready");
     assert_eq!(ready, "READY_FOR_SSH_EDIT");
-    let checkout =
-        project::inspect_checkout(&a.alias, alpha_meta["root"].as_str().unwrap()).unwrap();
-    let document: serde_json::Value = project::ui(
-        &a.alias,
+    let checkout = server_fixture::inspect(&a, alpha_meta["root"].as_str().unwrap()).unwrap();
+    let document: FileText = server_fixture::call(
+        &a,
         &checkout,
-        "read",
-        serde_json::json!({ "path": "main.js" }),
+        Operation::Read {
+            path: "main.js".into(),
+        },
     )
     .unwrap();
-    let updated = document["content"]
-        .as_str()
-        .unwrap()
-        .replace("alpha-before", "alpha-after");
-    assert_ne!(document["content"], updated);
-    project::ui::<serde_json::Value>(
-        &a.alias,
+    let updated = document.content.replace("alpha-before", "alpha-after");
+    assert_ne!(document.content, updated);
+    let _: FileText = server_fixture::call(
+        &a,
         &checkout,
-        "write",
-        serde_json::json!({
-            "path": "main.js",
-            "content": updated,
-            "expectedHash": document["hash"],
-        }),
+        Operation::Write {
+            path: "main.js".into(),
+            content: updated,
+            expected_hash: Some(document.hash),
+        },
     )
     .unwrap();
     let outcome = receive
@@ -233,26 +234,23 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
         receive.recv_timeout(Duration::from_secs(22)).unwrap(),
         "READY_FOR_SECOND_SSH_EDIT"
     );
-    let document: serde_json::Value = project::ui(
-        &a.alias,
+    let document: FileText = server_fixture::call(
+        &a,
         &checkout,
-        "read",
-        serde_json::json!({ "path": "main.js" }),
+        Operation::Read {
+            path: "main.js".into(),
+        },
     )
     .unwrap();
-    let updated = document["content"]
-        .as_str()
-        .unwrap()
-        .replace("alpha-after", "alpha-recovered");
-    project::ui::<serde_json::Value>(
-        &a.alias,
+    let updated = document.content.replace("alpha-after", "alpha-recovered");
+    let _: FileText = server_fixture::call(
+        &a,
         &checkout,
-        "write",
-        serde_json::json!({
-            "path": "main.js",
-            "content": updated,
-            "expectedHash": document["hash"],
-        }),
+        Operation::Write {
+            path: "main.js".into(),
+            content: updated,
+            expected_hash: Some(document.hash),
+        },
     )
     .unwrap();
     let outcome = receive

@@ -29,7 +29,7 @@ pub enum PullRequestError {
     Unreadable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum PullRequestState {
     Open,
@@ -37,7 +37,7 @@ pub enum PullRequestState {
     Merged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewDecision {
     Approved,
@@ -46,7 +46,7 @@ pub enum ReviewDecision {
 }
 
 /// Whether GitHub would let the pull request merge now, from `mergeStateStatus`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum MergeState {
     /// Nothing stands in the way.
@@ -60,7 +60,7 @@ pub enum MergeState {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CheckState {
     Passed,
@@ -69,7 +69,7 @@ pub enum CheckState {
     Skipped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestCheck {
     /// `workflow / job` for a GitHub Actions job, or the context name for a commit status.
@@ -79,7 +79,7 @@ pub struct PullRequestCheck {
     pub details_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequest {
     pub number: u32,
@@ -118,6 +118,8 @@ struct RawPullRequest {
     auto_merge_request: Option<serde_json::Value>,
     #[serde(default)]
     status_check_rollup: Vec<RawCheck>,
+    #[serde(default)]
+    is_cross_repository: bool,
 }
 
 /// A check run (`status` and `conclusion`) or a commit status (`state`), in the same list.
@@ -136,11 +138,50 @@ struct RawCheck {
 
 /// The pull request of the branch checked out in `root`, or `None` when the branch has none.
 pub fn lookup(root: &Path) -> Result<Option<PullRequest>, PullRequestError> {
+    let output = query(root, &["pr", "view", "--json", FIELDS])?;
+    output.as_deref().map(parse_pull_request).transpose()
+}
+
+/// Finds the branch's own PR even when an unrelated fork uses the same name.
+pub fn lookup_same_repository(root: &Path) -> Result<Option<PullRequest>, PullRequestError> {
+    let branch = match crate::git::git_command::git(root)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .run()
+    {
+        Ok(branch) => branch,
+        Err(crate::git::GitError::Failed { stderr, .. }) if stderr.is_empty() => return Ok(None),
+        Err(error) => return Err(PullRequestError::Failed(error.to_string())),
+    };
+    let fields = format!("{FIELDS},isCrossRepository");
+    let head = format!("--head={branch}");
+    let Some(output) = query(
+        root,
+        &[
+            "pr",
+            "list",
+            "--state=all",
+            &head,
+            "--limit=20",
+            "--json",
+            &fields,
+        ],
+    )?
+    else {
+        return Ok(None);
+    };
+    let list: Vec<RawPullRequest> =
+        serde_json::from_str(&output).map_err(|_| PullRequestError::Unreadable)?;
+    list.into_iter()
+        .find(|candidate| candidate.head_ref_name == branch && !candidate.is_cross_repository)
+        .map(pull_request_of)
+        .transpose()
+}
+
+fn query(root: &Path, args: &[&str]) -> Result<Option<String>, PullRequestError> {
     let mut command = Command::new("gh");
     command
-        .args(["pr", "view", "--json", FIELDS])
+        .args(args)
         .current_dir(root)
-        // Without this, gh would stop to ask questions that nothing here can answer.
         .env("GH_PROMPT_DISABLED", "1");
     app_image_environment::clean_command(&mut command);
     let output = run_bounded(&mut command, &[], TIMEOUT).map_err(|error| match error {
@@ -152,7 +193,7 @@ pub fn lookup(root: &Path) -> Result<Option<PullRequest>, PullRequestError> {
     })?;
 
     if output.status.success() {
-        return parse_pull_request(&String::from_utf8_lossy(&output.stdout)).map(Some);
+        return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
     }
     classify_failure(&String::from_utf8_lossy(&output.stderr)).map(|()| None)
 }
@@ -177,6 +218,10 @@ pub fn classify_failure(stderr: &str) -> Result<(), PullRequestError> {
 pub fn parse_pull_request(json: &str) -> Result<PullRequest, PullRequestError> {
     let raw: RawPullRequest =
         serde_json::from_str(json).map_err(|_| PullRequestError::Unreadable)?;
+    pull_request_of(raw)
+}
+
+fn pull_request_of(raw: RawPullRequest) -> Result<PullRequest, PullRequestError> {
     Ok(PullRequest {
         number: raw.number,
         title: raw.title,

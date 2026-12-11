@@ -130,7 +130,7 @@ pub fn read(root: &Path) -> Result<BranchSync, WorktreeError> {
         && header
             .upstream
             .as_deref()
-            .is_some_and(|upstream| remote_only_has_old_copies(root, upstream));
+            .is_some_and(|upstream| upstream_has_only_rewritten_commits(root, upstream));
     Ok(BranchSync {
         branch: header.branch,
         upstream: header.upstream,
@@ -143,7 +143,7 @@ pub fn read(root: &Path) -> Result<BranchSync, WorktreeError> {
 
 /// Every commit only the upstream has appears in this branch's own reflog: it was here once, and
 /// was replaced. A commit someone else pushed never did.
-fn remote_only_has_old_copies(root: &Path, upstream: &str) -> bool {
+pub fn upstream_has_only_rewritten_commits(root: &Path, upstream: &str) -> bool {
     let Ok(only_remote) = git(root)
         .args(["rev-list", &format!("HEAD..{upstream}")])
         .run()

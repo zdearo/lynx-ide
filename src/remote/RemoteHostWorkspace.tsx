@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   DotsThreeIcon,
   ImageIcon,
+  FolderIcon,
   LinkSimpleIcon,
   PlugsConnectedIcon,
   SidebarSimpleIcon,
@@ -36,6 +37,7 @@ import { useNavigationStore } from "@/navigation/navigation-store";
 import {
   AddHostDialog,
   ConfirmRemoteAction,
+  EditServerDirectoryDialog,
   PrepareHostDialog,
   RemoteProblem,
 } from "@/remote/RemoteForms";
@@ -82,6 +84,7 @@ export function RemoteHostWorkspace({
         useRemoteStore.getState().hosts.length
       ) {
         void remote.refreshPreviews();
+        void remote.refreshHostStatus();
       }
     }, PREVIEW_REFRESH_MS);
     return () => {
@@ -239,6 +242,7 @@ function HostToolbar({
   );
   const [confirm, setConfirm] = useState(false);
   const [editingIcon, setEditingIcon] = useState(false);
+  const [editingDirectory, setEditingDirectory] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string>();
@@ -302,8 +306,10 @@ function HostToolbar({
                 ))}
               </SelectContent>
             </Select>
-            <HostStatus phase={probe?.phase ?? "unknown"} />
           </>
+        )}
+        {host && !hostsVisible && (
+          <HostStatus phase={host.status ?? "offline"} />
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {!hostsVisible && <AddHostDialog compact={!!host} />}
@@ -353,6 +359,15 @@ function HostToolbar({
                   <ImageIcon aria-hidden />
                   {sidebarIconCopy.change}
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => {
+                    openingDialog.current = true;
+                    setEditingDirectory(true);
+                  }}
+                >
+                  <FolderIcon aria-hidden="true" />
+                  {copy.editServerDirectory}
+                </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -375,6 +390,19 @@ function HostToolbar({
           )}
         </div>
       </header>
+      {host && editingDirectory && (
+        <EditServerDirectoryDialog
+          host={host}
+          control={{
+            open: editingDirectory,
+            onOpenChange: setEditingDirectory,
+            onCloseAutoFocus(event) {
+              event.preventDefault();
+              menuTrigger.current?.focus();
+            },
+          }}
+        />
+      )}
       {host && editingIcon && (
         <SidebarIconDialog
           kind="host"
@@ -418,7 +446,11 @@ function HostToolbar({
           }}
         />
       )}
-      {probe?.detail && <RemoteProblem message={probe.detail} />}
+      {(host?.connectionDetail ?? probe?.detail) && (
+        <RemoteProblem
+          message={host?.connectionDetail ?? probe?.detail ?? ""}
+        />
+      )}
       {error && <RemoteProblem message={error} />}
     </>
   );

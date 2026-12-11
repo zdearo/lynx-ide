@@ -7,19 +7,12 @@ import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
 import { invalidateBotActivity } from "@/bots/activity/bot-activity-store";
 import { useBotChatStore } from "@/bots/bot-chat-store";
-import {
-  selectedBotOf,
-  selectedChannelOf,
-  useBotsStore,
-} from "@/bots/bots-store";
+import { useBotInspector } from "@/bots/bot-inspector-store";
+import { useBotsStore } from "@/bots/bots-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
 import { useExplorerStore } from "@/files/explorer-store";
-import {
-  effectiveBotPanelTab,
-  visibleBotPanelTabs,
-} from "@/right-panel/bot-panel-tabs";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { Toaster } from "@/components/ui/sonner";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -72,23 +65,22 @@ function App() {
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
 
   const toggleSidebar = useCallback(() => {
-    useNavigationStore.getState().togglePanel(wide);
+    const navigation = useNavigationStore.getState();
+    if (navigation.activeView === "bots" && useBotInspector.getState().drawer)
+      useBotInspector.getState().closeDrawer();
+    navigation.togglePanel(wide);
   }, [wide]);
 
   const toggleFilesPanel = useCallback(() => {
     const panel = useRightPanelStore.getState();
     if (useNavigationStore.getState().activeView === "bots") {
-      if (panel.dockedOpen) {
-        panel.toggle(true);
-        return;
+      const { selectedId, selectedChannelId } = useBotsStore.getState();
+      if (
+        !useNavigationStore.getState().drawerOpen &&
+        (selectedId || selectedChannelId)
+      ) {
+        useBotInspector.getState().toggle();
       }
-      const bots = useBotsStore.getState();
-      const tabs = visibleBotPanelTabs(
-        selectedBotOf(bots) !== null,
-        selectedChannelOf(bots) !== null,
-      );
-      const tab = effectiveBotPanelTab(tabs, panel.activeTab) ?? tabs[0];
-      if (tab) panel.show(tab.id, true);
       return;
     }
     if (panel.dockedOpen && panel.workspaceSection === "files")

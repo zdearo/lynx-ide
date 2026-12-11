@@ -211,6 +211,20 @@ const runQueuedSessions = async () => {
   await Promise.all(Array.from({ length: SESSION_CONCURRENCY }, worker));
   for (const outcome of outcomes) results.push(...outcome);
 };
+const botConfig = (p) =>
+  p.getByRole("dialog", { name: "Configuration", exact: true });
+const followWork = (p) => p.getByRole("button", { name: /^Follow work/ });
+const openBotConfig = async (p) => {
+  await p.getByRole("button", { name: "More options", exact: true }).click();
+  await p.getByRole("menuitem", { name: "Configuration", exact: true }).click();
+  await botConfig(p).waitFor();
+};
+const closeBotConfig = async (p) => {
+  await botConfig(p)
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await botConfig(p).waitFor({ state: "detached" });
+};
 const switchWorkspace = async (p, name) => {
   await p.getByRole("button", { name: /^Switch workspace:/ }).click();
   await p
@@ -5469,7 +5483,7 @@ await session("?mock=full", 1380, 820, async (p) => {
     .click();
   await wizard.waitFor({ state: "detached" });
 
-  await p.getByRole("button", { name: "Configuration", exact: true }).click();
+  await openBotConfig(p);
   await p.getByRole("button", { name: /^Usage/ }).click();
   const usage = p.getByRole("dialog", { name: "Usage", exact: true });
   await refresh(usage).waitFor();
@@ -5812,10 +5826,17 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .getByText("Pedi à pessoa para ler o lynx.", { exact: true })
     .waitFor();
   check(
-    "no request card is shown while the bot explains what it needs",
-    (await approve.count()) === 0,
+    "no request card or attention badge is shown while the bot explains what it needs",
+    (await approve.count()) === 0 &&
+      (await followWork(p).getAttribute("aria-label")) === "Follow work",
   );
   await approve.waitFor({ timeout: 3000 });
+  await p
+    .getByRole("button", {
+      name: "Follow work: 1 needs your attention",
+      exact: true,
+    })
+    .waitFor();
   check(
     "the card first appears after the fully drawn reply, in order and ready to use",
     (await approve.isEnabled()) &&
@@ -5932,31 +5953,15 @@ await session("?mock=empty", 1400, 800, async (p) => {
     true,
   );
 
-  const detailsButton = p.getByRole("button", {
-    name: "Configuration",
-    exact: true,
-  });
-  const browserButton = p.getByRole("button", {
-    name: "Bot browser",
-    exact: true,
-  });
-  const sidePanel = p.getByRole("complementary", {
-    name: "Side panel",
-    exact: true,
-  });
-  await detailsButton.click();
-  // The side panel's code loads the first time it opens, so its content can come a moment later.
-  await sidePanel.waitFor({ timeout: 5000 }).catch(() => {});
+  const sidePanel = botConfig(p);
+  await openBotConfig(p);
   check(
-    "the side panel opens from the top-bar Bot details button, and its icon bar is not duplicated inside",
-    (await detailsButton.count()) === 1 &&
-      (await browserButton.count()) === 1 &&
-      (await detailsButton.getAttribute("aria-pressed")) === "true" &&
-      (await sidePanel
-        .getByRole("button", { name: "Configuration", exact: true })
+    "Bot configuration opens from the overflow, without duplicating the file or browser panels",
+    (await sidePanel.count()) === 1 &&
+      (await p
+        .getByRole("button", { name: "Bot browser", exact: true })
         .count()) === 0 &&
       (await p.getByRole("tab", { name: "Files", exact: true }).count()) === 0,
-    `details ${await detailsButton.count()}, browser ${await browserButton.count()}, files ${await p.getByRole("tab", { name: "Files", exact: true }).count()}`,
   );
   const editor = sidePanel.getByRole("textbox", {
     name: "Instructions",
@@ -5985,14 +5990,17 @@ await session("?mock=empty", 1400, 800, async (p) => {
   await p.getByRole("button", { name: "Add commands", exact: true }).click();
   const patterns = p.getByRole("textbox", { name: "Patterns", exact: true });
   const addPatterns = p
-    .getByRole("dialog")
-    .getByRole("button", { name: "Add", exact: true });
+    .getByRole("dialog", { name: "Add commands", exact: true })
+    .getByRole("button", {
+      name: "Add",
+      exact: true,
+    });
   await patterns.fill("bash *");
   await addPatterns.click();
   await p.getByRole("alert").waitFor({ timeout: 5000 });
   check(
     "a pattern that would allow everything is refused in the dialog",
-    (await p.getByRole("dialog").count()) === 1 &&
+    (await addPatterns.isVisible()) &&
       (await p.getByRole("alert").innerText()).includes("not allowed"),
   );
   await patterns.fill("git log *");
@@ -6013,7 +6021,8 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .click();
 
   // A command the bot leaves running is in its Agents tab, with the end of its output, and can be stopped.
-  await p.getByRole("button", { name: "Activity", exact: true }).click();
+  await closeBotConfig(p);
+  await followWork(p).click();
   check(
     "empty activity does not show fictitious running commands",
     (await p.getByRole("list", { name: "Commands", exact: true }).count()) ===
@@ -6045,11 +6054,12 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByRole("button", { name: "Stop minha-cli serve", exact: true })
       .count()) === 0,
   );
-  await p.getByRole("button", { name: "Conversations", exact: true }).click();
-
   // A bot's threads are separate conversations under it: the first message titles one, a new one
   // starts empty, and each keeps what was said in it.
-  const threadList = p.getByRole("list", { name: "Threads", exact: true });
+  const threadList = p.getByRole("list", {
+    name: "Conversations",
+    exact: true,
+  });
   await threadList
     .getByText("Oi, tudo bem?", { exact: true })
     .waitFor({ timeout: 5000 });
@@ -6090,7 +6100,10 @@ await session("?mock=empty", 1400, 800, async (p) => {
         .count()) === 0,
   );
 
-  // The column can be searched and put away; the choice is the person's.
+  // Recent threads are under the selected bot; the full search expands there.
+  await p
+    .getByRole("button", { name: "View all conversations", exact: true })
+    .click();
   const search = p.getByRole("textbox", {
     name: "Search threads",
     exact: true,
@@ -6105,15 +6118,16 @@ await session("?mock=empty", 1400, 800, async (p) => {
     (await threadList.getByRole("listitem").count()) === 1,
   );
   await search.fill("");
-  await p.getByRole("button", { name: "Conversations", exact: true }).click();
+  await p
+    .getByRole("button", { name: "Show recent conversations", exact: true })
+    .click();
   await p.waitForTimeout(200);
   check(
-    "the column of threads can be hidden, and shown again",
+    "the full list can collapse back to recent conversations",
     (await p
       .getByRole("textbox", { name: "Search threads", exact: true })
       .count()) === 0,
   );
-  await p.getByRole("button", { name: "Conversations", exact: true }).click();
   await threadList
     .getByText("Oi, tudo bem?", { exact: true })
     .waitFor({ timeout: 3000 });
@@ -6180,7 +6194,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 
   // Where the bot may start agents is listed with the access it was given, and can be taken back.
-  await detailsButton.click();
+  await openBotConfig(p);
   await sidePanel.getByRole("button", { name: /^Projects/ }).click();
   const projectsDialog = p.getByRole("dialog", {
     name: "Projects",
@@ -6228,14 +6242,17 @@ await session("?mock=empty", 1400, 800, async (p) => {
   await p.getByRole("button", { name: "Add servers", exact: true }).click();
   const config = p.getByRole("textbox", { name: "Config", exact: true });
   const addServers = p
-    .getByRole("dialog")
-    .getByRole("button", { name: "Add", exact: true });
+    .getByRole("dialog", { name: "Add MCP servers", exact: true })
+    .getByRole("button", {
+      name: "Add",
+      exact: true,
+    });
   await config.fill("não é json");
   await addServers.click();
   await p.getByRole("alert").waitFor({ timeout: 5000 });
   check(
     "a config Lynx cannot read is refused in the dialog, which stays open",
-    (await p.getByRole("dialog").count()) === 1 &&
+    (await addServers.isVisible()) &&
       (await p.getByRole("alert").innerText()).includes("not valid JSON"),
   );
   await config.fill(
@@ -6268,11 +6285,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   check("a removed skill and server leave the bot's lists", true);
   await skillsDialog.getByRole("button", { name: "Done", exact: true }).click();
 
-  await browserButton.click();
-  check(
-    "the browser tab says whose browser it is, and that the bot cannot use it yet",
-    (await p.getByText("Bento's browser", { exact: true }).count()) === 1,
-  );
+  await closeBotConfig(p);
 
   await p.evaluate(axeSource);
   const axe = await p.evaluate(async () => {
@@ -6357,8 +6370,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 
   // With a channel picked, the details tab shows the channel and the bots in it.
-  if ((await detailsButton.getAttribute("aria-pressed")) !== "true")
-    await detailsButton.click();
+  await openBotConfig(p);
   check(
     "with a channel picked, the details tab lists its members",
     (await p
@@ -6366,9 +6378,6 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByText("Bento", { exact: true })
       .count()) === 1 &&
       (await sidePanel.getByText("engenharia").count()) >= 1 &&
-      (await p
-        .getByRole("button", { name: "Activity", exact: true })
-        .count()) === 1 &&
       (await p
         .getByRole("button", { name: "Bot browser", exact: true })
         .count()) === 0,
@@ -6394,6 +6403,8 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .getByText("Bento", { exact: true })
       .count()) === 1,
   );
+
+  await closeBotConfig(p);
 
   // Back to the bot's own chat, which the checks below read.
   await p
@@ -6424,8 +6435,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   );
 
   // The details tab edits the instructions, and deletes the bot after a confirmation.
-  if ((await detailsButton.getAttribute("aria-pressed")) !== "true")
-    await detailsButton.click();
+  await openBotConfig(p);
   await editor.fill("Organize o dia com calma.");
   const saveInstructions = sidePanel.getByRole("button", {
     name: "Save",
@@ -6447,6 +6457,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   await p
     .getByRole("dialog", { name: "Usage", exact: true })
     .waitFor({ state: "detached" });
+  await closeBotConfig(p);
   check(
     "saving the engine, model and team shows the new team in the details and in the list",
     (await p
@@ -6455,6 +6466,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
       .count()) === 1,
   );
 
+  await openBotConfig(p);
   await p.getByRole("button", { name: "Delete bot", exact: true }).click();
   const dialog = p.getByRole("alertdialog");
   await dialog.waitFor();
@@ -6491,8 +6503,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .getByRole("list", { name: "Channels" })
     .getByRole("button", { name: /engenharia/ })
     .click();
-  if ((await detailsButton.getAttribute("aria-pressed")) !== "true")
-    await detailsButton.click();
+  await openBotConfig(p);
   await p.getByRole("button", { name: "Delete channel", exact: true }).click();
   const deleteDialog = p.getByRole("alertdialog");
   await deleteDialog.waitFor();
@@ -6668,7 +6679,7 @@ await session("?mock=full", 1440, 900, async (p) => {
       )),
   );
 
-  const activity = p.getByRole("button", { name: "Activity", exact: true });
+  const activity = followWork(p);
   await activity.click();
   const inbox = p.getByRole("region", { name: "Needs you", exact: true });
   await inbox.getByRole("button", { name: /^## History 13/ }).click();
@@ -6732,86 +6743,97 @@ await session("?mock=full", 1440, 900, async (p) => {
   );
 });
 
-// On a narrow window, the Bots sections stay in the conversation bar with the panel closed; pressing
-// another section switches without closing, and pressing the active section closes.
-await session("?mock=full", 760, 800, async (p) => {
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await settle(p, 300);
-  await p
-    .getByRole("list", { name: "Bots" })
-    .getByRole("button", { name: /Lead/ })
-    .click();
-  await settle(p, 300);
-  // On a narrow window the Bots list is a drawer; close it so the conversation bar is reachable.
+// The same chat stays mounted across dock/overlay transitions. No width is reserved for a drawer.
+await session("?mock=full", 1440, 840, async (p) => {
+  const bots = p.getByRole("button", { name: "Bots", exact: true });
+  await bots.click();
+  const left = p.getByRole("complementary", { name: "Bots", exact: true });
+  await left.getByRole("button", { name: "Lead", exact: true }).click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  const area = p.locator("[data-bot-chat-area]");
+  const dock = p.locator('[data-bot-inspector="docked"]');
+  const drawer = p.getByRole("dialog", { name: "Activity", exact: true });
+  await composer.fill("Draft kept across layouts");
+  const beforeDock = await area.boundingBox();
+  await followWork(p).click();
+  await dock.waitFor();
+  const opened = await area.boundingBox();
+  check(
+    "wide Bots places conversations on the left and docks Activity flush right",
+    (await left.getByRole("list", { name: "Conversations" }).isVisible()) &&
+      opened.width >= 500 &&
+      opened.width < beforeDock.width &&
+      (await dock.evaluate(
+        (el) => Math.abs(el.getBoundingClientRect().right - innerWidth) < 1,
+      )),
+  );
+
+  const separator = p.getByRole("separator", { name: "Resize work panel" });
+  const before = Number(await separator.getAttribute("aria-valuenow"));
+  await separator.press("ArrowLeft");
+  check(
+    "keyboard resizing widens the dock and keeps the draft",
+    Number(await separator.getAttribute("aria-valuenow")) > before &&
+      (await composer.inputValue()) === "Draft kept across layouts",
+  );
+  const split = await separator.boundingBox();
+  await p.mouse.move(split.x + split.width / 2, split.y + split.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(split.x - 39, split.y + split.height / 2);
+  await p.mouse.up();
+  check(
+    "pointer resizing respects the readable chat width",
+    (await area.boundingBox()).width >= 500,
+  );
+
+  await p.setViewportSize({ width: 760, height: 740 });
+  await dock.waitFor({ state: "detached" });
+  const narrow = await area.boundingBox();
+  await followWork(p).click();
+  await drawer.waitFor();
+  await p.waitForFunction(() =>
+    document.activeElement?.closest('[data-bot-inspector="overlay"]'),
+  );
+  check(
+    "narrow Activity overlays instead of squeezing or remounting the chat",
+    (await area.boundingBox()).width === narrow.width &&
+      (await area.locator("textarea").inputValue()) ===
+        "Draft kept across layouts",
+  );
+
   await p.keyboard.press("Escape");
-  await settle(p, 300);
-
-  const detailsButton = p.getByRole("button", {
-    name: "Configuration",
-    exact: true,
-  });
-  const agentsButton = p.getByRole("button", { name: "Activity", exact: true });
-  const browserButton = p.getByRole("button", {
-    name: "Bot browser",
-    exact: true,
-  });
-  const sidePanel = p.getByRole("complementary", {
-    name: "Side panel",
-    exact: true,
-  });
-  const boxes = await Promise.all([
-    detailsButton.boundingBox(),
-    agentsButton.boundingBox(),
-    browserButton.boundingBox(),
-  ]);
-  check(
-    "on a narrow window the Bots section buttons are visible with the panel closed and fit the bar",
-    boxes.every(
-      (box) => box && box.x >= 0 && box.x + box.width <= 760 && box.y >= 0,
-    ) &&
-      (await detailsButton.getAttribute("aria-pressed")) === "false" &&
-      (await agentsButton.getAttribute("aria-pressed")) === "false" &&
-      (await browserButton.getAttribute("aria-pressed")) === "false",
-    JSON.stringify(boxes),
+  await drawer.waitFor({ state: "detached" });
+  await p.waitForFunction(() =>
+    document.activeElement
+      ?.getAttribute("aria-label")
+      ?.startsWith("Follow work"),
   );
-
-  await agentsButton.click();
-  await sidePanel.waitFor({ timeout: 5000 });
-  check(
-    "pressing Agents opens Agents without duplicating the section buttons inside",
-    (await agentsButton.getAttribute("aria-pressed")) === "true" &&
-      (await sidePanel
-        .getByText("No work has been assigned yet.", { exact: false })
-        .count()) >= 1 &&
-      (await sidePanel
-        .getByRole("button", { name: "Activity", exact: true })
-        .count()) === 0,
-  );
-
-  await browserButton.click();
-  await p.getByText("Lead's browser", { exact: true }).waitFor();
-  check(
-    "pressing Browser switches the open panel without closing it",
-    (await agentsButton.getAttribute("aria-pressed")) === "false" &&
-      (await browserButton.getAttribute("aria-pressed")) === "true" &&
-      (await sidePanel.count()) === 1,
-  );
-
-  await browserButton.click();
-  await settle(p, 300);
-  check(
-    "pressing the active Browser button closes the panel but keeps the buttons visible",
-    (await sidePanel.count()) === 0 &&
-      (await browserButton.getAttribute("aria-pressed")) === "false" &&
-      (await browserButton.isVisible()),
-  );
+  check("Escape closes the drawer and restores focus to Follow work", true);
 
   await p.keyboard.press("Control+Shift+E");
-  await sidePanel.waitFor({ timeout: 5000 });
+  await drawer.waitFor();
+  await p.setViewportSize({ width: 1440, height: 840 });
+  await drawer.waitFor({ state: "detached" });
+  await dock.waitFor();
   check(
-    "the context-panel shortcut reopens the remembered Browser section",
-    (await browserButton.getAttribute("aria-pressed")) === "true" &&
-      (await p.getByText("Lead's browser", { exact: true }).count()) === 1,
+    "returning to wide restores the dock without losing the draft",
+    (await composer.inputValue()) === "Draft kept across layouts",
+  );
+
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await area.waitFor({ state: "detached" });
+  check(
+    "Bot inspector does not open Projects Files",
+    (await p.getByRole("tab", { name: "Files", exact: true }).count()) === 0,
+  );
+  await bots.click();
+  await dock.waitFor();
+  check(
+    "returning from Projects restores the independent Bots panel",
+    await dock.isVisible(),
   );
 });
 
@@ -6834,6 +6856,9 @@ for (const width of [760, 1600]) {
       .locator(".leading-relaxed")
       .filter({ hasText: "Revisar o PR" });
     await markdown.waitFor({ timeout: 8000 });
+    await p
+      .getByRole("button", { name: "Stop", exact: true })
+      .waitFor({ state: "detached" });
     const availableWidth = () =>
       markdown.evaluate((element) => ({
         width: element.getBoundingClientRect().width,
@@ -6842,29 +6867,28 @@ for (const width of [760, 1600]) {
       }));
     const closed = await availableWidth();
 
-    const details = p.getByRole("button", {
-      name: "Configuration",
-      exact: true,
-    });
-    await details.click();
+    await followWork(p).click();
+    const panel = p.locator("[data-bot-inspector]");
+    await panel.waitFor();
     await settle(p, 300);
     const open = await availableWidth();
-    const aside = await p
-      .getByRole("complementary", { name: "Side panel" })
-      .boundingBox();
+    const aside = await panel.boundingBox();
     const reply = await markdown.boundingBox();
     check(
-      `direct bot Markdown fills the ${width}px window's chat column with the panel closed or open`,
+      `direct bot Markdown uses the full readable chat column at ${width}px`,
       closed.cap === "none" &&
         Math.abs(closed.width - closed.column) < 2 &&
         Math.abs(open.width - open.column) < 2 &&
-        open.width < closed.width &&
         aside &&
         reply &&
-        reply.x + reply.width <= aside.x + 1,
+        (width === 760
+          ? Math.abs(open.width - closed.width) < 2
+          : open.width < closed.width && reply.x + reply.width <= aside.x + 1),
       JSON.stringify({ closed, open, aside, reply }),
     );
-    await details.click();
+    await panel
+      .getByRole("button", { name: "Close work panel", exact: true })
+      .click();
     await settle(p, 300);
     check(
       `closing the ${width}px window's bot panel restores the reply width`,
@@ -6900,18 +6924,31 @@ await session("?mock=full", 1360, 600, async (p) => {
   await p.evaluate((names) => {
     window.__lynxMock.setBotWorkers(
       "lead",
-      names.map((task, i) => ({
-        memberId: `chat-worker-${i}`,
-        role: task,
-        task,
-        taskState: "running",
-        harness: "codex",
-        worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
-        sessionId: `chat-worker-session-${i}`,
-        dispatchState: "running",
-        running: true,
-        agentStatus: null,
-      })),
+      names
+        .map((task, i) => ({
+          memberId: `chat-worker-${i}`,
+          role: task,
+          task,
+          taskState: "running",
+          harness: "codex",
+          worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
+          sessionId: `chat-worker-session-${i}`,
+          dispatchState: "running",
+          running: true,
+          agentStatus: null,
+        }))
+        .concat({
+          memberId: "chat-worker-done",
+          role: "Reviewer",
+          task: "Review the completed work",
+          taskState: "done",
+          harness: "codex",
+          worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
+          sessionId: "chat-worker-done-session",
+          dispatchState: "stopped",
+          running: false,
+          agentStatus: null,
+        }),
     );
   }, tasks);
   await settle(p, 300);
@@ -6925,9 +6962,9 @@ await session("?mock=full", 1360, 600, async (p) => {
     JSON.stringify({ before, after, inline: await inline.count() }),
   );
 
-  await p.getByRole("button", { name: "Activity", exact: true }).click();
+  await followWork(p).click();
   const workerList = p
-    .getByRole("complementary", { name: "Side panel" })
+    .getByRole("complementary", { name: "Activity" })
     .locator('[data-activity-group="working"]');
   await workerList.getByText(tasks[0], { exact: true }).waitFor();
   check(
@@ -6936,6 +6973,21 @@ await session("?mock=full", 1360, 600, async (p) => {
       (await inline.count()) === 0 &&
       (await composerBottom()) <= 600,
   );
+  const closed = p.locator(
+    '[data-bot-inspector] details[data-activity-group="closed"]',
+  );
+  check(
+    "completed work starts folded",
+    !(await closed.evaluate((element) => element.open)),
+  );
+  await closed.locator("summary").click();
+  await closed
+    .getByRole("button", { name: /Review the completed work/ })
+    .click();
+  await p
+    .getByText("Verified the behavior in the isolated worktree.")
+    .waitFor();
+  check("a completed item opens its own worker report", true);
 });
 
 // The team is a prototype of a coordinator's run, so only the mock offers it. The map draws the team's cards on a

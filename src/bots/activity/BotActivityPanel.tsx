@@ -1,48 +1,55 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
-import { commands, events, type RunningCommand } from "@/bindings";
 import {
-  isPending,
-  visibleDecisionMessages,
-} from "@/bots/access-request-model";
-import { botThread, threadOf, useBotChatStore } from "@/bots/bot-chat-store";
+  commands,
+  events,
+  type ChatMessage,
+  type RunningCommand,
+} from "@/bindings";
 import { useDecisionNavigation } from "@/bots/activity/decision-navigation";
 import { BotWorkList } from "@/bots/activity/BotWorkList";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { CommandsList } from "@/bots/activity/BackgroundCommandList";
-import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import {
   selectedBotOf,
   selectedChannelOf,
-  shownThreadOf,
   useBotsStore,
 } from "@/bots/bots-store";
-import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
+import type { McpApprovalView } from "@/bots/mcp-approval/mcp-approval-model";
+import { ArrowUpRightIcon } from "@phosphor-icons/react";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
-export function BotActivityPanel() {
+export function BotActivityPanel({
+  thread,
+  decisions,
+  toolApprovals,
+  onReveal,
+  onToolApproval,
+}: {
+  thread: string;
+  decisions: readonly ChatMessage[];
+  toolApprovals: readonly McpApprovalView[];
+  onReveal: () => void;
+  onToolApproval: (id: string) => void;
+}) {
   const bot = useBotsStore(selectedBotOf);
   const channel = useBotsStore(selectedChannelOf);
   const bots = useBotsStore((state) => state.bots);
-  const thread = useBotsStore((state) =>
-    bot ? shownThreadOf(state, bot.id) : null,
-  );
   return (
     <div className="h-full min-h-0 overflow-y-auto">
+      <DecisionInbox
+        thread={thread}
+        decisions={decisions}
+        toolApprovals={toolApprovals}
+        onReveal={onReveal}
+        onToolApproval={onToolApproval}
+      />
       {bot && (
         <>
-          {thread && <DecisionInbox thread={botThread(bot.id, thread)} />}
-          {thread && (
-            <McpApprovalList
-              botId={bot.id}
-              conversation={{ kind: "thread", id: thread }}
-              className="px-3 pb-2"
-            />
-          )}
-          <BotWorkList key={`work:${bot.id}`} bot={bot} />
+          <BotWorkList key={`work:${bot.id}`} bot={bot} inspector="bot" />
           <BackgroundCommands key={`commands:${bot.id}`} botId={bot.id} />
         </>
       )}
@@ -54,63 +61,86 @@ export function BotActivityPanel() {
               key={member.id}
               bot={member}
               origin={channelWorkOrigin(member.id, channel.id)}
+              inspector="channel"
             />
           ))}
     </div>
   );
 }
 
-function DecisionInbox({ thread }: { thread: string }) {
-  const messages = useBotChatStore((state) => threadOf(state, thread).messages);
-  const pendingRequests = useBotChatStore(
-    (state) => threadOf(state, thread).pendingRequests,
-  );
-  const draining = useBotChatStore((state) => threadOf(state, thread).draining);
-  const decisions = useMemo(() => {
-    const rows = new Map(
-      [...(pendingRequests ?? []), ...(messages ?? [])]
-        .filter((message) => message.request)
-        .map((message) => [message.id, message]),
-    );
-    return visibleDecisionMessages([...rows.values()], draining).filter(
-      (message) => message.request && isPending(message.request),
-    );
-  }, [messages, pendingRequests, draining]);
-
-  if (!decisions.length) return null;
+function DecisionInbox({
+  thread,
+  decisions,
+  toolApprovals,
+  onReveal,
+  onToolApproval,
+}: {
+  thread: string;
+  decisions: readonly ChatMessage[];
+  toolApprovals: readonly McpApprovalView[];
+  onReveal: () => void;
+  onToolApproval: (id: string) => void;
+}) {
+  const count = decisions.length + toolApprovals.length;
+  if (!count) return null;
   const copyText = copy.bots.activity;
+  const rowClass =
+    "flex w-full min-w-0 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-nested hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring";
   return (
     <section
-      className="space-y-1 border-b border-border px-3 py-3"
+      className="space-y-1.5 border-b border-sidebar-border px-3 py-3"
       aria-label={copyText.group.needs}
     >
-      <h2 className="text-ui font-semibold">{copyText.group.needs}</h2>
-      <ul className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-nested font-semibold">{copyText.group.needs}</h3>
+        <span className="rounded-full bg-warning/10 px-1.5 text-meta text-warning tabular-nums">
+          {count}
+        </span>
+      </div>
+      <p className="text-meta text-muted-foreground">
+        {copyText.inThisConversation}
+      </p>
+      <ul className="space-y-0.5">
         {decisions.map(({ id, text }) => (
           <li key={id}>
             <button
               type="button"
-              className="w-full min-w-0 truncate rounded-sm px-1.5 py-1 text-left text-nested hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() =>
+              className={rowClass}
+              onClick={() => {
+                onReveal();
                 useDecisionNavigation.setState({
                   target: { thread, message: id },
-                })
-              }
+                });
+              }}
             >
-              {text || copyText.openDecision}
+              <span className="truncate">{text || copyText.openDecision}</span>
+              <ArrowUpRightIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            </button>
+          </li>
+        ))}
+        {toolApprovals.map((approval) => (
+          <li key={approval.id}>
+            <button
+              type="button"
+              className={rowClass}
+              onClick={() => onToolApproval(approval.id)}
+            >
+              <span className="truncate">
+                {copyText.inspectToolApproval}: {approval.tool}
+              </span>
+              <ArrowUpRightIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
             </button>
           </li>
         ))}
       </ul>
     </section>
   );
-}
-
-export function BotConversationsPanel() {
-  const bot = useBotsStore(selectedBotOf);
-  return bot ? (
-    <ThreadSidebar key={bot.id} bot={bot} className="h-full" />
-  ) : null;
 }
 
 /** The explicit stop control for background commands remains available without worker polling. */

@@ -1,9 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import type { BotSummary } from "@/bindings";
 import { botThread, useBotChatStore } from "@/bots/bot-chat-store";
-import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
 import { errorMessage } from "@/lib/error-message";
@@ -11,14 +10,16 @@ import { copy } from "@/ui-copy";
 
 /**
  * The conversation with one bot across the main area: the thread picked in the list.
- * Its workers are shown in the Agents side panel, not above the conversation.
+ * The work inspector sits outside this conversation and never moves the composer.
  */
 export function BotChat({
   bot,
   wideReplies = false,
+  approvals,
 }: {
   bot: BotSummary;
   wideReplies?: boolean;
+  approvals?: ReactNode;
 }) {
   const text = copy.bots.chat;
   const loadThreads = useBotsStore((state) => state.loadThreads);
@@ -53,15 +54,7 @@ export function BotChat({
           loadFailed={text.loadFailed}
           botOf={() => bot}
           wideReplies={wideReplies}
-          // The gate keeps a request in memory and the real thread id names it; the store key is not
-          // sent to the app. Conversation is keyed by the thread, so this list is read again on a switch.
-          approvals={
-            <McpApprovalList
-              botId={bot.id}
-              conversation={{ kind: "thread", id: thread }}
-              className="max-h-[min(9rem,35%)] shrink-0 overflow-y-auto px-6 pt-2"
-            />
-          }
+          approvals={approvals}
         />
       </div>
     </div>

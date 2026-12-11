@@ -5,6 +5,7 @@ import type { BotSummary, ThreadSummary } from "@/bindings";
 import { botThread, threadOf, useBotChatStore } from "@/bots/bot-chat-store";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { threadAge } from "@/bots/thread-age";
+import { CaretDownIcon } from "@phosphor-icons/react";
 import { DotsThreeIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import {
@@ -49,12 +50,10 @@ const nameOf = (thread: ThreadSummary) => thread.title || text.untitled;
 export function ThreadSidebar({
   bot,
   onPicked,
-  className,
 }: {
   bot: BotSummary;
   /** Called after a thread is picked, so a column that opens over the chat can close. */
   onPicked?: () => void;
-  className?: string;
 }) {
   const botId = bot.id;
   const threads = useBotsStore((state) => state.threadsByBot[botId]);
@@ -64,12 +63,20 @@ export function ThreadSidebar({
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
   const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
   const [query, setQuery] = useState("");
+  const [allOpen, setAllOpen] = useState(false);
   // Ages stay true on a still screen.
   const now = Math.floor(useNow(30_000) / 1000);
   const wanted = query.trim().toLowerCase();
-  const listed = (threads ?? []).filter(
-    (thread) => !wanted || nameOf(thread).toLowerCase().includes(wanted),
-  );
+  const recent = (threads ?? []).slice(0, 3);
+  const active = threads?.find((thread) => thread.id === shown);
+  if (active && !recent.some((thread) => thread.id === active.id)) {
+    recent.splice(2, 1, active);
+  }
+  const listed = allOpen
+    ? (threads ?? []).filter((thread) =>
+        nameOf(thread).toLowerCase().includes(wanted),
+      )
+    : recent;
 
   async function create() {
     try {
@@ -82,21 +89,14 @@ export function ThreadSidebar({
   }
 
   return (
-    <aside
+    <section
       aria-label={text.title}
-      className={cn(
-        "flex min-h-0 flex-col bg-background px-1.5 py-2",
-        className,
-      )}
+      className="mt-1 mb-2 ml-5 min-w-0 border-l border-sidebar-border pr-1 pl-2"
     >
-      <div className="mb-1.5 flex items-center gap-1 pl-1">
-        <Input
-          value={query}
-          aria-label={text.search}
-          placeholder={text.search}
-          onChange={(event) => setQuery(event.target.value)}
-          className="h-7 flex-1 border-transparent bg-transparent px-1.5 text-nested shadow-none focus-visible:bg-muted/40"
-        />
+      <div className="flex min-h-7 items-center justify-between gap-1 px-2">
+        <h3 className="truncate text-meta font-medium text-muted-foreground">
+          {text.recent}
+        </h3>
         <TooltipIconButton
           label={text.newThread}
           className="text-muted-foreground"
@@ -105,7 +105,16 @@ export function ThreadSidebar({
           <PlusIcon />
         </TooltipIconButton>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      {allOpen && (
+        <Input
+          value={query}
+          aria-label={text.search}
+          placeholder={text.search}
+          onChange={(event) => setQuery(event.target.value)}
+          className="mb-1 h-7 border-transparent bg-transparent px-2 text-nested shadow-none focus-visible:bg-muted/40"
+        />
+      )}
+      <div className={cn("min-h-0", allOpen && "max-h-72 overflow-y-auto")}>
         {listed.length === 0 && wanted && (
           <p className="px-2 py-1 text-meta text-muted-foreground">
             {text.noMatch}
@@ -133,6 +142,23 @@ export function ThreadSidebar({
           ))}
         </ul>
       </div>
+      {(threads?.length ?? 0) > 0 && (
+        <button
+          type="button"
+          aria-expanded={allOpen}
+          className="mt-1 flex min-h-6 w-full items-center gap-1 rounded-md px-2 text-left text-meta text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => {
+            setAllOpen(!allOpen);
+            setQuery("");
+          }}
+        >
+          <CaretDownIcon
+            aria-hidden="true"
+            className={cn("size-3", allOpen && "rotate-180")}
+          />
+          {allOpen ? text.fewer : text.all}
+        </button>
+      )}
       {renaming && (
         <RenameDialog
           botId={botId}
@@ -147,7 +173,7 @@ export function ThreadSidebar({
           onClose={() => setDeleting(null)}
         />
       )}
-    </aside>
+    </section>
   );
 }
 

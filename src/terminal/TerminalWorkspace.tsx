@@ -2,12 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
-import { BotArea, BotTopBar } from "@/bots/BotMain";
-import {
-  selectedBotOf,
-  selectedChannelOf,
-  useBotsStore,
-} from "@/bots/bots-store";
+import { BotWorkspace } from "@/bots/BotMain";
 import { BrowserView } from "@/browser/BrowserView";
 import { useBrowserStore } from "@/browser/browser-store";
 import { changeSections } from "@/changes/change-sections";
@@ -26,10 +21,6 @@ import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
-import {
-  effectiveBotPanelTab,
-  visibleBotPanelTabs,
-} from "@/right-panel/bot-panel-tabs";
 import { TeamNoteDialog } from "@/team/TeamNoteDialog";
 import { useTeamStore } from "@/team/team-store";
 import { TeamTopBar } from "@/team/TeamTopBar";
@@ -47,12 +38,6 @@ const ExpandedNotes = lazy(() =>
     default: m.ExpandedNotes,
   })),
 );
-const RightSidebar = lazy(() =>
-  import("@/right-panel/RightSidebar").then((m) => ({
-    default: m.RightSidebar,
-  })),
-);
-
 // CodeMirror loads the first time a file opens, not at startup.
 const FileEditor = lazy(() =>
   import("@/editor/FileEditor").then((m) => ({ default: m.FileEditor })),
@@ -77,18 +62,9 @@ export function TerminalWorkspace({
   const openFile = useEditorStore((state) => activeFileOf(state, path));
   const browserOpen = useBrowserStore((state) => state.open) && !suspended;
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
-  const rememberedRightTab = useRightPanelStore((state) => state.activeTab);
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
   const botsView = useNavigationStore((state) => state.activeView === "bots");
-  const bot = useBotsStore(selectedBotOf);
-  const channel = useBotsStore(selectedChannelOf);
-  const activeBotPanelTab =
-    effectiveBotPanelTab(
-      visibleBotPanelTabs(bot !== null, channel !== null),
-      rememberedRightTab,
-    )?.id ?? null;
-
   // Remembers each worktree seen, so its team stays mounted. Set during render, as React allows for derived state.
   if (path && !visited.includes(path)) setVisited([...visited, path]);
 
@@ -118,13 +94,7 @@ export function TerminalWorkspace({
   return (
     <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
       {botsView ? (
-        <BotTopBar
-          bot={bot}
-          channel={channel}
-          rightPanelOpen={contextOpen}
-          activeRightPanelTab={activeBotPanelTab}
-          onToggleSidebar={onToggleSidebar}
-        />
+        <BotWorkspace onToggleSidebar={onToggleSidebar} />
       ) : (
         <TeamTopBar
           path={path}
@@ -146,7 +116,10 @@ export function TerminalWorkspace({
       )}
       <div
         data-workspace-view={editorVisible && !botsView ? "editor" : undefined}
-        className="relative min-h-0 flex-1 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]"
+        className={cn(
+          "relative min-h-0 flex-1 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]",
+          botsView && "hidden",
+        )}
       >
         {paths.map((teamPath) => {
           const shown = mapVisible && teamPath === path;
@@ -164,52 +137,33 @@ export function TerminalWorkspace({
           );
         })}
         {mapVisible && loaded && repoCount === 0 && <Welcome />}
-        {botsView ? (
-          // The bot panel floats over the workspace, so the chat gives it room, as the editor does: its composer stays clear.
-          <div
-            className={cn(
-              "absolute inset-0 transition-[right] duration-200 ease-out motion-reduce:transition-none",
-              contextOpen && "right-[min(18rem,calc(100%-3rem))]",
-            )}
-          >
-            <BotArea />
-          </div>
-        ) : browserOpen ? (
-          <BrowserView onReturn={returnToTeam} />
-        ) : expanded === "pull-request" ? (
-          <PullRequestPanel embedded full />
-        ) : expanded === "notes" && path ? (
-          <Suspense fallback={null}>
-            <ExpandedNotes worktree={path} />
-          </Suspense>
-        ) : expanded === "changes" ? (
-          <ExpandedChanges path={path} openFile={openFile} />
-        ) : editorVisible && path && openFile ? (
-          <div
-            data-workspace-file-editor
-            className={cn(
-              "absolute inset-0 transition-[right] duration-200 ease-out motion-reduce:transition-none",
-              contextOpen &&
-                "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
-            )}
-          >
+        {!botsView &&
+          (browserOpen ? (
+            <BrowserView onReturn={returnToTeam} />
+          ) : expanded === "pull-request" ? (
+            <PullRequestPanel embedded full />
+          ) : expanded === "notes" && path ? (
             <Suspense fallback={null}>
-              <FileEditor worktreePath={path} file={openFile} />
+              <ExpandedNotes worktree={path} />
             </Suspense>
-          </div>
-        ) : null}
+          ) : expanded === "changes" ? (
+            <ExpandedChanges path={path} openFile={openFile} />
+          ) : editorVisible && path && openFile ? (
+            <div
+              data-workspace-file-editor
+              className={cn(
+                "absolute inset-0 transition-[right] duration-200 ease-out motion-reduce:transition-none",
+                contextOpen &&
+                  "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
+              )}
+            >
+              <Suspense fallback={null}>
+                <FileEditor worktreePath={path} file={openFile} />
+              </Suspense>
+            </div>
+          ) : null)}
         <Suspense fallback={null}>
-          {botsView
-            ? contextOpen && (
-                <aside
-                  id="side-panel"
-                  aria-label={copy.rightPanel.label}
-                  className="absolute inset-y-0 right-0 z-20 w-[min(18rem,100%)] border-l border-hairline"
-                >
-                  <RightSidebar />
-                </aside>
-              )
-            : !browserOpen && !expanded && <WorkspaceContext />}
+          {!botsView && !browserOpen && !expanded && <WorkspaceContext />}
         </Suspense>
       </div>
     </main>

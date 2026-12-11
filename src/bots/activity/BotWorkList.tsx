@@ -4,6 +4,7 @@ import {
   ArrowLeftIcon,
   ArrowSquareOutIcon,
   CaretRightIcon,
+  CaretDownIcon,
 } from "@phosphor-icons/react";
 
 import {
@@ -37,17 +38,20 @@ export function BotWorkList({
   origin = null,
   worktree,
   compact = false,
+  inspector,
 }: {
   bot: BotSummary;
   origin?: string | null;
   worktree?: string;
   compact?: boolean;
+  inspector?: "bot" | "channel";
 }) {
   const source = useBotWork(bot.id, origin);
   const rows = worktree
     ? source.rows.filter((item) => item.teamWorktree === worktree)
     : source.rows;
   const [selected, setSelected] = useState<string | null>(null);
+  const [showClosed, setShowClosed] = useState(false);
   const item = rows.find((row) => row.id === selected);
   const id = useId();
   const needs = rows.filter((row) => row.status === "needsYou").length;
@@ -66,7 +70,13 @@ export function BotWorkList({
         />
       ) : (
         <>
-          <header className="flex min-w-0 items-center gap-2">
+          <header
+            className={
+              inspector === "bot"
+                ? "sr-only"
+                : "flex min-w-0 items-center gap-2"
+            }
+          >
             {!compact && (
               <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
             )}
@@ -94,37 +104,59 @@ export function BotWorkList({
           {groups.map((group) => {
             const members = rows.filter((row) => groupOf(row.status) === group);
             if (!members.length) return null;
-            return (
+            const list = (
+              <ul className="space-y-0.5">
+                {members.map((row) => (
+                  <li key={row.id}>
+                    <button
+                      type="button"
+                      data-work-item={row.id}
+                      onClick={() => setSelected(row.id)}
+                      className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <StatusDot status={row.status} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-nested font-medium">
+                          {row.task || row.role}
+                        </span>
+                        <span className="block truncate text-meta text-muted-foreground">
+                          {text.workerStatus[row.status]}
+                        </span>
+                      </span>
+                      <CaretRightIcon
+                        aria-hidden="true"
+                        className="size-3 shrink-0 text-muted-foreground"
+                      />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            );
+            return inspector && group === "closed" ? (
+              <details
+                key={group}
+                data-activity-group={group}
+                className="group/closed"
+                open={showClosed}
+                onToggle={(event) => setShowClosed(event.currentTarget.open)}
+              >
+                <summary className="flex cursor-pointer list-none items-center gap-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                  <CaretDownIcon
+                    aria-hidden="true"
+                    className="size-3 -rotate-90 group-open/closed:rotate-0"
+                  />
+                  {text.closedCount(members.length)}
+                </summary>
+                {list}
+              </details>
+            ) : (
               <section key={group} data-activity-group={group}>
                 <h3 className="mb-1 px-1 text-meta text-muted-foreground">
-                  {text.group[group]}
+                  {inspector && group === "needs"
+                    ? text.workerNeeds
+                    : text.group[group]}
                 </h3>
-                <ul className="space-y-0.5">
-                  {members.map((row) => (
-                    <li key={row.id}>
-                      <button
-                        type="button"
-                        data-work-item={row.id}
-                        onClick={() => setSelected(row.id)}
-                        className="flex w-full min-w-0 items-center gap-2 rounded-md px-1.5 py-1.5 text-left hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <StatusDot status={row.status} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-nested font-medium">
-                            {row.task || row.role}
-                          </span>
-                          <span className="block truncate text-meta text-muted-foreground">
-                            {text.workerStatus[row.status]}
-                          </span>
-                        </span>
-                        <CaretRightIcon
-                          aria-hidden="true"
-                          className="size-3 shrink-0 text-muted-foreground"
-                        />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                {list}
               </section>
             );
           })}
@@ -182,6 +214,7 @@ function BotWorkDetail({
         throw new Error(text.unavailable);
       // Navigation is read-only and follows an exact, current assignment, not a terminal title.
       useNavigationStore.getState().selectView("projects", wide);
+      if (!wide) useNavigationStore.getState().setDrawerOpen(false);
       useWorkspaceStore
         .getState()
         .selectWorktree(

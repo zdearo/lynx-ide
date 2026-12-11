@@ -31,9 +31,6 @@ interface BotsState {
   threadsByBot: Record<string, ThreadSummary[]>;
   /** The thread each bot's chat shows. A bot with none picked shows its first. */
   selectedThreadByBot: Record<string, string>;
-  /** Whether the column of a bot's threads is open beside its chat. Remembered between runs. */
-  threadsOpen: boolean;
-  toggleThreads: () => void;
   load: () => Promise<void>;
   loadChannels: () => Promise<void>;
   select: (id: string) => void;
@@ -75,14 +72,32 @@ export function shownThreadOf(
     : threads[0].id;
 }
 
-const THREADS_OPEN_KEY = "lynx.bots.threadsOpen";
+const LAST_THREAD_KEY = "lynx.bots.lastThreadByBot";
 
-/** Open unless the person closed it; localStorage can be blocked, and then it is open. */
-function readThreadsOpen(): boolean {
+export function parseLastThreads(raw: string | null): Record<string, string> {
+  const value: unknown = raw ? JSON.parse(raw) : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === "string" && entry[1].length > 0,
+    ),
+  );
+}
+
+function readLastThreads() {
   try {
-    return localStorage.getItem(THREADS_OPEN_KEY) !== "false";
+    return parseLastThreads(localStorage.getItem(LAST_THREAD_KEY));
   } catch {
-    return true;
+    return {};
+  }
+}
+
+function saveLastThreads(threads: Record<string, string>) {
+  try {
+    localStorage.setItem(LAST_THREAD_KEY, JSON.stringify(threads));
+  } catch {
+    // Navigation works without local storage.
   }
 }
 
@@ -110,17 +125,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   channels: null,
   selectedChannelId: null,
   threadsByBot: {},
-  selectedThreadByBot: {},
-  threadsOpen: readThreadsOpen(),
-  toggleThreads() {
-    const open = !get().threadsOpen;
-    set({ threadsOpen: open });
-    try {
-      localStorage.setItem(THREADS_OPEN_KEY, String(open));
-    } catch {
-      // Not remembering is fine.
-    }
-  },
+  selectedThreadByBot: readLastThreads(),
 
   async load() {
     const bots = await unwrap(commands.botsList());
@@ -188,9 +193,12 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     useBotPreviewStore.getState().invalidate(id);
     set((state) => {
       const threadsByBot = { ...state.threadsByBot };
+      const selectedThreadByBot = { ...state.selectedThreadByBot };
       delete threadsByBot[id];
-      return { threadsByBot };
+      delete selectedThreadByBot[id];
+      return { threadsByBot, selectedThreadByBot };
     });
+    saveLastThreads(get().selectedThreadByBot);
     await get().load();
   },
 
@@ -220,6 +228,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     set((state) => ({
       selectedThreadByBot: { ...state.selectedThreadByBot, [bot]: thread },
     }));
+    saveLastThreads(get().selectedThreadByBot);
   },
 
   async renameThread(bot, thread, title) {

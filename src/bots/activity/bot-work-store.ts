@@ -108,3 +108,21 @@ export function useBotWork(
   }, [bot, origin]);
   return state;
 }
+
+/** The closed inspector and its rows share the same event-backed read. */
+export function useWorkAttention(
+  scopes: ReadonlyArray<readonly [bot: string, origin: string | null]>,
+) {
+  const count = useWorkStore((state) =>
+    scopes.reduce((sum, [bot, origin]) => {
+      const read = state[scopeOf(bot, origin)];
+      if (!read || read.unavailable) return sum;
+      return sum + read.rows.filter((row) => row.status === "needsYou").length;
+    }, 0),
+  );
+  useEffect(() => {
+    const stops = scopes.map(([bot, origin]) => observe(bot, origin));
+    return () => stops.forEach((stop) => stop());
+  }, [scopes]);
+  return count;
+}

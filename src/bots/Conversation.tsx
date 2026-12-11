@@ -463,13 +463,25 @@ const ConversationLog = memo(function ConversationLog({
         .readAround(key, id)
         .then(
           (result) => {
+            if (restore.current?.id !== id) return;
+            const next = aroundMessage(result.messages, id);
+            if (!next) {
+              restore.current = null;
+              jumpFromMenu.current = false;
+              toast.error(copy.bots.activity.unavailableDecision);
+              return;
+            }
             setDetached(result);
-            setPage(aroundMessage(result.messages, id));
+            setPage(next);
           },
-          (error: unknown) =>
+          (error: unknown) => {
+            if (restore.current?.id !== id) return;
+            restore.current = null;
+            jumpFromMenu.current = false;
             toast.error(copy.bots.chat.loadFailed, {
               description: errorMessage(error),
-            }),
+            });
+          },
         );
     },
     [all, key],

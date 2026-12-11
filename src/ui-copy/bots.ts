@@ -2,7 +2,16 @@ export const botsCopy = {
   bots: {
     activity: {
       tab: "Activity",
-      conversations: "Conversations",
+      follow: "Follow work",
+      close: "Close work panel",
+      resize: "Resize work panel",
+      menu: "More options",
+      configurationHint:
+        "Manage this bot or channel without leaving the conversation.",
+      inspectToolApproval: "Go to tool approval",
+      inThisConversation: "In this conversation",
+      unavailableDecision: "This request is no longer available.",
+      closedCount: (count: number) => `Completed or stopped · ${count}`,
       openDecision: "Open request",
       empty: "No work has been assigned yet.",
       loading: "Reading work…",
@@ -15,7 +24,9 @@ export const botsCopy = {
       changes: "View changes",
       doneWhen: "Done when",
       reports: "Worker reports",
-      needsCount: (count: number) => `${count} need your attention`,
+      needsCount: (count: number) =>
+        `${count} ${count === 1 ? "needs" : "need"} your attention`,
+      workerNeeds: "Workers needing attention",
       group: {
         needs: "Needs you",
         working: "In progress",
@@ -269,7 +280,10 @@ export const botsCopy = {
       },
     },
     threads: {
-      title: "Threads",
+      title: "Conversations",
+      recent: "Recent conversations",
+      all: "View all conversations",
+      fewer: "Show recent conversations",
       untitled: "New thread",
       newThread: "New thread",
       loadFailed: "Could not load the threads",

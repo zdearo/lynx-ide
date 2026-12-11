@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { FlashlightIcon, PlusIcon } from "@phosphor-icons/react";
+import {
+  ArrowLeftIcon,
+  FlashlightIcon,
+  PlusIcon,
+  TrashIcon,
+} from "@phosphor-icons/react";
 
 import type { BotTriggerView, TriggerRequest, TriggerView } from "@/bindings";
-import { BotConfigRow } from "@/bots/BotConfigRow";
 import { BotTriggerForm } from "@/bots/triggers/BotTriggerForm";
 import { botTriggerApi } from "@/bots/triggers/trigger-api";
 import {
@@ -10,16 +14,19 @@ import {
   sourceName,
   type TriggerApi,
 } from "@/bots/triggers/trigger-model";
+import { DotsThreeIcon } from "@/components/icons/line-icons";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/error-message";
+import { cn } from "@/lib/utils";
 import { botTriggers as text } from "@/ui-copy/bot-triggers";
 
 const hint = "text-meta leading-relaxed text-muted-foreground";
@@ -30,16 +37,13 @@ type Step =
 
 export function BotTriggerSettings({
   botId,
+  onBack,
   api = botTriggerApi,
 }: {
   botId: string;
+  onBack: () => void;
   api?: TriggerApi;
 }) {
-  return <TriggerSettings key={botId} botId={botId} api={api} />;
-}
-
-function TriggerSettings({ botId, api }: { botId: string; api: TriggerApi }) {
-  const [open, setOpen] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "list" });
   const [view, setView] = useState<BotTriggerView>();
   const [busy, setBusy] = useState(false);
@@ -48,17 +52,29 @@ function TriggerSettings({ botId, api }: { botId: string; api: TriggerApi }) {
   const live = useRef(false);
   const inflight = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const opener = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     live.current = true;
+    let current = true;
+    void api(botId, { action: "list" }).then(
+      (next) => {
+        if (current) setView(next);
+      },
+      (error: unknown) => {
+        if (!current) return;
+        setLoadError(true);
+        setProblem(errorMessage(error) || text.loadError);
+      },
+    );
     return () => {
+      current = false;
       live.current = false;
     };
-  }, []);
+  }, [api, botId]);
+
   useEffect(() => {
-    if (open) heading.current?.focus();
-  }, [open, step.kind]);
+    heading.current?.focus({ preventScroll: true });
+  }, [step.kind]);
 
   async function run(request: TriggerRequest) {
     if (inflight.current) return;
@@ -85,11 +101,6 @@ function TriggerSettings({ botId, api }: { botId: string; api: TriggerApi }) {
     }
   }
 
-  function close() {
-    if (inflight.current) return;
-    setOpen(false);
-  }
-
   function change(next: Step) {
     setProblem("");
     setStep(next);
@@ -97,226 +108,241 @@ function TriggerSettings({ botId, api }: { botId: string; api: TriggerApi }) {
 
   const sources =
     view?.sources.filter((source) => eventOptions(source).length > 0) ?? [];
+  const title =
+    step.kind === "remove"
+      ? text.confirmRemove
+      : step.kind === "edit"
+        ? step.row
+          ? text.edit
+          : text.create
+        : text.title;
+
   return (
-    <>
-      <BotConfigRow
-        label={text.title}
-        summary={text.summary}
-        onClick={() => {
-          opener.current =
-            document.activeElement instanceof HTMLElement
-              ? document.activeElement
-              : null;
-          change({ kind: "list" });
-          setOpen(true);
-          void run({ action: "list" });
-        }}
-      />
-      <Dialog
-        open={open}
-        onOpenChange={(next) => {
-          if (!next) close();
-        }}
-      >
-        <DialogContent
-          className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
-          data-bot-triggers-settings
-          onCloseAutoFocus={(event) => {
-            if (!opener.current?.isConnected) return;
-            event.preventDefault();
-            opener.current.focus();
-          }}
+    <section
+      className="flex min-h-0 flex-1 flex-col"
+      data-bot-triggers-settings
+    >
+      <header className="flex shrink-0 items-start gap-2 border-b border-border px-4 py-3 pr-12">
+        <TooltipIconButton
+          label={
+            step.kind === "list" ? text.backConfiguration : text.backTriggers
+          }
+          disabled={busy}
+          className="-ml-1 shrink-0"
+          onClick={() =>
+            step.kind === "list" ? onBack() : change({ kind: "list" })
+          }
         >
-          <DialogHeader>
-            <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
-              {step.kind === "remove"
-                ? text.confirmRemove
-                : step.kind === "edit"
-                  ? step.row
-                    ? text.edit
-                    : text.create
-                  : text.title}
-            </DialogTitle>
-            <DialogDescription>
-              {step.kind === "remove"
-                ? text.removeHelp(step.row.config.name)
-                : step.kind === "edit"
-                  ? step.row
-                    ? text.editHelp
-                    : text.newHelp
-                  : text.description}
-            </DialogDescription>
-          </DialogHeader>
+          <ArrowLeftIcon weight="bold" />
+        </TooltipIconButton>
+        <div className="grid min-w-0 gap-0.5">
+          <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
+            {title}
+          </DialogTitle>
+          <DialogDescription className={hint}>
+            {step.kind === "remove"
+              ? text.removeHelp(step.row.config.name)
+              : step.kind === "edit"
+                ? step.row
+                  ? text.editHelp
+                  : text.newHelp
+                : text.description}
+          </DialogDescription>
+        </div>
+      </header>
+      {step.kind === "remove" ? (
+        <div className="flex min-h-0 flex-wrap items-center justify-end gap-2 px-4 py-4">
+          {problem && (
+            <p role="alert" className="mr-auto text-meta text-destructive">
+              {problem}
+            </p>
+          )}
+          <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => change({ kind: "list" })}
+          >
+            {text.cancel}
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={busy}
+            onClick={() => void run({ action: "remove", id: step.row.id })}
+          >
+            {text.remove}
+          </Button>
+        </div>
+      ) : step.kind === "edit" ? (
+        <BotTriggerForm
+          key={step.row?.id ?? "new"}
+          botId={botId}
+          initial={step.row}
+          sources={sources}
+          busy={busy}
+          problem={problem}
+          onCancel={() => change({ kind: "list" })}
+          onSave={(config) =>
+            void run({ action: "save", id: step.row?.id ?? null, config })
+          }
+        />
+      ) : (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
           {problem && (
             <p role="alert" className="text-meta text-destructive">
               {problem}
             </p>
           )}
-          {step.kind === "remove" ? (
-            <DialogFooter>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() => change({ kind: "list" })}
-              >
-                {text.cancel}
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={busy}
-                onClick={() => void run({ action: "remove", id: step.row.id })}
-              >
-                {text.remove}
-              </Button>
-            </DialogFooter>
-          ) : step.kind === "edit" ? (
-            <BotTriggerForm
-              key={step.row?.id ?? "new"}
-              botId={botId}
-              initial={step.row}
-              sources={sources}
-              busy={busy}
-              onCancel={() => change({ kind: "list" })}
-              onSave={(config) =>
-                void run({ action: "save", id: step.row?.id ?? null, config })
-              }
-            />
+          {loadError ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void run({ action: "list" })}
+            >
+              {text.retry}
+            </Button>
+          ) : !view ? (
+            <p role="status" className={hint}>
+              {text.loading}
+            </p>
           ) : (
             <>
-              {loadError ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  className="w-fit"
-                  onClick={() => void run({ action: "list" })}
-                >
-                  {text.retry}
-                </Button>
-              ) : !view ? (
-                <p role="status" className={hint}>
-                  {text.loading}
-                </p>
-              ) : (
-                <div className="grid min-w-0 gap-3">
-                  {view.triggers.length === 0 ? (
-                    <div className="grid justify-items-center gap-1.5 rounded-lg border border-dashed border-sidebar-border p-4 text-center">
-                      <FlashlightIcon
-                        aria-hidden="true"
-                        className="size-5 text-muted-foreground"
-                      />
-                      <h3 className="text-ui font-medium">{text.empty}</h3>
-                      <p className={hint}>
-                        {sources.length ? text.emptyHelp : text.sourceMissing}
-                      </p>
-                    </div>
-                  ) : (
-                    <ul
-                      aria-label={text.title}
-                      className="divide-y divide-sidebar-border rounded-md border border-sidebar-border"
+              {view.triggers.length === 0 ? (
+                <div className="grid justify-items-center gap-1.5 rounded-lg border border-dashed border-border px-4 py-6 text-center">
+                  <FlashlightIcon
+                    aria-hidden="true"
+                    className="size-5 text-muted-foreground"
+                  />
+                  <h3 className="text-ui font-medium">{text.empty}</h3>
+                  <p className={hint}>
+                    {sources.length ? text.emptyHelp : text.sourceMissing}
+                  </p>
+                  {sources.length > 0 && (
+                    <Button
+                      size="sm"
+                      className="mt-2"
+                      disabled={busy}
+                      onClick={() => change({ kind: "edit" })}
                     >
-                      {view.triggers.map((row) => {
-                        const source = sources.find(
-                          (candidate) => candidate.id === row.config.sourceId,
-                        );
-                        return (
-                          <li key={row.id} className="grid min-w-0 gap-2 p-2.5">
-                            <div className="flex min-w-0 items-baseline justify-between gap-2">
-                              <span className="break-words text-ui font-medium">
-                                {row.config.name}
-                              </span>
-                              <span className="shrink-0 text-meta text-muted-foreground">
-                                {row.enabled ? text.active : text.paused}
-                              </span>
-                            </div>
-                            <p className={hint}>{sourceName(source)}</p>
-                            <p className={hint}>
-                              {row.config.events
-                                .map((event) => text.labels[event])
-                                .join(" · ")}
-                            </p>
-                            {(row.config.allowPublish ||
-                              row.config.checkProfile) && (
-                              <p className={hint}>
-                                {[
-                                  row.config.allowPublish
-                                    ? text.publishSummary
-                                    : null,
-                                  row.config.checkProfile
-                                    ? text.checkProfileSummary(
-                                        row.config.checkProfile,
-                                      )
-                                    : null,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </p>
-                            )}
-                            <div className="flex flex-wrap gap-1.5">
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={busy}
-                                onClick={() => change({ kind: "edit", row })}
-                              >
-                                {text.edit}
-                              </Button>
-                              <Button
-                                size="xs"
-                                variant="outline"
-                                disabled={
-                                  busy || (!row.enabled && !source?.active)
-                                }
-                                onClick={() =>
-                                  void run({
-                                    action: "enable",
-                                    id: row.id,
-                                    enabled: !row.enabled,
-                                  })
-                                }
-                              >
-                                {row.enabled ? text.pause : text.enable}
-                              </Button>
-                              <Button
-                                size="xs"
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => change({ kind: "remove", row })}
-                              >
-                                {text.remove}
-                              </Button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                      <PlusIcon aria-hidden="true" /> {text.create}
+                    </Button>
                   )}
-                  {view.triggers.length > 0 && sources.length === 0 && (
-                    <p className={hint}>{text.sourceMissing}</p>
-                  )}
-                  {sources.length > 0 &&
-                    sources.every((source) => !source.active) && (
-                      <p className={hint}>{text.sourcesPaused}</p>
-                    )}
-                  <Button
-                    size="sm"
-                    className="w-fit"
-                    disabled={busy || !sources.length}
-                    onClick={() => change({ kind: "edit" })}
-                  >
-                    <PlusIcon aria-hidden="true" /> {text.create}
-                  </Button>
                 </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className={hint}>
+                      {text.triggerCount(view.triggers.length)}
+                    </p>
+                    <Button
+                      size="sm"
+                      disabled={busy || !sources.length}
+                      onClick={() => change({ kind: "edit" })}
+                    >
+                      <PlusIcon aria-hidden="true" /> {text.create}
+                    </Button>
+                  </div>
+                  <ul
+                    aria-label={text.title}
+                    className="divide-y divide-border rounded-lg border border-border"
+                  >
+                    {view.triggers.map((row) => {
+                      const source = sources.find(
+                        (candidate) => candidate.id === row.config.sourceId,
+                      );
+                      const detail = [
+                        sourceName(source),
+                        ...row.config.events.map((event) => text.labels[event]),
+                        row.config.allowPublish && text.publishSummary,
+                        row.config.checkProfile &&
+                          text.checkProfileSummary(row.config.checkProfile),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <li
+                          key={row.id}
+                          className="flex min-w-0 items-center gap-2.5 px-2.5 py-2"
+                        >
+                          <button
+                            type="button"
+                            aria-label={text.editNamed(row.config.name)}
+                            disabled={busy}
+                            className="grid min-w-0 flex-1 gap-0.5 rounded-sm px-1 py-0.5 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => change({ kind: "edit", row })}
+                          >
+                            <span className="truncate text-ui font-medium">
+                              {row.config.name}
+                            </span>
+                            <span
+                              className="truncate text-meta text-muted-foreground"
+                              title={detail}
+                            >
+                              {detail}
+                            </span>
+                          </button>
+                          <span className="hidden shrink-0 items-center gap-1.5 text-meta text-muted-foreground sm:flex">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "size-1.5 rounded-full",
+                                row.enabled
+                                  ? "bg-foreground/65"
+                                  : "bg-muted-foreground/40",
+                              )}
+                            />
+                            {row.enabled ? text.active : text.paused}
+                          </span>
+                          <Switch
+                            size="sm"
+                            className="mx-1.5"
+                            checked={row.enabled}
+                            aria-label={row.enabled ? text.pause : text.enable}
+                            disabled={busy || (!row.enabled && !source?.active)}
+                            onCheckedChange={(enabled) =>
+                              void run({
+                                action: "enable",
+                                id: row.id,
+                                enabled,
+                              })
+                            }
+                          />
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="icon-sm"
+                                variant="ghost"
+                                aria-label={text.more}
+                                disabled={busy}
+                              >
+                                <DotsThreeIcon />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem
+                                onSelect={() => change({ kind: "remove", row })}
+                              >
+                                <TrashIcon /> {text.remove}
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
               )}
-              <DialogFooter>
-                <Button variant="outline" disabled={busy} onClick={close}>
-                  {text.done}
-                </Button>
-              </DialogFooter>
+              {view.triggers.length > 0 && sources.length === 0 && (
+                <p className={hint}>{text.sourceMissing}</p>
+              )}
+              {sources.length > 0 &&
+                sources.every((source) => !source.active) && (
+                  <p className={hint}>{text.sourcesPaused}</p>
+                )}
             </>
           )}
-        </DialogContent>
-      </Dialog>
-    </>
+        </div>
+      )}
+    </section>
   );
 }

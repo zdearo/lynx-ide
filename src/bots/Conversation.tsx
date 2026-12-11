@@ -68,6 +68,7 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
+import { TriggerDisclosure } from "@/bots/triggers/TriggerDisclosure";
 import { botTriggers as triggerCopy } from "@/ui-copy/bot-triggers";
 
 const TIME = new Intl.DateTimeFormat(undefined, {
@@ -924,14 +925,13 @@ const Message = memo(function Message({
         )}
         <div className="mt-0.5 text-ui break-words">
           {trigger ? (
-            <details className="rounded-md border border-sidebar-border bg-sidebar-accent/35 px-2.5 py-2">
-              <summary className="cursor-pointer text-nested text-muted-foreground focus-visible:outline-ring">
-                {triggerCopy.messageDetails}
-              </summary>
-              <p className="mt-2 whitespace-pre-wrap break-words text-meta text-muted-foreground">
-                {message.text}
-              </p>
-            </details>
+            <div className="rounded-md border border-sidebar-border bg-sidebar-accent/35">
+              <TriggerDisclosure title={triggerCopy.messageDetails}>
+                <p className="whitespace-pre-wrap break-words text-meta text-muted-foreground">
+                  {message.text}
+                </p>
+              </TriggerDisclosure>
+            </div>
           ) : mine ? (
             <p className="whitespace-pre-wrap">{message.text}</p>
           ) : message.request ? (

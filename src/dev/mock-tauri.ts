@@ -2883,7 +2883,10 @@ export function installMockTauri(scenario: string): void {
             }
             if (request.id) {
               const saved = triggers.find((row) => row.id === request.id);
-              if (saved) saved.config = request.config;
+              if (saved) {
+                saved.config = request.config;
+                saved.enabled = false;
+              }
             } else {
               triggers.push({
                 id: crypto.randomUUID(),

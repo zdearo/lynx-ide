@@ -59,6 +59,7 @@ import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
+import { botTriggers } from "@/ui-copy/bot-triggers";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 const BotChat = lazy(() =>
@@ -78,6 +79,14 @@ const BotDetails = lazy(() =>
   import("@/bots/BotDetailsPanel").then(({ BotDetailsPanel }) => ({
     default: BotDetailsPanel,
   })),
+);
+
+const BotTriggerSettings = lazy(() =>
+  import("@/bots/triggers/BotTriggerSettings").then(
+    ({ BotTriggerSettings }) => ({
+      default: BotTriggerSettings,
+    }),
+  ),
 );
 
 const BotHome = lazy(() =>
@@ -289,6 +298,8 @@ export function BotWorkspace({
   const available = Boolean(bot || channel);
   const open = available && (geometry.docked ? pinned : drawer);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const [triggersFor, setTriggersFor] = useState<string | null>(null);
+  const settingsBody = useRef<HTMLDivElement>(null);
   const botId = bot?.id;
   const [boundProject, setBoundProject] = useState<{
     botId: string;
@@ -325,6 +336,17 @@ export function BotWorkspace({
     : channel
       ? `channel:${channel.id}`
       : null;
+  const showingTriggers = !!bot && !!subject && triggersFor === subject;
+
+  function backFromTriggers() {
+    setTriggersFor(null);
+    requestAnimationFrame(() =>
+      settingsBody.current
+        ?.querySelector<HTMLElement>("[data-bot-trigger-entry] button")
+        ?.focus(),
+    );
+  }
+
   const section =
     bot && selection?.bot === bot.id ? selection.section : "activity";
   const currentSection =
@@ -577,24 +599,60 @@ export function BotWorkspace({
       </Sheet>
       <Dialog
         open={Boolean(subject && settingsFor === subject)}
-        onOpenChange={(next) => !next && setSettingsFor(null)}
+        onOpenChange={(next) => {
+          if (!next) {
+            setSettingsFor(null);
+            setTriggersFor(null);
+          }
+        }}
       >
         <DialogContent
-          className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
+          className="flex max-h-[min(85dvh,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
+          onEscapeKeyDown={(event) => {
+            if (showingTriggers) {
+              event.preventDefault();
+              backFromTriggers();
+            }
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             menuRef.current?.focus();
           }}
         >
-          <div className="shrink-0 border-b border-border px-4 py-3 pr-12">
-            <DialogTitle>{text.configuration}</DialogTitle>
-            <DialogDescription className="sr-only">
-              {text.configurationHint}
-            </DialogDescription>
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          {showingTriggers && bot ? (
+            <Suspense
+              fallback={
+                <div className="px-4 py-3">
+                  <DialogTitle>{botTriggers.title}</DialogTitle>
+                  <DialogDescription>{botTriggers.loading}</DialogDescription>
+                </div>
+              }
+            >
+              <BotTriggerSettings
+                key={bot.id}
+                botId={bot.id}
+                onBack={backFromTriggers}
+              />
+            </Suspense>
+          ) : (
+            <div className="shrink-0 border-b border-border px-4 py-3 pr-12">
+              <DialogTitle>{text.configuration}</DialogTitle>
+              <DialogDescription className="sr-only">
+                {text.configurationHint}
+              </DialogDescription>
+            </div>
+          )}
+          <div
+            ref={settingsBody}
+            className={
+              showingTriggers ? "hidden" : "min-h-0 flex-1 overflow-y-auto"
+            }
+          >
             <Suspense fallback={null}>
-              <BotDetails key={subject} />
+              <BotDetails
+                key={subject}
+                onOpenTriggers={() => setTriggersFor(subject)}
+              />
             </Suspense>
           </div>
         </DialogContent>

@@ -77,7 +77,7 @@ export function CreateRemoteDialog() {
 
   useEffect(() => {
     let cancelled = false;
-    unwrap(commands.getGithubAccount())
+    unwrap(commands.getGithubAccount(worktreePath))
       .then((found) => {
         if (cancelled) return;
         setAccount(found);
@@ -89,7 +89,7 @@ export function CreateRemoteDialog() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [worktreePath]);
 
   if (worktreePath === null) return null;
 

@@ -86,6 +86,11 @@ const RemoveRepoDialog = lazy(() =>
     default: m.RemoveRepoDialog,
   })),
 );
+const WorktreePreviewDialog = lazy(() =>
+  import("@/remote/WorktreePreviewDialog").then((m) => ({
+    default: m.WorktreePreviewDialog,
+  })),
+);
 
 // Once the app is idle, fetch the dialogs' code, so the first open does not wait for it.
 const DIALOG_MODULES = [
@@ -144,6 +149,9 @@ export function DialogHost() {
     (state) => state.removeWorktreeTarget,
   );
   const cleanUpTarget = useDialogStore((state) => state.cleanUpTarget);
+  const worktreePreviewFor = useDialogStore(
+    (state) => state.worktreePreviewFor,
+  );
   const removeRepoTarget = useDialogStore((state) => state.removeRepoTarget);
   const newWorktreeDraft = useWorkspaceStore((state) => state.draft);
 
@@ -165,6 +173,7 @@ export function DialogHost() {
       {newWorktreeDraft !== null && <NewWorktreeDialog />}
       {removeWorktreeTarget !== null && <RemoveWorktreeDialog />}
       {cleanUpTarget !== null && <CleanUpMergedDialog />}
+      {worktreePreviewFor !== null && <WorktreePreviewDialog />}
       {removeRepoTarget !== null && <RemoveRepoDialog />}
     </Suspense>
   );

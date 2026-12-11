@@ -6,6 +6,8 @@ pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 #[cfg(target_os = "linux")]
 mod checkout;
 #[cfg(target_os = "linux")]
+pub mod ports;
+#[cfg(target_os = "linux")]
 pub mod stdio;
 #[cfg(target_os = "linux")]
 pub mod terminal_daemon;

@@ -4,7 +4,10 @@ use std::path::{Component, Path};
 
 use lynx_core::agents::hook_hub::HookHub;
 use lynx_core::changes::turn_changes;
-use lynx_core::changes::{branch_sync, change_staging, commit_changes, commit_history, file_diff};
+use lynx_core::changes::{
+    branch_sync, change_discard, change_staging, commit_changes, commit_history,
+    commit_message_draft, file_diff,
+};
 use lynx_core::error::WorktreeError;
 use lynx_core::files::{
     directory_listing, file_content, file_image, file_navigation, files_error::FilesError,
@@ -12,9 +15,11 @@ use lynx_core::files::{
 use lynx_core::git::GitError;
 use lynx_core::git::git_command::git;
 use lynx_core::git::land::land_branch_with;
+use lynx_core::git::worktree_manager::{self, BranchDeletion};
 use lynx_core::pull_request::{
-    github_remote::GitHubRemoteError, pull_request_actions, pull_request_create,
-    pull_request_discussion, pull_request_files, pull_request_logs, pull_request_lookup,
+    github_remote::{self, GitHubRemoteError},
+    pull_request_actions, pull_request_create, pull_request_discussion, pull_request_draft,
+    pull_request_files, pull_request_logs, pull_request_lookup,
 };
 use lynx_core::watching;
 use serde::Serialize;
@@ -326,7 +331,107 @@ fn worktree(checkout: &RemoteCheckout, operation: Operation) -> Result<Value, Rp
             }
             value(pull_request_logs::read(root, &details_url, failed_only)?)
         }
+        Operation::Discard { paths } => {
+            for path in &paths {
+                git_path(path)?;
+            }
+            change_discard::discard(root, &paths)?;
+            Ok(Value::Null)
+        }
+        Operation::DraftCommit { agent, style } => value(
+            commit_message_draft::draft_message(root, agent, &style)
+                .map_err(|error| RpcFailure::from(WorktreeError::from(error)))?,
+        ),
+        Operation::DraftPr { base, agent, style } => {
+            value(pull_request_draft::draft(root, agent, &style, &base)?)
+        }
+        Operation::CreateGithubRemote { request } => {
+            github_remote::create_remote(root, &request)?;
+            Ok(Value::Null)
+        }
+        Operation::GithubAccount => value(github_remote::account()?),
+        Operation::RemoveWorktree { force, merged_head } => {
+            remove_worktree_host(root, force, merged_head.as_deref())
+        }
+        Operation::Ports => value(crate::ports::listening_in_worktree(root)),
     }
+}
+
+/// Removes this worktree (never the main one) from the repository, then its branch the way
+/// the desktop does: `-d` normally, `-D` only when the branch still points at the merged head.
+fn remove_worktree_host(
+    root: &Path,
+    force: bool,
+    merged_head: Option<&str>,
+) -> Result<Value, RpcFailure> {
+    if let Some(head) = merged_head {
+        if !checkout::valid_hash(head) {
+            return Err(refused("the pull request is not merged"));
+        }
+        let merged = pull_request_lookup::lookup_same_repository(root)?
+            .filter(|pr| pr.state == pull_request_lookup::PullRequestState::Merged)
+            .is_some_and(|pr| pr.head_sha == head);
+        if !merged {
+            return Err(refused("the pull request is not merged"));
+        }
+    }
+    let entries = worktree_manager::list_worktrees(root)?;
+    let (index, entry) = entries
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| same_path(&entry.path, root))
+        .ok_or_else(|| refused("that worktree is not in this repository"))?;
+    if index == 0 {
+        return Err(refused("the main worktree cannot be removed"));
+    }
+    let main = entries[0].path.clone();
+    if entry.prunable {
+        worktree_manager::prune_worktrees(&main)?;
+    } else {
+        worktree_manager::remove_worktree(&main, &entry.path, force).map_err(|error| {
+            if error.stderr_contains("modified or untracked files") {
+                RpcFailure {
+                    kind: Kind::WorktreeHasChanges,
+                    message: "the worktree has uncommitted changes".to_owned(),
+                }
+            } else {
+                RpcFailure::from(error)
+            }
+        })?;
+    }
+    let (branch_deleted, branch_kept_reason) = match entry.branch.as_deref() {
+        None => (false, None),
+        Some(branch) => {
+            let at_merged_head = merged_head.is_some_and(|head| {
+                worktree_manager::branch_tip(&main, branch).is_ok_and(|tip| tip == head)
+            });
+            if at_merged_head {
+                match worktree_manager::delete_branch_forced(&main, branch) {
+                    Ok(()) => (true, None),
+                    Err(error) => (false, Some(error.to_string())),
+                }
+            } else {
+                match worktree_manager::delete_branch(&main, branch) {
+                    Ok(BranchDeletion::Deleted) => (true, None),
+                    Ok(BranchDeletion::KeptUnmerged) => (
+                        false,
+                        Some("the branch has commits that are not merged".to_owned()),
+                    ),
+                    Err(error) => (false, Some(error.to_string())),
+                }
+            }
+        }
+    };
+    Ok(json!({
+        "branch": entry.branch,
+        "branchDeleted": branch_deleted,
+        "branchKeptReason": branch_kept_reason,
+    }))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical(left) == canonical(right)
 }
 
 fn push_current(root: &Path, force: bool) -> Result<(), RpcFailure> {
@@ -607,7 +712,8 @@ impl From<WorktreeError> for RpcFailure {
             WorktreeError::CreatePullRequest(Create::AlreadyExists) => Kind::PullRequestExists,
             WorktreeError::CreatePullRequest(Create::NoDifference) => Kind::NoDifference,
             WorktreeError::GitHubRemote(_) | WorktreeError::CreatePullRequest(_) => Kind::GitHub,
-            WorktreeError::CommitDraft(_) | WorktreeError::TaskFailed(_) => Kind::Internal,
+            WorktreeError::CommitDraft(_) => Kind::CommitDraft,
+            WorktreeError::TaskFailed(_) => Kind::Internal,
         };
         Self {
             kind,

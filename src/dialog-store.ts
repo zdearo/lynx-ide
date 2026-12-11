@@ -37,6 +37,8 @@ interface DialogState {
   discardTarget: { worktreePath: string; paths: string[] } | null;
   /** A worktree whose pull request is merged, the user is asked to clean up. */
   cleanUpTarget: { repoId: string; worktree: WorktreeInfo } | null;
+  /** The remote worktree whose open ports are offered for preview. */
+  worktreePreviewFor: WorktreeInfo | null;
 
   askCustomCommand: (worktreePath: string | null) => void;
   askRemoveWorktree: (
@@ -59,6 +61,7 @@ interface DialogState {
   askDiscard: (
     target: { worktreePath: string; paths: string[] } | null,
   ) => void;
+  askWorktreePreview: (worktree: WorktreeInfo | null) => void;
 }
 
 export const useDialogStore = create<DialogState>((set) => ({
@@ -78,6 +81,7 @@ export const useDialogStore = create<DialogState>((set) => ({
   createRemoteFor: null,
   discardTarget: null,
   cleanUpTarget: null,
+  worktreePreviewFor: null,
 
   askCustomCommand: (customCommandFor) => set({ customCommandFor }),
   askRemoveWorktree: (removeWorktreeTarget) => set({ removeWorktreeTarget }),
@@ -95,4 +99,5 @@ export const useDialogStore = create<DialogState>((set) => ({
   askCreateRemote: (createRemoteFor) => set({ createRemoteFor }),
   askDiscard: (discardTarget) => set({ discardTarget }),
   askCleanUp: (cleanUpTarget) => set({ cleanUpTarget }),
+  askWorktreePreview: (worktreePreviewFor) => set({ worktreePreviewFor }),
 }));

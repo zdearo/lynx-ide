@@ -64,6 +64,7 @@ export const filesCopy = {
     copyRelativePath: "Copy relative path",
     sendToTerminal: "Send path to terminal",
     openFolder: "Open containing folder",
+    openFolderRemote: "Open containing folder (on the SSH host)",
     openInTerminal: "Open in terminal",
     copied: "Path copied",
     copyFailed: "Could not copy to the clipboard",

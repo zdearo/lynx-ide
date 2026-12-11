@@ -9003,6 +9003,75 @@ await session("?mock=restore", 1200, 760, async (p) => {
   );
 });
 
+await session("?mock=full", 1400, 800, async (p) => {
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  await nav.getByRole("button", { name: "Remote", exact: true }).click();
+  await settle(p, 500);
+  check(
+    "the Remote view shows the seeded host",
+    (await p.getByText("Build PC").count()) >= 1 &&
+      (await p.getByRole("heading", { name: "Remote" }).count()) >= 1,
+  );
+
+  await p.getByRole("tab", { name: "Previews" }).click();
+  await settle(p, 400);
+  await p.getByLabel("Remote port").fill("5173");
+  await p.getByRole("button", { name: "Forward port" }).click();
+  await settle(p, 600);
+  check(
+    "forwarding a port lists an active preview for the host",
+    (await p.getByText("Remote port 5173").count()) === 1 &&
+      (await p.getByText("Active").count()) >= 1,
+  );
+
+  await p.getByRole("button", { name: "Open in Lynx" }).click();
+  await settle(p, 600);
+  check(
+    "opening the preview shows the page with a way back to the list",
+    (await p.getByRole("button", { name: "Back to previews" }).count()) === 1,
+  );
+  await p.evaluate(axeSource);
+  const axeRemote = await p.evaluate(async () => {
+    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
+    return r.violations.map(
+      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
+    );
+  });
+  check(
+    "axe: no WCAG A/AA violations in the remote preview",
+    axeRemote.length === 0,
+    axeRemote.join(" || "),
+  );
+  await p.getByRole("button", { name: "Back to previews" }).click();
+  await settle(p, 300);
+
+  // From Projects, the remote worktree offers its own detected ports.
+  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  await settle(p, 400);
+  await p
+    .getByRole("button", { name: "Actions for feat/preview", exact: true })
+    .click();
+  await settle(p, 300);
+  await p.getByRole("menuitem", { name: /Preview/ }).click();
+  await settle(p, 500);
+  const dialog = p.getByRole("dialog");
+  check(
+    "the worktree preview dialog lists the port the host detected",
+    (await dialog.getByText("Remote port 5173").count()) === 1,
+  );
+  await dialog.getByRole("button", { name: "Open", exact: true }).click();
+  await settle(p, 700);
+  const address = await p
+    .getByLabel("Web address")
+    .inputValue()
+    .catch(() => "");
+  check(
+    "opening from the worktree shows the forwarded page",
+    address.startsWith("http://127.0.0.1:"),
+    address,
+  );
+});
+
 await runQueuedSessions();
 console.log(results.join("\n"));
 await browser.close();

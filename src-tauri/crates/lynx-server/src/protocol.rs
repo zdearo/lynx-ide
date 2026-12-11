@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::rpc::{Request, RpcFailure};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +72,15 @@ pub enum Message {
     },
     TerminalKill,
     TerminalDetach,
+    /// Opens a byte stream to this host's loopback `port`; `TunnelData` follows both ways
+    /// on the same channel, and `TunnelClose` half-closes the client's side.
+    TunnelOpen {
+        port: u16,
+    },
+    TunnelData {
+        data: Vec<u8>,
+    },
+    TunnelClose,
     AgentToolReply {
         id: uuid::Uuid,
         result: Value,
@@ -118,6 +127,13 @@ pub enum ServerEvent {
         session: String,
         message: String,
     },
+    TunnelData {
+        data: Vec<u8>,
+    },
+    TunnelClosed,
+    TunnelError {
+        message: String,
+    },
 }
 
 impl ServerEvent {
@@ -129,7 +145,11 @@ impl ServerEvent {
             | Self::TerminalOutput { session, .. }
             | Self::TerminalExit { session, .. }
             | Self::TerminalError { session, .. } => Some(session),
-            Self::WatchChanged { .. } | Self::WatchError { .. } => None,
+            Self::WatchChanged { .. }
+            | Self::WatchError { .. }
+            | Self::TunnelData { .. }
+            | Self::TunnelClosed
+            | Self::TunnelError { .. } => None,
         }
     }
 }

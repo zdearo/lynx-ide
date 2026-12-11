@@ -52,7 +52,11 @@ export async function fixWithAgent(
     return false;
   }
   try {
-    const path = await unwrap(commands.writeAgentPrompt(prompt));
+    // A remote worktree's terminal cannot read this machine's temp folder: the
+    // prompt file is written where the agent will run.
+    const path = await unwrap(
+      commands.prepareAgentPrompt(worktreePath, prompt),
+    );
     const command = agentCommand(
       preset,
       await launchLine(preset),

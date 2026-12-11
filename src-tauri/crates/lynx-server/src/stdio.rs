@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -212,6 +213,21 @@ pub fn serve(mut input: impl Read, host: Option<&str>) -> Result<(), ProtocolErr
                 (channel, Message::TerminalKill) if channel != 0 => {
                     stream_command(&streams, channel, StreamCommand::Kill)?;
                 }
+                (channel, Message::TunnelOpen { port }) if channel != 0 => {
+                    let (sender, receiver) = mpsc::channel();
+                    streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .insert(channel, sender);
+                    let output = Arc::clone(&output);
+                    workers.spawn(move || tunnel_proxy(receiver, output, channel, port));
+                }
+                (channel, Message::TunnelData { data }) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Data(data))?;
+                }
+                (channel, Message::TunnelClose) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Close)?;
+                }
                 _ => return Err(ProtocolError::InvalidFrame),
             }
         }
@@ -225,6 +241,8 @@ enum StreamCommand {
     Write(String),
     Resize(u16, u16),
     Kill,
+    Data(Vec<u8>),
+    Close,
     Stop,
 }
 
@@ -244,6 +262,101 @@ fn send_event(output: &Mutex<Output>, channel: u32, event: ServerEvent) -> bool 
     output
         .lock()
         .is_ok_and(|mut writer| writer.send(channel, Message::Event(event)).is_ok())
+}
+
+/// Connects to this host's loopback on `port`, IPv4 first, then IPv6: dev servers bind either.
+fn connect_loopback(port: u16) -> io::Result<TcpStream> {
+    let mut last = None;
+    let loopback6 = IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]);
+    for ip in [IpAddr::from([127, 0, 0, 1]), loopback6] {
+        match TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.expect("two loopback addresses"))
+}
+
+/// Proxies one preview stream between its channel and this host's loopback server.
+fn tunnel_proxy(
+    input: mpsc::Receiver<StreamCommand>,
+    output: Arc<Mutex<Output>>,
+    channel: u32,
+    port: u16,
+) {
+    let mut upstream = match connect_loopback(port) {
+        Ok(stream) => stream,
+        Err(error) => {
+            send_event(
+                &output,
+                channel,
+                ServerEvent::TunnelError {
+                    message: format!("Nothing is listening on port {port} on this host: {error}"),
+                },
+            );
+            return;
+        }
+    };
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut reader_stream = match upstream.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    {
+        let output = Arc::clone(&output);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                match reader_stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if !send_event(
+                            &output,
+                            channel,
+                            ServerEvent::TunnelData {
+                                data: buffer[..count].to_vec(),
+                            },
+                        ) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            send_event(&output, channel, ServerEvent::TunnelClosed);
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+    }
+    loop {
+        if done.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        match input.recv_timeout(Duration::from_millis(50)) {
+            Ok(StreamCommand::Data(data)) => {
+                if upstream.write_all(&data).is_err() {
+                    send_event(
+                        &output,
+                        channel,
+                        ServerEvent::TunnelError {
+                            message: format!("The server on port {port} went away."),
+                        },
+                    );
+                    let _ = upstream.shutdown(Shutdown::Both);
+                    return;
+                }
+            }
+            Ok(StreamCommand::Close) => {
+                let _ = upstream.shutdown(Shutdown::Write);
+            }
+            Ok(StreamCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = upstream.shutdown(Shutdown::Both);
+                return;
+            }
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
 }
 
 /// Watches one worktree on this host and forwards each settled burst on its channel.
@@ -381,6 +494,7 @@ fn terminal_proxy(
                     id: session.clone(),
                 });
             }
+            Ok(_) => {}
             Err(mpsc::TryRecvError::Empty) => {}
         }
         let started = std::time::Instant::now();
@@ -457,5 +571,25 @@ fn terminal_proxy(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_loopback;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+
+    #[test]
+    fn loopback_dial_reaches_ipv4_and_ipv6_only_servers() {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = connect_loopback(v4.local_addr().unwrap().port()).unwrap();
+        drop(stream);
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let stream = connect_loopback(v6.local_addr().unwrap().port()).unwrap();
+        drop(stream);
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(connect_loopback(port).is_err());
     }
 }

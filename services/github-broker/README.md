@@ -14,7 +14,33 @@ Crie um [GitHub App](https://docs.github.com/en/apps/creating-github-apps/regist
 
 Anote o **App ID** numérico e o **Client ID** público. Gere um **Client Secret** e uma **Private key** no GitHub e armazene ambos somente no host confiável, em arquivos distintos e privados. Nunca cole os segredos no desktop, em chats, em workflows de build ou no repositório.
 
-## Rodar o serviço
+## Hospedar na Cloudflare
+
+A implementação em [`worker/`](worker/) usa Cloudflare Workers e um Durable Object com SQLite. O `cf deploy` provisiona o Worker e seu armazenamento a partir de [`cloudflare.config.ts`](worker/cloudflare.config.ts). O domínio configurado é **github-broker.zdearo.dev**. Para outra conta, altere o hostname na configuração e use a mesma origem HTTPS no GitHub e no instalador.
+
+Cadastre **`https://github-broker.zdearo.dev/v1/oauth/callback`** no GitHub App. Guarde os valores abaixo em um arquivo JSON privado com modo `0600`, fora do checkout. A chave deve ser um PEM PKCS#8 (`BEGIN PRIVATE KEY`). Para converter o PEM emitido pelo GitHub, use `openssl pkcs8 -topk8 -nocrypt -in github-app.pem` e grave a saída em um arquivo privado.
+
+| Binding                | Valor                                     |
+| ---------------------- | ----------------------------------------- |
+| `GITHUB_APP_ID`        | App ID numérico, como string              |
+| `GITHUB_CLIENT_ID`     | Client ID do GitHub App                   |
+| `GITHUB_CLIENT_SECRET` | Client Secret do GitHub App               |
+| `GITHUB_PRIVATE_KEY`   | PEM PKCS#8 completo, com quebras de linha |
+
+```sh
+cd services/github-broker/worker
+bun install --frozen-lockfile
+bun run typecheck
+bun run test
+cf deploy --dry-run
+cf deploy --secrets-file /caminho/privado/github-broker-secrets.json
+```
+
+Para checar o início do OAuth, envie `POST /v1/login` com corpo `{}` e verifique o status HTTP. `200` indica que o Worker criou uma tentativa e devolveu o endereço de autorização. `503` é a resposta esperada enquanto houver bindings de configuração ausentes. Antes de distribuir o desktop com a URL, valide o OAuth e um comentário de revisão em um repositório de teste.
+
+As contas OAuth, concessões e reservas de publicação ficam no SQLite do Durable Object. Perfis ligados a outro broker precisam conectar a conta e conceder o repositório novamente. Para desenvolvimento local, use `bun run test`, que cobre o protocolo com Miniflare e um GitHub simulado.
+
+## Rodar o serviço em Linux
 
 Compile no Linux com a mesma toolchain Rust do Lynx:
 

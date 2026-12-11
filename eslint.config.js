@@ -12,6 +12,7 @@ export default defineConfig(
     "src-tauri/target",
     "src-tauri/gen",
     "src/bindings.ts",
+    "services/github-broker/worker/.cloudflare/**",
   ]),
   {
     files: ["**/*.{ts,tsx}"],

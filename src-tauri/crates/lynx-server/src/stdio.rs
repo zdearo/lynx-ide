@@ -103,11 +103,12 @@ pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
                     workers.spawn(move || {
                         let (result, retained) = journal.run(id, *request);
                         in_flight.fetch_sub(1, Ordering::AcqRel);
-                        if let Ok(mut writer) = output.lock() {
-                            if writer.send(channel, Message::Response(result)).is_ok() && retained {
-                                let sequence = writer.sequence;
-                                writer.unacknowledged.push_back((sequence, id));
-                            }
+                        if let Ok(mut writer) = output.lock()
+                            && writer.send(channel, Message::Response(result)).is_ok()
+                            && retained
+                        {
+                            let sequence = writer.sequence;
+                            writer.unacknowledged.push_back((sequence, id));
                         }
                     });
                 }

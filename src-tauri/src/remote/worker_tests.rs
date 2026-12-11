@@ -534,13 +534,29 @@ fn land_merge_uses_the_host_git_identity() {
         );
         serde_json::from_slice(&output.stdout).unwrap()
     };
+    // The checkout identity lynx-server records on import (checkout::inspect).
     let inspect = |path: &Path| -> Value {
+        use std::os::unix::fs::MetadataExt;
         let path = fs::canonicalize(path).unwrap();
-        run_helper(serde_json::json!({
-            "operation": "inspectCheckout",
+        let output = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let common =
+            fs::canonicalize(path.join(output(&["rev-parse", "--git-common-dir"]))).unwrap();
+        let metadata = fs::metadata(&common).unwrap();
+        serde_json::json!({
             "path": path.to_str().unwrap(),
-        }))["result"]
-            .clone()
+            "gitCommonDir": common.to_str().unwrap(),
+            "gitIdentity": format!("{}:{}", metadata.dev(), metadata.ino()),
+            "branch": output(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
+            "head": output(&["rev-parse", "HEAD"]),
+        })
     };
     let target = inspect(&repo);
     let source_checkout = inspect(&source);

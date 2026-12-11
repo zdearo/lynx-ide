@@ -99,7 +99,7 @@ impl TunnelOpener for EndpointOpener {
             connection.unregister_stream(channel);
             return Err("The connection to the host was lost.".to_owned());
         }
-        let (to_host, upload) = mpsc::sync_channel(64);
+        let (to_host, upload) = mpsc::sync_channel::<Vec<u8>>(64);
         let (download, from_host) = mpsc::sync_channel(64);
         let upload_connection = Arc::clone(&connection);
         if thread::Builder::new()

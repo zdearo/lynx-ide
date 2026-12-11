@@ -7,6 +7,8 @@ import {
   BrowsersIcon,
   ArrowsClockwiseIcon,
   CornersInIcon,
+  HandGrabbingIcon,
+  HandIcon,
   SparkleIcon,
 } from "@phosphor-icons/react";
 import { CaretRightIcon, XIcon } from "@/components/icons/line-icons";
@@ -298,6 +300,21 @@ function Toolbar({
       >
         <CaretRightIcon className="rotate-180" />
       </TooltipIconButton>
+      <TooltipIconButton
+        label={copy.browser.forward}
+        disabled={!hasPage || previewOffline || !state.canGoForward}
+        onClick={() => void commands.browserForward()}
+      >
+        <CaretRightIcon />
+      </TooltipIconButton>
+      <TooltipIconButton
+        label={state.loading ? copy.browser.stop : copy.browser.reload}
+        disabled={!hasPage || previewOffline}
+        className="mr-1"
+        onClick={state.loading ? stop : reload}
+      >
+        {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}
+      </TooltipIconButton>
       <form
         className="min-w-0 flex-1"
         onSubmit={(event) => {
@@ -340,21 +357,6 @@ function Toolbar({
           <BrowsersIcon weight="regular" />
         </TooltipIconButton>
       )}
-      {/* Forward and reload come after the tab selector: the address keeps its neighbours. */}
-      <TooltipIconButton
-        label={copy.browser.forward}
-        disabled={!hasPage || previewOffline || !state.canGoForward}
-        onClick={() => void commands.browserForward()}
-      >
-        <CaretRightIcon />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={state.loading ? copy.browser.stop : copy.browser.reload}
-        disabled={!hasPage || previewOffline}
-        onClick={state.loading ? stop : reload}
-      >
-        {state.loading ? <XIcon /> : <ArrowsClockwiseIcon />}
-      </TooltipIconButton>
       {!previewOnly && (
         <>
           <TooltipIconButton
@@ -375,41 +377,33 @@ function Toolbar({
           {isAgentPage && hasPage && (
             <>
               {/* Always mounted, so the change of text is announced when the person takes the tab. */}
-              <span
-                aria-live="polite"
-                className="min-w-0 truncate text-meta text-foreground"
-              >
+              <span aria-live="polite" className="sr-only">
                 {holder === "person" ? copy.browser.control.inHand : ""}
               </span>
-              {holder === "person" ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => {
-                    if (state.page !== null) void handBack(state.page);
-                  }}
-                >
-                  {copy.browser.control.giveBack}
-                </Button>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => {
-                    if (state.page !== null) void takeControl(state.page);
-                  }}
-                >
-                  {copy.browser.control.takeOver}
-                </Button>
-              )}
+              <TooltipIconButton
+                label={
+                  holder === "person"
+                    ? copy.browser.control.giveBack
+                    : copy.browser.control.takeOver
+                }
+                className={cn(
+                  holder === "person" && "bg-accent text-foreground",
+                )}
+                onClick={() => {
+                  if (state.page === null) return;
+                  void (holder === "person" ? handBack : takeControl)(
+                    state.page,
+                  );
+                }}
+              >
+                {holder === "person" ? <HandGrabbingIcon /> : <HandIcon />}
+              </TooltipIconButton>
             </>
           )}
           {agentAction && !detachedHere && (
             <span
               role="status"
-              className="flex max-w-72 shrink-0 items-center gap-1.5 rounded-md bg-agent/15 px-2 py-0.5 text-meta text-foreground"
+              className="flex h-6 max-w-72 min-w-0 items-center gap-1.5 rounded-md bg-agent/15 px-2 text-meta text-foreground"
               title={copy.browser.inControl(agentAction.agent)}
             >
               <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-live" />

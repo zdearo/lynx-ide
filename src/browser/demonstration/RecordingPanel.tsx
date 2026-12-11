@@ -1,3 +1,9 @@
+import {
+  EyeIcon,
+  EyeSlashIcon,
+  RecordIcon,
+  StopIcon,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 
 import type { BotSummary } from "@/bindings";
@@ -24,6 +30,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { copy } from "@/ui-copy";
 
 interface RecordingPanelProps {
@@ -73,102 +84,159 @@ export function RecordingPanel({
   const [description, setDescription] = useState("");
   // Null until the person edits: the steps show what was recorded, and their edits win after that.
   const [edited, setEdited] = useState<string | null>(null);
+  // A problem is shown only after the person has typed: an empty form is not yet wrong.
+  const [touched, setTouched] = useState(false);
   const body = edited ?? markdown;
   const draft: SkillDraft = { name, description, body };
   const target = targetBot(bot, chosenBot);
-  const problem = status === "draft" ? skillDraftProblem(draft) : null;
+  const problem =
+    status === "draft" && touched ? skillDraftProblem(draft) : null;
+  const reads = agentReadingNote(agentReadsPage) === "reads";
 
   return (
-    <section aria-labelledby="recording-title" className="grid gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 id="recording-title" className="text-ui font-semibold">
-          {text.title}
-        </h3>
-        {agentReadingNote(agentReadsPage) === "waits" && (
-          <Button size="sm" variant="outline" onClick={onShare}>
+    <section aria-labelledby="recording-title">
+      <h3 id="recording-title" className="sr-only">
+        {text.title}
+      </h3>
+      <div className="flex h-9 items-center gap-2 px-3">
+        <p className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
+          {reads ? (
+            <EyeIcon aria-hidden className="size-3.5 shrink-0" />
+          ) : (
+            <EyeSlashIcon aria-hidden className="size-3.5 shrink-0" />
+          )}
+          <span className="truncate">{reads ? text.reads : text.waits}</span>
+        </p>
+        {!reads && (
+          <Button
+            size="xs"
+            variant="outline"
+            className="shrink-0"
+            onClick={onShare}
+          >
             {text.share}
           </Button>
         )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {status === "idle" && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                {/* A disabled button gets no pointer events: the wrapper keeps the reason on hover. */}
+                <span tabIndex={holding ? undefined : 0}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={!holding || !canStartRecording(status)}
+                    onClick={onStart}
+                  >
+                    <RecordIcon
+                      weight="fill"
+                      className="text-destructive"
+                      aria-hidden
+                    />
+                    {text.start}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-72">
+                {holding ? text.idle : text.needsHold} {text.limits}
+              </TooltipContent>
+            </Tooltip>
+          )}
+
+          {status === "recording" && (
+            <>
+              <span
+                aria-live="polite"
+                title={text.limits}
+                className="mr-1 flex items-center gap-1.5 text-meta text-foreground"
+              >
+                <span
+                  aria-hidden
+                  className="size-2 animate-pulse rounded-full bg-destructive motion-reduce:animate-none"
+                />
+                {text.running}
+              </span>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canStopRecording(status)}
+                onClick={onStop}
+              >
+                <StopIcon weight="fill" aria-hidden />
+                {text.stop}
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={!canDiscard(status)}
+                onClick={onDiscard}
+              >
+                {text.discard}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-      <p className="text-meta text-foreground">
-        {agentReadingNote(agentReadsPage) === "reads" ? text.reads : text.waits}
-      </p>
-      <p className="text-meta text-muted-foreground">{text.limits}</p>
-
-      {status === "idle" && (
-        <>
-          <p className="text-nested text-muted-foreground">{text.idle}</p>
-          <div>
-            <Button
-              size="sm"
-              disabled={!holding || !canStartRecording(status)}
-              onClick={onStart}
-            >
-              {text.start}
-            </Button>
-          </div>
-        </>
-      )}
-
-      {status === "recording" && (
-        <>
-          <p aria-live="polite" className="text-nested text-muted-foreground">
-            {text.running}
-          </p>
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              disabled={!canStopRecording(status)}
-              onClick={onStop}
-            >
-              {text.stop}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={!canDiscard(status)}
-              onClick={onDiscard}
-            >
-              {text.discard}
-            </Button>
-          </div>
-        </>
-      )}
 
       {status === "draft" && (
-        <>
-          <div className="grid gap-1">
-            <h4 className="text-ui font-semibold">{text.reviewTitle}</h4>
-            <p className="text-nested text-muted-foreground">
-              {text.reviewBody}
-            </p>
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="skill-name">{text.nameLabel}</Label>
-            <Input
-              id="skill-name"
-              value={name}
-              aria-describedby="skill-name-help"
-              aria-invalid={problem === "name" || undefined}
-              onChange={(event) => setName(event.target.value)}
-              spellCheck={false}
-            />
-            <p id="skill-name-help" className="text-meta text-muted-foreground">
-              {text.nameHelp}
-            </p>
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="skill-description">{text.descriptionLabel}</Label>
-            <Input
-              id="skill-description"
-              value={description}
-              aria-invalid={problem === "description" || undefined}
-              onChange={(event) => setDescription(event.target.value)}
-            />
+        <form
+          aria-label={text.reviewTitle}
+          className="grid max-w-3xl gap-3 px-3 pt-1 pb-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setTouched(true);
+            if (target !== null && canSave(status, draft, target)) {
+              onSave(draft, target);
+            }
+          }}
+        >
+          <div className="grid grid-cols-2 gap-3 max-[700px]:grid-cols-1">
+            <div className="grid content-start gap-1.5">
+              <Label htmlFor="skill-name" className="text-meta">
+                {text.nameLabel}
+              </Label>
+              <Input
+                id="skill-name"
+                value={name}
+                className="h-7 font-mono text-ui"
+                aria-describedby="skill-name-help"
+                aria-invalid={problem === "name" || undefined}
+                onChange={(event) => {
+                  setTouched(true);
+                  setName(event.target.value);
+                }}
+                spellCheck={false}
+              />
+              <p
+                id="skill-name-help"
+                className="text-meta text-muted-foreground"
+              >
+                {text.nameHelp}
+              </p>
+            </div>
+            <div className="grid content-start gap-1.5">
+              <Label htmlFor="skill-description" className="text-meta">
+                {text.descriptionLabel}
+              </Label>
+              <Input
+                id="skill-description"
+                value={description}
+                className="h-7 text-ui"
+                aria-invalid={problem === "description" || undefined}
+                onChange={(event) => {
+                  setTouched(true);
+                  setDescription(event.target.value);
+                }}
+              />
+            </div>
           </div>
           {botChoiceNeeded(bot) && (
             <div className="grid gap-1.5">
-              <Label htmlFor="skill-bot">{text.botLabel}</Label>
+              <Label htmlFor="skill-bot" className="text-meta">
+                {text.botLabel}
+              </Label>
               {bots !== null && bots.length === 0 ? (
                 <p className="text-meta text-muted-foreground">{text.noBots}</p>
               ) : (
@@ -176,7 +244,11 @@ export function RecordingPanel({
                   value={chosenBot ?? undefined}
                   onValueChange={onChooseBot}
                 >
-                  <SelectTrigger id="skill-bot" className="w-full">
+                  <SelectTrigger
+                    id="skill-bot"
+                    size="sm"
+                    className="w-full text-ui"
+                  >
                     <SelectValue placeholder={text.botChoose} />
                   </SelectTrigger>
                   <SelectContent>
@@ -191,32 +263,39 @@ export function RecordingPanel({
             </div>
           )}
           <div className="grid gap-1.5">
-            <Label htmlFor="skill-steps">{text.stepsLabel}</Label>
+            <Label htmlFor="skill-steps" className="text-meta">
+              {text.stepsLabel}
+            </Label>
             <Textarea
               id="skill-steps"
               value={body}
-              rows={10}
-              className="font-mono text-ui"
+              rows={8}
+              className="font-mono text-nested"
+              aria-describedby="skill-steps-help"
               aria-invalid={problem === "body" || undefined}
-              onChange={(event) => setEdited(event.target.value)}
+              onChange={(event) => {
+                setTouched(true);
+                setEdited(event.target.value);
+              }}
             />
+            <p
+              id="skill-steps-help"
+              className="text-meta text-muted-foreground"
+            >
+              {text.limits}
+            </p>
           </div>
           {problem !== null && (
-            <p className="text-meta text-destructive">
+            <p role="alert" className="text-meta text-destructive">
               {text.problem[problem]}
             </p>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex items-center justify-end gap-2">
+            <span className="mr-auto text-meta text-muted-foreground">
+              {text.reviewBody}
+            </span>
             <Button
-              size="sm"
-              disabled={!canSave(status, draft, target)}
-              onClick={() => {
-                if (target !== null) onSave(draft, target);
-              }}
-            >
-              {text.save}
-            </Button>
-            <Button
+              type="button"
               size="sm"
               variant="ghost"
               disabled={!canDiscard(status)}
@@ -224,8 +303,15 @@ export function RecordingPanel({
             >
               {text.discard}
             </Button>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!canSave(status, draft, target)}
+            >
+              {text.save}
+            </Button>
           </div>
-        </>
+        </form>
       )}
     </section>
   );

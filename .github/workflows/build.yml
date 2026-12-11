@@ -189,6 +189,8 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '16' }}
           # The broker address is public; the GitHub signing key stays on the broker.
           LYNX_OFFICIAL_GITHUB_BROKER_URL: ${{ vars.LYNX_OFFICIAL_GITHUB_BROKER_URL }}
+          # Public client ID of the Lynx GitHub App (Device Flow on), compiled into the app. Not a secret.
+          LYNX_GITHUB_APP_CLIENT_ID: ${{ vars.LYNX_GITHUB_APP_CLIENT_ID }}
           # Signs the updater files (.sig). Without the key the bundle step stops.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}

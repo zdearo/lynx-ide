@@ -184,7 +184,7 @@ export function BrowserView({
               data-browser-overlay={picker}
               inert={!picker}
               className={cn(
-                "mt-2.5 flex max-h-[calc(100%-0.625rem)] flex-col overflow-hidden rounded-lg border border-hairline bg-card transition-[transform,visibility] duration-[225ms] ease-out motion-reduce:transition-none",
+                "mt-2.5 flex h-[calc(100%-0.625rem)] flex-col overflow-hidden rounded-lg border border-hairline bg-card transition-[transform,visibility] duration-[225ms] ease-out motion-reduce:transition-none",
                 picker
                   ? "pointer-events-auto visible translate-y-0"
                   : "invisible -translate-y-[calc(100%+0.625rem)]",

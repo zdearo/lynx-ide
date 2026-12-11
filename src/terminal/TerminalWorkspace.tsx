@@ -92,7 +92,12 @@ export function TerminalWorkspace({
   };
 
   return (
-    <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+    <main
+      className={cn(
+        "relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background",
+        suspended && "hidden",
+      )}
+    >
       {botsView ? (
         <BotWorkspace onToggleSidebar={onToggleSidebar} />
       ) : (

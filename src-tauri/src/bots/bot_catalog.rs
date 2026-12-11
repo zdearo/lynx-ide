@@ -1259,10 +1259,12 @@ fn unique_id() -> String {
 }
 
 fn configured_github() -> Option<String> {
-    option_env!("LYNX_GITHUB_APP_CLIENT_ID")
-        .map(str::trim)
+    // The environment wins, so a dev run or an installed build can set it without a rebuild.
+    std::env::var("LYNX_GITHUB_APP_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("LYNX_GITHUB_APP_CLIENT_ID").map(str::to_owned))
+        .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .map(str::to_owned)
 }
 
 fn github_secret(client_id: String, credentials: GitHubCredentials) -> Secret {

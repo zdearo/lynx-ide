@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CaretRightIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 
-import { catalogIcons } from "@/bots/connections/bot-catalog-icons";
+import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import {
   findConnections,
   type CatalogEntry,
@@ -14,6 +14,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { botCatalog as text } from "@/ui-copy/bot-catalog";
 
+const choiceStyles =
+  "w-full min-w-0 rounded-lg border border-sidebar-border bg-card/50 text-left transition-colors hover:border-ring/40 hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring";
+
 export function BotConnectorCatalog({
   onSelect,
 }: {
@@ -25,43 +28,17 @@ export function BotConnectorCatalog({
   const matches = findConnections(query);
   const apps = matches.filter((value) => value !== "webhook");
 
-  function row(value: CatalogEntry) {
-    const { label, summary } = text.providers[value];
-    const Icon = catalogIcons[value];
-    return (
-      <li key={value} className="min-w-0">
-        <button
-          type="button"
-          className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => onSelect(value)}
-        >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background/50">
-            <Icon aria-hidden="true" className="size-4" />
-          </span>
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="text-ui font-medium">{label}</span>
-            <span className="text-meta text-muted-foreground">{summary}</span>
-          </span>
-          <CaretRightIcon
-            aria-hidden="true"
-            className="size-3 shrink-0 text-muted-foreground"
-          />
-        </button>
-      </li>
-    );
-  }
-
   return (
     <>
-      <DialogHeader>
-        <DialogTitle>{text.title}</DialogTitle>
+      <DialogHeader className="pr-6">
+        <DialogTitle className="text-base">{text.title}</DialogTitle>
         <DialogDescription>{text.description}</DialogDescription>
       </DialogHeader>
-      <div className="grid min-w-0 gap-3" data-bot-connector-catalog>
+      <div className="grid min-w-0 gap-5" data-bot-connector-catalog>
         <div className="relative">
           <MagnifyingGlassIcon
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             ref={search}
@@ -70,35 +47,84 @@ export function BotConnectorCatalog({
             type="search"
             autoComplete="off"
             value={query}
-            className="pl-8"
+            className="h-9 pl-9"
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
         {apps.length > 0 && (
-          <section aria-label={text.apps} className="grid gap-1">
-            <h3 className="px-1 text-meta font-medium text-muted-foreground">
+          <section aria-label={text.apps} className="grid gap-2">
+            <h3 className="text-meta font-medium text-muted-foreground">
               {text.apps}
             </h3>
-            <ul className="divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50">
-              {apps.map(row)}
+            <ul
+              data-bot-catalog-apps
+              className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-3"
+            >
+              {apps.map((entry) => {
+                const { label, summary } = text.providers[entry];
+                return (
+                  <li key={entry} className="min-w-0">
+                    <button
+                      type="button"
+                      className={`${choiceStyles} flex h-full min-h-30 flex-col items-start gap-3 p-3.5`}
+                      onClick={() => onSelect(entry)}
+                    >
+                      <span className="flex w-full items-start justify-between gap-1">
+                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+                          <BotConnectorMark entry={entry} className="size-6" />
+                        </span>
+                        <CaretRightIcon
+                          aria-hidden="true"
+                          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      </span>
+                      <span className="grid min-w-0 gap-1">
+                        <span className="text-ui font-medium">{label}</span>
+                        <span className="text-meta leading-snug text-muted-foreground">
+                          {summary}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
         {matches.includes("webhook") && (
-          <section aria-label={text.events} className="grid gap-1">
-            <h3 className="px-1 text-meta font-medium text-muted-foreground">
+          <section aria-label={text.events} className="grid gap-2">
+            <h3 className="text-meta font-medium text-muted-foreground">
               {text.events}
             </h3>
-            <ul className="rounded-md border border-sidebar-border bg-card/50">
-              {row("webhook")}
+            <ul>
+              <li className="min-w-0">
+                <button
+                  type="button"
+                  className={`${choiceStyles} flex items-center gap-3 p-3`}
+                  onClick={() => onSelect("webhook")}
+                >
+                  <span className="flex size-9 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+                    <BotConnectorMark entry="webhook" className="size-5" />
+                  </span>
+                  <span className="grid min-w-0 flex-1 gap-0.5">
+                    <span className="text-ui font-medium">
+                      {text.providers.webhook.label}
+                    </span>
+                    <span className="text-meta text-muted-foreground">
+                      {text.providers.webhook.summary}
+                    </span>
+                  </span>
+                  <CaretRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                </button>
+              </li>
             </ul>
           </section>
         )}
         {matches.length === 0 && (
-          <p
-            role="status"
-            className="px-2 py-3 text-nested text-muted-foreground"
-          >
+          <p role="status" className="py-3 text-nested text-muted-foreground">
             {text.noResults}
           </p>
         )}

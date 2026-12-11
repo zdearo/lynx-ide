@@ -22,7 +22,7 @@ import {
 } from "@/bindings";
 import { BotAccountSetup } from "@/bots/connections/BotAccountSetup";
 import { BotConnectorCatalog } from "@/bots/connections/BotConnectorCatalog";
-import { catalogIcons } from "@/bots/connections/bot-catalog-icons";
+import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import type {
   AppProvider,
   CatalogEntry,
@@ -297,7 +297,6 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               >
                 {assigned.map((account) => {
                   const label = botCatalog.providers[account.provider].label;
-                  const Icon = catalogIcons[account.provider];
                   return (
                     <li key={account.id}>
                       <button
@@ -308,9 +307,9 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                           chooseCatalogEntry(account.provider);
                         }}
                       >
-                        <Icon
-                          aria-hidden="true"
-                          className="size-4 shrink-0 text-muted-foreground"
+                        <BotConnectorMark
+                          entry={account.provider}
+                          className="size-4 shrink-0"
                         />
                         <span className="grid min-w-0 flex-1 gap-0.5">
                           <span className="truncate text-nested font-medium">
@@ -566,7 +565,10 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
       >
         <DialogContent
           data-bot-connection-form={kind ? "" : undefined}
-          className="max-h-[90dvh] overflow-y-auto"
+          className={cn(
+            "max-h-[90dvh] overflow-y-auto",
+            !kind && !appProvider && "gap-5 sm:max-w-2xl sm:p-6",
+          )}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (selected) title.current?.focus();

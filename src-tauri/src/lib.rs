@@ -90,6 +90,10 @@ pub fn run() {
         std::process::exit(code);
     }
     let arguments: Vec<String> = std::env::args().collect();
+    #[cfg(target_os = "linux")]
+    if let Some(code) = bots::trigger_headless::run_if_requested(&arguments) {
+        std::process::exit(code);
+    }
     if let Some(code) = agents::hook_relay::run_if_requested(&arguments)
         .or_else(|| agents::tool_cli::run_if_requested(&arguments))
         .or_else(|| {
@@ -111,6 +115,15 @@ pub fn run() {
         })
     {
         std::process::exit(code);
+    }
+
+    #[cfg(target_os = "linux")]
+    if lynx_home(std::env::home_dir().unwrap_or_default())
+        .join("headless-profile.json")
+        .exists()
+    {
+        eprintln!("An enrolled host profile must run with --bot-host, not the desktop.");
+        return;
     }
 
     let builder = ipc::builder();
@@ -213,6 +226,11 @@ pub fn run() {
                 bots_dir.with_file_name("bot-connections.json"),
             ));
             bot_connections.start(bots_root);
+            let bot_triggers = Arc::new(bots::bot_triggers::BotTriggers::new(
+                bots_dir.clone(),
+                Arc::clone(&bot_connections),
+            ));
+            app.manage(Arc::clone(&bot_triggers));
             app.manage(bot_connections);
             let claude_cli = Arc::new(bots::claude_cli::ClaudeCli::new(
                 bots_dir.clone(),
@@ -391,6 +409,12 @@ pub fn run() {
             ));
             let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
             app.manage(Arc::clone(&bot_catalog));
+            let trigger_runtime = Arc::new(bots::bot_trigger_runtime::TriggerRuntime::new(
+                bot_triggers,
+                Arc::clone(&bot_chat),
+                Arc::clone(&bot_catalog),
+                Arc::clone(&registered),
+            ));
             let bot_tools = Arc::new(
                 bots::bot_tools::BotTools::new(
                     bot_chat,
@@ -412,10 +436,12 @@ pub fn run() {
                     )),
                     orchestration,
                 )
-                .with_bots(bot_tools),
+                .with_bots(bot_tools)
+                .with_triggers(trigger_runtime.clone()),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());
+            trigger_runtime.start();
 
             let output_channels = Arc::new(terminal::output_channels::OutputChannels::default());
             app.manage(Arc::clone(&output_channels));

@@ -99,6 +99,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_conversation_page,
             bots::bots_activity,
             crate::bots::bot_connections::bots_connections,
+            crate::bots::bot_triggers::bots_triggers,
             bots::bots_chat,
             bots::bots_update_instructions,
             bots::bots_update_profile,

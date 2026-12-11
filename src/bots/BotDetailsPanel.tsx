@@ -20,6 +20,7 @@ import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
 import { ChannelDetails } from "@/bots/ChannelDetails";
+import { BotTriggerSettings } from "@/bots/triggers/BotTriggerSettings";
 import { DetailRow } from "@/bots/DetailSection";
 import { EnginePicker } from "@/bots/EnginePicker";
 import {
@@ -510,6 +511,7 @@ function BotDetails({
 
       <BotMemorySection botId={detail.id} />
       <BotSkillsSection botId={detail.id} />
+      <BotTriggerSettings botId={detail.id} />
       <BotDefaultProject key={detail.id} botId={detail.id} />
       <BotAccess botId={detail.id} />
       <BotCommandsSection botId={detail.id} />

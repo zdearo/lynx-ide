@@ -12,7 +12,7 @@ use std::{
 };
 use ureq::http::{HeaderMap, HeaderValue};
 
-const GITHUB_WEB: &str = "https://github.com";
+pub(super) const GITHUB_WEB: &str = "https://github.com";
 const GITHUB_API: &str = "https://api.github.com";
 const VERIFICATION_URI: &str = "https://github.com/login/device";
 const API_VERSION: &str = "2026-03-10";
@@ -136,7 +136,7 @@ pub struct GitHubClient {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum GitHubFailure {
+pub(super) enum GitHubFailure {
     Message(&'static str),
     NotFound,
     RateLimited(u32),
@@ -155,7 +155,7 @@ impl fmt::Display for GitHubFailure {
     }
 }
 
-type ProviderResult<T> = Result<T, GitHubFailure>;
+pub(super) type ProviderResult<T> = Result<T, GitHubFailure>;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -267,13 +267,13 @@ struct CheckResponse {
     check_suite: ResourceId,
 }
 
-struct Budget {
+pub(super) struct Budget {
     deadline: Instant,
     remaining: usize,
 }
 
 impl Budget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             deadline: Instant::now() + READ_BUDGET,
             remaining: MAX_REQUESTS,
@@ -451,7 +451,7 @@ impl GitHubClient {
             .await
     }
 
-    async fn blocking<T: Send + 'static>(
+    pub(super) async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(Self) -> ProviderResult<T> + Send + 'static,
     ) -> Result<T, String> {
@@ -535,7 +535,27 @@ impl GitHubClient {
         self.decode(response, true)
     }
 
-    fn get<T: DeserializeOwned>(
+    pub(super) fn get<T: DeserializeOwned>(
+        &self,
+        budget: &mut Budget,
+        token: &str,
+        path: &str,
+    ) -> ProviderResult<T> {
+        validate_access_token(token)?;
+        self.get_authorized(budget, token, path)
+    }
+
+    pub(super) fn get_installation<T: DeserializeOwned>(
+        &self,
+        budget: &mut Budget,
+        token: &str,
+        path: &str,
+    ) -> ProviderResult<T> {
+        validate_installation_token(token)?;
+        self.get_authorized(budget, token, path)
+    }
+
+    fn get_authorized<T: DeserializeOwned>(
         &self,
         budget: &mut Budget,
         token: &str,
@@ -543,10 +563,7 @@ impl GitHubClient {
     ) -> ProviderResult<T> {
         let timeout = budget.spend()?;
         self.check_rate_limit()?;
-        validate_access_token(token)?;
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid_reply())?;
-        authorization.set_sensitive(true);
+        let authorization = authorization(token)?;
         let response = self
             .agent
             .get(format!("{}{path}", self.api))
@@ -558,6 +575,95 @@ impl GitHubClient {
             .header("x-github-api-version", API_VERSION)
             .header("authorization", authorization)
             .call()
+            .map_err(|_| network_error())?;
+        self.decode(response, false)
+    }
+
+    /// This is not a general publisher. The outer GitHub PR module validates the
+    /// exact PR/revision, inline anchors and sole repository of this installation
+    /// token, then sends one prepared COMMENT review. Never retry a lost response.
+    pub(super) fn post_installation_review<T: DeserializeOwned>(
+        &self,
+        budget: &mut Budget,
+        token: &str,
+        full_name: &str,
+        number: u64,
+        body: &impl Serialize,
+    ) -> Result<T, ReviewPostFailure> {
+        if !valid_full_name(full_name) || !valid_id(number) {
+            return Err(ReviewPostFailure::Refused(GitHubFailure::NotFound));
+        }
+        validate_installation_token(token).map_err(ReviewPostFailure::Refused)?;
+        let timeout = budget.spend().map_err(ReviewPostFailure::Refused)?;
+        self.check_rate_limit()
+            .map_err(ReviewPostFailure::Refused)?;
+        let authorization = authorization(token).map_err(ReviewPostFailure::Refused)?;
+        let json =
+            serde_json::to_vec(body).map_err(|_| ReviewPostFailure::Refused(invalid_reply()))?;
+        let response = self
+            .agent
+            .post(format!(
+                "{}/repos/{full_name}/pulls/{number}/reviews",
+                self.api
+            ))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("user-agent", "Lynx-IDE GitHub connector")
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("authorization", authorization)
+            .header("content-type", "application/json")
+            .send(json.as_slice())
+            .map_err(|_| ReviewPostFailure::Unconfirmed)?;
+        let known_refusal = matches!(
+            response.status().as_u16(),
+            400 | 401 | 403 | 404 | 409 | 422 | 429
+        );
+        self.decode(response, false).map_err(|error| {
+            if known_refusal {
+                ReviewPostFailure::Refused(error)
+            } else {
+                ReviewPostFailure::Unconfirmed
+            }
+        })
+    }
+
+    /// Use a GitHub App JWT to request exactly one repository and exactly the
+    /// permissions needed for supported review publication. No installation JWT
+    /// originates from GitHub's device flow or via model arguments.
+    pub(super) fn mint_installation_review_token<T: DeserializeOwned>(
+        &self,
+        budget: &mut Budget,
+        jwt: &str,
+        installation_id: u64,
+        repository_id: u64,
+    ) -> ProviderResult<T> {
+        if !valid_id(installation_id) || !valid_id(repository_id) {
+            return Err(GitHubFailure::NotFound);
+        }
+        let timeout = budget.spend()?;
+        self.check_rate_limit()?;
+        let authorization = authorization(jwt)?;
+        let requested = serde_json::json!({
+            "repository_ids": [repository_id],
+            "permissions": {"contents":"read", "pull_requests":"write"},
+        });
+        let response = self
+            .agent
+            .post(format!(
+                "{}/app/installations/{installation_id}/access_tokens",
+                self.api
+            ))
+            .config()
+            .timeout_global(Some(timeout))
+            .build()
+            .header("user-agent", "Lynx-IDE GitHub connector")
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("authorization", authorization)
+            .header("content-type", "application/json")
+            .send(requested.to_string())
             .map_err(|_| network_error())?;
         self.decode(response, false)
     }
@@ -757,7 +863,7 @@ impl GitHubClient {
         ))
     }
 
-    fn repository_sync(
+    pub(super) fn repository_sync(
         &self,
         budget: &mut Budget,
         token: &str,
@@ -971,6 +1077,35 @@ fn validate_access_token(token: &str) -> ProviderResult<()> {
     Ok(())
 }
 
+pub(super) fn validate_installation_token(token: &str) -> ProviderResult<()> {
+    // GitHub also issues stateless installation tokens (`ghs_APPID_JWT`).
+    // Syntax is not verification: the separate publisher proves one-repo
+    // installation scope through GitHub's installation-only API before writing.
+    if !token.starts_with("ghs_")
+        || !(24..=8192).contains(&token.len())
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(GitHubFailure::Message(
+            "A scoped GitHub App installation credential is required to publish a review.",
+        ));
+    }
+    Ok(())
+}
+
+fn authorization(token: &str) -> ProviderResult<HeaderValue> {
+    let mut value =
+        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid_reply())?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
+pub(super) enum ReviewPostFailure {
+    Refused(GitHubFailure),
+    Unconfirmed,
+}
+
 fn validate_refresh_token(token: &str) -> ProviderResult<()> {
     if !token.starts_with("ghr_") || !secret_shape(token, 24) {
         return Err(GitHubFailure::Message(
@@ -1055,18 +1190,18 @@ fn eligible_installation(row: &Installation) -> bool {
             })
 }
 
-fn valid_id(id: u64) -> bool {
+pub(super) fn valid_id(id: u64) -> bool {
     (1..=MAX_SAFE_ID).contains(&id)
 }
 
-fn valid_owner(value: &str) -> bool {
+pub(super) fn valid_owner(value: &str) -> bool {
     (1..=100).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_full_name(value: &str) -> bool {
+pub(super) fn valid_full_name(value: &str) -> bool {
     value.split_once('/').is_some_and(|(owner, repo)| {
         valid_owner(owner)
             && (1..=100).contains(&repo.len())
@@ -1078,7 +1213,7 @@ fn valid_full_name(value: &str) -> bool {
     })
 }
 
-fn display_name(value: &str, fallback: &str) -> String {
+pub(super) fn display_name(value: &str, fallback: &str) -> String {
     let trimmed = value
         .trim()
         .chars()
@@ -1094,7 +1229,7 @@ fn display_name(value: &str, fallback: &str) -> String {
     }
 }
 
-fn display_timestamp(value: &str) -> String {
+pub(super) fn display_timestamp(value: &str) -> String {
     if value.len() <= 40
         && value.bytes().all(|byte| {
             byte.is_ascii_digit() || matches!(byte, b'T' | b'Z' | b'-' | b'+' | b':' | b'.')
@@ -1134,14 +1269,14 @@ fn network_error() -> GitHubFailure {
     GitHubFailure::Message("Could not reach GitHub securely. Check your connection and try again.")
 }
 
-fn invalid_reply() -> GitHubFailure {
+pub(super) fn invalid_reply() -> GitHubFailure {
     GitHubFailure::Message(
         "GitHub returned an unexpected response. Check the GitHub App configuration and try again.",
     )
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::{
@@ -1152,33 +1287,37 @@ mod tests {
     };
 
     const CLIENT: &str = "Iv1.0123456789012345";
-    const ACCESS: &str = "ghu_fixture_access_not_a_real_credential";
+    pub(crate) const ACCESS: &str = "ghu_fixture_access_not_a_real_credential";
     const REFRESH: &str = "ghr_fixture_refresh_not_a_real_credential";
     const DEVICE: &str = "fixture_device_is_not_a_real_secret";
 
-    struct Request {
-        method: String,
-        target: String,
-        authorization: Option<String>,
-        body: String,
+    pub(crate) struct Request {
+        pub(crate) method: String,
+        pub(crate) target: String,
+        pub(crate) authorization: Option<String>,
+        pub(crate) body: String,
     }
 
-    struct Response(u16, Vec<(&'static str, &'static str)>, Vec<u8>);
+    pub(crate) struct Response(
+        pub(crate) u16,
+        pub(crate) Vec<(&'static str, &'static str)>,
+        pub(crate) Vec<u8>,
+    );
 
     impl Response {
-        fn json(body: Value) -> Self {
+        pub(crate) fn json(body: Value) -> Self {
             Self(200, vec![], body.to_string().into_bytes())
         }
     }
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         origin: String,
         stop: Arc<AtomicBool>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
     impl Fixture {
-        fn start(mut handler: impl FnMut(Request) -> Response + Send + 'static) -> Self {
+        pub(crate) fn start(mut handler: impl FnMut(Request) -> Response + Send + 'static) -> Self {
             let socket = TcpListener::bind("127.0.0.1:0").expect("bind GitHub fixture");
             let origin = format!("http://{}", socket.local_addr().unwrap());
             let stop = Arc::new(AtomicBool::new(false));
@@ -1249,7 +1388,7 @@ mod tests {
             }
         }
 
-        fn client(&self) -> GitHubClient {
+        pub(crate) fn client(&self) -> GitHubClient {
             GitHubClient::with_origins(&self.origin, &self.origin, false)
         }
     }
@@ -1264,7 +1403,7 @@ mod tests {
         }
     }
 
-    fn runtime() -> tokio::runtime::Runtime {
+    pub(crate) fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -1283,7 +1422,7 @@ mod tests {
         )
     }
 
-    fn good_permissions() -> Value {
+    pub(crate) fn good_permissions() -> Value {
         json!({"metadata":"read","actions":"read","checks":"read","pull_requests":"read"})
     }
 

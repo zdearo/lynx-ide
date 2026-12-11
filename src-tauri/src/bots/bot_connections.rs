@@ -14,6 +14,7 @@ use tauri::{State, WebviewWindow};
 use url::Url;
 
 use super::bot_folder::{BotFolder, BotsRoot};
+use super::bot_triggers::{TriggerEvent, TriggerSource};
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
@@ -24,11 +25,36 @@ const RESPONSE_LIMIT: u64 = 128 * 1024;
 const INCARNATION_FILE: &str = ".connections-owner";
 const INCARNATION_LEN: usize = 32;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectionKind {
     Generic,
     Github,
+    GithubEvents,
+}
+
+impl ConnectionKind {
+    fn relay_kind(self) -> &'static str {
+        match self {
+            Self::Generic => "generic",
+            Self::Github => "github",
+            Self::GithubEvents => "github_events",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Feed {
+    pub events: Vec<TriggerEvent>,
+    pub replay_floor: i64,
+    pub latest_id: i64,
+}
+
+impl Feed {
+    pub(super) fn latest(&self) -> i64 {
+        self.latest_id
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, Type, PartialEq, Eq)]
@@ -282,6 +308,85 @@ impl BotConnections {
             .ok_or(AppError::ChangeRefused("Connection not found."))
     }
 
+    pub(super) fn trigger_sources(
+        &self,
+        bot: &str,
+        owner: Option<&str>,
+    ) -> Result<Vec<TriggerSource>, AppError> {
+        let Some(owner) = owner else {
+            return Ok(vec![]);
+        };
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|row| row.matches_bot(bot, owner) && row.view.kind != ConnectionKind::Github)
+            .map(|row| TriggerSource {
+                id: row.view.id,
+                label: if row.view.repo.is_empty() {
+                    "Signed webhook".to_owned()
+                } else {
+                    row.view.repo
+                },
+                kind: row.view.kind,
+                active: row.view.enabled && row.view.tested,
+            })
+            .collect())
+    }
+
+    pub(super) fn trigger_feed(
+        &self,
+        bot: &str,
+        owner: &str,
+        id: &str,
+        after: i64,
+    ) -> Result<Feed, AppError> {
+        let unavailable = AppError::ChangeRefused(
+            "Enable the signed connection before using it as a trigger source.",
+        );
+        let row = self.get(bot, owner, id)?;
+        if !row.view.enabled || !row.view.tested || row.view.kind == ConnectionKind::Github {
+            return Err(unavailable);
+        }
+        let feed: Feed = self.call(
+            &endpoint(&row, &format!("events?after={after}")),
+            &row.token,
+            None,
+        )?;
+        let current = self.get(bot, owner, id)?;
+        if !current.view.enabled
+            || !current.view.tested
+            || current.token != row.token
+            || current.view.kind != row.view.kind
+        {
+            return Err(unavailable);
+        }
+        if feed.replay_floor < 0
+            || feed.latest_id < feed.replay_floor
+            || feed.events.len() > 200
+            || feed.events.windows(2).any(|e| e[0].id >= e[1].id)
+            || feed
+                .events
+                .iter()
+                .any(|e| e.id <= after.max(feed.replay_floor) || e.id > feed.latest_id)
+        {
+            return Err(FORMAT);
+        }
+        for event in &feed.events {
+            if !event.event.supports_source(row.view.kind)
+                || (row.view.kind == ConnectionKind::GithubEvents
+                    && !event
+                        .repository
+                        .as_deref()
+                        .is_some_and(|r| r.eq_ignore_ascii_case(&row.view.repo)))
+            {
+                return Err(FORMAT);
+            }
+            event.validate()?;
+        }
+        Ok(feed)
+    }
+
     fn refresh(&self, selected: &Connection) -> Result<(), AppError> {
         let readback: Readback = self.call(&endpoint(selected, ""), &selected.token, None)?;
         let _lock = self.access.lock().map_err(|_| BUSY)?;
@@ -319,7 +424,7 @@ impl BotConnections {
         }
         let repo = match kind {
             ConnectionKind::Generic => String::new(),
-            ConnectionKind::Github => repo_name(repo)?,
+            ConnectionKind::Github | ConnectionKind::GithubEvents => repo_name(repo)?,
         };
         let _lock = self.access.lock().map_err(|_| BUSY)?;
         let mut rows = self.load()?;
@@ -334,7 +439,7 @@ impl BotConnections {
         let created: Created = self.call(
             &format!("{relay}/v1/hooks"),
             admin,
-            Some(json!({"kind":kind, "repo":repo})),
+            Some(json!({"kind":kind.relay_kind(), "repo":repo})),
         )?;
         if !valid_hex(&created.id, 32)
             || !valid_hex(&created.control_token, 64)

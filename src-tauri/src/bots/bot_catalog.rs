@@ -667,6 +667,53 @@ impl BotCatalog {
         Ok(json!({"connections": rows}).to_string())
     }
 
+    pub(super) async fn trigger_pull(
+        &self,
+        bot: &str,
+        repository_id: u64,
+        number: u64,
+        head: &str,
+        page: Option<u32>,
+    ) -> Result<String, String> {
+        let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
+        let grant = self.permissions(&owner, CatalogProvider::Github)?;
+        let repo = grant
+            .repository
+            .as_ref()
+            .filter(|r| r.repository == repository_id)
+            .ok_or(MISSING_GRANT)?;
+        let token = self.github_token(&grant.account_id).await?;
+        let client = self.github()?;
+        let details = client
+            .pull_request(&token, repo.installation, repo.repository, number)
+            .await?;
+        if details.revision.head_sha != head || details.state != "open" {
+            return Err("The pull request changed or closed. Wait for its next event.".into());
+        }
+        let output = match page {
+            None => serde_json::to_string(&details),
+            Some(page) => serde_json::to_string(
+                &client
+                    .pull_request_files(
+                        &token,
+                        repo.installation,
+                        repo.repository,
+                        number,
+                        &details.revision,
+                        page,
+                    )
+                    .await?,
+            ),
+        }
+        .map_err(|_| "The pull request response could not be read.")?;
+        if self.owner(bot, false)?.as_deref() != Some(owner.as_str())
+            || self.permissions(&owner, CatalogProvider::Github)? != grant
+        {
+            return Err(MISSING_GRANT.into());
+        }
+        Ok(output)
+    }
+
     pub async fn tool_read(&self, bot: &str, read: CatalogRead) -> Result<String, String> {
         let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
         let grant = self.permissions(&owner, read.provider)?;

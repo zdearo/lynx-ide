@@ -18,6 +18,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { unwrap } from "@/lib/ipc-result";
 import { botCatalog } from "@/ui-copy/bot-catalog";
+import { botTriggers } from "@/ui-copy/bot-triggers";
 
 const text = botCatalog.account;
 const hint = "text-meta leading-relaxed text-muted-foreground";
@@ -28,12 +29,14 @@ export function BotAccountSetup({
   onBack,
   onClose,
   onGithubRelay,
+  onGithubEvents,
 }: {
   provider: AppProvider;
   catalog: ReturnType<typeof useBotCatalog>;
   onBack: () => void;
   onClose: () => void;
   onGithubRelay: () => void;
+  onGithubEvents: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [provider]);
@@ -383,17 +386,31 @@ export function BotAccountSetup({
         </form>
       )}
       {provider === "github" && (
-        <div className="grid gap-1.5 border-t border-sidebar-border pt-3">
-          <p className={hint}>{text.githubWebhookHint}</p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-fit"
-            disabled={busy}
-            onClick={onGithubRelay}
-          >
-            {text.githubWebhook}
-          </Button>
+        <div className="grid gap-3 border-t border-sidebar-border pt-3">
+          <div className="grid gap-1.5">
+            <p className={hint}>{botTriggers.githubEvents.buttonHint}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              disabled={busy}
+              onClick={onGithubEvents}
+            >
+              {botTriggers.githubEvents.connect}
+            </Button>
+          </div>
+          <div className="grid gap-1.5">
+            <p className={hint}>{text.githubWebhookHint}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-fit"
+              disabled={busy}
+              onClick={onGithubRelay}
+            >
+              {text.githubWebhook}
+            </Button>
+          </div>
         </div>
       )}
       <DialogFooter>

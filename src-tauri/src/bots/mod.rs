@@ -35,10 +35,13 @@ pub mod bot_tab_ui;
 pub mod bot_thread;
 pub mod bot_tools;
 pub mod bot_topics;
+pub mod bot_trigger_runtime;
+pub mod bot_triggers;
 pub mod bot_turn;
 pub mod bot_turn_ipc;
 pub mod bots_commands;
 pub mod bots_events;
+mod catalog_github_pr;
 pub mod channel;
 pub mod channel_chat;
 pub mod chatgpt_bot;
@@ -61,6 +64,9 @@ pub mod mcp_gate;
 pub mod mcp_policy;
 pub mod mcp_policy_store;
 pub mod model_catalog;
+mod trigger_checks;
+#[cfg(target_os = "linux")]
+pub(crate) mod trigger_headless;
 pub mod turn_note;
 pub mod worktree_command;
 

@@ -12,6 +12,7 @@ import { BotWorkList } from "@/bots/activity/BotWorkList";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { CommandsList } from "@/bots/activity/BackgroundCommandList";
 import { BotConnectionActivity } from "@/bots/connections/BotConnectionsPanel";
+import { BotTriggerActivity } from "@/bots/triggers/BotTriggerActivity";
 import {
   selectedBotOf,
   selectedChannelOf,
@@ -53,6 +54,11 @@ export function BotActivityPanel({
           <BotWorkList key={`work:${bot.id}`} bot={bot} inspector="bot" />
           <BackgroundCommands key={`commands:${bot.id}`} botId={bot.id} />
           <BotConnectionActivity key={`connections:${bot.id}`} botId={bot.id} />
+          <BotTriggerActivity
+            key={`triggers:${bot.id}`}
+            botId={bot.id}
+            onOpenConversation={onReveal}
+          />
         </>
       )}
       {channel &&

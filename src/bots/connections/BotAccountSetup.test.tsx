@@ -31,6 +31,7 @@ function renderFixture(
         onBack={vi.fn()}
         onClose={vi.fn()}
         onGithubRelay={vi.fn()}
+        onGithubEvents={vi.fn()}
       />
     </Dialog>,
   );
@@ -42,6 +43,7 @@ describe("account permissions in bot setup", () => {
     expect(markup).toContain("GitHub App client ID");
     expect(markup).toContain("Do not enter a secret or access token.");
     expect(markup).toContain("Set up GitHub CI webhook");
+    expect(markup).toContain("Set up GitHub event webhook");
   });
 
   it("shows a connected but unassigned account as not granted", () => {

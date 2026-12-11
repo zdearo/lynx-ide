@@ -49,8 +49,10 @@ import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 import { botCatalog } from "@/ui-copy/bot-catalog";
+import { botTriggers } from "@/ui-copy/bot-triggers";
 
 const text = copy.bots.connections;
+const githubEvents = botTriggers.githubEvents;
 const hint = "text-meta leading-relaxed text-muted-foreground";
 
 function ask(botId: string, request: ConnectionAction) {
@@ -58,6 +60,7 @@ function ask(botId: string, request: ConnectionAction) {
 }
 
 function nameOf(item: ConnectionView) {
+  if (item.kind === "githubEvents") return githubEvents.name(item.repo);
   return item.repo || text.generic;
 }
 
@@ -357,7 +360,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
             >
               {connections.map((item) => {
                 const Icon =
-                  item.kind === "github" ? GithubLogoIcon : WebhooksLogoIcon;
+                  item.kind !== "generic" ? GithubLogoIcon : WebhooksLogoIcon;
                 return (
                   <li key={item.id} className="min-w-0">
                     <button
@@ -489,9 +492,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               {showSetup && (
                 <div className="grid min-w-0 gap-2.5 border-t border-sidebar-border p-2.5">
                   <p className={hint}>
-                    {current.kind === "github"
-                      ? text.githubSetup
-                      : text.genericSetup}
+                    {current.kind === "githubEvents"
+                      ? githubEvents.setup
+                      : current.kind === "github"
+                        ? text.githubSetup
+                        : text.genericSetup}
                   </p>
                   <SecretCopy
                     label={text.url}
@@ -518,7 +523,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     </div>
                   )}
                   <div className="flex flex-wrap gap-1">
-                    {current.kind === "github" && (
+                    {current.kind !== "generic" && (
                       <GitHubLink repo={current.repo} page="settings" />
                     )}
                     {current.tested && (
@@ -585,14 +590,22 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                   tabIndex={-1}
                   className="outline-none"
                 >
-                  {kind === "github" ? text.addGitHub : text.addWebhook}
+                  {kind === "githubEvents"
+                    ? githubEvents.create
+                    : kind === "github"
+                      ? text.addGitHub
+                      : text.addWebhook}
                 </DialogTitle>
                 <DialogDescription>
-                  {kind === "github" ? text.githubHint : text.genericHint}
+                  {kind === "githubEvents"
+                    ? githubEvents.hint
+                    : kind === "github"
+                      ? text.githubHint
+                      : text.genericHint}
                 </DialogDescription>
               </DialogHeader>
               <form className="grid min-w-0 gap-3" onSubmit={create}>
-                {kind === "github" && (
+                {kind !== "generic" && (
                   <label className="grid gap-1 text-nested">
                     {text.repo}
                     <Input
@@ -657,6 +670,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               }}
               onClose={closeForm}
               onGithubRelay={() => openForm("github")}
+              onGithubEvents={() => openForm("githubEvents")}
             />
           ) : (
             <BotConnectorCatalog onSelect={chooseCatalogEntry} />
@@ -799,7 +813,9 @@ function DeliveryList({
               ? text.testReceived
               : view.kind === "github"
                 ? text.workflowFailed
-                : text.webhookReceived}
+                : view.kind === "githubEvents"
+                  ? githubEvents.delivery
+                  : text.webhookReceived}
             {notifyOnly && view.repo ? ` · ${view.repo}` : ""}
           </span>
           <span className={hint}>

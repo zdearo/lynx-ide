@@ -68,6 +68,8 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
+import { botTriggers as triggerCopy } from "@/ui-copy/bot-triggers";
+
 const TIME = new Intl.DateTimeFormat(undefined, {
   hour: "2-digit",
   minute: "2-digit",
@@ -862,6 +864,14 @@ const Message = memo(function Message({
     );
   }
   const mine = message.author === "user";
+  // A trigger's admitted turn ID is its immutable automated thread suffix, not a
+  // marker the user or an external message could add to ordinary message text.
+  const trigger = mine && thread.endsWith(`:auto-${message.id}`);
+  const author = trigger
+    ? triggerCopy.messageAuthor
+    : mine
+      ? text.you
+      : bot.name;
   const when = new Date(message.at * 1000);
   return (
     <article
@@ -874,16 +884,14 @@ const Message = memo(function Message({
           aria-hidden="true"
           className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-meta font-medium text-foreground"
         >
-          {text.you.charAt(0)}
+          {author.charAt(0)}
         </span>
       ) : (
         <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
       )}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className="text-ui font-medium">
-            {mine ? text.you : bot.name}
-          </span>
+          <span className="text-ui font-medium">{author}</span>
           <time
             dateTime={when.toISOString()}
             className="text-meta text-muted-foreground tabular-nums"
@@ -915,7 +923,16 @@ const Message = memo(function Message({
           <BotRunActivity thread={thread} replyId={message.id} />
         )}
         <div className="mt-0.5 text-ui break-words">
-          {mine ? (
+          {trigger ? (
+            <details className="rounded-md border border-sidebar-border bg-sidebar-accent/35 px-2.5 py-2">
+              <summary className="cursor-pointer text-nested text-muted-foreground focus-visible:outline-ring">
+                {triggerCopy.messageDetails}
+              </summary>
+              <p className="mt-2 whitespace-pre-wrap break-words text-meta text-muted-foreground">
+                {message.text}
+              </p>
+            </details>
+          ) : mine ? (
             <p className="whitespace-pre-wrap">{message.text}</p>
           ) : message.request ? (
             <AccessRequestCard

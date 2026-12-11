@@ -15,8 +15,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 MAX_BODY = 256 * 1024
 MAX_HOOKS = 128
 KEEP_EVENTS = 200
+KEEP_EVENT_FINGERPRINTS = 1000
+# Stay below the desktop's 128 KiB cap even for pages of large Unicode labels.
+MAX_EVENT_PAGE_BYTES = 96 * 1024
+MAX_EVENT_ID = 2**53 - 1  # Exactly representable by JavaScript clients.
 ID = r"[a-f0-9]{32}"
 REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}")
+SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
+GITHUB_HOOKS = ("github", "github_events")
+PR_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
 
 
 def digest(value):
@@ -42,6 +49,113 @@ def json_object(body):
     return obj
 
 
+def json_bytes(value):
+    return json.dumps(value, separators=(",", ":")).encode()
+
+
+def object_or_empty(value):
+    return value if isinstance(value, dict) else {}
+
+
+def numeric_id(value):
+    return value if type(value) is int and 0 < value <= MAX_EVENT_ID else None
+
+
+def branch_name(value):
+    # Git ref-like metadata is for matching only, never shell arguments or prompt content.
+    if not (isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable()
+            and not re.search(r"[\s~^:?*\[\\]", value) and not value.startswith(("-", "/"))
+            and not value.endswith((".", "/")) and value != "@" and "@{" not in value
+            and ".." not in value and "//" not in value):
+        return None
+    if len(value.encode("utf-8")) > 200 or any(
+            part.startswith(".") or part.endswith(".lock") for part in value.split("/")):
+        return None
+    return value
+
+
+def commit_sha(value):
+    return value.lower() if isinstance(value, str) and SHA.fullmatch(value) else None
+
+
+def label_names(value):
+    if not isinstance(value, list):
+        return []
+    names = {}
+    for label in value[:100]:
+        name = object_or_empty(label).get("name")
+        if (isinstance(name, str) and 0 < len(name) <= 120 and name.isprintable()
+                and name == name.strip() and len(name.encode("utf-8")) <= 120):
+            names[name] = None
+        if len(names) == 32:
+            break
+    return list(names)
+
+
+def event_fact(event, *, repository=None, branch=None, pull_request=None, head_sha=None,
+               draft=False, fork=False, labels=None, run_id=None):
+    return {
+        "event": event,
+        "repositoryId": numeric_id(repository.get("id")) if repository else None,
+        "repository": repository["full_name"].lower() if repository else None,
+        "branch": branch_name(branch),
+        "pullRequest": pull_request,
+        "headSha": commit_sha(head_sha),
+        "draft": draft,
+        "fork": fork,
+        "labels": label_names(labels),
+        "runId": run_id,
+    }
+
+
+def external_head(repository, head):
+    # Take only signed identities, never the header, author, repo fork flag, or head ref.
+    # Missing/contradictory metadata must not classify unknown code as same-repo.
+    current_id = numeric_id(repository.get("id"))
+    head_id = numeric_id(head.get("id"))
+    head_name = head.get("full_name")
+    if current_id is not None and head_id is not None:
+        return current_id != head_id or (
+            isinstance(head_name, str) and head_name.lower() != repository["full_name"].lower())
+    return not (isinstance(head_name, str) and head_name.lower() == repository["full_name"].lower())
+
+
+def github_fact(repo, event, obj):
+    repository = object_or_empty(obj.get("repository"))
+    name, action = repository.get("full_name"), obj.get("action")
+    if not isinstance(name, str) or name.lower() != repo:
+        return None, None
+    if event == "pull_request" and action in PR_ACTIONS:
+        pr = object_or_empty(obj.get("pull_request"))
+        head = object_or_empty(pr.get("head"))
+        base = object_or_empty(pr.get("base"))
+        number = numeric_id(obj.get("number"))
+        require(numeric_id(repository.get("id")) is not None and number is not None
+                and ("number" not in pr or numeric_id(pr["number"]) == number)
+                and commit_sha(head.get("sha")) is not None, 400)
+        return event_fact(
+            f"github.pull_request.{action}", repository=repository, branch=base.get("ref"),
+            pull_request=number, head_sha=head.get("sha"), draft=pr.get("draft") is not False,
+            fork=external_head(repository, object_or_empty(head.get("repo"))), labels=pr.get("labels"),
+        ), None
+    if event == "workflow_run" and action == "completed":
+        run = object_or_empty(obj.get("workflow_run"))
+        if run.get("conclusion") != "failure":
+            return None, None
+        run_id = numeric_id(run.get("id"))
+        require(run_id is not None, 400)
+        prs = run.get("pull_requests")
+        number = numeric_id(object_or_empty(prs[0]).get("number")) if isinstance(prs, list) and len(prs) == 1 else None
+        attempt = numeric_id(run.get("run_attempt", 1))
+        require(attempt is not None, 400)
+        return event_fact(
+            "github.workflow_run.failed", repository=repository, branch=run.get("head_branch"),
+            pull_request=number, head_sha=run.get("head_sha"), run_id=run_id,
+            fork=external_head(repository, object_or_empty(run.get("head_repository"))),
+        ), digest(f"github.workflow_run.failed:{repo}:{run_id}:{attempt}")
+    return None, None
+
+
 class Relay:
     def __init__(self, db, admin):
         self.file = db
@@ -62,6 +176,21 @@ class Relay:
                     kind TEXT NOT NULL, run_id INTEGER,
                     UNIQUE(hook, fingerprint)
                 );
+                CREATE TABLE IF NOT EXISTS trigger_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT NOT NULL REFERENCES hooks
+                        ON DELETE CASCADE, at INTEGER NOT NULL, fact TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS trigger_events_by_hook ON trigger_events(hook,id);
+                CREATE TABLE IF NOT EXISTS trigger_event_fingerprints (
+                    event_id INTEGER PRIMARY KEY, hook TEXT NOT NULL REFERENCES hooks
+                        ON DELETE CASCADE, fingerprint TEXT NOT NULL, UNIQUE(hook,fingerprint)
+                );
+                CREATE INDEX IF NOT EXISTS trigger_event_fingerprints_by_hook
+                    ON trigger_event_fingerprints(hook,event_id);
+                CREATE TABLE IF NOT EXISTS trigger_replay (
+                    hook TEXT PRIMARY KEY REFERENCES hooks ON DELETE CASCADE,
+                    floor INTEGER NOT NULL
+                );
             """)
 
     def db(self):
@@ -74,8 +203,8 @@ class Relay:
         require(hmac.compare_digest(digest(auth), self.admin), 401)
         req = json_object(body)
         kind, repo = req.get("kind"), req.get("repo", "")
-        require(kind in ("generic", "github") and isinstance(repo, str), 400)
-        require(kind == "generic" and not repo or kind == "github" and REPO.fullmatch(repo), 400)
+        require(kind in ("generic", *GITHUB_HOOKS) and isinstance(repo, str), 400)
+        require(kind == "generic" and not repo or kind in GITHUB_HOOKS and REPO.fullmatch(repo), 400)
         require(con.execute("SELECT COUNT(*) FROM hooks").fetchone()[0] < MAX_HOOKS, 409)
         key, control, secret = secrets.token_hex(16), secrets.token_hex(32), secrets.token_hex(32)
         con.execute("INSERT INTO hooks(id,kind,repo,credential,secret) VALUES(?,?,?,?,?)",
@@ -106,6 +235,52 @@ class Relay:
         """, (hook["id"], hook["id"], KEEP_EVENTS))
         return 202, {"status": kind}
 
+    def events(self, con, hook, after):
+        stored_floor = con.execute("SELECT floor FROM trigger_replay WHERE hook = ?", (hook["id"],)).fetchone()
+        floor = stored_floor["floor"] if stored_floor is not None else 0
+        latest = con.execute("SELECT id FROM trigger_events WHERE hook = ? ORDER BY id DESC LIMIT 1",
+                             (hook["id"],)).fetchone()
+        page = {"events": [], "replayFloor": floor, "latestId": latest["id"] if latest is not None else floor}
+        remaining = MAX_EVENT_PAGE_BYTES - len(json_bytes(page))
+        result = con.execute("""
+            SELECT id, at, fact FROM trigger_events WHERE hook = ? AND id > ?
+            ORDER BY id LIMIT ?
+        """, (hook["id"], after, KEEP_EVENTS))
+        for row in result:
+            event = {"id": row["id"], "at": row["at"], **json.loads(row["fact"])}
+            size = len(json_bytes(event)) + 1  # Includes the potential array comma.
+            if size > remaining:
+                break
+            page["events"].append(event)
+            remaining -= size
+        return 200, page
+
+    def insert_event(self, con, hook, fingerprint, fact):
+        if con.execute("""
+            SELECT 1 FROM trigger_event_fingerprints WHERE hook = ? AND fingerprint = ?
+        """, (hook["id"], fingerprint)).fetchone():
+            return False
+        cursor = con.execute("INSERT INTO trigger_events(hook,at,fact) VALUES(?,?,?)",
+                             (hook["id"], int(time.time()), json_bytes(fact).decode()))
+        con.execute("INSERT INTO trigger_event_fingerprints(event_id,hook,fingerprint) VALUES(?,?,?)",
+                    (cursor.lastrowid, hook["id"], fingerprint))
+        trim = con.execute("""
+            SELECT id FROM trigger_events WHERE hook = ? ORDER BY id DESC LIMIT 1 OFFSET ?
+        """, (hook["id"], KEEP_EVENTS)).fetchone()
+        if trim is not None:
+            con.execute("""
+                INSERT INTO trigger_replay(hook,floor) VALUES(?,?)
+                ON CONFLICT(hook) DO UPDATE SET floor = MAX(floor, excluded.floor)
+            """, (hook["id"], trim["id"]))
+            con.execute("DELETE FROM trigger_events WHERE hook = ? AND id <= ?", (hook["id"], trim["id"]))
+        con.execute("""
+            DELETE FROM trigger_event_fingerprints WHERE hook = ? AND event_id <= (
+                SELECT event_id FROM trigger_event_fingerprints WHERE hook = ?
+                ORDER BY event_id DESC LIMIT 1 OFFSET ?
+            )
+        """, (hook["id"], hook["id"], KEEP_EVENT_FINGERPRINTS))
+        return True
+
     def accept(self, con, hook, headers, body, *, synthetic=False):
         signed = "sha256=" + hmac.new(hook["secret"].encode(), body, hashlib.sha256).hexdigest()
         signature = headers.get("X-Hub-Signature-256", "")
@@ -115,6 +290,7 @@ class Relay:
             return 200, {"status": "paused"}
         obj = json_object(body)
         run_id = None
+        fact = fact_fingerprint = None
         if hook["kind"] == "github":
             repository, run = obj.get("repository"), obj.get("workflow_run")
             if not (headers.get("X-GitHub-Event") == "workflow_run"
@@ -126,17 +302,31 @@ class Relay:
                 return 200, {"status": "ignored"}
             run_id = run.get("id")
             require(type(run_id) is int and 0 < run_id < 2**53, 400)
-        # Store no event body, user text, sender-supplied URL or headers. Dedup uses the signed body
-        # (not a mutable request header) and a bot-specific bounded history.
+        elif hook["kind"] == "github_events":
+            fact, fact_fingerprint = github_fact(hook["repo"], headers.get("X-GitHub-Event"), obj)
+            if fact is None:
+                return 200, {"status": "ignored"}
+            run_id = fact["runId"]
+        elif hook["kind"] == "generic":
+            fact = event_fact("webhook.received")
+        # Store no body, action instructions, sender-supplied URL or headers. Dedup uses the
+        # signed body (not a mutable delivery ID) or a canonical workflow identity in that body.
         fingerprint = hashlib.sha256(body).hexdigest()
+        if fact is not None and not synthetic:
+            # Generic histories can predate the typed feed. A retry of one of those receipts
+            # must not create a live trigger retroactively.
+            if con.execute("SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
+                           (hook["id"], fingerprint)).fetchone():
+                return 200, {"status": "duplicate"}
+            if not self.insert_event(con, hook, fact_fingerprint or digest(f"body:{fingerprint}"), fact):
+                return 200, {"status": "duplicate"}
         return self.insert(con, hook, fingerprint, "test" if synthetic else "received", run_id)
 
     def dispatch(self, method, url, headers, body=b""):
-        # Bearer tokens generated here are ASCII; reject non-ASCII before compare_digest.
-        auth = headers.get("Authorization", "").removeprefix("Bearer ")
+        auth_header = headers.get("Authorization", "")
+        auth = auth_header.removeprefix("Bearer ")
         with contextlib.closing(self.db()) as con, con:
-            if method == "POST":
-                con.execute("BEGIN IMMEDIATE")
+            con.execute("BEGIN IMMEDIATE" if method == "POST" else "BEGIN")
             if method == "POST" and url == "/v1/hooks":
                 return self.create(con, auth, body)
             match = re.fullmatch(rf"/hooks/({ID})", url)
@@ -144,13 +334,18 @@ class Relay:
                 hook = con.execute("SELECT * FROM hooks WHERE id = ?", (match[1],)).fetchone()
                 require(hook is not None, 404)
                 return self.accept(con, hook, headers, body)
-            match = re.fullmatch(rf"/v1/hooks/({ID})(?:/(test|state|remove|rotate))?(?:\?after=([0-9]{{1,15}}))?", url)
+            match = re.fullmatch(rf"/v1/hooks/({ID})(?:/(test|state|remove|rotate|events))?(?:\?after=([0-9]{{1,16}}))?", url)
             require(match is not None, 404)
             hook = con.execute("SELECT * FROM hooks WHERE id = ?", (match[1],)).fetchone()
             require(hook is not None, 404)
             require(hmac.compare_digest(digest(auth), hook["credential"]), 401)
-            if method == "GET" and not match[2]:
-                return self.inspect(con, hook, int(match[3] or 0))
+            if method == "GET" and match[2] in (None, "events"):
+                after = int(match[3] or 0)
+                require(after <= MAX_EVENT_ID, 400)
+                if match[2] == "events":
+                    require(auth_header.startswith("Bearer "), 401)
+                    return self.events(con, hook, after)
+                return self.inspect(con, hook, after)
             if method == "POST" and match[2] == "test":
                 # Make a genuine signed receipt locally, through the same parser used by GitHub.
                 test_body = json.dumps({
@@ -206,7 +401,7 @@ class Handler(BaseHTTPRequestHandler):
             status, obj = error.status, {"error": error.status}
         except (OSError, sqlite3.Error, UnicodeError, ValueError, RecursionError):
             status, obj = 500, {"error": 500}
-        reply = json.dumps(obj, separators=(",", ":")).encode()
+        reply = json_bytes(obj)
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")

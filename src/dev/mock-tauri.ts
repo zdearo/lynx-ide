@@ -25,6 +25,9 @@ import type {
   RunningCommand,
   ThreadSummary,
   ConfigSnapshot,
+  ConnectionAction,
+  ConnectionKind,
+  ConnectionView,
   Folder,
   HarnessId,
   MergeState,
@@ -39,6 +42,10 @@ import type {
   TeamNoteLink,
   TeamSnapshot,
   TerminalInfo,
+  TriggerRequest,
+  TriggerRunView,
+  TriggerSource,
+  TriggerView,
   TurnRecord,
   UpdateStatus,
   WorkerRow,
@@ -53,6 +60,7 @@ import {
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
 import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
+import { allowsPrFilters, eventOptions } from "@/bots/triggers/trigger-model";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { useTeamStore } from "@/team/team-store";
@@ -557,8 +565,12 @@ function seedBenchmark(seeded: ReturnType<typeof seedRepos>): void {
 
 export function installMockTauri(scenario: string): void {
   // `restore` is the full mock plus a session that was open when the app quit.
+  const triggerFixture = scenario === "triggers";
   const full =
-    scenario === "full" || scenario === "restore" || scenario === "linked";
+    scenario === "full" ||
+    scenario === "restore" ||
+    scenario === "linked" ||
+    triggerFixture;
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
@@ -714,6 +726,85 @@ export function installMockTauri(scenario: string): void {
     repositories: [] as (typeof demoRepo)[],
     githubConfigured: false,
   });
+  const demoTriggerRows = new Map<string, TriggerView[]>();
+  const demoTriggerRuns = new Map<string, TriggerRunView[]>();
+  const demoRelayRows = new Map<string, ConnectionView[]>();
+
+  const demoRelay = (
+    id: string,
+    kind: ConnectionKind,
+    repo: string,
+    enabled: boolean,
+  ): ConnectionView => ({
+    id,
+    kind,
+    repo,
+    enabled,
+    tested: enabled,
+    relay: "https://relay.example.test",
+    url: `https://relay.example.test/hooks/${id}`,
+    recent: [],
+  });
+  const demoSources = (bot: string): TriggerSource[] =>
+    (demoRelayRows.get(bot) ?? []).flatMap((row): TriggerSource[] => {
+      if (row.kind === "github") return [];
+      return [
+        {
+          id: row.id,
+          kind: row.kind === "githubEvents" ? "githubEvents" : "generic",
+          label: row.repo || "Signed webhook",
+          active: row.enabled,
+        },
+      ];
+    });
+  if (triggerFixture) {
+    demoRelayRows.set("lead", [
+      demoRelay("fixture-events", "githubEvents", "demo/checkout", true),
+      demoRelay("fixture-inbound", "generic", "", false),
+      demoRelay("fixture-ci", "github", "demo/notice-only", true),
+    ]);
+    mockSkills.set("lead", [
+      {
+        name: "ci-summary",
+        description: "Explain failed checks.",
+        enabled: true,
+      },
+      { name: "draft-skill", description: "Not enabled.", enabled: false },
+    ]);
+    const thread = newMockThread();
+    thread.title = "Previous workflow";
+    threadsOfMockBot("lead").push(thread);
+    const at = Math.floor(Date.now() / 1000);
+    demoTriggerRows.set("lead", [
+      {
+        id: "fixture-history-trigger",
+        enabled: false,
+        config: {
+          name: "Previous workflow summary",
+          sourceId: "fixture-events",
+          events: ["github.workflow_run.failed"],
+          targetBranch: null,
+          label: null,
+          ignoreDrafts: false,
+          instructions: "Summarize the failed workflow.",
+          skill: null,
+          allowPublish: false,
+          checkProfile: null,
+        },
+      },
+    ]);
+    demoTriggerRuns.set("lead", [
+      {
+        id: "fixture-completed",
+        triggerId: "fixture-history-trigger",
+        event: "github.workflow_run.failed",
+        status: "succeeded",
+        at,
+        detail: null,
+        conversation: `bot:lead:${thread.id}`,
+      },
+    ]);
+  }
   let chatGptStatus: ChatGptStatus = {
     phase: "signedOut",
     email: null,
@@ -2764,8 +2855,91 @@ export function installMockTauri(scenario: string): void {
             result.repositories = [demoRepo];
           return result;
         }
-        case "bots_connections":
-          return { connections: [], signingSecret: null };
+        case "bots_triggers": {
+          const bot = String(args.botId);
+          const request = args.request as TriggerRequest;
+          const sources = demoSources(bot);
+          const triggers = demoTriggerRows.get(bot) ?? [];
+          if (request.action === "save") {
+            const source = sources.find(
+              (row) => row.id === request.config.sourceId,
+            );
+            if (
+              !source ||
+              !request.config.events.length ||
+              request.config.events.some(
+                (event) => !eventOptions(source).includes(event),
+              ) ||
+              ((request.config.label ||
+                request.config.ignoreDrafts ||
+                request.config.allowPublish ||
+                request.config.checkProfile) &&
+                !allowsPrFilters(request.config.events))
+            ) {
+              throw {
+                kind: "invalidBot",
+                message: "Choose matching events from a source.",
+              };
+            }
+            if (request.id) {
+              const saved = triggers.find((row) => row.id === request.id);
+              if (saved) saved.config = request.config;
+            } else {
+              triggers.push({
+                id: crypto.randomUUID(),
+                enabled: false,
+                config: request.config,
+              });
+            }
+          } else if (request.action === "enable") {
+            const saved = triggers.find((row) => row.id === request.id);
+            if (
+              saved &&
+              request.enabled &&
+              !sources.some(
+                (source) =>
+                  source.id === saved.config.sourceId && source.active,
+              )
+            )
+              throw {
+                kind: "invalidBot",
+                message: "The event source is paused.",
+              };
+            if (saved) saved.enabled = request.enabled;
+          } else if (request.action === "remove") {
+            const index = triggers.findIndex((row) => row.id === request.id);
+            if (index >= 0) triggers.splice(index, 1);
+          }
+          demoTriggerRows.set(bot, triggers);
+          return structuredClone({
+            triggers,
+            sources,
+            runs: demoTriggerRuns.get(bot) ?? [],
+          });
+        }
+        case "bots_connections": {
+          if (!triggerFixture) return { connections: [], signingSecret: null };
+          const bot = String(args.botId);
+          const request = args.request as ConnectionAction;
+          const connections = demoRelayRows.get(bot) ?? [];
+          let signingSecret: string | null = null;
+          if (request.action === "create") {
+            connections.push(
+              demoRelay(crypto.randomUUID(), request.kind, request.repo, false),
+            );
+            signingSecret = "fixture-signing-secret";
+          } else if (request.action !== "list") {
+            const index = connections.findIndex((row) => row.id === request.id);
+            const row = connections[index];
+            if (row && request.action === "test") row.tested = true;
+            if (row?.tested && request.action === "setEnabled")
+              row.enabled = request.enabled;
+            if (row && request.action === "remove")
+              connections.splice(index, 1);
+          }
+          demoRelayRows.set(bot, connections);
+          return structuredClone({ connections, signingSecret });
+        }
         case "bots_execution_settings":
           return {
             mode: "worktree",

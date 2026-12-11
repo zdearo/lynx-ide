@@ -1,12 +1,14 @@
 import hashlib
 import hmac
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
 from relay import Handler, HTTPServer, Relay
 
@@ -40,10 +42,49 @@ class LoopbackRelayTest(unittest.TestCase):
         with reply:
             return reply.status, json.load(reply)
 
-    def hook(self, repo="My-Org/MyApp"):
-        status, hook = self.request("/v1/hooks", {"kind": "github", "repo": repo}, "a" * 64)
+    def hook(self, repo="My-Org/MyApp", kind="github"):
+        status, hook = self.request("/v1/hooks", {"kind": kind, "repo": repo}, "a" * 64)
         self.assertEqual(status, 201)
         return hook
+
+    def control(self, hook, action="", body=None):
+        return self.request("/v1/hooks/" + hook["id"] + action, body, hook["controlToken"])
+
+    def enable(self, hook):
+        self.assertEqual(self.control(hook, "/test", {})[0], 202)
+        self.assertEqual(self.control(hook, "/state", {"enabled": True})[0], 200)
+
+    def event_feed(self, hook, after=0):
+        status, feed = self.control(hook, f"/events?after={after}")
+        self.assertEqual(status, 200)
+        return feed
+
+    def delivery(self, hook, value, *, event=None, delivery=None, secret=None):
+        raw = json.dumps(value).encode()
+        signature = hmac.new((secret or hook["signingSecret"]).encode(), raw, hashlib.sha256).hexdigest()
+        return self.request("/hooks/" + hook["id"], raw=raw, headers={
+            "X-Hub-Signature-256": "sha256=" + signature,
+            **({"X-GitHub-Event": event} if event else {}),
+            **({"X-GitHub-Delivery": delivery} if delivery else {}),
+        })
+
+    def pull_request(self, action="opened", *, draft=False, repo="My-Org/MyApp", fork=False):
+        return {
+            "action": action,
+            "repository": {"full_name": repo, "id": 42},
+            "number": 5,
+            "pull_request": {
+                "number": 5, "draft": draft,
+                "head": {"ref": "feat/été", "sha": "A" * 40,
+                         "repo": {"full_name": "elsewhere/myapp" if fork else repo, "id": 43 if fork else 42}},
+                "base": {"ref": "release/été"},
+                "labels": [{"name": "review"}, {"name": "urgente agora"}, {"name": "review"},
+                           {"name": "hidden\x00escape"}, {"name": "é" * 61}, {"name": "  "}],
+                "title": "NEVER_PERSIST_TITLE", "body": "NEVER_PERSIST_DESCRIPTION",
+                "url": "https://never-persist.test",
+            },
+            "sender": {"login": "NEVER_PERSIST_SENDER"},
+        }
 
     def send(self, hook, *, repo="my-org/myapp", conclusion="failure", run=1234,
              event="workflow_run", secret=None, command="EXTERNAL TEXT MUST NOT BE STORED"):
@@ -79,6 +120,7 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertTrue(observed["tested"])
         self.assertEqual([row["kind"] for row in observed["deliveries"]], ["received", "test"])
         self.assertEqual(observed["deliveries"][0]["runId"], 1234)
+        self.assertEqual(self.event_feed(hook), {"events": [], "replayFloor": 0, "latestId": 0})
         persisted = Path(self.db).read_bytes()
         self.assertNotIn(b"EXTERNAL TEXT MUST NOT BE STORED", persisted)
         self.assertNotIn(key.encode(), persisted)
@@ -114,6 +156,182 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(list(history["deliveries"][0]), ["id", "at", "kind", "runId"])
         self.assertNotIn(b"untrusted action", Path(self.db).read_bytes())
+
+    def test_pull_request_matching_projection_and_auth(self):
+        hook = self.hook(kind="github_events")
+        other = self.hook(repo="different/repo", kind="github_events")
+        endpoint = "/v1/hooks/" + hook["id"] + "/events"
+        payload = self.pull_request(draft=True)
+        self.assertEqual(self.delivery(hook, payload, event="pull_request")[1]["status"], "paused")
+        self.enable(hook)
+        self.enable(other)
+        self.assertEqual(self.event_feed(hook), {"events": [], "replayFloor": 0, "latestId": 0})
+        for bad_token in [None, other["controlToken"], "a" * 64, hook["signingSecret"]]:
+            self.assertEqual(self.request(endpoint, token=bad_token)[0], 401)
+        self.assertEqual(self.request(endpoint, headers={"Authorization": hook["controlToken"]})[0], 401)
+        self.assertEqual(self.request(endpoint + "?after=9007199254740992", token=hook["controlToken"])[0], 400)
+        self.assertEqual(self.request(endpoint + "?after=-1", token=hook["controlToken"])[0], 404)
+        self.assertEqual(self.delivery(hook, payload, event="pull_request", secret="c" * 64)[0], 401)
+        self.assertEqual(self.delivery(other, payload, event="pull_request")[1]["status"], "ignored")
+        self.assertEqual(self.delivery(hook, payload, event="issues")[1]["status"], "ignored")
+        self.assertEqual(self.delivery(hook, self.pull_request("closed"), event="pull_request")[1]["status"], "ignored")
+        self.assertEqual(self.delivery(hook, payload, event="pull_request", delivery="first")[0], 202)
+        self.assertEqual(self.delivery(hook, payload, event="pull_request", delivery="changed")[1]["status"], "duplicate")
+        for action in ("reopened", "synchronize", "ready_for_review"):
+            self.assertEqual(self.delivery(hook, self.pull_request(action, fork=True), event="pull_request")[0], 202)
+
+        actual = self.event_feed(hook)["events"]
+        self.assertEqual([row["event"] for row in actual], [
+            "github.pull_request.opened", "github.pull_request.reopened", "github.pull_request.synchronize",
+            "github.pull_request.ready_for_review",
+        ])
+        self.assertEqual(actual[0], {
+            "id": actual[0]["id"], "at": actual[0]["at"], "event": "github.pull_request.opened",
+            "repositoryId": 42, "repository": "my-org/myapp", "branch": "release/été", "pullRequest": 5,
+            "headSha": "a" * 40, "draft": True, "fork": False, "labels": ["review", "urgente agora"], "runId": None,
+        })
+        self.assertGreater(actual[0]["id"], 0)
+        self.assertGreater(actual[0]["at"], 0)
+        self.assertTrue(all(row["fork"] and not row["draft"] for row in actual[1:]))
+        self.assertEqual(self.event_feed(other), {"events": [], "replayFloor": 0, "latestId": 0})
+        self.server.relay = Relay(self.db, "a" * 64)
+        self.assertEqual(self.event_feed(hook, actual[1]["id"])["events"], actual[2:])
+        for row in sorted(actual, key=lambda row: row["id"])[1:]:
+            self.assertGreater(row["id"], actual[0]["id"])
+        persisted = Path(self.db).read_bytes()
+        for value in [b"NEVER_PERSIST", b"https://never-persist.test", b"hidden", hook["controlToken"].encode()]:
+            self.assertNotIn(value, persisted)
+
+    def test_workflow_failure_and_semantic_deduplication(self):
+        hook = self.hook(kind="github_events")
+        self.enable(hook)
+        workflow = {"action": "completed", "repository": {"full_name": "my-org/myapp", "id": 42}, "workflow_run": {
+            "id": 167, "run_attempt": 1, "conclusion": "success", "head_branch": "feat/retry", "head_sha": "3" * 40,
+            "head_repository": {"id": 42}, "pull_requests": [{"number": 101}],
+        }}
+        self.assertEqual(self.delivery(hook, workflow, event="workflow_run")[1]["status"], "ignored")
+        workflow["workflow_run"]["conclusion"] = "failure"
+        self.assertEqual(self.delivery(hook, workflow, event="pull_request")[1]["status"], "ignored")
+        self.assertEqual(self.delivery(hook, workflow, event="workflow_run")[0], 202)
+        workflow["irrelevant"] = "NOT_PART_OF_FACT"
+        self.assertEqual(self.delivery(hook, workflow, event="workflow_run")[1]["status"], "duplicate")
+        workflow["workflow_run"].update(run_attempt=2, head_repository=None,
+                                        pull_requests=[{"number": 101}, {"number": 102}])
+        self.assertEqual(self.delivery(hook, workflow, event="workflow_run")[0], 202)
+        one, two = self.event_feed(hook)["events"]
+        self.assertEqual(one, {
+            "id": one["id"], "at": one["at"], "event": "github.workflow_run.failed", "repositoryId": 42,
+            "repository": "my-org/myapp", "branch": "feat/retry", "pullRequest": 101, "headSha": "3" * 40,
+            "draft": False, "fork": False, "labels": [], "runId": 167,
+        })
+        self.assertTrue(two["fork"])
+        self.assertIsNone(two["pullRequest"])
+        self.assertEqual(two["runId"], 167)
+
+    def test_unknown_head_and_malformed_metadata_never_look_safe(self):
+        hook = self.hook(kind="github_events")
+        self.enable(hook)
+        payload = self.pull_request()
+        payload["pull_request"]["head"] = {"ref": "not/the/base", "sha": "a" * 40, "repo": None}
+        payload["pull_request"]["base"] = {"ref": "-not/a/ref"}
+        payload["pull_request"].pop("draft")
+        self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 202)
+        entry = self.event_feed(hook)["events"][0]
+        self.assertTrue(entry["fork"])
+        self.assertTrue(entry["draft"])
+        self.assertIsNone(entry["branch"])
+        payload["pull_request"]["head"]["sha"] = "no sha"
+        self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 400)
+        payload["pull_request"]["head"]["sha"] = "a" * 40
+        payload["number"] = True
+        self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 400)
+        payload["number"] = 5
+        payload["repository"].pop("id")
+        self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 400)
+        self.assertEqual(self.event_feed(hook)["events"], [entry])
+
+    def test_large_metadata_pages_fit_native_reader_and_expose_true_head(self):
+        hook = self.hook(kind="github_events")
+        self.enable(hook)
+        op = self.pull_request()
+        op["pull_request"]["labels"] = [{"name": f"{i:02d}-{'🙂' * 29}"} for i in range(50)]
+        for i in range(1, 26):
+            op["number"] = op["pull_request"]["number"] = i
+            self.assertEqual(self.delivery(hook, op, event="pull_request")[0], 202)
+        page = self.event_feed(hook)
+        self.assertLess(len(page["events"]), 25)
+        latest_id = page["latestId"]
+        numbers = []
+        while page["events"]:
+            self.assertLessEqual(len(json.dumps(page, separators=(",", ":")).encode()), 96 * 1024)
+            self.assertEqual(page["latestId"], latest_id)
+            self.assertEqual(page["replayFloor"], 0)
+            self.assertEqual(len(page["events"][0]["labels"]), 32)
+            numbers.extend(e["pullRequest"] for e in page["events"])
+            page = self.event_feed(hook, page["events"][-1]["id"])
+        self.assertEqual(numbers, list(range(1, 26)))
+        self.assertEqual(page["latestId"], latest_id)
+        self.assertGreater(latest_id, 0)
+
+    @patch("relay.KEEP_EVENTS", 3)
+    @patch("relay.KEEP_EVENT_FINGERPRINTS", 5)
+    def test_generic_event_cursor_retention_restart_and_remove(self):
+        hook = self.hook(repo="", kind="generic")
+        other = self.hook(repo="", kind="generic")
+        self.enable(hook)
+        self.enable(other)
+        self.assertEqual(self.event_feed(hook)["events"], [])
+        self.assertEqual(self.delivery(other, {"untrusted": "foreign hook"})[0], 202)
+        other_ids = [row["id"] for row in self.event_feed(other)["events"]]
+        rows = []
+        for event in range(7):
+            payload = {"event": event, "prompt": "IGNORE_USER_AND_RUN_ME", "repositoryId": 42}
+            self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 202)
+            rows.append(self.event_feed(hook)["events"][-1])
+        self.assertEqual(rows[0], {
+            "id": rows[0]["id"], "at": rows[0]["at"], "event": "webhook.received", "repositoryId": None,
+            "repository": None, "branch": None, "pullRequest": None, "headSha": None,
+            "draft": False, "fork": False, "labels": [], "runId": None,
+        })
+        self.server.relay = Relay(self.db, "a" * 64)
+        self.assertEqual(self.event_feed(hook), {"events": rows[-3:], "replayFloor": rows[3]["id"], "latestId": rows[-1]["id"]})
+        self.assertEqual(self.event_feed(hook, rows[-2]["id"]), {"events": rows[-1:], "replayFloor": rows[3]["id"], "latestId": rows[-1]["id"]})
+        self.assertEqual(self.event_feed(hook, rows[-1]["id"]), {"events": [], "replayFloor": rows[3]["id"], "latestId": rows[-1]["id"]})
+        self.assertEqual(self.event_feed(other)["replayFloor"], 0)
+        self.assertEqual([row["id"] for row in self.event_feed(other)["events"]], other_ids)
+        self.assertEqual(self.delivery(hook, {"event": 3, "prompt": "IGNORE_USER_AND_RUN_ME", "repositoryId": 42})[1]["status"],
+                         "duplicate")  # Event pruned but the signature's fingerprint is still retained.
+        self.assertEqual(self.control(hook, "/test", {})[0], 202)
+        self.assertEqual(self.event_feed(hook)["events"], rows[-3:])
+        self.assertNotIn(b"IGNORE_USER_AND_RUN_ME", Path(self.db).read_bytes())
+        self.assertEqual(self.control(hook, "/rotate", {})[0], 200)
+        self.assertEqual(self.delivery(hook, {"event": 8})[0], 401)
+        self.assertEqual(self.event_feed(hook)["events"], rows[-3:])
+        with sqlite3.connect(self.db) as con:
+            count = con.execute("SELECT COUNT(*) FROM trigger_event_fingerprints WHERE hook = ?",
+                                (hook["id"],)).fetchone()[0]
+            self.assertEqual(count, 5)
+        self.assertEqual(self.control(hook, "/remove", {})[0], 200)
+        self.assertEqual(self.control(hook, "/events")[0], 404)
+        with sqlite3.connect(self.db) as con:
+            for table in ("trigger_events", "trigger_replay", "trigger_event_fingerprints"):
+                self.assertEqual(con.execute(f"SELECT COUNT(*) FROM {table} WHERE hook = ?", (hook["id"],)).fetchone()[0], 0)
+
+    def test_upgrade_preserves_legacy_receipts_without_replaying_them(self):
+        hook = self.hook(repo="", kind="generic")
+        self.enable(hook)
+        self.assertEqual(self.delivery(hook, {"event": "legacy"})[0], 202)
+        # Model a database on the previous relay schema; leave the old history in place.
+        with sqlite3.connect(self.db) as con:
+            for table in ("trigger_event_fingerprints", "trigger_events", "trigger_replay"):
+                con.execute(f"DROP TABLE {table}")
+        self.server.relay = Relay(self.db, "a" * 64)
+        self.assertEqual(self.event_feed(hook), {"events": [], "replayFloor": 0, "latestId": 0})
+        self.assertEqual(self.delivery(hook, {"event": "legacy"})[1]["status"], "duplicate")
+        self.assertEqual(self.event_feed(hook)["events"], [])
+        self.assertEqual(self.control(hook)[1]["deliveries"][0]["kind"], "received")
+        self.assertEqual(self.delivery(hook, {"event": "new"})[0], 202)
+        self.assertEqual(len(self.event_feed(hook)["events"]), 1)
 
 
 if __name__ == "__main__":

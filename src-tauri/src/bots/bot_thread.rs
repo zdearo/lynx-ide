@@ -159,19 +159,39 @@ pub fn list(bot_dir: &Path) -> Result<Vec<ThreadSummary>, BotError> {
 /// Starts a new, untitled thread.
 pub fn create(bot_dir: &Path) -> Result<ThreadSummary, BotError> {
     let id = uuid::Uuid::new_v4().simple().to_string();
+    create_with_id(bot_dir, id, "")
+}
+
+pub(super) fn create_trigger(
+    bot_dir: &Path,
+    job: &str,
+    title: &str,
+) -> Result<ThreadSummary, BotError> {
+    let id = format!("auto-{job}");
+    if !super::conversation_key::trigger_thread_id(&id) {
+        return Err(BotError::UnknownThread);
+    }
+    create_with_id(bot_dir, id, title)
+}
+
+fn create_with_id(bot_dir: &Path, id: String, title: &str) -> Result<ThreadSummary, BotError> {
+    if title.chars().count() > MAX_TITLE {
+        return Err(BotError::InvalidThreadTitle);
+    }
     let dir = bot_dir.join(THREADS_DIR).join(&id);
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(bot_dir.join(THREADS_DIR))?;
+    fs::create_dir(&dir)?;
     let now = UnixSecs::now();
     write_meta(
         &dir,
         &Meta {
-            title: String::new(),
+            title: title.to_owned(),
             created_at: now,
         },
     )?;
     Ok(ThreadSummary {
         id,
-        title: String::new(),
+        title: title.to_owned(),
         created_at: now,
         updated_at: now,
     })
@@ -276,7 +296,8 @@ fn write_meta(dir: &Path, meta: &Meta) -> io::Result<()> {
 
 /// 32 lowercase hex digits: what `create` makes, and nothing that could name another folder.
 fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+    (id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')))
+        || super::conversation_key::trigger_thread_id(id)
 }
 
 #[cfg(test)]

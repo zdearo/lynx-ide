@@ -77,6 +77,7 @@ export const commands = {
 	/**  The recent executions and the traces for messages in the visible page. */
 	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
 	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
+	botsTriggers: (botId: string, request: TriggerRequest) => typedError<BotTriggerView, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -890,6 +891,12 @@ export type BotSummary = {
 	team: string | null,
 };
 
+export type BotTriggerView = {
+	triggers: TriggerView[],
+	sources: TriggerSource[],
+	runs: TriggerRunView[],
+};
+
 /**
  *  A bot's turns changed: one was queued, started, answered, cancelled, or interrupted. The screen reads
  *  the turns and the conversation again. `thread` is the chat's key, `bot:<id>:<thread>`.
@@ -1277,7 +1284,7 @@ export type ConnectionDelivery = {
 	runId: string | null,
 };
 
-export type ConnectionKind = "generic" | "github";
+export type ConnectionKind = "generic" | "github" | "githubEvents";
 
 export type ConnectionUpdate = {
 	connections: ConnectionView[],
@@ -2315,6 +2322,48 @@ export type ThreadSummary = {
 	title: string,
 	createdAt: UnixSecs,
 	updatedAt: UnixSecs,
+};
+
+export type TriggerConfig = {
+	name: string,
+	sourceId: string,
+	events: TriggerEventKind[],
+	targetBranch: string | null,
+	label: string | null,
+	ignoreDrafts: boolean,
+	instructions: string,
+	skill: string | null,
+	allowPublish?: boolean,
+	checkProfile?: string | null,
+};
+
+export type TriggerEventKind = "github.pull_request.opened" | "github.pull_request.reopened" | "github.pull_request.synchronize" | "github.pull_request.ready_for_review" | "github.workflow_run.failed" | "webhook.received";
+
+export type TriggerRequest = { action: "list" } | { action: "save"; id: string | null; config: TriggerConfig } | { action: "enable"; id: string; enabled: boolean } | { action: "remove"; id: string };
+
+export type TriggerRunView = {
+	id: string,
+	triggerId: string,
+	event: TriggerEventKind,
+	status: TriggerStatus,
+	at: number,
+	conversation: string | null,
+	detail: string | null,
+};
+
+export type TriggerSource = {
+	id: string,
+	label: string,
+	kind: ConnectionKind,
+	active: boolean,
+};
+
+export type TriggerStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted" | "skipped";
+
+export type TriggerView = {
+	id: string,
+	enabled: boolean,
+	config: TriggerConfig,
 };
 
 export type TurnChangeKind = "added" | "modified" | 

@@ -1,0 +1,192 @@
+//! The PTY daemon on this host: started detached by the server, so its sessions outlive the
+//! SSH connection that asked for them. The server stays a proxy in front of it.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use lynx_pty_daemon::client::{self, Client};
+use lynx_pty_daemon::message::{Message, Request as DaemonRequest};
+use lynx_pty_daemon::server::{VERSION_FILE, daemon_dir, is_running};
+
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+const LAUNCH_WAIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(50);
+
+/// Where this host's daemon keeps its sessions: under the server's own home.
+pub fn dir() -> PathBuf {
+    daemon_dir(&state_home())
+}
+
+pub(crate) fn state_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".lynx-server"))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The account's own shell, as an SSH login would start it.
+pub(crate) fn host_shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|shell| !shell.is_empty())
+        .unwrap_or_else(|| "/bin/sh".to_owned())
+}
+
+fn connect(dir: &Path) -> Result<Client, String> {
+    Client::connect(dir).map_err(|error| error.to_string())
+}
+
+fn exchange(client: &mut Client, request: &DaemonRequest) -> Result<Message, String> {
+    client.send(request).map_err(|error| error.to_string())?;
+    match client.next(ANSWER_WAIT) {
+        Some(Message::Error { message }) => Err(message),
+        Some(message) => Ok(message),
+        None => Err("the terminal daemon did not answer".to_owned()),
+    }
+}
+
+/// Starts the daemon when none runs in `dir`, detached from this connection: it must survive
+/// the SSH session dropping, so it gets its own session and no inherited terminal.
+pub fn ensure(dir: &Path) -> Result<(), String> {
+    if is_running(dir) {
+        let version = std::fs::read_to_string(dir.join(VERSION_FILE)).unwrap_or_default();
+        if version.trim() == crate::RELEASE {
+            return Ok(());
+        }
+        // Another server version's daemon: use it while it holds sessions, replace it when empty.
+        if let Ok(mut client) = connect(dir) {
+            let empty = matches!(exchange(&mut client, &DaemonRequest::List), Ok(Message::Sessions { ids }) if ids.is_empty());
+            if empty {
+                let _ = client.send(&DaemonRequest::Shutdown);
+                let deadline = Instant::now() + LAUNCH_WAIT;
+                while is_running(dir) && Instant::now() < deadline {
+                    std::thread::sleep(POLL);
+                }
+            } else {
+                return Ok(());
+            }
+        }
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut command = Command::new(executable);
+    command
+        .arg("--pty-daemon")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    detach(&mut command);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    let deadline = Instant::now() + LAUNCH_WAIT;
+    loop {
+        if client::connect(dir).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("the terminal daemon did not start".to_owned());
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid only affects the child being exec'd.
+    unsafe {
+        command.pre_exec(|| match rustix::process::setsid() {
+            Ok(_) => Ok(()),
+            Err(error) => Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                error.to_string(),
+            )),
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn detach(_command: &mut Command) {}
+
+pub fn create(
+    session: &str,
+    cwd: &str,
+    program: &str,
+    args: &[String],
+    env: &[(String, String)],
+    cols: u16,
+    rows: u16,
+) -> Result<Option<u32>, String> {
+    let dir = dir();
+    ensure(&dir)?;
+    let mut client = connect(&dir)?;
+    let program = if program.is_empty() {
+        host_shell()
+    } else {
+        program.to_owned()
+    };
+    match exchange(
+        &mut client,
+        &DaemonRequest::Create {
+            id: session.to_owned(),
+            cwd: cwd.to_owned(),
+            program,
+            args: args.to_vec(),
+            env: env.to_vec(),
+            cols,
+            rows,
+            outside_app: false,
+        },
+    ) {
+        Ok(Message::Created { pid, .. }) => Ok(pid),
+        Err(message) if message.contains("already exists") => Ok(None),
+        Err(message) => Err(message),
+        Ok(other) => Err(format!("the terminal daemon answered {other:?}")),
+    }
+}
+
+/// The sessions the running daemon holds. None running (or no daemon) is an empty list:
+/// asking never starts the daemon, so a reconnect cannot launch anything.
+pub fn list() -> Result<Vec<String>, String> {
+    let dir = dir();
+    let Ok(mut client) = connect(&dir) else {
+        return Ok(Vec::new());
+    };
+    match exchange(&mut client, &DaemonRequest::List) {
+        Ok(Message::Sessions { ids }) => Ok(ids),
+        Ok(other) => Err(format!("the terminal daemon answered {other:?}")),
+        Err(message) => Err(message),
+    }
+}
+
+pub fn kill(session: &str) -> Result<(), String> {
+    let dir = dir();
+    let Ok(mut client) = connect(&dir) else {
+        return Ok(());
+    };
+    match exchange(
+        &mut client,
+        &DaemonRequest::Kill {
+            id: session.to_owned(),
+        },
+    ) {
+        Ok(Message::Ok) => Ok(()),
+        Err(message) if message.contains("no session") => Ok(()),
+        Err(message) => Err(message),
+        Ok(other) => Err(format!("the terminal daemon answered {other:?}")),
+    }
+}
+
+/// A client attached to the daemon for streaming one session's output. `None` when no daemon
+/// runs: attaching never starts one, because a session can only exist in a running daemon.
+pub fn attach_client() -> Result<Client, String> {
+    connect(&dir())
+}

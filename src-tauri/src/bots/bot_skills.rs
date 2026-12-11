@@ -285,8 +285,10 @@ fn stage_proposal(source: &Path, staging: &Path) -> Result<Proposal, BotError> {
         .map(|file| {
             file.strip_prefix(staging)
                 .unwrap_or(file)
-                .to_string_lossy()
-                .into_owned()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
         })
         .collect();
     Ok(Proposal {

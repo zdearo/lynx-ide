@@ -1,0 +1,205 @@
+//! Opt-in check against a real SSH host: `LYNX_REMOTE_REAL_HOST=<alias> cargo test real_host -- --ignored`.
+//! It writes only `/tmp/lynx-test-*` and the Lynx Server directory on that host.
+
+use lynx_core::changes::change_list::ChangedFile;
+use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
+use std::io::Write;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use lynx_server::protocol::ServerEvent;
+use lynx_server::rpc::Operation;
+
+use super::{hosts::RemoteHost, server_connection::ConnectionStatus, server_fixture, ssh};
+use crate::terminal::remote_pty;
+
+fn on_host(alias: &str, script: &str) -> String {
+    let output = ssh::command(alias)
+        .unwrap()
+        .args(["-o", "ClearAllForwardings=yes", "--", alias, script])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{script}: {} {} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn real_host() -> (String, RemoteHost) {
+    let alias = std::env::var("LYNX_REMOTE_REAL_HOST").expect("LYNX_REMOTE_REAL_HOST");
+    let host = RemoteHost {
+        id: uuid::Uuid::new_v4().to_string(),
+        label: "Real host".into(),
+        alias: alias.clone(),
+        server_directory: None,
+        status: ConnectionStatus::default(),
+        connection_detail: None,
+    };
+    (alias, host)
+}
+
+/// Reads the terminal until `marker` shows up; the reader blocks, so it runs on its own thread.
+fn read_until(reader: &mut (dyn std::io::Read + Send), marker: &str) -> Result<(), String> {
+    let mut seen = Vec::new();
+    let mut buffer = [0; 4096];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Err(format!("terminal ended before {marker}")),
+            Ok(read) => seen.extend_from_slice(&buffer[..read]),
+            Err(error) => return Err(error.to_string()),
+        }
+        if String::from_utf8_lossy(&seen).contains(marker) {
+            return Ok(());
+        }
+    }
+    Err(format!("no {marker} in {}", String::from_utf8_lossy(&seen)))
+}
+
+#[test]
+#[ignore = "needs LYNX_REMOTE_REAL_HOST, an SSH alias of a disposable Linux host with git"]
+fn real_host_terminal_survives_the_server_dying() {
+    let (alias, host) = real_host();
+    let endpoint = server_fixture::endpoint(&host).unwrap();
+    let id = format!("real-host-{}", uuid::Uuid::new_v4().simple());
+    let mut process = remote_pty::spawn(
+        &endpoint,
+        &id,
+        "/tmp",
+        (80, 24),
+        &crate::agents::hook_hub::HookHub::disabled(),
+    )
+    .unwrap();
+    // The typed line is echoed too: build the marker in the shell so only the output has it whole.
+    process
+        .writer
+        .write_all(b"echo before-$((40+2))\n")
+        .unwrap();
+    process.writer.flush().unwrap();
+    read_until(process.reader.as_mut(), "before-42").unwrap();
+
+    // The connection drops; the host's PTY daemon keeps the shell and the link reattaches.
+    on_host(&alias, "pkill -f '[l]ynx-server --stdio' || true");
+    process.writer.write_all(b"echo after-$((40+3))\n").unwrap();
+    process.writer.flush().unwrap();
+    let survived = read_until(process.reader.as_mut(), "after-43");
+    let _ = process.killer.kill();
+    survived.unwrap();
+}
+
+#[test]
+#[ignore = "needs LYNX_REMOTE_REAL_HOST, an SSH alias of a disposable Linux host with git"]
+fn real_host_watcher_reports_a_file_written_on_the_host() {
+    let (alias, host) = real_host();
+    let repo = format!("/tmp/lynx-test-{}", uuid::Uuid::new_v4().simple());
+    on_host(
+        &alias,
+        &format!("set -e; mkdir -p {repo}; git init -q -b main {repo}"),
+    );
+    let endpoint = server_fixture::endpoint(&host).unwrap();
+    let (sender, events) = mpsc::channel();
+    let sender = std::sync::Mutex::new(sender);
+    let watch = endpoint.watch(
+        repo.clone(),
+        Arc::new(move |event| {
+            let _ = sender.lock().unwrap().send(event);
+        }),
+    );
+    // Subscribing has no answer: write until the watcher, started meanwhile, sees a file.
+    let mut seen = None;
+    for n in 0..20 {
+        on_host(&alias, &format!("echo x > {repo}/new-{n}.txt"));
+        if let Ok(event) = events.recv_timeout(Duration::from_secs(1)) {
+            seen = Some(event);
+            break;
+        }
+    }
+    drop(watch);
+    on_host(&alias, &format!("rm -rf {repo}"));
+    match seen {
+        Some(ServerEvent::WatchChanged { directories, .. }) => {
+            assert!(directories.contains(&String::new()), "{directories:?}")
+        }
+        _ => panic!("expected a watch event on the host"),
+    }
+}
+
+#[test]
+#[ignore = "needs LYNX_REMOTE_REAL_HOST, an SSH alias of a disposable Linux host with git"]
+fn real_host_runs_worktree_operations_and_reconnects() {
+    let (alias, host) = real_host();
+    let repo = format!("/tmp/lynx-test-{}", uuid::Uuid::new_v4().simple());
+    on_host(
+        &alias,
+        &format!(
+            "set -e; mkdir -p {repo}; cd {repo}; git init -q -b main; git config user.name 'Lynx Test'; \
+             git config user.email test@example.invalid; git config commit.gpgSign false; \
+             printf 'before\\n' > readme.txt; git add readme.txt; git commit -qm Initial"
+        ),
+    );
+
+    let result = std::panic::catch_unwind(|| {
+        let checkout = server_fixture::inspect(&host, &repo).unwrap();
+        let listing: DirectoryListing = server_fixture::call(
+            &host,
+            &checkout,
+            Operation::Directory {
+                path: String::new(),
+            },
+        )
+        .unwrap();
+        assert!(
+            serde_json::to_string(&listing)
+                .unwrap()
+                .contains("readme.txt")
+        );
+        let path = String::from("readme.txt");
+        let read: FileText =
+            server_fixture::call(&host, &checkout, Operation::Read { path: path.clone() }).unwrap();
+        assert_eq!(read.content, "before\n");
+        let _: FileText = server_fixture::call(
+            &host,
+            &checkout,
+            Operation::Write {
+                path: path.clone(),
+                content: "after\n".into(),
+                expected_hash: Some(read.hash),
+            },
+        )
+        .unwrap();
+        let (changes, _): (Vec<ChangedFile>, Option<String>) =
+            server_fixture::call(&host, &checkout, Operation::Status).unwrap();
+        assert_eq!(changes[0].path, path);
+        let _: () =
+            server_fixture::call(&host, &checkout, Operation::Stage { paths: vec![path] }).unwrap();
+        let _: () = server_fixture::call(
+            &host,
+            &checkout,
+            Operation::Commit {
+                summary: "Update README".into(),
+                description: String::new(),
+                amend: false,
+                allow_pushed: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            on_host(&alias, &format!("git -C {repo} log -1 --format=%s")),
+            "Update README"
+        );
+
+        // The server dies under the app: the next call reconnects on its own.
+        on_host(&alias, "pkill -f '[l]ynx-server --stdio' || true");
+        let (changes, _): (Vec<ChangedFile>, Option<String>) =
+            server_fixture::call(&host, &checkout, Operation::Status).unwrap();
+        assert!(changes.is_empty());
+    });
+    on_host(&alias, &format!("rm -rf {repo}"));
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}

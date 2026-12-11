@@ -9,6 +9,8 @@ use rusqlite::{Connection, params};
 
 use crate::message::{OutsideSession, PendingEvent};
 
+pub type Result<T> = rusqlite::Result<T>;
+
 const FILE: &str = "terminal-history.db";
 /// Events nobody took are dropped after this many seconds.
 const KEEP_EVENTS_SECONDS: i64 = 7 * 24 * 60 * 60;

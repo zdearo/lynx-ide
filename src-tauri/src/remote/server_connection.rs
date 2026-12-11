@@ -1,0 +1,741 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use lynx_server::protocol::{self, Frame, Message, ProtocolError, ServerEvent};
+use lynx_server::rpc::{Request, RpcFailure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use super::server_install::{self, InstallError};
+use super::ssh;
+
+const HEARTBEAT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
+const RPC_TIMEOUT: Duration = Duration::from_secs(260);
+const MAX_PENDING: usize = 8;
+const MAX_STREAMS: usize = 64;
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+const RECOVERY_TIME: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionStatus {
+    Connecting,
+    Connected,
+    Reconnecting,
+    #[default]
+    Offline,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Status {
+    pub state: ConnectionStatus,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConnectionError {
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Rpc(#[from] RpcFailure),
+    #[error("Invalid Lynx Server response: {0}")]
+    Response(#[from] serde_json::Error),
+    #[error(
+        "SSH disconnected before Lynx Server confirmed the operation. Refresh before retrying."
+    )]
+    Disconnected,
+    #[error("Lynx Server did not confirm the operation in time. Refresh before retrying.")]
+    Timeout,
+    #[error("Lynx Server has too many requests in progress. Try again shortly.")]
+    Busy,
+    #[error("{0}")]
+    Backoff(String),
+    #[error("The connection to Lynx Server is unavailable.")]
+    Unavailable,
+}
+
+pub(super) struct Servers {
+    resources: PathBuf,
+    endpoints: Mutex<BTreeMap<String, Arc<Endpoint>>>,
+}
+
+impl Servers {
+    pub(super) fn new(resources: PathBuf) -> Self {
+        Self {
+            resources,
+            endpoints: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub(super) fn endpoint(
+        &self,
+        host: &super::hosts::RemoteHost,
+    ) -> Result<Arc<Endpoint>, String> {
+        let mut endpoints = self
+            .endpoints
+            .lock()
+            .map_err(|_| "The remote connection registry is unavailable")?;
+        Ok(Arc::clone(endpoints.entry(host.id.clone()).or_insert_with(
+            || {
+                Arc::new(Endpoint {
+                    id: host.id.clone(),
+                    alias: host.alias.clone(),
+                    directory: host.server_directory.clone(),
+                    resources: self.resources.clone(),
+                    slot: Mutex::default(),
+                    status: Arc::default(),
+                    closed: AtomicBool::new(false),
+                })
+            },
+        )))
+    }
+
+    pub(super) fn status(&self, id: &str) -> Status {
+        self.endpoints
+            .lock()
+            .ok()
+            .and_then(|endpoints| {
+                endpoints
+                    .get(id)
+                    .and_then(|endpoint| endpoint.status.lock().ok().map(|status| status.clone()))
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn remove(&self, id: &str) {
+        if let Ok(mut endpoints) = self.endpoints.lock()
+            && let Some(endpoint) = endpoints.remove(id)
+        {
+            endpoint.close();
+        }
+    }
+
+    pub(super) fn close(&self) {
+        if let Ok(mut endpoints) = self.endpoints.lock() {
+            for (_, endpoint) in std::mem::take(&mut *endpoints) {
+                endpoint.close();
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    installed: Option<String>,
+    retry_after: Option<(Instant, String)>,
+    connection: Option<Arc<Connection>>,
+}
+
+pub(crate) struct Endpoint {
+    id: String,
+    alias: String,
+    directory: Option<String>,
+    resources: PathBuf,
+    slot: Mutex<Slot>,
+    status: Arc<Mutex<Status>>,
+    closed: AtomicBool,
+}
+
+fn set_status(status: &Mutex<Status>, state: ConnectionStatus, detail: Option<String>) {
+    if let Ok(mut status) = status.lock() {
+        *status = Status { state, detail };
+    }
+}
+
+impl Endpoint {
+    fn close(&self) {
+        // Shut down existing pipes even if an older WorktreeTarget still holds this endpoint.
+        self.closed.store(true, Ordering::Release);
+        if let Ok(mut slot) = self.slot.try_lock()
+            && let Some(connection) = slot.connection.take()
+        {
+            connection.disconnect();
+        }
+    }
+
+    pub(crate) fn connect(&self) -> Result<(), ConnectionError> {
+        self.connection(true).map(|_| ())
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Whether a live multiplexed connection already exists, without opening one.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.slot
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.connection.clone())
+            .is_some_and(|connection| connection.is_live())
+    }
+
+    /// Subscribes to the host watcher's events for one worktree. The subscription survives
+    /// reconnects: the supervisor re-subscribes on the new connection by itself. Dropping the
+    /// returned handle unsubscribes.
+    pub(crate) fn watch(
+        self: &Arc<Self>,
+        path: String,
+        sink: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    ) -> Arc<WatchHandle> {
+        let handle = Arc::new(WatchHandle {
+            closed: AtomicBool::new(false),
+            current: Mutex::new(None),
+        });
+        let endpoint = Arc::clone(self);
+        let supervisor_handle = Arc::clone(&handle);
+        thread::spawn(move || {
+            watch_supervisor(endpoint, path, sink, supervisor_handle);
+        });
+        handle
+    }
+
+    pub(crate) fn connection(&self, explicit: bool) -> Result<Arc<Connection>, ConnectionError> {
+        let mut slot = self.slot.lock().map_err(|_| ConnectionError::Unavailable)?;
+        if self.closed.load(Ordering::Acquire) {
+            return Err(ConnectionError::Unavailable);
+        }
+        if let Some(connection) = &slot.connection
+            && connection.is_live()
+        {
+            return Ok(Arc::clone(connection));
+        }
+        if !explicit
+            && let Some((when, message)) = &slot.retry_after
+            && Instant::now() < *when
+        {
+            return Err(ConnectionError::Backoff(message.clone()));
+        }
+        slot.connection = None;
+        set_status(
+            &self.status,
+            if slot.installed.is_some() {
+                ConnectionStatus::Reconnecting
+            } else {
+                ConnectionStatus::Connecting
+            },
+            None,
+        );
+        let result = self.open(&mut slot);
+        match result {
+            Ok(connection) if !self.closed.load(Ordering::Acquire) => {
+                let connection = Arc::new(connection);
+                slot.retry_after = None;
+                slot.connection = Some(Arc::clone(&connection));
+                set_status(&self.status, ConnectionStatus::Connected, None);
+                Ok(connection)
+            }
+            Ok(_) => Err(ConnectionError::Unavailable),
+            Err(error) => {
+                let status = match &error {
+                    ConnectionError::Install(InstallError::Unsupported(_))
+                    | ConnectionError::Protocol(ProtocolError::Version { .. }) => {
+                        ConnectionStatus::Unsupported
+                    }
+                    _ => ConnectionStatus::Offline,
+                };
+                let delay = if status == ConnectionStatus::Unsupported {
+                    Duration::from_secs(60)
+                } else {
+                    RETRY_DELAY
+                };
+                let detail = error.to_string();
+                slot.retry_after = Some((Instant::now() + delay, detail.clone()));
+                set_status(&self.status, status, Some(detail));
+                Err(error)
+            }
+        }
+    }
+
+    fn open(&self, slot: &mut Slot) -> Result<Connection, ConnectionError> {
+        if let Some(path) = &slot.installed {
+            match Connection::start(&self.alias, path, &self.id, &self.status) {
+                Ok(connection) => return Ok(connection),
+                // A server from an older protocol: install this build's instead of
+                // reporting the host unsupported until the app restarts.
+                Err(ConnectionError::Protocol(ProtocolError::Version { .. })) => {
+                    slot.installed = None;
+                }
+                Err(_) => {}
+            }
+        }
+        let path = server_install::install(
+            &self.alias,
+            self.directory.as_deref(),
+            Path::new(&self.resources),
+        )?;
+        let connection = Connection::start(&self.alias, &path, &self.id, &self.status)?;
+        slot.installed = Some(path);
+        Ok(connection)
+    }
+
+    pub(crate) fn call<T: DeserializeOwned>(&self, request: Request) -> Result<T, ConnectionError> {
+        let id = uuid::Uuid::new_v4();
+        let deadline = Instant::now() + RPC_TIMEOUT;
+        let first = self.connection(false)?;
+        let response = match first.call(id, request.clone(), deadline) {
+            Err(ConnectionError::Disconnected) => {
+                first.disconnect();
+                self.resume(first.journal, id, request, deadline)?
+            }
+            result => result?,
+        };
+        Ok(serde_json::from_value(response)?)
+    }
+
+    fn resume(
+        &self,
+        journal: uuid::Uuid,
+        id: uuid::Uuid,
+        request: Request,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, ConnectionError> {
+        let recover_until = deadline.min(Instant::now() + RECOVERY_TIME);
+        loop {
+            match self.connection(false) {
+                Ok(connection) if connection.journal != journal => {
+                    return Err(ConnectionError::Disconnected);
+                }
+                Ok(connection) => match connection.call(id, request.clone(), deadline) {
+                    Err(ConnectionError::Disconnected) => connection.disconnect(),
+                    result => return result,
+                },
+                Err(
+                    ConnectionError::Install(InstallError::Offline(_))
+                    | ConnectionError::Backoff(_)
+                    | ConnectionError::Disconnected
+                    | ConnectionError::Timeout
+                    | ConnectionError::Io(_),
+                ) => {}
+                Err(error) => return Err(error),
+            }
+            let delay = recover_until.saturating_duration_since(Instant::now());
+            if delay <= RETRY_DELAY {
+                return Err(ConnectionError::Disconnected);
+            }
+            thread::sleep(RETRY_DELAY);
+        }
+    }
+}
+
+type Response = Result<serde_json::Value, RpcFailure>;
+
+struct Pending {
+    replies: BTreeMap<u32, mpsc::SyncSender<Response>>,
+    streams: BTreeMap<u32, mpsc::SyncSender<ServerEvent>>,
+    received: u64,
+    acknowledged: u64,
+    last_frame: Instant,
+    live: bool,
+}
+
+pub(crate) struct Connection {
+    journal: uuid::Uuid,
+    pending: Arc<Mutex<Pending>>,
+    outgoing: Arc<Mutex<Outgoing>>,
+}
+
+struct Outgoing {
+    pipe: mpsc::SyncSender<Vec<u8>>,
+    sent: u64,
+    channel: u32,
+}
+
+impl Connection {
+    fn start(
+        alias: &str,
+        path: &str,
+        host_id: &str,
+        status: &Arc<Mutex<Status>>,
+    ) -> Result<Self, ConnectionError> {
+        let launch = format!(
+            "exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GH_REPO -u GH_HOST -u GH_DEBUG -u GH_FORCE_TTY -u GH_PAGER -u PAGER {} --stdio {}",
+            ssh::shell_word(path),
+            ssh::shell_word(host_id),
+        );
+        let mut child = SshChild(
+            server_install::server_command(alias, &launch)
+                .map_err(InstallError::Offline)?
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        let mut input = child.0.stdin.take().ok_or(ConnectionError::Unavailable)?;
+        let mut output = child.0.stdout.take().ok_or(ConnectionError::Unavailable)?;
+        let (frames, incoming) = mpsc::sync_channel(1);
+        let (pipe, outgoing) = mpsc::sync_channel::<Vec<u8>>(MAX_PENDING + 1);
+        thread::spawn(move || {
+            use std::io::Write;
+            while let Ok(bytes) = outgoing.recv() {
+                if input.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            loop {
+                let frame = protocol::read(&mut output);
+                let finished = !matches!(frame, Ok(Some(_)));
+                if frames.send(frame).is_err() || finished {
+                    break;
+                }
+            }
+        });
+        pipe.try_send(protocol::encode(&Frame::hello())?)
+            .map_err(|_| ConnectionError::Disconnected)?;
+        let journal = incoming
+            .recv_timeout(HANDSHAKE_TIMEOUT)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => ConnectionError::Timeout,
+                mpsc::RecvTimeoutError::Disconnected => ConnectionError::Disconnected,
+            })??
+            .ok_or(ConnectionError::Disconnected)?
+            .check_hello()?
+            .ok_or(ProtocolError::InvalidFrame)?;
+
+        let connection = Self {
+            journal,
+            pending: Arc::new(Mutex::new(Pending {
+                replies: BTreeMap::new(),
+                streams: BTreeMap::new(),
+                received: 0,
+                acknowledged: 0,
+                last_frame: Instant::now(),
+                live: true,
+            })),
+            outgoing: Arc::new(Mutex::new(Outgoing {
+                pipe,
+                sent: 0,
+                channel: 0,
+            })),
+        };
+        connection.watch(child, incoming, Arc::clone(status));
+        Ok(connection)
+    }
+
+    fn disconnect(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.live = false;
+            pending.replies.clear();
+            pending.streams.clear();
+        }
+    }
+
+    /// Registers a stream (watch or terminal) on this connection and returns its channel.
+    /// The registration dies with the connection: the owner re-registers after a reconnect.
+    pub(crate) fn register_stream(
+        &self,
+        events: mpsc::SyncSender<ServerEvent>,
+    ) -> Result<u32, ConnectionError> {
+        let mut outgoing = self
+            .outgoing
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        if !pending.live {
+            return Err(ConnectionError::Disconnected);
+        }
+        if pending.streams.len() >= MAX_STREAMS {
+            return Err(ConnectionError::Busy);
+        }
+        let channel = outgoing
+            .channel
+            .checked_add(1)
+            .ok_or(ConnectionError::Unavailable)?;
+        outgoing.channel = channel;
+        pending.streams.insert(channel, events);
+        Ok(channel)
+    }
+
+    pub(crate) fn unregister_stream(&self, channel: u32) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.streams.remove(&channel);
+        }
+    }
+
+    /// Sends one stream frame (subscribe, attach, input) on a registered channel.
+    pub(crate) fn send_on(&self, channel: u32, body: Message) -> Result<(), ConnectionError> {
+        let mut outgoing = self
+            .outgoing
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        let pending = self
+            .pending
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        if !pending.live {
+            return Err(ConnectionError::Disconnected);
+        }
+        outgoing.send(channel, pending.received, body)
+    }
+
+    fn is_live(&self) -> bool {
+        self.pending.lock().is_ok_and(|pending| pending.live)
+    }
+
+    fn call(
+        &self,
+        id: uuid::Uuid,
+        request: Request,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, ConnectionError> {
+        if deadline <= Instant::now() {
+            return Err(ConnectionError::Timeout);
+        }
+        let (reply, response) = mpsc::sync_channel(1);
+        let channel = {
+            let mut outgoing = self
+                .outgoing
+                .lock()
+                .map_err(|_| ConnectionError::Unavailable)?;
+            let mut pending = self
+                .pending
+                .lock()
+                .map_err(|_| ConnectionError::Unavailable)?;
+            if !pending.live {
+                return Err(ConnectionError::Disconnected);
+            }
+            if pending.replies.len() >= MAX_PENDING {
+                return Err(ConnectionError::Busy);
+            }
+            let channel = outgoing
+                .channel
+                .checked_add(1)
+                .ok_or(ConnectionError::Unavailable)?;
+            outgoing.send(
+                channel,
+                pending.received,
+                Message::Request {
+                    id,
+                    request: Box::new(request),
+                },
+            )?;
+            outgoing.channel = channel;
+            pending.replies.insert(channel, reply);
+            channel
+        };
+        match response.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => Ok(result?),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ConnectionError::Disconnected),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut pending) = self.pending.lock() {
+                    pending.replies.remove(&channel);
+                }
+                Err(ConnectionError::Timeout)
+            }
+        }
+    }
+
+    fn watch(
+        &self,
+        child: SshChild,
+        incoming: mpsc::Receiver<Result<Option<Frame>, ProtocolError>>,
+        status: Arc<Mutex<Status>>,
+    ) {
+        // Storing just a Weak reference here lets dropping the endpoint shut down SSH.
+        let weak = Arc::downgrade(&self.pending);
+        let outgoing = Arc::downgrade(&self.outgoing);
+        thread::spawn(move || {
+            let _child = child;
+            let mut next_ping = Instant::now() + HEARTBEAT;
+            loop {
+                match incoming.recv_timeout(next_ping.saturating_duration_since(Instant::now())) {
+                    Ok(Ok(Some(frame))) => {
+                        let Some(pending) = weak.upgrade() else { break };
+                        let Some(outgoing) = outgoing.upgrade() else {
+                            break;
+                        };
+                        let Ok(outgoing) = outgoing.lock() else { break };
+                        let Ok(mut pending) = pending.lock() else {
+                            break;
+                        };
+                        if !pending.live
+                            || frame.seq != pending.received + 1
+                            || frame.ack < pending.acknowledged
+                            || frame.ack > outgoing.sent
+                        {
+                            break;
+                        }
+                        pending.received = frame.seq;
+                        pending.acknowledged = frame.ack;
+                        pending.last_frame = Instant::now();
+                        match (frame.channel, frame.body) {
+                            (0, Message::Pong) => {}
+                            (channel, Message::Response(response)) if channel != 0 => {
+                                if let Some(reply) = pending.replies.remove(&channel) {
+                                    let _ = reply.try_send(response);
+                                }
+                            }
+                            (channel, Message::Event(event)) if channel != 0 => {
+                                // A late event can arrive after its stream was detached.
+                                if let Some(events) = pending.streams.get(&channel) {
+                                    let _ = events.try_send(event);
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => break,
+                }
+                if Instant::now() >= next_ping {
+                    next_ping = Instant::now() + HEARTBEAT;
+                    let Some(outgoing) = outgoing.upgrade() else {
+                        break;
+                    };
+                    let Some(pending) = weak.upgrade() else { break };
+                    let Ok(mut outgoing) = outgoing.lock() else {
+                        break;
+                    };
+                    let Ok(pending) = pending.lock() else { break };
+                    if !pending.live
+                        || pending.last_frame.elapsed() >= HEARTBEAT * 3
+                        || outgoing.send(0, pending.received, Message::Ping).is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+            if let Some(pending) = weak.upgrade()
+                && let Ok(mut pending) = pending.lock()
+                && pending.live
+            {
+                set_status(
+                    &status,
+                    ConnectionStatus::Offline,
+                    Some(ConnectionError::Disconnected.to_string()),
+                );
+                pending.live = false;
+                pending.replies.clear();
+                pending.streams.clear();
+            }
+        });
+    }
+}
+
+impl Outgoing {
+    fn send(&mut self, channel: u32, ack: u64, body: Message) -> Result<(), ConnectionError> {
+        let seq = self.sent + 1;
+        let frame = protocol::encode(&Frame {
+            channel,
+            seq,
+            ack,
+            body,
+        })?;
+        self.pipe.try_send(frame).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => ConnectionError::Busy,
+            mpsc::TrySendError::Disconnected(_) => ConnectionError::Disconnected,
+        })?;
+        self.sent = seq;
+        Ok(())
+    }
+}
+
+struct SshChild(Child);
+
+impl Drop for SshChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// One worktree subscription. Dropping it unsubscribes on the host.
+pub(crate) struct WatchHandle {
+    closed: AtomicBool,
+    current: Mutex<Option<(Arc<Connection>, u32)>>,
+}
+
+impl Drop for WatchHandle {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if let Ok(mut current) = self.current.lock()
+            && let Some((connection, channel)) = current.take()
+        {
+            let _ = connection.send_on(channel, Message::WatchStop);
+            connection.unregister_stream(channel);
+        }
+    }
+}
+
+fn watch_supervisor(
+    endpoint: Arc<Endpoint>,
+    path: String,
+    sink: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    handle: Arc<WatchHandle>,
+) {
+    loop {
+        if handle.closed.load(Ordering::Acquire) || endpoint.is_closed() {
+            return;
+        }
+        let connection = match endpoint.connection(false) {
+            Ok(connection) => connection,
+            Err(_) => {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
+        let (events, incoming) = mpsc::sync_channel(64);
+        let channel = match connection.register_stream(events) {
+            Ok(channel) => channel,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        };
+        if let Ok(mut current) = handle.current.lock() {
+            *current = Some((Arc::clone(&connection), channel));
+        }
+        if connection
+            .send_on(channel, Message::WatchSubscribe { path: path.clone() })
+            .is_err()
+        {
+            connection.unregister_stream(channel);
+            if let Ok(mut current) = handle.current.lock() {
+                *current = None;
+            }
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        let mut failed = false;
+        loop {
+            if handle.closed.load(Ordering::Acquire) {
+                break;
+            }
+            match incoming.recv_timeout(Duration::from_millis(500)) {
+                Ok(event) => {
+                    failed = matches!(event, ServerEvent::WatchError { .. });
+                    sink(event);
+                    if failed {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        connection.unregister_stream(channel);
+        if let Ok(mut current) = handle.current.lock() {
+            *current = None;
+        }
+        // A watcher the host could not start stays stopped; the caller's slow read covers it.
+        if failed || handle.closed.load(Ordering::Acquire) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}

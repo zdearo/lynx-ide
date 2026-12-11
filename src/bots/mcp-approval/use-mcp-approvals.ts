@@ -80,12 +80,12 @@ export function useMcpApprovals(
       setError(null);
       try {
         await unwrap(
-          commands.botsMcpAnswer(
-            botId,
-            { kind, id },
-            requestId,
-            approve ? "approve" : "reject",
-          ),
+          commands.botsMcpAnswer({
+            bot: botId,
+            conversation: { kind, id },
+            id: requestId,
+            decision: approve ? "approve" : "reject",
+          }),
         );
         setState((current) =>
           current.key === key

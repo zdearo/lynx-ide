@@ -5,15 +5,13 @@ use tauri::State;
 use crate::error::{AppError, IpcError};
 use crate::git::worktree_manager::RepoRefs;
 use crate::process::blocking_task::run_blocking;
-use crate::remote::{
-    RemoteState, project,
-    workspace_view::{self, PROJECT_PREFIX, worktree_id_for_key},
-};
+use crate::remote::{RemoteState, workspace_view::PROJECT_PREFIX};
 use crate::terminal::terminal_manager::TerminalManager;
 
 use super::linked_folders::LinkedFolderPreview;
 use super::workspace_models::{Folder, RemoveWorktreeResult, Repo, WorktreeInfo};
 use super::workspace_service::WorkspaceService;
+use super::worktree_target::WorktreeTarget;
 
 #[tauri::command]
 #[specta::specta]
@@ -123,60 +121,7 @@ pub async fn create_worktree(
     let service = service.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if !repo_id.starts_with(PROJECT_PREFIX) {
-            return service.create_worktree(&repo_id, &name, base_ref.as_deref());
-        }
-        let local = service.list_repos()?;
-        let view = remote.projects_view(&local).map_err(AppError::TaskFailed)?;
-        let main = view
-            .worktrees
-            .get(&repo_id)
-            .and_then(|items| items.first())
-            .ok_or_else(|| AppError::RepoNotFound(repo_id.clone()))?;
-        let (host, source) = remote
-            .workspace_for_key(&main.path)
-            .map_err(AppError::TaskFailed)?
-            .ok_or_else(|| AppError::WorktreeNotFound(main.path.clone()))?;
-        let branch = name.trim();
-        if base_ref
-            .as_deref()
-            .is_some_and(|base| Some(base) != source.checkout.branch.as_deref())
-        {
-            return Err(AppError::ChangeRefused(
-                "Choose the current branch of this remote project as the starting point.",
-            ));
-        }
-        let (parent, _) = source
-            .checkout
-            .path
-            .rsplit_once('/')
-            .ok_or(AppError::ChangeRefused(
-                "This SSH project has no usable parent folder.",
-            ))?;
-        let slug: String = branch
-            .chars()
-            .take(80)
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '-'
-                }
-            })
-            .collect();
-        let suffix = uuid::Uuid::new_v5(
-            &uuid::Uuid::NAMESPACE_URL,
-            format!("{repo_id}/{branch}").as_bytes(),
-        )
-        .simple()
-        .to_string();
-        let path = format!("{parent}/lynx-{slug}-{}", &suffix[..8]);
-        let checkout = project::create_worktree(&host.alias, &source.checkout, &path, branch)
-            .map_err(AppError::TaskFailed)?;
-        let next = remote
-            .remember_related(&host, checkout, source)
-            .map_err(AppError::TaskFailed)?;
-        Ok(workspace_view::info(&next, &host, false))
+        WorktreeTarget::create_worktree(&service, &remote, repo_id, name, base_ref)
     })
     .await
 }
@@ -195,27 +140,14 @@ pub async fn remove_worktree(
     let remote = Arc::clone(remote.inner());
     let terminals = terminals.inner().clone();
     run_blocking(move || {
-        if let Some(id) = worktree_id_for_key(&worktree_path).map_err(AppError::TaskFailed)? {
-            let local = service.list_repos()?;
-            let view = remote.projects_view(&local).map_err(AppError::TaskFailed)?;
-            let item = view
-                .worktrees
-                .get(&repo_id)
-                .and_then(|items| items.iter().find(|item| item.path == worktree_path))
-                .ok_or_else(|| AppError::WorktreeNotFound(worktree_path.clone()))?;
-            if item.is_main {
-                return Err(AppError::CannotRemoveMainWorktree);
-            }
-            remote
-                .forget_worktree_key(id, &terminals)
-                .map_err(AppError::TaskFailed)?;
-            return Ok(RemoveWorktreeResult {
-                branch: item.branch.clone(),
-                branch_deleted: false,
-                branch_kept_reason: None,
-            });
-        }
-        service.remove_worktree(&repo_id, &worktree_path, force)
+        WorktreeTarget::remove_worktree(
+            &service,
+            &remote,
+            &terminals,
+            repo_id,
+            worktree_path,
+            force,
+        )
     })
     .await
 }

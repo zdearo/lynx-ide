@@ -5,20 +5,22 @@ mod bootstrap;
 pub mod host_commands;
 mod host_setup;
 pub mod hosts;
-pub(crate) mod persistent_terminal;
 pub mod preview;
-pub mod project;
+#[cfg(all(test, unix))]
+mod real_host_tests;
+mod registry;
+pub(crate) mod server_connection;
+#[cfg(all(test, unix))]
+mod server_fixture;
+mod server_install;
 pub mod ssh;
+mod ssh_io;
 pub mod terminal;
-pub(crate) mod worker;
-pub(crate) mod worker_stream;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::{self, Read, Write};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -27,16 +29,16 @@ use specta::Type;
 use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
-use crate::browser::{BrowserPageInfo, BrowserService, PageOwner};
+use crate::browser::{BrowserService, PageOwner};
 use crate::workspace::workspace_service::WorkspaceService;
 
+use crate::persistence::AppDatabase;
 use hosts::{HostRegistry, RemoteHost};
-use preview::{RemotePreview, RemotePreviewState, RemotePreviews};
-use project::{RemoteCheckout, RemoteFileDocument, RemoteFileEntry, RemoteGitFile, RemoteWorktree};
+use lynx_server::rpc::{Operation, RemoteCheckout, Request, validate_origin};
+use preview::{EndpointOpener, RemotePreview, RemotePreviews};
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
 const MAX_CHECKOUTS: usize = 128;
-const MAX_CHECKOUT_FILE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -69,15 +71,9 @@ impl ProjectPlacement {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct CheckoutDocument {
-    version: u8,
-    workspaces: Vec<RemoteWorkspace>,
-}
-
 pub struct RemoteState {
     hosts: HostRegistry,
-    checkout_file: PathBuf,
+    servers: server_connection::Servers,
     registry: Mutex<()>,
     terminal_starts: Mutex<BTreeMap<String, usize>>,
     previews: RemotePreviews,
@@ -86,11 +82,13 @@ pub struct RemoteState {
 }
 
 impl RemoteState {
-    pub fn new(profile: PathBuf) -> Self {
-        let directory = profile.join("remote");
+    pub fn new(profile: PathBuf, database: Arc<AppDatabase>, resources: PathBuf) -> Self {
         Self {
-            hosts: HostRegistry::new(directory.join("hosts.json")),
-            checkout_file: directory.join("checkouts.json"),
+            hosts: HostRegistry(Arc::new(registry::Registry::new(
+                database,
+                profile.join("remote"),
+            ))),
+            servers: server_connection::Servers::new(resources),
             registry: Mutex::new(()),
             terminal_starts: Mutex::new(BTreeMap::new()),
             previews: RemotePreviews::default(),
@@ -107,59 +105,26 @@ impl RemoteState {
     }
 
     fn checkouts(&self) -> Result<Vec<RemoteWorkspace>, String> {
-        let file = match fs::File::open(&self.checkout_file) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("Could not read remote checkouts: {error}")),
-            Ok(file) => file,
-        };
-        let mut bytes = Vec::new();
-        file.take((MAX_CHECKOUT_FILE + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("Could not read remote checkouts: {error}"))?;
-        if bytes.len() > MAX_CHECKOUT_FILE {
-            return Err("The remote checkout list is too large; it was not changed".to_owned());
-        }
-        let document: CheckoutDocument = serde_json::from_slice(&bytes)
-            .map_err(|_| "The remote checkout list is invalid; it was not changed".to_owned())?;
-        let mut ids = BTreeSet::new();
-        if document.version != 1
-            || document.workspaces.len() > MAX_CHECKOUTS
-            || document.workspaces.iter().any(|workspace| {
-                Uuid::parse_str(&workspace.id).is_err()
-                    || Uuid::parse_str(&workspace.host_id).is_err()
-                    || !ids.insert(&workspace.id)
-            })
-        {
-            return Err("The remote checkout list is invalid; it was not changed".to_owned());
-        }
-        Ok(document.workspaces)
+        self.hosts.0.checkouts().map_err(|error| error.to_string())
     }
 
     fn store_checkouts(&self, workspaces: Vec<RemoteWorkspace>) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&CheckoutDocument {
-            version: 1,
-            workspaces,
-        })
-        .map_err(|_| "Could not encode remote checkouts".to_owned())?;
-        if bytes.len() > MAX_CHECKOUT_FILE {
-            return Err("The remote checkout list is too large".to_owned());
-        }
-        let directory = self
-            .checkout_file
-            .parent()
-            .expect("checkout file has a directory");
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Could not create remote settings: {error}"))?;
-        let mut pending = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|error| format!("Could not save remote checkouts: {error}"))?;
-        pending
-            .write_all(&bytes)
-            .and_then(|_| pending.as_file().sync_all())
-            .map_err(|error| format!("Could not save remote checkouts: {error}"))?;
-        pending
-            .persist(&self.checkout_file)
-            .map_err(|error| format!("Could not save remote checkouts: {}", error.error))?;
-        Ok(())
+        self.hosts
+            .0
+            .store_checkouts(&workspaces)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn endpoint(
+        &self,
+        host: &RemoteHost,
+    ) -> Result<Arc<server_connection::Endpoint>, String> {
+        let _gate = self
+            .registry
+            .lock()
+            .map_err(|_| "Remote registry is unavailable")?;
+        let current = self.hosts.get(&host.id)?;
+        self.servers.endpoint(&current)
     }
 
     fn remember(
@@ -237,15 +202,6 @@ impl RemoteState {
         Ok((self.hosts.get(&workspace.host_id)?, workspace))
     }
 
-    fn ready_preview(&self, id: &str, checkout_id: &str) -> Result<RemotePreview, String> {
-        let (host, _) = self.workspace(checkout_id)?;
-        let preview = self.previews.get(id)?;
-        if preview.host_id != host.id || preview.state != RemotePreviewState::Ready {
-            return Err("This preview is not connected to the selected host".to_owned());
-        }
-        Ok(preview)
-    }
-
     fn drop_closed_preview_pages(&self, browser: &BrowserService) {
         let stale = if let Ok(mut pages) = self.preview_pages.lock() {
             let mut stale = Vec::new();
@@ -269,6 +225,7 @@ impl RemoteState {
     }
 
     pub fn shutdown(&self) {
+        self.servers.close();
         self.previews.shutdown();
         self.terminals.close_all();
     }
@@ -286,7 +243,16 @@ async fn work<T: Send + 'static>(
 #[specta::specta]
 pub async fn remote_hosts(state: State<'_, Arc<RemoteState>>) -> Result<Vec<RemoteHost>, String> {
     let state = Arc::clone(state.inner());
-    work(move || state.hosts.list()).await
+    work(move || {
+        let mut hosts = state.hosts.list()?;
+        for host in &mut hosts {
+            let status = state.servers.status(&host.id);
+            host.status = status.state;
+            host.connection_detail = status.detail;
+        }
+        Ok(hosts)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -296,6 +262,7 @@ pub async fn remote_host_save(
     id: Option<String>,
     label: String,
     alias: String,
+    server_directory: Option<String>,
 ) -> Result<RemoteHost, String> {
     let state = Arc::clone(state.inner());
     work(move || {
@@ -303,7 +270,18 @@ pub async fn remote_host_save(
             .registry
             .lock()
             .map_err(|_| "Remote registry is unavailable")?;
-        state.hosts.save(id.as_deref(), &label, &alias)
+        let previous = id.as_deref().map(|id| state.hosts.get(id)).transpose()?;
+        let mut host =
+            state
+                .hosts
+                .save(id.as_deref(), &label, &alias, server_directory.as_deref())?;
+        if previous.is_some_and(|previous| previous.server_directory != host.server_directory) {
+            state.servers.remove(&host.id);
+        }
+        let status = state.servers.status(&host.id);
+        host.status = status.state;
+        host.connection_detail = status.detail;
+        Ok(host)
     })
     .await
 }
@@ -333,6 +311,7 @@ pub async fn remote_host_remove(
         }
         let removed = state.hosts.remove(&id)?;
         if removed {
+            state.servers.remove(&id);
             use crate::workspace::sidebar_icons::{self, SidebarIconKind};
             sidebar_icons::forget(&service, SidebarIconKind::Host, &id);
             state
@@ -353,7 +332,14 @@ pub async fn remote_host_probe(
     id: String,
 ) -> Result<(), String> {
     let state = Arc::clone(state.inner());
-    work(move || ssh::probe(&state.hosts.get(&id)?.alias)).await
+    work(move || {
+        let host = state.hosts.get(&id)?;
+        state
+            .endpoint(&host)?
+            .connect()
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -404,22 +390,6 @@ pub async fn remote_checkouts(
     work(move || state.checkouts()).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_checkout_open(
-    state: State<'_, Arc<RemoteState>>,
-    host_id: String,
-    path: String,
-) -> Result<RemoteWorkspace, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let host = state.hosts.get(&host_id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
-        state.remember(&host, checkout, None)
-    })
-    .await
-}
-
 fn project_scope(id: Option<String>) -> Result<Option<String>, String> {
     if id.as_deref().is_some_and(|id| Uuid::parse_str(id).is_err()) {
         return Err("Choose a valid Projects workspace".to_owned());
@@ -439,7 +409,10 @@ pub async fn remote_project_import(
     let state = Arc::clone(state.inner());
     work(move || {
         let host = state.hosts.get(&host_id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Inspect { path })
+            .map_err(|error| error.to_string())?;
         state.remember(
             &host,
             checkout,
@@ -467,7 +440,11 @@ pub async fn remote_project_clone(
         if state.checkouts()?.len() >= MAX_CHECKOUTS {
             return Err("Remove a saved checkout before adding another".to_owned());
         }
-        let checkout = bootstrap::clone_project(&host.alias, &url)?;
+        let origin = validate_origin(&url)?.to_owned();
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Clone { origin })
+            .map_err(|error| error.to_string())?;
         // The validated origin path is a clearer name than its internal cache directory.
         let leaf = url
             .trim_end_matches('/')
@@ -514,8 +491,9 @@ pub async fn remote_create_project_worktree(
         if state.checkouts()?.len() >= MAX_CHECKOUTS {
             return Err("Remove a saved checkout before adding another".to_owned());
         }
+        let endpoint = state.endpoint(&host)?;
         let checkout =
-            bootstrap::create_worktree(&host.alias, Path::new(&repo.path), &base, &branch)?;
+            bootstrap::create_worktree(&endpoint, Path::new(&repo.path), &base, &branch)?;
         state.remember(
             &host,
             checkout,
@@ -528,157 +506,124 @@ pub async fn remote_create_project_worktree(
     .await
 }
 
+fn remote_parts(
+    state: &RemoteState,
+    worktree_path: &str,
+) -> Result<
+    (
+        RemoteHost,
+        RemoteWorkspace,
+        Arc<server_connection::Endpoint>,
+    ),
+    String,
+> {
+    match crate::workspace::worktree_target::WorktreeTarget::from_key(
+        Some(state),
+        worktree_path,
+        "SSH worktrees are unavailable.",
+    )? {
+        crate::workspace::worktree_target::WorktreeTarget::Remote(host, entry, endpoint) => {
+            Ok((host, *entry, endpoint))
+        }
+        crate::workspace::worktree_target::WorktreeTarget::Local(_) => {
+            Err("This worktree is not on an SSH host".to_owned())
+        }
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
-pub async fn remote_project_worktree_open(
+pub async fn remote_worktree_ports(
     state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<RemoteWorkspace, String> {
+    worktree_path: String,
+) -> Result<Vec<u16>, String> {
     let state = Arc::clone(state.inner());
     work(move || {
-        let (host, source) = state.workspace(&id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
-        if checkout.git_common_dir != source.checkout.git_common_dir
-            || checkout.git_identity != source.checkout.git_identity
+        let (_, entry, endpoint) = remote_parts(&state, &worktree_path)?;
+        endpoint
+            .call(Request::Worktree {
+                checkout: entry.checkout,
+                operation: Operation::Ports,
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_worktree_preview_open(
+    state: State<'_, Arc<RemoteState>>,
+    browser: State<'_, Arc<BrowserService>>,
+    worktree_path: String,
+    port: u16,
+) -> Result<crate::browser::BrowserPageInfo, String> {
+    let state = Arc::clone(state.inner());
+    let browser = Arc::clone(browser.inner());
+    work(move || {
+        let (host, _, endpoint) = remote_parts(&state, &worktree_path)?;
+        let preview = state
+            .previews
+            .start(host, Arc::new(EndpointOpener(endpoint)), port)?;
+        // The page opens only on a ready tunnel, and is rechecked after creation:
+        // a tunnel that drops in between must not leave a page behind.
+        let ready = |state: &RemoteState| {
+            state
+                .previews
+                .get(&preview.id)
+                .ok()
+                .filter(|current| current.state == preview::RemotePreviewState::Ready)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let current = loop {
+            if let Some(current) = ready(&state) {
+                break current;
+            }
+            if std::time::Instant::now() >= deadline {
+                let detail = state
+                    .previews
+                    .get(&preview.id)
+                    .ok()
+                    .and_then(|current| current.detail)
+                    .unwrap_or_else(|| "The preview tunnel did not connect.".to_owned());
+                return Err(detail);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let owner = PageOwner::Workspace {
+            worktree_path: worktree_path.clone(),
+        };
         {
-            return Err("This worktree does not belong to the selected remote project".to_owned());
+            let pages = state
+                .preview_pages
+                .lock()
+                .map_err(|_| "Preview pages are unavailable")?;
+            if let Some(existing) = pages
+                .get(&preview.id)
+                .and_then(|page| browser.page_info(*page))
+                && existing.owner == owner
+                && ready(&state).is_some()
+            {
+                return Ok(existing);
+            }
         }
-        state.remember(&host, checkout, Some(ProjectPlacement::related_to(source)))
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_checkout_remove(
-    state: State<'_, Arc<RemoteState>>,
-    canvas_terminals: State<'_, crate::terminal::terminal_manager::TerminalManager>,
-    id: String,
-) -> Result<bool, String> {
-    let state = Arc::clone(state.inner());
-    let terminals = canvas_terminals.inner().clone();
-    work(move || state.forget_worktree_key(&id, &terminals)).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_files(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<Vec<RemoteFileEntry>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::list_directory(&host.alias, &workspace.checkout, &path)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_read(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<RemoteFileDocument, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::read_file(&host.alias, &workspace.checkout, &path)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_save(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-    expected_revision: String,
-    content: String,
-) -> Result<RemoteFileDocument, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::save_file(
-            &host.alias,
-            &workspace.checkout,
-            &path,
-            &expected_revision,
-            &content,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_git_status(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-) -> Result<Vec<RemoteGitFile>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::git_status(&host.alias, &workspace.checkout)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_git_diff(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: Option<String>,
-    staged: bool,
-) -> Result<String, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::git_diff(&host.alias, &workspace.checkout, path.as_deref(), staged)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_worktrees(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-) -> Result<Vec<RemoteWorktree>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::list_worktrees(&host.alias, &workspace.checkout)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_create_worktree(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-    branch: String,
-) -> Result<RemoteWorkspace, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        // Reject known capacity problems before the remote Git command.
-        if state.checkouts()?.len() >= MAX_CHECKOUTS {
-            return Err("Remove a saved checkout before adding another".to_owned());
+        let page = browser
+            .new_background_page(owner.clone(), &current.url)
+            .map_err(|error| error.to_string())?;
+        if ready(&state).is_none() {
+            let _ = browser.close_page(page.id);
+            return Err("The preview tunnel did not stay connected.".to_owned());
         }
-        let checkout = project::create_worktree(&host.alias, &workspace.checkout, &path, &branch)?;
-        state.remember(
-            &host,
-            checkout,
-            Some(ProjectPlacement::related_to(workspace)),
-        )
+        let mut pages = state
+            .preview_pages
+            .lock()
+            .map_err(|_| "Preview pages are unavailable")?;
+        if let Some(previous) = pages.insert(preview.id.clone(), page.id)
+            && previous != page.id
+        {
+            let _ = browser.close_page(previous);
+        }
+        Ok(page)
     })
     .await
 }
@@ -692,13 +637,11 @@ pub async fn remote_preview_start(
 ) -> Result<RemotePreview, String> {
     let state = Arc::clone(state.inner());
     work(move || {
-        let _gate = state
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
+        let host = state.hosts.get(&host_id)?;
+        let endpoint = state.endpoint(&host)?;
         state
             .previews
-            .start(state.hosts.get(&host_id)?, remote_port)
+            .start(host, Arc::new(EndpointOpener(endpoint)), remote_port)
     })
     .await
 }
@@ -731,102 +674,6 @@ pub async fn remote_preview_stop(
         state.previews.stop(&id);
         state.drop_closed_preview_pages(&browser);
         Ok(())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_preview_open(
-    state: State<'_, Arc<RemoteState>>,
-    browser: State<'_, Arc<BrowserService>>,
-    id: String,
-    checkout_id: String,
-) -> Result<BrowserPageInfo, String> {
-    let state = Arc::clone(state.inner());
-    let browser = Arc::clone(browser.inner());
-    work(move || {
-        let preview = state.ready_preview(&id, &checkout_id)?;
-        let mut pages = state
-            .preview_pages
-            .lock()
-            .map_err(|_| "Preview pages are unavailable")?;
-        if let Some(existing) = pages.get(&id).and_then(|page| browser.page_info(*page)) {
-            let expected_owner = PageOwner::Workspace {
-                worktree_path: format!("lynx-remote:{checkout_id}"),
-            };
-            if existing.owner == expected_owner {
-                return Ok(existing);
-            }
-        }
-        let page = browser
-            .new_background_page(
-                PageOwner::Workspace {
-                    worktree_path: format!("lynx-remote:{checkout_id}"),
-                },
-                &preview.url,
-            )
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = state.ready_preview(&id, &checkout_id) {
-            let _ = browser.close_page(page.id);
-            return Err(error);
-        }
-        if let Some(previous) = pages.insert(id, page.id)
-            && previous != page.id
-        {
-            let _ = browser.close_page(previous);
-        }
-        Ok(page)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_preview_open_external(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    checkout_id: String,
-) -> Result<(), String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let preview = state.ready_preview(&id, &checkout_id)?;
-        // Unlike the general open-link command, this URL is generated by Rust
-        // from the live loopback listener, not passed in from the renderer.
-        open::that(preview.url).map_err(|error| error.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_terminal_open(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    cols: u16,
-    rows: u16,
-    on_output: Channel<RemoteTerminalEvent>,
-) -> Result<String, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        let stable_session = workspace.id.replace('-', "");
-        let invocation =
-            project::terminal_invocation(&host.alias, &workspace.checkout, &stable_session)?;
-        let _gate = state
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
-        let (current, saved) = state.workspace(&id)?;
-        if current.alias != host.alias || saved.checkout.path != workspace.checkout.path {
-            return Err("The remote checkout changed before opening its terminal".to_owned());
-        }
-        state
-            .terminals
-            .open(&id, invocation, cols, rows, move |event| {
-                on_output.send(event).is_ok()
-            })
-            .map_err(|error| error.to_string())
     })
     .await
 }

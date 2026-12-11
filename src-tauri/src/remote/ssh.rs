@@ -206,6 +206,12 @@ pub(super) fn probe_failure(stderr: &str, status: &str) -> String {
     }
 }
 
+/// SSH sends one remote command string to the login shell, not a remote argv. Quote each argument
+/// independently. File content does not go in the shell command, even when it would fit.
+pub(super) fn shell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

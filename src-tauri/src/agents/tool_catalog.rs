@@ -5,14 +5,9 @@ use serde_json::Value;
 
 use crate::bots::bot_tools;
 use crate::bots::conversation_key::SessionKey;
-use crate::browser::agent_tool_definitions;
-use crate::orchestration::tools;
-
-pub fn list() -> Vec<Value> {
-    let mut all = agent_tool_definitions::list();
-    all.extend(tools::definitions());
-    all
-}
+#[cfg(test)]
+use lynx_core::agents::tool_catalog::instructions;
+pub use lynx_core::agents::tool_catalog::list;
 
 /// The tools a session is offered. A bot's session (`bot:<id>:<label>`) gets the bot tools, and an agent gets
 /// `list`.
@@ -24,14 +19,6 @@ pub fn list_for(caller: Option<&str>) -> Vec<Value> {
         Some(_) => bot_tools::definitions(),
         None => list(),
     }
-}
-
-pub fn instructions() -> String {
-    format!(
-        "{} {}",
-        agent_tool_definitions::INSTRUCTIONS,
-        tools::INSTRUCTIONS
-    )
 }
 
 #[cfg(test)]
@@ -56,6 +43,17 @@ mod tests {
                 .iter()
                 .any(|tool| tool["name"] == "bot_trigger_event")
         );
+    }
+
+    #[test]
+    fn a_bot_lists_its_own_tools_and_orchestration_without_browser_tools() {
+        let names: Vec<_> = list_for(Some("bot:ada:t1"))
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        assert!(names.iter().any(|name| name == "bot_request"));
+        assert!(names.iter().any(|name| name == "lynx_worker_start"));
+        assert!(names.iter().all(|name| !name.starts_with("browser_")));
     }
 
     #[test]

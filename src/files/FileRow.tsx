@@ -200,19 +200,17 @@ export function FileRow({
                 <DropdownMenuItem onSelect={onSearch}>
                   {copy.files.searchHere}
                 </DropdownMenuItem>
-                {!remote && (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        void openFolderInTerminal(worktreePath, row.path)
-                      }
-                    >
-                      <TerminalWindowIcon aria-hidden />
-                      {copy.files.openInTerminal}
-                    </DropdownMenuItem>
-                  </>
-                )}
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void openFolderInTerminal(worktreePath, row.path)
+                    }
+                  >
+                    <TerminalWindowIcon aria-hidden />
+                    {copy.files.openInTerminal}
+                  </DropdownMenuItem>
+                </>
               </>
             ) : (
               <>
@@ -244,12 +242,12 @@ export function FileRow({
             <DropdownMenuItem onSelect={() => void copyToClipboard(row.path)}>
               {copy.files.copyRelativePath}
             </DropdownMenuItem>
-            {!remote && (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  {copy.files.moreActions}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                {copy.files.moreActions}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                {!remote && (
                   <DropdownMenuItem
                     onSelect={() =>
                       void copyToClipboard(absolutePath(worktreePath, row.path))
@@ -257,6 +255,12 @@ export function FileRow({
                   >
                     {copy.files.copyPath}
                   </DropdownMenuItem>
+                )}
+                {remote ? (
+                  <DropdownMenuItem disabled>
+                    {copy.files.openFolderRemote}
+                  </DropdownMenuItem>
+                ) : (
                   <DropdownMenuItem
                     onSelect={() =>
                       void openContainingFolder(worktreePath, row.path)
@@ -264,9 +268,9 @@ export function FileRow({
                   >
                     {copy.files.openFolder}
                   </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
+                )}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
             {!row.isDirectory && !row.symlink && (
               <>
                 <DropdownMenuSeparator />

@@ -5494,7 +5494,9 @@ await session("?mock=full", 1380, 820, async (p) => {
   check(
     "the Usage dialog explains which tools remain available with ChatGPT",
     await usage
-      .getByText(/^Supports Lynx and Team tools with this bot's permissions/)
+      .getByText(
+        /^Supports Lynx and Team tools, installed bot skills, and configured MCP tools/,
+      )
       .isVisible(),
   );
   await p.evaluate(() =>
@@ -5785,21 +5787,26 @@ await session("?mock=empty", 1400, 800, async (p) => {
     bold === 1 && items === 1 && !shown.includes("**"),
   );
 
-  const first = await p.locator('[role="log"] > article').first().boundingBox();
-  const last = await p.locator('[role="log"] > article').last().boundingBox();
-  const area = await p
-    .locator('[role="log"]')
-    .locator("xpath=../..")
+  const latest = await botLog
+    .locator("article[data-message-id]")
+    .last()
     .boundingBox();
+  const viewport = p.locator("[data-chat-viewport]");
+  const area = await viewport.boundingBox();
   const box = await message.boundingBox();
+  const atEnd = await viewport.evaluate(
+    (element) =>
+      element.scrollHeight - element.clientHeight - element.scrollTop < 2,
+  );
   check(
-    "the conversation starts from the bottom: the newest message sits just above the box to write in",
-    first !== null &&
-      last !== null &&
+    "the conversation follows the newest message without covering the composer",
+    atEnd &&
+      latest !== null &&
       area !== null &&
       box !== null &&
-      box.y - (last.y + last.height) < 80 &&
-      first.y - area.y > 150,
+      latest.y + latest.height <= area.y + area.height + 1 &&
+      latest.y + latest.height <= box.y &&
+      box.y - (latest.y + latest.height) < 80,
   );
 
   // A bot asks to read a registered repository: the request is a card in the chat. Approving it grants the
@@ -5807,7 +5814,9 @@ await session("?mock=empty", 1400, 800, async (p) => {
   await botLog.evaluate((log) => {
     const check = () => {
       const text = log.textContent;
-      if (text.includes("Wants access to this project and its team")) {
+      if (
+        text.includes("Wants to read and coordinate workers in this project")
+      ) {
         log.dataset.decisionEarly ||= String(
           !text.includes("Aguardo sua decisão."),
         );
@@ -5846,14 +5855,19 @@ await session("?mock=empty", 1400, 800, async (p) => {
         return (
           log.dataset.decisionEarly === "false" &&
           final >= 0 &&
-          final < lines.indexOf("Wants access to this project and its team")
+          final <
+            lines.indexOf(
+              "Wants to read and coordinate workers in this project",
+            )
         );
       })),
   );
   check(
     "a request to read a repository is a card with approve and refuse",
     (await p
-      .getByText("Wants access to this project and its team", { exact: true })
+      .getByText("Wants to read and coordinate workers in this project", {
+        exact: true,
+      })
       .count()) === 1 &&
       (await p
         .getByRole("listitem")
@@ -5936,21 +5950,25 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .waitFor({ timeout: 3000 });
   check("approving the commands keeps the answer in the card", true);
 
-  // Starting agents is the same card again, for one project, and says they run without asking.
+  const grantedProjects = () =>
+    p.evaluate(async () => {
+      const id = (await window.__TAURI_INTERNALS__.invoke("bots_list")).find(
+        (bot) => bot.name === "Bento",
+      ).id;
+      return window.__TAURI_INTERNALS__.invoke("bots_grants", { id });
+    });
+  const grantsBeforeWorker = await grantedProjects();
   await message.fill("preciso lançar um agente");
   await message.press("Enter");
-  await p
-    .getByText("Wants access to this project's team to coordinate agents", {
-      exact: true,
-    })
-    .waitFor({ timeout: 3000 });
-  await p.getByRole("button", { name: "Approve", exact: true }).click();
   await botLog
     .getByText("Certo! Vou lançar agentes em lynx.", { exact: true })
     .waitFor({ timeout: 3000 });
   check(
-    "a request to start agents is the same card, and approving it is kept",
-    true,
+    "the project grant also lets the bot coordinate workers without a second approval",
+    (await approve.count()) === 0 &&
+      grantsBeforeWorker.some((grant) => grant.id === "lynx") &&
+      JSON.stringify(await grantedProjects()) ===
+        JSON.stringify(grantsBeforeWorker),
   );
 
   const sidePanel = botConfig(p);
@@ -8307,9 +8325,28 @@ await session("?mock=full", 1280, 800, async (p) => {
   await terminal.evaluate((node) => {
     window.__lynxTerminalBeforeFocus = node;
   });
-  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  check(
+    "only an open node can be resized: a closed card has no resize edges",
+    await p.evaluate(() =>
+      [...document.querySelectorAll("[data-team-id]")]
+        .filter((card) => !card.querySelector(".xterm"))
+        .every((card) => !card.parentElement.querySelector("[data-resize]")),
+    ),
+  );
+  await terminalCard
+    .getByRole("button", { name: "Focus terminal", exact: true })
+    .click();
   const focused = p.locator("[data-terminal-focus]");
   await focused.waitFor();
+  check(
+    "in focus mode the corner has no zoom bar nor a way back: the card's own button leaves focus",
+    (await zoomGroup.count()) === 0 &&
+      (await p.getByRole("button", { name: "Back to team map" }).count()) ===
+        0 &&
+      (await focused
+        .getByRole("button", { name: "Exit focus", exact: true })
+        .count()) === 1,
+  );
   check(
     "focus mode makes the same terminal readable without remounting it",
     await focused
@@ -8321,8 +8358,8 @@ await session("?mock=full", 1280, 800, async (p) => {
             480,
       ),
   );
-  await p
-    .getByRole("button", { name: "Back to team map", exact: true })
+  await focused
+    .getByRole("button", { name: "Exit focus", exact: true })
     .click();
   await focused.waitFor({ state: "detached" });
   await settle(p, 400);
@@ -8361,7 +8398,7 @@ await session("?mock=full", 1280, 800, async (p) => {
     JSON.stringify({ beforeTerminal, afterTerminal }),
   );
 
-  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  await p.keyboard.press("Control+Shift+F");
   await focused.waitFor();
   await focused
     .getByRole("button", { name: "Close terminal", exact: true })
@@ -9040,14 +9077,24 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
-// The map fits again when the window is resized with a card off the screen; a card's link point is on its edge, and
-// the resize strip answers on both sides of it.
+// The map fits again when the window is resized with a card off the screen; an open card's link point is on its edge,
+// and the resize strip answers on both sides of it.
 await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 300);
   await worktreeRow(p, /^feat\/auth/).click();
   await p.locator('[data-team-id="reviewer"]').waitFor({ timeout: 15000 });
   await settle(p, 600);
+  // Only an open node has resize edges: open the reviewer's terminal first.
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Open terminal", exact: true })
+    .click();
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .waitFor();
+  await settle(p, 900);
   const box = await p.locator('[data-team-id="reviewer"]').boundingBox();
   const at = (x, y) =>
     p.evaluate(
@@ -9071,6 +9118,12 @@ await session("?mock=full", 1400, 860, async (p) => {
     picked.up === "resize" && picked.mid === "link" && picked.down === "resize",
     JSON.stringify(picked),
   );
+  // The team that must fit the narrower window is the closed one.
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .click();
+  await settle(p, 600);
   await p.setViewportSize({ width: 1000, height: 700 });
   await settle(p, 900);
   const outside = await p.evaluate(() => {
@@ -9255,7 +9308,7 @@ await session("?mock=restore", 1200, 760, async (p) => {
   );
 });
 
-session("?mock=full", 1440, 840, async (p) => {
+await session("?mock=full", 1440, 840, async (p) => {
   await p.getByRole("button", { name: "Bots", exact: true }).click();
   await p
     .getByRole("list", { name: "Bots" })
@@ -9294,6 +9347,77 @@ session("?mock=full", 1440, 840, async (p) => {
   check(
     "the bot can return to no default project",
     (await row.innerText()).includes("No default project"),
+  );
+});
+
+await session("?mock=full", 1400, 800, async (p) => {
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  await nav.getByRole("button", { name: "Remote", exact: true }).click();
+  await settle(p, 500);
+  await p.getByText("Build PC", { exact: true }).first().waitFor();
+  await p.getByRole("heading", { name: "Remote", exact: true }).waitFor();
+  check(
+    "the Remote view shows the seeded host",
+    (await p.getByText("Build PC").count()) >= 1 &&
+      (await p.getByRole("heading", { name: "Remote" }).count()) >= 1,
+  );
+
+  await p.getByRole("tab", { name: "Previews" }).click();
+  await settle(p, 400);
+  await p.getByLabel("Remote port").fill("5173");
+  await p.getByRole("button", { name: "Forward port" }).click();
+  await settle(p, 600);
+  check(
+    "forwarding a port lists an active preview for the host",
+    (await p.getByText("Remote port 5173").count()) === 1 &&
+      (await p.getByText("Active").count()) >= 1,
+  );
+
+  await p.getByRole("button", { name: "Open in Lynx" }).click();
+  await settle(p, 600);
+  check(
+    "opening the preview shows the page with a way back to the list",
+    (await p.getByRole("button", { name: "Back to previews" }).count()) === 1,
+  );
+  await p.evaluate(axeSource);
+  const axeRemote = await p.evaluate(async () => {
+    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
+    return r.violations.map(
+      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
+    );
+  });
+  check(
+    "axe: no WCAG A/AA violations in the remote preview",
+    axeRemote.length === 0,
+    axeRemote.join(" || "),
+  );
+  await p.getByRole("button", { name: "Back to previews" }).click();
+  await settle(p, 300);
+
+  // From Projects, the remote worktree offers its own detected ports.
+  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  await settle(p, 400);
+  await p
+    .getByRole("button", { name: "Actions for feat/preview", exact: true })
+    .click();
+  await settle(p, 300);
+  await p.getByRole("menuitem", { name: /Preview/ }).click();
+  await settle(p, 500);
+  const dialog = p.getByRole("dialog");
+  check(
+    "the worktree preview dialog lists the port the host detected",
+    (await dialog.getByText("Remote port 5173").count()) === 1,
+  );
+  await dialog.getByRole("button", { name: "Open", exact: true }).click();
+  await settle(p, 700);
+  const address = await p
+    .getByLabel("Web address")
+    .inputValue()
+    .catch(() => "");
+  check(
+    "opening from the worktree shows the forwarded page",
+    address.startsWith("http://127.0.0.1:"),
+    address,
   );
 });
 

@@ -2765,6 +2765,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ignore",
+ "log",
+ "lynx-pty-daemon",
+ "notify",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "specta",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
 name = "lynx-ide"
 version = "0.9.12"
 dependencies = [
@@ -2781,7 +2801,9 @@ dependencies = [
  "image",
  "log",
  "lynx-browser-protocol",
+ "lynx-core",
  "lynx-pty-daemon",
+ "lynx-server",
  "minisign-verify",
  "nix 0.31.3",
  "notify",
@@ -2829,6 +2851,24 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "lynx-server"
+version = "0.9.12"
+dependencies = [
+ "lynx-core",
+ "lynx-pty-daemon",
+ "portable-pty",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "specta",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
  "uuid",
 ]
 

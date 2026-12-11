@@ -316,6 +316,8 @@ pub(super) mod tests {
                         }
                         Err(error) => panic!("fixture accept failed: {error}"),
                     };
+                    // Windows can inherit the listener's nonblocking mode on accept.
+                    connection.set_nonblocking(false).unwrap();
                     connection
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();

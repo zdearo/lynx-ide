@@ -36,6 +36,7 @@ def reply(data):
 
 def flag(args, name):
     values = [arg.removeprefix(name + "=") for arg in args if arg.startswith(name + "=")]
+    values.extend(args[index + 1] for index, arg in enumerate(args[:-1]) if arg == name)
     check(len(values) == 1, f"exactly one {name} flag")
     return values[0]
 
@@ -58,6 +59,8 @@ def run():
         check(key not in os.environ, f"unexpected inherited variable: {key}")
     logged_cwd = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     check(logged_cwd == os.getcwd(), "gh did not execute in the registered checkout")
+    origin = subprocess.check_output(["git", "remote", "get-url", "origin"], text=True).strip()
+    check(origin == f"git@github.com:{REPO}.git", "GitHub operation must use the registered repo")
 
     state = json.loads(path.read_text(encoding="utf-8"))
     pr = state.get("pr")
@@ -65,12 +68,12 @@ def run():
     family = args[0]
 
     if family == "repo":
-        check(args == ["repo", "view", f"github.com/{REPO}", "--json",
+        check(args == ["repo", "view", "--json",
                        "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"], "merge methods")
         return reply({"mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False})
 
     if family == "run":
-        check(args == ["run", "view", f"--repo=github.com/{REPO}", "--job=781", "--log-failed"], "job log")
+        check(args == ["run", "view", "--job", "781", "--log-failed"], "job log")
         print("fixture\tTest\t2026-12-10T00:00:00Z START-SHOULD-BE-TRUNCATED")
         for _ in range(261):
             print("fixture\tTest\t2026-12-10T00:00:00Z " + "-" * 2000)
@@ -78,12 +81,19 @@ def run():
         return
 
     if family == "api":
-        check("--hostname=github.com" in args, "API hostname scope")
         if "graphql" in args:
-            check("--method=POST" in args and "--input=-" in args, "structured GraphQL POST on stdin")
-            data = json.load(sys.stdin)
-            query = data["query"]
-            variables = data["variables"]
+            if "--input=-" in args:
+                check("--method=POST" in args, "GraphQL mutation must use POST")
+                data = json.load(sys.stdin)
+                query = data["query"]
+                variables = data["variables"]
+            else:
+                variables = dict(args[index + 1].split("=", 1)
+                                 for index, arg in enumerate(args[:-1]) if arg in ("-F", "-f"))
+                query = variables.pop("query")
+                check(variables == {"owner": "{owner}", "repo": "{repo}", "number": str(NUMBER)},
+                      "scoped review thread query")
+                variables = {"owner": "lynx-fixture", "repo": "sandbox", "number": NUMBER}
             check(query.count("{") == query.count("}"), "unbalanced GraphQL query")
             comment = {"id": "PRRC_fixture", "body": "Inline review", "createdAt": "2026-12-10T00:00:00Z",
                        "url": URL + "#discussion_r1", "author": {"login": "reviewer"}}
@@ -105,12 +115,12 @@ def run():
             else:
                 fixture_error("unrecognized GraphQL mutation")
             return reply({"data": {"fixture": {"id": THREAD}}})
-        check(f"repos/{REPO}/pulls/{NUMBER}/files?per_page=30&page=1" in args,
+        check(f"repos/{{owner}}/{{repo}}/pulls/{NUMBER}/files?per_page=30&page=1" in args,
               "exact file endpoint")
         return reply([{"filename": "README.md", "status": "modified", "additions": 1, "deletions": 1,
                        "patch": "@@ -1 +1 @@\n-Previous\n+Updated"}])
 
-    check(family == "pr" and flag(args, "--repo") == f"github.com/{REPO}", "PR repository scope")
+    check(family == "pr", "unexpected gh command")
     command = args[1]
     if command == "list":
         check(set(flag(args, "--json").split(",")) == EXPECTED_FIELDS, "PR list JSON contract")
@@ -145,7 +155,7 @@ def run():
                          "state": "APPROVED", "submittedAt": "2026-12-10T00:00:00Z"}],
         })
     if command == "comment":
-        check("--body-file=-" in args, "comment must use stdin")
+        check(flag(args, "--body-file") == "-", "comment must use stdin")
         save(path, state, "comment", body=sys.stdin.read())
         return
     if command == "ready":

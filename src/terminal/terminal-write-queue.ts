@@ -1,6 +1,8 @@
 /**
- * Everything written to one terminal, one write at a time, in order: each write starts in a frame of its own, once the
- * terminal has parsed the one before it. So a long replay never fills the terminal's parser at once.
+ * Replay pieces are written one per scheduled frame, each after the previous piece was parsed.
+ * A live write with nothing queued ahead of it goes to the terminal at once, even while an
+ * earlier write is still being parsed: the terminal keeps write order and slices parsing itself.
+ * Live writes queued behind a replay wait until that replay has been parsed, then go out back to back.
  */
 
 export type WriteData = string | Uint8Array;
@@ -13,20 +15,24 @@ interface Pending {
 
 export class TerminalWriteQueue {
   private readonly pending: Pending[] = [];
-  private busy = false;
+  private replayInFlight = false;
   private scheduled = false;
   private cancelRun: (() => void) | null = null;
 
   constructor(
     /** Writes to the terminal; `done` is called once the terminal has parsed the data. */
     private readonly write: (data: WriteData, done: () => void) => void,
-    private readonly schedule: (
+    /** Paces the replay pieces; live writes are not paced. */
+    private readonly scheduleReplay: (
       run: () => void,
     ) => () => void = nextTerminalWriteFrame,
-    private readonly scheduleReplay = schedule,
   ) {}
 
   push(data: WriteData, done?: () => void, replay = false): void {
+    if (!replay && this.pending.length === 0 && !this.replayInFlight) {
+      this.writeLive({ data, done, replay: false });
+      return;
+    }
     this.pending.push({ data, done, replay });
     this.kick();
   }
@@ -41,28 +47,49 @@ export class TerminalWriteQueue {
   }
 
   private kick(): void {
-    if (this.scheduled || this.busy || this.pending.length === 0) return;
+    if (this.scheduled || this.replayInFlight) return;
+    const head = this.pending[0];
+    if (!head) return;
+    if (!head.replay) {
+      this.flushLive();
+      return;
+    }
     this.scheduled = true;
-    const schedule = this.pending[0].replay
-      ? this.scheduleReplay
-      : this.schedule;
-    this.cancelRun = schedule(() => {
+    this.cancelRun = this.scheduleReplay(() => {
       this.scheduled = false;
-      this.pump();
+      this.pumpReplay();
     });
   }
 
-  // One write per frame: the next one waits for the parse callback, and then for the frame kick() schedules.
-  private pump(): void {
-    if (this.busy) return;
-    const next = this.pending.shift();
+  private flushLive(): void {
+    let item = this.pending[0];
+    while (item && !item.replay && !this.replayInFlight) {
+      this.pending.shift();
+      this.writeLive(item);
+      item = this.pending[0];
+    }
+    this.kick();
+  }
+
+  private pumpReplay(): void {
+    if (this.replayInFlight) return;
+    const next = this.pending[0];
     if (!next) return;
-    this.busy = true;
+    if (!next.replay) {
+      this.flushLive();
+      return;
+    }
+    this.pending.shift();
+    this.replayInFlight = true;
     this.write(next.data, () => {
-      this.busy = false;
+      this.replayInFlight = false;
       next.done?.();
       this.kick();
     });
+  }
+
+  private writeLive(item: Pending): void {
+    this.write(item.data, () => item.done?.());
   }
 }
 

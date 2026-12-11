@@ -241,9 +241,7 @@ export function RemoteHostSetup({
         )}
         {unavailable && !busy && (
           <p className="text-meta text-muted-foreground">
-            {report?.tmux === "unavailable"
-              ? copy.setup.tmuxUnavailable
-              : copy.setup.toolUnavailable}
+            {copy.setup.toolUnavailable}
           </p>
         )}
         {installIssue && !busy && (

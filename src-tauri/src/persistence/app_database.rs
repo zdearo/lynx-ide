@@ -831,6 +831,18 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Remote worktree keys whose team has a worker with a session in the database.
+    pub fn remote_worker_worktrees(&self) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut query = connection.prepare(
+            "SELECT DISTINCT worktree FROM team_members
+             WHERE session_id IS NOT NULL AND worktree LIKE 'lynx-ssh:%'",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn terminal_input_drafts(&self) -> Result<Vec<String>, DatabaseError> {
         let connection = self.lock();
         let mut query = connection.prepare(
@@ -953,6 +965,17 @@ impl AppDatabase {
             "UPDATE terminal_sessions
              SET ended_at = coalesce(ended_at, ?2), open_at_quit = 0, input_draft = 0
              WHERE id = ?1 AND substr(worktree_path, 1, 11) = 'lynx-ssh://'",
+            params![id, now_seconds()],
+        )?;
+        Ok(())
+    }
+
+    /// A task-scoped permission cannot reopen a terminal after the task or the app ends.
+    pub(crate) fn expire_terminal_session(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE terminal_sessions
+             SET ended_at = coalesce(ended_at, ?2), open_at_quit = 0, input_draft = 0
+             WHERE id = ?1",
             params![id, now_seconds()],
         )?;
         Ok(())

@@ -1,0 +1,46 @@
+fn main() -> std::process::ExitCode {
+    let args: Vec<_> = std::env::args().collect();
+    use lynx_core::agents::{hook_relay, tool_cli};
+    if let Some(code) =
+        hook_relay::run_if_requested(&args).or_else(|| tool_cli::run_if_requested(&args))
+    {
+        return std::process::ExitCode::from(code as u8);
+    }
+    match &args[1..] {
+        [version] if version == "--version" => println!("lynx-server {}", lynx_server::RELEASE),
+        #[cfg(target_os = "linux")]
+        [stdio, ..] if stdio == "--stdio" && args.len() <= 3 => {
+            if let Err(error) =
+                lynx_server::stdio::serve(std::io::stdin().lock(), args.get(2).map(String::as_str))
+            {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        [flag, dir] if flag == "--pty-daemon" => {
+            let options = lynx_pty_daemon::server::Options {
+                idle: std::time::Duration::from_secs(60),
+                prepare: prepare_terminal,
+                version: lynx_server::RELEASE,
+            };
+            if let Err(error) = lynx_pty_daemon::server::serve(std::path::Path::new(dir), &options)
+                && !matches!(error, lynx_pty_daemon::server::DaemonError::AlreadyRunning)
+            {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: lynx-server --version | --stdio [host-id] | --cli <tool> | --pty-daemon <dir> (Linux)"
+            );
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+/// The daemon runs the host account's own processes as-is; there is no app environment to clean.
+#[cfg(target_os = "linux")]
+fn prepare_terminal(_command: &mut portable_pty::CommandBuilder) {}

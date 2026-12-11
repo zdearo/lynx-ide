@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { TeamNote } from "@/bindings";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -75,11 +76,20 @@ import {
 import { noteSegments, routeNoteLink } from "@/team/team-note-route";
 import { waitEdgesOf } from "@/team/team-waits";
 import { shouldFollowTerminalOpen, useTeamStore } from "@/team/team-store";
-import { useGlidedPositions } from "@/team/use-glided-positions";
+import {
+  TEAM_CARD_MOTION_MS,
+  useGlidedPositions,
+} from "@/team/use-glided-positions";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { markPerformanceActivity } from "@/settings/performance-probe";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+
+// Memoised at the use site: their props (or none) do not change when a card is resized, so a resize frame must not re-render their tooltips.
+const MemoTeamMapActions = memo(TeamMapActions);
+const MemoTeamZoomControls = memo(TeamZoomControls);
+const MemoTeamNodeSearch = memo(TeamNodeSearch);
+const MemoTeamNoteNode = memo(TeamNoteNode);
 
 /**
  * Empty space around the team when the map fits the screen, in screen pixels: a side gap, and a top and a bottom one
@@ -100,8 +110,7 @@ const DOT_GRID: CSSProperties = {
 };
 /** How far the pointer must move before a press on a card is a drag, in screen pixels. */
 const DRAG_THRESHOLD = 4;
-/** How long a card's open or close takes, in ms: its scale, and the camera's move. */
-const CARD_OPEN_MS = 280;
+const TERMINAL_CAMERA_MS = 280;
 const CARD_OPEN_EASING = "ease-in-out" as const;
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
@@ -169,7 +178,7 @@ function animateSize(
       { transform: "scale(1, 1)" },
     ],
     {
-      duration: CARD_OPEN_MS,
+      duration: TEAM_CARD_MOTION_MS,
       easing: CARD_OPEN_EASING,
       composite: "accumulate",
     },
@@ -506,8 +515,6 @@ export function TeamCanvas({
     id: string;
     size: CardSize;
   } | null>(null);
-  // The card being resized, read by the sync: its size follows the pointer, so it is not animated.
-  const resizingId = useRef<string | null>(null);
   // The size each node was last drawn at: a change is animated by a scale of its card in the DOM.
   const sizesDrawn = useRef(new Map<string, CardSize>());
   // The size each card's scale last ended at, read before the paint by the layout effect that starts a change.
@@ -524,9 +531,7 @@ export function TeamCanvas({
   const [searchFocus, setSearchFocus] = useState<{ id: string } | null>(null);
   const hasFramedMap = useRef(false);
   // Focus mode enlarges the existing card without touching the map's pan or zoom.
-  const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(
-    null,
-  );
+  const focusedTerminalId = useTeamStore((state) => state.focusedTerminalId);
   const focusedRef = useRef<string | null>(null);
   const closedInFocus = useRef(false);
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
@@ -594,14 +599,19 @@ export function TeamCanvas({
     focusCandidate?.id === focusedTerminalId
       ? focusedTerminalId
       : null;
-  if (focusedTerminalId !== focusedId) setFocusedTerminalId(focusedId);
+  // A focus the map can no longer show is dropped, so the buttons that read it say focus again.
+  useEffect(() => {
+    if (selected && focusedTerminalId !== null && focusedId === null)
+      useTeamStore.getState().focusTerminal(null);
+  }, [selected, focusedTerminalId, focusedId]);
 
   const returnToMap = useCallback(() => {
-    setFocusedTerminalId(null);
+    const id = useTeamStore.getState().focusedTerminalId;
+    useTeamStore.getState().focusTerminal(null);
     requestAnimationFrame(() =>
       root.current
         ?.querySelector<HTMLButtonElement>(
-          '[aria-label="' + copy.team.focusTerminal + '"]',
+          `[data-team-id="${id}"] [data-team-focus-toggle]`,
         )
         ?.focus(),
     );
@@ -616,11 +626,7 @@ export function TeamCanvas({
       return true;
     }
     if (!focusCandidateId || !focusSessionId) return false;
-    // Stop any in-flight camera animation at the position the user is looking at.
-    canvas.current?.stop();
-    useTeamStore.getState().select(focusCandidateId, { revealContext: false });
-    setFocusedTerminalId(focusCandidateId);
-    useTerminalStore.getState().requestFocus(focusSessionId);
+    useTeamStore.getState().focusTerminal(focusCandidateId);
     return true;
   }, [focusCandidateId, focusSessionId, focusedId, returnToMap, selected]);
 
@@ -631,6 +637,8 @@ export function TeamCanvas({
     if (focusedRef.current === focusedId) return;
     focusedRef.current = focusedId;
     if (focusedId) {
+      // Stop any in-flight camera animation at the position the user is looking at.
+      canvas.current?.stop();
       for (const animation of cards.current.get(focusedId)?.getAnimations() ??
         [])
         animation.cancel();
@@ -751,8 +759,25 @@ export function TeamCanvas({
     noteSlots,
     noteHeights,
   ]);
-  // Where each card is drawn: the others glide to their places, the held card stays under the pointer.
-  const shown = useGlidedPositions(placed, drag);
+  // Cytoscape and the card transforms share the same frame, without re-rendering the Team.
+  const moveCards = useCallback(
+    (positions: ReadonlyMap<string, TeamPosition>) => {
+      const cy = canvas.current;
+      if (!cy) return;
+      cy.batch(() => {
+        for (const [id, corner] of positions) {
+          const node = cy.getElementById(id);
+          if (node.empty()) continue;
+          node.position(
+            centreOf(corner, { width: node.width(), height: node.height() }),
+          );
+        }
+        routeNoteEdges(cy);
+      });
+    },
+    [],
+  );
+  const shown = useGlidedPositions(placed, drag, moveCards);
   const focus = useMemo(
     () => focusOf(members, pairs, selectedId),
     [members, pairs, selectedId],
@@ -795,11 +820,11 @@ export function TeamCanvas({
     const places = new Map<string, TeamPosition>();
     for (const { name } of notes) {
       const id = noteNodeId(name);
-      const corner = shown.get(id) ?? placed.get(id);
+      const corner = placed.get(id);
       if (corner) places.set(id, corner);
     }
     return places;
-  }, [shown, placed, notes]);
+  }, [placed, notes]);
 
   // Read by a pointer release, the camera and the sync, which outlive the render they started in.
   const latest = useRef({
@@ -810,7 +835,6 @@ export function TeamCanvas({
     order,
     pairs,
     placed,
-    shown,
     sizeNowOf,
     selected,
     notes,
@@ -825,7 +849,6 @@ export function TeamCanvas({
       order,
       pairs,
       placed,
-      shown,
       sizeNowOf,
       selected,
       notes,
@@ -898,11 +921,9 @@ export function TeamCanvas({
         const height = `${size.height}px`;
         if (card.style.width !== width) card.style.width = width;
         if (card.style.height !== height) card.style.height = height;
-        card.style.transform = cardTransform(
-          cornerOf({ x, y }, size),
-          zoom,
-          pan,
-        );
+        const transform = cardTransform(cornerOf({ x, y }, size), zoom, pan);
+        if (card.style.transform !== transform)
+          card.style.transform = transform;
       }
       // The screen tells chat cards what to draw and the WebGL budget which terminals were seen most recently.
       const seen = new Set<string>();
@@ -1018,7 +1039,7 @@ export function TeamCanvas({
   }, [selected]);
 
   // Zoom keeps the middle of the free part of the map where it is.
-  const zoomBy = (factor: number) => {
+  const zoomBy = useCallback((factor: number) => {
     const cy = canvas.current;
     const element = surface.current;
     if (!cy || !element) return;
@@ -1027,7 +1048,7 @@ export function TeamCanvas({
       level: Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor)),
       renderedPosition: { x: area.width / 2, y: area.height / 2 },
     });
-  };
+  }, []);
 
   // Deliberately opening an existing terminal centres it. Opening a newly created card leaves an established
   // camera alone. Closing a terminal or restoring several fits the whole map.
@@ -1047,7 +1068,7 @@ export function TeamCanvas({
       return;
     const bounds = fitArea(element, true);
     const { placed: places, sizeNowOf: sizeAt } = latest.current;
-    const duration = reducedMotion() ? 0 : CARD_OPEN_MS;
+    const duration = reducedMotion() ? 0 : TERMINAL_CAMERA_MS;
     const motion = { duration, easing: CARD_OPEN_EASING, queue: false };
     const viewTo = (zoom: number, pan: { x: number; y: number }) => {
       cy.stop();
@@ -1128,24 +1149,24 @@ export function TeamCanvas({
       if (
         from &&
         (from.width !== size.width || from.height !== size.height) &&
-        resizingId.current !== id &&
+        resizing?.id !== id &&
         focusedRef.current !== id
       ) {
         animateSize(card, from, size);
       }
     }
-  }, [members, sizeNowOf]);
+  }, [members, sizeNowOf, resizing]);
 
-  // The nodes take where the cards are drawn. This runs on every frame of a glide, so it only moves the nodes: a node is
-  // added or removed when its card is, and the lines are drawn again by the effect below.
+  // Sync membership and size after layout changes. The glide only updates positions.
   useEffect(() => {
     const cy = canvas.current;
     if (!cy) return;
     const drawnAt = new Map<string, TeamPosition>();
     for (const member of members) {
-      // A card that just appeared is not in the glide yet: it is drawn at its place straight away.
-      const corner = shown.get(member.id) ?? placed.get(member.id);
-      if (corner && base.has(member.id)) drawnAt.set(member.id, corner);
+      const corner = placed.get(member.id);
+      if (corner && base.has(member.id)) {
+        drawnAt.set(member.id, shown.current.get(member.id) ?? corner);
+      }
     }
     cy.batch(() => {
       for (const [id, corner] of drawnAt) {
@@ -1185,7 +1206,8 @@ export function TeamCanvas({
     const cy = canvas.current;
     if (!cy) return;
     cy.batch(() => {
-      for (const [id, corner] of notePlaces) {
+      for (const [id, target] of notePlaces) {
+        const corner = shown.current.get(id) ?? target;
         const size = {
           width: NOTE_WIDTH,
           height: noteHeights[id] ?? 96,
@@ -1209,7 +1231,7 @@ export function TeamCanvas({
       });
     });
     cy.emit("render");
-  }, [notePlaces, noteHeights]);
+  }, [notePlaces, noteHeights, shown]);
 
   // The lines between the cards. They change with the team's lines, not with a glide: a line is drawn again only then.
   useEffect(() => {
@@ -1249,13 +1271,12 @@ export function TeamCanvas({
     );
   }, [members, base, pairs, noteLinks, notes, worktree]);
 
-  // Route after both cards and edges have taken their positions for this frame.
+  // Route after structural changes; moving cards are rerouted by the glide.
   useEffect(() => {
     const cy = canvas.current;
     if (cy) routeNoteEdges(cy);
   }, [
     members,
-    shown,
     placed,
     base,
     sizeNowOf,
@@ -1321,21 +1342,29 @@ export function TeamCanvas({
     cy.viewport({ zoom: view.zoom, pan: view.pan });
   }, [searchFocus]);
 
-  const pickSearchResult = async (target: TeamSearchTarget) => {
-    const store = useTeamStore.getState();
-    if ("member" in target) {
-      if (
-        !(await store.revealMember(target.member)) ||
-        !latest.current.selected
-      )
-        return;
-      store.select(target.member);
-      setSearchFocus({ id: target.member });
-    } else {
-      store.selectNote({ worktree, name: target.note });
-      setSearchFocus({ id: noteNodeId(target.note) });
-    }
-  };
+  const pickSearchResult = useCallback(
+    async (target: TeamSearchTarget) => {
+      const store = useTeamStore.getState();
+      if ("member" in target) {
+        if (
+          !(await store.revealMember(target.member)) ||
+          !latest.current.selected
+        )
+          return;
+        store.select(target.member);
+        setSearchFocus({ id: target.member });
+      } else {
+        store.selectNote({ worktree, name: target.note });
+        setSearchFocus({ id: noteNodeId(target.note) });
+      }
+    },
+    [worktree],
+  );
+  const pickSearch = useCallback(
+    (target: TeamSearchTarget) => void pickSearchResult(target),
+    [pickSearchResult],
+  );
+  const fitMap = useCallback(() => useTeamStore.getState().fitMap?.(), []);
 
   // The pointer's place in canvas units: the screen point, minus the canvas's pan, divided by its zoom.
   const onCanvas = (clientX: number, clientY: number): TeamPosition => {
@@ -1357,8 +1386,7 @@ export function TeamCanvas({
     if ((event.target as Element).closest("button, textarea")) return;
     const isNote = noteNameOf(id) !== null;
     // The pointer's offset is taken from where the card is drawn now.
-    const corner =
-      latest.current.shown.get(id) ?? latest.current.placed.get(id);
+    const corner = shown.current.get(id) ?? latest.current.placed.get(id);
     if (!corner) return;
     const origin = { x: event.clientX, y: event.clientY };
     const start = onCanvas(event.clientX, event.clientY);
@@ -1439,24 +1467,33 @@ export function TeamCanvas({
     const terminal = useTeamStore.getState().openIds.includes(id);
     const clamp = terminal ? clampTerminalSize : clampSize;
     const first = sizeNowOf(id);
-    const origin = onCanvas(event.clientX, event.clientY);
+    const cy = canvas.current;
+    // Opening can still be moving the camera when the user grabs the resize handle.
+    cy?.stop(true);
+    const zoom = cy?.zoom() ?? 1;
+    const origin = { x: event.clientX, y: event.clientY };
     let last = first;
-    resizingId.current = id;
+    // One commit per frame with the latest size: a pointermove per commit re-rendered the whole canvas.
+    let pendingFrame = 0;
     const move = (moment: globalThis.PointerEvent) => {
-      const at = onCanvas(moment.clientX, moment.clientY);
+      const dx = (moment.clientX - origin.x) / zoom;
+      const dy = (moment.clientY - origin.y) / zoom;
       last = clamp({
-        width:
-          edge === "bottom" ? first.width : first.width + (at.x - origin.x),
-        height:
-          edge === "right" ? first.height : first.height + (at.y - origin.y),
+        width: edge === "bottom" ? first.width : first.width + dx,
+        height: edge === "right" ? first.height : first.height + dy,
       });
-      setResizing({ id, size: last });
+      if (pendingFrame) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = 0;
+        setResizing({ id, size: last });
+      });
     };
     const release = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
-      resizingId.current = null;
+      if (pendingFrame) cancelAnimationFrame(pendingFrame);
+      pendingFrame = 0;
       const store = useTeamStore.getState();
       if (terminal) store.setTerminalSize(id, last);
       else store.setCardSize(id, last);
@@ -1696,7 +1733,7 @@ export function TeamCanvas({
                       width: contextOpen
                         ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
                         : "calc(100% - 32px)",
-                      height: "calc(100% - 106px)",
+                      height: "calc(100% - 70px)",
                       transform: "none",
                     }
                   : {
@@ -1724,20 +1761,26 @@ export function TeamCanvas({
                   active={selected && !hiddenInFocus}
                   onScreen={onScreen.has(member.id)}
                   resizeLive={resizing?.id === member.id}
+                  focused={terminalFocused}
                 />
               </TerminalViewport.Provider>
-              <ResizeDot
-                edge="right"
-                onStart={(event) => startResize(member.id, "right", event)}
-              />
-              <ResizeDot
-                edge="bottom"
-                onStart={(event) => startResize(member.id, "bottom", event)}
-              />
-              <ResizeDot
-                edge="corner"
-                onStart={(event) => startResize(member.id, "corner", event)}
-              />
+              {/* Only an open node has a size of its own to change. */}
+              {open && (
+                <>
+                  <ResizeDot
+                    edge="right"
+                    onStart={(event) => startResize(member.id, "right", event)}
+                  />
+                  <ResizeDot
+                    edge="bottom"
+                    onStart={(event) => startResize(member.id, "bottom", event)}
+                  />
+                  <ResizeDot
+                    edge="corner"
+                    onStart={(event) => startResize(member.id, "corner", event)}
+                  />
+                </>
+              )}
               {member.kind === "agent" && (
                 <HandleDot
                   handle="top"
@@ -1798,7 +1841,7 @@ export function TeamCanvas({
                 focusedId !== null && "invisible",
               )}
             >
-              <TeamNoteNode note={note} />
+              <MemoTeamNoteNode note={note} />
               {candidates.length > 0 ? (
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
@@ -1845,22 +1888,21 @@ export function TeamCanvas({
       </div>
       {focusedId === null && (
         <>
-          <TeamMapActions />
-          <TeamNodeSearch
+          <MemoTeamMapActions />
+          <MemoTeamNodeSearch
             members={members}
             notes={notes}
-            onPick={(target) => void pickSearchResult(target)}
+            onPick={pickSearch}
           />
         </>
       )}
-      <TeamZoomControls
-        percent={zoomPercent}
-        onZoom={zoomBy}
-        onFit={() => useTeamStore.getState().fitMap?.()}
-        canFocus={focusCandidate !== undefined}
-        focused={focusedId !== null}
-        onFocus={toggleFocus}
-      />
+      {focusedId === null && (
+        <MemoTeamZoomControls
+          percent={zoomPercent}
+          onZoom={zoomBy}
+          onFit={fitMap}
+        />
+      )}
     </div>
   );
 }

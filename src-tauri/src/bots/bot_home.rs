@@ -405,6 +405,7 @@ pub async fn bots_home_save_reply(
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::path::Path;
 
     fn fixture() -> (tempfile::TempDir, BotsRoot, Directory) {
@@ -582,7 +583,7 @@ mod tests {
                     cmd: cmd.into(),
                     callback: CallbackFn(0),
                     error: CallbackFn(1),
-                    url: "tauri://localhost".parse().expect("url"),
+                    url: window.url().expect("local app URL"),
                     body: InvokeBody::Json(args),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.into(),

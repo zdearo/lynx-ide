@@ -1,5 +1,6 @@
 //! End-to-end: registered logical keys feed the ordinary Team and terminal
 //! lifecycle, with actual OpenSSH transports to the test-only loopback hosts.
+use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,9 +19,7 @@ use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_events::TerminalEventSink;
 use crate::terminal::terminal_manager::TerminalManager;
 
-use super::{
-    RemoteState, persistent_terminal::PersistentTerminal, project, workspace_view::WORKTREE_PREFIX,
-};
+use super::{RemoteState, server_fixture, workspace_view::WORKTREE_PREFIX};
 
 struct Sink;
 
@@ -64,9 +63,9 @@ fn register(remote: &RemoteState, fixture: &serde_json::Value, fixture_name: &st
     assert_eq!(alias, format!("lynx-fixture-{fixture_name}"));
     let host = remote
         .hosts
-        .save(None, fixture_name, alias)
+        .save(None, fixture_name, alias, None)
         .expect("register SSH host");
-    let checkout = project::inspect_checkout(alias, path).expect("inspect actual remote Git");
+    let checkout = server_fixture::inspect(&host, path).expect("inspect actual remote Git");
     let saved = remote
         .remember(&host, checkout, None)
         .expect("register SSH checkout");
@@ -109,7 +108,7 @@ fn team_terminal_shell_and_agent_use_ssh_and_rejoin_same_remote_process() {
     let fixture: serde_json::Value =
         serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
     let fallback = tempfile::tempdir().unwrap();
-    let remote = Arc::new(RemoteState::new(fallback.path().join("profile")));
+    let remote = Arc::new(server_fixture::state(&fallback.path().join("profile")));
     let database = Arc::new(AppDatabase::open(&fallback.path().join("pty.sqlite")).unwrap());
     let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
 
@@ -227,17 +226,17 @@ done
     fs::write(&offline, "").unwrap();
     wait_for("network interruption", || {
         fs::read_to_string(&status).is_ok_and(|state| state.trim() == "offline")
-            && terminals
-                .info(&agent.id)
-                .is_ok_and(|info| info.restorable && !info.running)
     });
+    // The link stays open across the outage: the session reads as running throughout,
+    // and the supervisor reattaches by itself when the host comes back.
+    assert!(terminals.info(&agent.id).unwrap().running);
     assert!(terminals.info(&shell.id).unwrap().running);
     assert!(terminals.has_open_ssh_in(&beta.key));
     assert!(
         terminals.close(&agent.id).is_err(),
         "offline Close must not forget the job"
     );
-    assert!(terminals.info(&agent.id).unwrap().restorable);
+    assert!(terminals.info(&agent.id).unwrap().running);
     assert!(
         terminals
             .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
@@ -248,20 +247,16 @@ done
     wait_for("host back online", || {
         fs::read_to_string(&status).is_ok_and(|state| state.trim() == "online")
     });
-    let rejoined = terminals
-        .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
-        .expect("reconnect existing CLI after network failure");
-    assert_eq!(rejoined.id, agent.id);
-    assert_eq!(rejoined.command.as_deref(), Some("./claude"));
+    // No relaunch: the same session reattached by itself and replayed the missed output.
     wait_output(
         &terminals,
-        &rejoined.id,
+        &agent.id,
         &format!("agent-output-while-detached:{pid}"),
     );
-    terminals.write(&rejoined.id, "network-restored\r").unwrap();
+    terminals.write(&agent.id, "network-restored\r").unwrap();
     wait_output(
         &terminals,
-        &rejoined.id,
+        &agent.id,
         &format!("agent-reply:network-restored:{pid}"),
     );
     assert_eq!(fs::read(root.join(".lynx-agent-starts")).unwrap(), b"x");
@@ -272,22 +267,15 @@ done
     assert!(terminals.info(&agent.id).unwrap().running);
     assert!(!terminals.has_open_ssh_in(&alpha.key));
     terminals.quit();
-    wait_for("local SSH client to detach on quit", || {
-        terminals
-            .info(&agent.id)
-            .is_ok_and(|info| info.restorable && !info.running)
-    });
     drop(terminals);
 
+    // Reopening the app connects to this host and reattaches to the daemon session alone.
     let restarted = manager(&remote, &database, &team);
     restarted.restore();
-    let ended = restarted
-        .info(&agent.id)
-        .expect("disconnected terminal listed");
-    assert!(!ended.running && ended.restorable);
     let fresh = restarted
-        .relaunch(&agent.id, LaunchMode::Manual, &Default::default())
-        .expect("explicit attach-only reconnect");
+        .info(&agent.id)
+        .expect("reattached terminal listed");
+    assert!(fresh.running && !fresh.restorable);
     assert_eq!(fresh.id, agent.id);
     assert_eq!(fresh.worktree_path, beta.key);
     assert_eq!(
@@ -309,13 +297,13 @@ done
     restarted
         .close(&fresh.id)
         .expect("confirm remote Close before forgetting the terminal");
-    let (host, saved) = remote.workspace_for_key(&beta.key).unwrap().unwrap();
-    assert!(
-        !PersistentTerminal::new(&host, &saved, &fresh.id)
-            .unwrap()
-            .exists()
-            .unwrap()
-    );
+    let (host, _saved) = remote.workspace_for_key(&beta.key).unwrap().unwrap();
+    let held: Vec<String> = remote
+        .endpoint(&host)
+        .unwrap()
+        .call(lynx_server::rpc::Request::TerminalList)
+        .unwrap();
+    assert!(!held.contains(&fresh.id));
     assert!(!restarted.has_open_ssh_in(&beta.key));
     assert!(restarted.info(&fresh.id).is_err());
     let third_run = manager(&remote, &database, &team);
@@ -324,4 +312,43 @@ done
         third_run.info(&fresh.id).is_err(),
         "Close must not resurrect a pane on restart"
     );
+}
+
+#[test]
+#[ignore = "requires the disposable two-host fixture via LYNX_REMOTE_SSH_FIXTURE"]
+fn an_expired_one_task_worker_is_closed_without_reattaching() {
+    let path = std::env::var("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path");
+    let fixture = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let remote = Arc::new(server_fixture::state(&profile.path().join("profile")));
+    let database = Arc::new(AppDatabase::open(&profile.path().join("pty.sqlite")).unwrap());
+    let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
+    let checkout = register(&remote, &fixture, "alpha");
+    let terminals = manager(&remote, &database, &team);
+    let ordinary = terminals
+        .create(&checkout.key, None, 80, 24, Owner::Loose)
+        .unwrap();
+    let expired = terminals
+        .create(&checkout.key, None, 80, 24, Owner::Loose)
+        .unwrap();
+    terminals.quit();
+    drop(terminals);
+
+    let restarted = manager(&remote, &database, &team);
+    restarted.restore_excluding(&BTreeSet::from([expired.id.clone()]));
+    assert!(restarted.info(&ordinary.id).unwrap().running);
+    assert!(restarted.info(&expired.id).is_err());
+    restarted.expire_one_task(&expired.id).unwrap();
+
+    let (host, _) = remote.workspace_for_key(&checkout.key).unwrap().unwrap();
+    let endpoint = remote.endpoint(&host).unwrap();
+    let held: Vec<String> = endpoint
+        .call(lynx_server::rpc::Request::TerminalList)
+        .unwrap();
+    assert!(!held.contains(&expired.id));
+    assert!(held.contains(&ordinary.id));
+    let record = database.terminal_session(&expired.id).unwrap().unwrap();
+    assert!(record.ended_at.is_some());
+    assert!(!record.open_at_quit);
+    restarted.close(&ordinary.id).unwrap();
 }

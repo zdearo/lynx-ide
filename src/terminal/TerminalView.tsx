@@ -32,10 +32,7 @@ import { useTerminalStore } from "@/terminal/terminal-store";
 import { terminalExitHub } from "@/terminal/terminal-event-hub";
 import { attachTerminalOutput } from "@/terminal/terminal-output-stream";
 import { TerminalStreamGate } from "@/terminal/terminal-stream-gate";
-import {
-  nextTerminalWriteFrame,
-  TerminalWriteQueue,
-} from "@/terminal/terminal-write-queue";
+import { TerminalWriteQueue } from "@/terminal/terminal-write-queue";
 import {
   queueTerminalFrame,
   wakeTerminalFrames,
@@ -56,21 +53,18 @@ interface TerminalViewProps {
   focused?: boolean;
   /** Whether the terminal is on the team's screen now. Coming back asks for its GPU renderer again, so it counts as seen. */
   inView?: boolean;
-  /** A node is being dragged to a new size: the screen follows it, and the process gets the size a few times meanwhile. */
+  /** During a drag the terminal keeps its size and the card clips it; the size is fitted and sent once on release, because each resize reallocates the WebGL canvas and makes the agent redraw. */
   resizeLive?: boolean;
   onExit?: (exitCode: number | null) => void;
   className?: string;
 }
 
-/** While a node is being resized, the process gets the size at most this often: each size makes the agent redraw. */
-const LIVE_RESIZE_MS = 120;
-
 interface Mounted {
   terminal: Terminal;
   /** Fits the screen to its box and tells the process the size, even when it did not change. */
   refit: () => void;
-  /** While a node is dragged, the screen follows every frame and the process gets the size at most every LIVE_RESIZE_MS. */
-  setLiveResize: (live: boolean) => void;
+  /** During a drag the terminal keeps its size and the card clips it; on release the size is fitted and sent once, because each resize reallocates the WebGL canvas and makes the agent redraw. */
+  setResizing: (resizing: boolean) => void;
   /** WebGL is attached only while this terminal is the visible one. */
   webgl: WebglRendererSlot;
   canUseGpu: () => boolean;
@@ -156,18 +150,9 @@ function mountTerminal(
     return changed && !hidden;
   };
   syncSurface();
-  // While a node is dragged the process gets the size at most every LIVE_RESIZE_MS, and the last one when the drag ends.
-  let live = false;
-  let liveTimer: ReturnType<typeof setTimeout> | null = null;
+  let resizing = false;
   const sendScreenSize = () => {
-    if (!live) {
-      sendSize({ cols: terminal.cols, rows: terminal.rows });
-      return;
-    }
-    liveTimer ??= setTimeout(() => {
-      liveTimer = null;
-      sendSize({ cols: terminal.cols, rows: terminal.rows });
-    }, LIVE_RESIZE_MS);
+    sendSize({ cols: terminal.cols, rows: terminal.rows });
   };
 
   // `attaching` is the first fit of a session: the session gets the screen's size even when it is the size it has.
@@ -198,14 +183,21 @@ function mountTerminal(
     }
   };
 
+  const cancelFit = () => {
+    pendingFit?.();
+    pendingFit = null;
+    forceFit = false;
+  };
+
   const requestFit = (force = false) => {
     if (!shown || !sized || disposed) return;
-    if (live) {
-      fitIfVisible(force);
+    if (resizing) {
+      cancelFit();
       return;
     }
     forceFit ||= force;
-    pendingFit ??= queueTerminalFrame(
+    if (pendingFit) return;
+    pendingFit = queueTerminalFrame(
       () => {
         pendingFit = null;
         const force = forceFit;
@@ -221,18 +213,12 @@ function mountTerminal(
       () => handlers.canPrepare(),
     );
   };
-  const cancelFit = () => {
-    pendingFit?.();
-    pendingFit = null;
-    forceFit = false;
-  };
 
   let disposed = false;
 
   // Everything written to the terminal goes through this queue, in order: the replay, the live output, the exit line.
   const output = new TerminalWriteQueue(
     (data, done) => terminal.write(data, done),
-    nextTerminalWriteFrame,
     inTeam
       ? (run) =>
           queueTerminalFrame(run, () =>
@@ -342,13 +328,14 @@ function mountTerminal(
       lastSize = null;
       requestFit(true);
     },
-    setLiveResize: (next) => {
-      if (next === live) return;
-      live = next;
-      if (next) return;
-      if (liveTimer !== null) clearTimeout(liveTimer);
-      liveTimer = null;
-      requestFit(true);
+    setResizing: (next) => {
+      if (next === resizing) return;
+      resizing = next;
+      if (resizing) {
+        cancelFit();
+      } else {
+        requestFit(true);
+      }
     },
     webgl,
     canUseGpu: () => handlers.canUseGpu(),
@@ -356,8 +343,13 @@ function mountTerminal(
     setShown: (next) => {
       if (shown === next) return;
       shown = next;
-      if (shown) requestFit();
-      else cancelFit();
+      if (!shown) {
+        cancelFit();
+        return;
+      }
+      requestFit();
+      // A fit at the same size can leave the newly visible surface unpainted.
+      if (sized) terminal.refresh(0, terminal.rows - 1);
     },
     replayed: false,
     dispose() {
@@ -365,7 +357,6 @@ function mountTerminal(
       cancelAttach?.();
       cancelFit();
       output.clear();
-      if (liveTimer !== null) clearTimeout(liveTimer);
       observer.disconnect();
       releaseInputGuard();
       input.dispose();
@@ -422,7 +413,7 @@ function TerminalViewBase({
   const focusedRef = useRef(focused);
   const settings = useTerminalConfig();
   const focusRequest = useTerminalStore((state) => state.focusRequest);
-  const liveRef = useRef(resizeLive);
+  const resizingRef = useRef(resizeLive);
   // The view as the holder of its session's element: a view that unmounts lets go of it under this name.
   const holderRef = useRef<object>({});
   // The GPU request still waiting for its frame, if any.
@@ -526,7 +517,7 @@ function TerminalViewBase({
       mounted.webgl.setVisible(visibleRef.current);
       mounted.setShown(shownRef.current);
       mounted.syncSurface();
-      mounted.setLiveResize(liveRef.current);
+      mounted.setResizing(resizingRef.current);
       if (mounted.replayed) requestGpu(mounted);
       if (focusedRef.current) focusIfVisible();
     };
@@ -573,9 +564,9 @@ function TerminalViewBase({
     if (mounted) requestGpu(mounted);
   }, [active, focused, inView, requestGpu]);
 
-  useEffect(() => {
-    liveRef.current = resizeLive;
-    mountedRef.current?.setLiveResize(resizeLive);
+  useLayoutEffect(() => {
+    resizingRef.current = resizeLive;
+    mountedRef.current?.setResizing(resizeLive);
   }, [resizeLive]);
 
   // Settings changed while terminals are open: restyle them in place.
@@ -629,7 +620,7 @@ function TerminalViewBase({
 // A session that is gone from the list is gone for good: its terminal is disposed here, not by the view that showed it.
 useTerminalStore.subscribe((state) => {
   // On SSH reconnect the same session ID gets a genuinely new output
-  // channel, sequence space, and tmux redraw. Never reuse the ended xterm.
+  // channel, sequence space, and the remote redraw. Never reuse the ended xterm.
   terminalHosts.prune(
     new Set(
       state.sessions

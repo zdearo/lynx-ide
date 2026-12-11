@@ -128,6 +128,16 @@ pub async fn bots_mcp_pending(
     .await
 }
 
+/// One person's answer to one held request: which bot and conversation, which request, and the decision.
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct McpAnswer {
+    pub bot: String,
+    pub conversation: ConversationRef,
+    pub id: String,
+    pub decision: ApprovalDecision,
+}
+
 /// Answers a request in its own conversation. A literal configuration proposal is dispatched
 /// directly; other approvals let the bot retry the exact call once.
 #[tauri::command]
@@ -139,12 +149,15 @@ pub async fn bots_mcp_answer(
     tools: State<'_, Arc<BotTools>>,
     gate: State<'_, Arc<McpGate>>,
     root: State<'_, Arc<BotsRoot>>,
-    bot: String,
-    conversation: ConversationRef,
-    id: String,
-    decision: ApprovalDecision,
+    answer: McpAnswer,
 ) -> Result<(), IpcError> {
     main_window(&window)?;
+    let McpAnswer {
+        bot,
+        conversation,
+        id,
+        decision,
+    } = answer;
     let chat = Arc::clone(chat.inner());
     let tools = Arc::clone(tools.inner());
     let gate = Arc::clone(gate.inner());

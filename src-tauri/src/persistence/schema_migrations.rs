@@ -374,9 +374,33 @@ const MIGRATIONS: &[&str] = &[
          png       BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 49152),
          PRIMARY KEY (kind, target_id)
      ) WITHOUT ROWID;",
-    // Separate a task from the reusable worker and label reports before the worker takes another task.
-    // Older reports have no recorded assignment/origin; their text must not be attributed by guesswork.
-    "ALTER TABLE team_members ADD COLUMN work_item_id TEXT;
+    REMOTE_REGISTRY,
+    TEAM_WORK_HISTORY,
+];
+
+const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (
+         id TEXT PRIMARY KEY,
+         label TEXT NOT NULL,
+         alias TEXT NOT NULL UNIQUE COLLATE NOCASE,
+         server_directory TEXT
+     );
+     CREATE TABLE remote_checkouts (
+         id TEXT PRIMARY KEY,
+         host_id TEXT NOT NULL REFERENCES remote_hosts(id),
+         path TEXT NOT NULL,
+         git_common_dir TEXT NOT NULL,
+         git_identity TEXT NOT NULL,
+         branch TEXT,
+         head TEXT NOT NULL,
+         linked_repo_id TEXT,
+         scope_id TEXT,
+         display_name TEXT,
+         UNIQUE(host_id, path)
+     );
+     CREATE TABLE remote_registry_import (id INTEGER PRIMARY KEY CHECK (id = 1));";
+
+// Separate assignments and their reports from the reusable worker.
+const TEAM_WORK_HISTORY: &str = "ALTER TABLE team_members ADD COLUMN work_item_id TEXT;
      ALTER TABLE team_messages ADD COLUMN work_item_id TEXT;
      ALTER TABLE team_messages ADD COLUMN report_origin TEXT;
      ALTER TABLE team_messages ADD COLUMN report_session TEXT;
@@ -404,8 +428,7 @@ const MIGRATIONS: &[&str] = &[
          created_at    INTEGER NOT NULL,
          source_order  INTEGER NOT NULL,
          PRIMARY KEY (assignment_id, id)
-     );",
-];
+     );";
 
 #[derive(Debug, thiserror::Error)]
 pub enum MigrationError {
@@ -438,10 +461,32 @@ pub fn migrate(connection: &mut Connection) -> Result<(), MigrationError> {
 
     for version in current + 1..=supported {
         let sql = MIGRATIONS[version as usize - 1];
-        apply(connection, version, sql)
-            .map_err(|source| MigrationError::Failed { version, source })?;
+        let run = if sql == TEAM_WORK_HISTORY {
+            merge_parallel_schema(connection, version)
+        } else {
+            apply(connection, version, sql)
+        };
+        run.map_err(|source| MigrationError::Failed { version, source })?;
     }
     Ok(())
+}
+
+/// A preview of the bot branch wrote work history at the version main used for the SSH registry.
+fn merge_parallel_schema(connection: &mut Connection, version: u32) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    let (has_registry, has_history): (bool, bool) = transaction.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'remote_hosts'),
+                EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'team_work_history')",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if has_history && !has_registry {
+        transaction.execute_batch(REMOTE_REGISTRY)?;
+    } else {
+        transaction.execute_batch(TEAM_WORK_HISTORY)?;
+    }
+    transaction.pragma_update(None, "user_version", version)?;
+    transaction.commit()
 }
 
 /// Each migration and its version bump commit together, so a crash mid-way
@@ -461,6 +506,54 @@ mod tests {
         connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read version")
+    }
+
+    #[test]
+    fn parallel_schema_versions_keep_their_original_data() {
+        let shared = MIGRATIONS
+            .iter()
+            .position(|sql| *sql == REMOTE_REGISTRY)
+            .expect("the first divergent migration");
+        for preview in [false, true] {
+            let mut connection = Connection::open_in_memory().expect("open");
+            for (i, sql) in MIGRATIONS.iter().take(shared).enumerate() {
+                apply(&mut connection, i as u32 + 1, sql).expect("shared schema");
+            }
+            let previous = if preview {
+                TEAM_WORK_HISTORY
+            } else {
+                REMOTE_REGISTRY
+            };
+            apply(&mut connection, shared as u32 + 1, previous).expect("branch schema");
+            let host_count = u32::from(!preview);
+            let history_count = u32::from(preview);
+            if preview {
+                connection.execute_batch(
+                    "INSERT INTO team_members (id, worktree, kind, role, bot_id) VALUES ('owner', '/repo', 'bot', 'Lead', 'bot-id');
+                     INSERT INTO team_work_history
+                        (id, member_id, owner_id, role, task, acceptance, team_worktree, execution_worktree, task_state)
+                        VALUES ('work', 'writer', 'owner', 'Writer', 'Keep me', '', '/repo', '/repo', 'done');"
+                ).expect("saved bot work");
+            } else {
+                connection.execute_batch(
+                    "INSERT INTO remote_hosts (id, label, alias) VALUES ('host', 'Keep me', 'example');
+                     INSERT INTO remote_checkouts (id, host_id, path, git_common_dir, git_identity, head)
+                        VALUES ('checkout', 'host', '/repo', '/repo/.git', 'git', 'abc');"
+                ).expect("saved host and checkout");
+            }
+            migrate(&mut connection).expect("combine the schemas");
+            migrate(&mut connection).expect("the merged schema is idempotent");
+            let counts: (u32, u32) = connection
+                .query_row(
+                    "SELECT (SELECT count(*) FROM remote_checkouts WHERE host_id = 'host'),
+                        (SELECT count(*) FROM team_work_history WHERE task = 'Keep me')",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("both schemas exist");
+            assert_eq!(counts, (host_count, history_count));
+            assert_eq!(version(&connection), MIGRATIONS.len() as u32);
+        }
     }
 
     #[test]

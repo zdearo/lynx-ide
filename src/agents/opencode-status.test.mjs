@@ -6,7 +6,10 @@ import { describe, expect, it } from "vitest";
 // Exercise the actual installed JS template in a local VM, with a simulated
 // OpenCode API and a controlled relay process instead of an authenticated CLI.
 const source = readFileSync(
-  new URL("../../src-tauri/src/agents/opencode_status.js", import.meta.url),
+  new URL(
+    "../../src-tauri/crates/lynx-core/src/agents/opencode_status.js",
+    import.meta.url,
+  ),
   "utf8",
 )
   .replace('import { spawn } from "node:child_process";', "")

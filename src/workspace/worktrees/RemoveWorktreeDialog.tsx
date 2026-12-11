@@ -55,7 +55,6 @@ function RemoveWorktreeBody({
   const [phase, setPhase] = useState<"confirm" | "changes">("confirm");
   const [busy, setBusy] = useState(false);
   const label = worktreeLabel(target.worktree).text;
-  const remote = !!target.worktree.destination;
 
   async function remove(force: boolean) {
     setBusy(true);
@@ -63,9 +62,8 @@ function RemoveWorktreeBody({
       const result = await useWorkspaceStore
         .getState()
         .removeWorktree(target.repoId, target.worktree.path, force);
-      if (!remote)
-        await useTerminalStore.getState().closeAllIn(target.worktree.path);
-      if (!remote && result.branch && !result.branchDeleted) {
+      await useTerminalStore.getState().closeAllIn(target.worktree.path);
+      if (result.branch && !result.branchDeleted) {
         toast.info(
           copy.removeWorktree.branchKept(
             result.branch,
@@ -97,18 +95,14 @@ function RemoveWorktreeBody({
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>
-          {remote
-            ? `Forget ${label}?`
-            : needsForce
-              ? copy.removeWorktree.changesTitle
-              : copy.removeWorktree.title(label)}
+          {needsForce
+            ? copy.removeWorktree.changesTitle
+            : copy.removeWorktree.title(label)}
         </AlertDialogTitle>
         <AlertDialogDescription>
-          {remote
-            ? "The worktree and its branch stay on the SSH host. Close its SSH terminals before removing the shortcut."
-            : needsForce
-              ? copy.removeWorktree.changesBody
-              : copy.removeWorktree.body}
+          {needsForce
+            ? copy.removeWorktree.changesBody
+            : copy.removeWorktree.body}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
@@ -124,11 +118,9 @@ function RemoveWorktreeBody({
             void remove(needsForce);
           }}
         >
-          {remote
-            ? "Forget worktree"
-            : needsForce
-              ? copy.removeWorktree.confirmForce
-              : copy.removeWorktree.confirm}
+          {needsForce
+            ? copy.removeWorktree.confirmForce
+            : copy.removeWorktree.confirm}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

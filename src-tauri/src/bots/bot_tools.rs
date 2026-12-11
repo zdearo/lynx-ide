@@ -707,32 +707,17 @@ pub fn names() -> Vec<String> {
 /// The orchestration tools a bot coordinates with: an agent's, without `lynx_report` (only a worker
 /// calls it), and with the worktree choice a bot makes itself.
 fn coordinator_definitions() -> Vec<Value> {
-    crate::orchestration::tools::definitions()
+    crate::orchestration::tools::bot_definitions()
         .into_iter()
-        .filter_map(|tool| match tool["name"].as_str() {
+        .filter_map(|mut tool| match tool["name"].as_str() {
             Some("lynx_report") => None,
-            Some("lynx_worker_start") => Some(worker_start()),
+            Some("lynx_worker_start") => {
+                tool["inputSchema"]["required"] = json!(["memberId", "agent", "worktree"]);
+                Some(tool)
+            }
             _ => Some(tool),
         })
         .collect()
-}
-
-fn worker_start() -> Value {
-    json!({
-        "name": "lynx_worker_start",
-        "description": "Starts an agent for one of your members whose task is pending and whose waits are done, with the agent and model the user chose. Choose the worktree yourself: \"new\" for work that stands apart from what is already running, which is the usual case; \"current\" to work in the team's own worktree, next to the files of the other members.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "memberId": { "type": "string" },
-                "agent": { "type": "string", "enum": crate::orchestration::tools::AGENTS },
-                "worktree": { "type": "string", "enum": ["new", "current", "previous"], "description": "Use previous to restart a stopped member in its last checkout, without cloning another." },
-                "model": { "type": "string", "description": "A model name the agent accepts, if the user named one. Not for OpenCode." },
-            },
-            "required": ["memberId", "agent", "worktree"],
-        },
-        "annotations": { "readOnlyHint": false, "openWorldHint": false },
-    })
 }
 
 /// The manifest comes from the same schemas the React renderer uses. Discovery never loads SDK code.

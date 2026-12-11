@@ -3,4 +3,4 @@
 
 pub mod app_image_environment;
 pub mod blocking_task;
-pub mod bounded_command;
+pub use lynx_core::process::bounded_command;

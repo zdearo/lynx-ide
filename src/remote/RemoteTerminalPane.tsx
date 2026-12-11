@@ -6,20 +6,13 @@ import { cn } from "@/lib/utils";
 import {
   attachRemoteShell,
   connectRemoteHostShell,
-  connectRemoteShell,
   remoteHostShellId,
   useRemoteShells,
 } from "@/remote/remote-terminal";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
-export function RemoteTerminalPane(
-  target: { checkoutId: string } | { hostId: string },
-) {
-  const hostId = "hostId" in target ? target.hostId : null;
-  const id =
-    "checkoutId" in target
-      ? target.checkoutId
-      : remoteHostShellId(target.hostId);
+export function RemoteTerminalPane({ hostId }: { hostId: string }) {
+  const id = remoteHostShellId(hostId);
   const slot = useRef<HTMLDivElement>(null);
   const shell = useRemoteShells((s) => s.status[id]);
   const [version, setVersion] = useState(0);
@@ -65,9 +58,7 @@ export function RemoteTerminalPane(
               disabled={!!pending}
               onClick={() => {
                 if (!slot.current) return;
-                const open = hostId
-                  ? connectRemoteHostShell(hostId, slot.current)
-                  : connectRemoteShell(id, slot.current);
+                const open = connectRemoteHostShell(hostId, slot.current);
                 void open.then(() => setVersion((value) => value + 1));
               }}
             >

@@ -1,7 +1,7 @@
 /**
  * Exercises the real Workbench frontend with a deterministic mock IPC boundary.
  * CHROME_PATH may point to a headless Chromium executable; REMOTE_CAPTURE_DIR is optional.
- * SSH, tmux and HTTP forwarding are covered separately by the transport tests.
+ * SSH, the host PTY daemon and HTTP forwarding are covered separately by the transport tests.
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

@@ -1,0 +1,595 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use lynx_core::watching::{WorktreeChange, WorktreeWatcher};
+use lynx_pty_daemon::message::{Message as DaemonMessage, Request as DaemonRequest};
+
+use crate::checkout;
+use crate::protocol::{self, Frame, Message, ProtocolError, ServerEvent};
+use crate::rpc::{FailureKind, RpcFailure};
+use crate::terminal_daemon;
+
+mod agent_bridge;
+mod journal;
+use agent_bridge::AgentBridge;
+use journal::Journal;
+
+const MAX_IN_FLIGHT: usize = 8;
+
+#[derive(Default)]
+struct Output {
+    sequence: u64,
+    received: u64,
+    unacknowledged: VecDeque<(u64, uuid::Uuid)>,
+}
+
+impl Output {
+    fn send(&mut self, channel: u32, body: Message) -> Result<(), ProtocolError> {
+        let seq = self.sequence + 1;
+        let frame = Frame {
+            channel,
+            seq,
+            ack: self.received,
+            body,
+        };
+        let mut stdout = io::stdout().lock();
+        match protocol::write(&mut stdout, &frame) {
+            Err(ProtocolError::Size) => protocol::write(
+                &mut stdout,
+                &Frame {
+                    body: Message::Response(Err(RpcFailure {
+                        kind: FailureKind::Internal,
+                        message: "The remote response exceeds the frame limit.".into(),
+                    })),
+                    ..frame
+                },
+            )?,
+            other => other?,
+        }
+        self.sequence = seq;
+        Ok(())
+    }
+}
+
+pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the server state directory must be private",
+        ));
+    }
+    Ok(())
+}
+
+pub fn serve(mut input: impl Read, host: Option<&str>) -> Result<(), ProtocolError> {
+    let hello = protocol::read(&mut input)?.ok_or(ProtocolError::InvalidFrame)?;
+    match hello.check_hello() {
+        Ok(None) => {}
+        Ok(Some(_)) => return Err(ProtocolError::InvalidFrame),
+        Err(error) => {
+            protocol::write(io::stdout().lock(), &Frame::hello())?;
+            return Err(error);
+        }
+    }
+    let journal = Journal::open()?;
+    protocol::write(io::stdout().lock(), &Frame::server_hello(Some(journal.id)))?;
+    let output = Arc::new(Mutex::new(Output::default()));
+    let hub_home = match host {
+        Some(host) => {
+            let id = uuid::Uuid::parse_str(host).map_err(|_| ProtocolError::InvalidFrame)?;
+            terminal_daemon::state_home().join(format!("h-{}", id.simple()))
+        }
+        None => journal.root.clone(),
+    };
+    private_directory(&hub_home)?;
+    let agents = AgentBridge::new(&hub_home, &output);
+    let in_flight = AtomicUsize::new(0);
+    thread::scope(|workers| {
+        let streams: Mutex<BTreeMap<u32, mpsc::Sender<StreamCommand>>> =
+            Mutex::new(BTreeMap::new());
+        let mut last_ack = 0;
+        while let Some(frame) = protocol::read(&mut input)? {
+            let mut writer = output.lock().map_err(|_| ProtocolError::InvalidFrame)?;
+            if frame.seq != writer.received + 1
+                || frame.ack < last_ack
+                || frame.ack > writer.sequence
+            {
+                return Err(ProtocolError::InvalidFrame);
+            }
+            writer.received = frame.seq;
+            last_ack = frame.ack;
+            while let Some(&(seq, id)) = writer.unacknowledged.front() {
+                if seq > frame.ack {
+                    break;
+                }
+                writer.unacknowledged.pop_front();
+                journal.acknowledge(id);
+            }
+            match (frame.channel, frame.body) {
+                (0, Message::Ping) => writer.send(0, Message::Pong)?,
+                (channel, Message::Request { id, request }) if channel != 0 => {
+                    if in_flight.fetch_add(1, Ordering::AcqRel) >= MAX_IN_FLIGHT
+                        || writer.unacknowledged.len() >= MAX_IN_FLIGHT * 2
+                    {
+                        in_flight.fetch_sub(1, Ordering::AcqRel);
+                        writer.send(
+                            channel,
+                            Message::Response(Err(RpcFailure {
+                                kind: FailureKind::Internal,
+                                message: "The remote host has too many requests in progress."
+                                    .into(),
+                            })),
+                        )?;
+                        continue;
+                    }
+                    let journal = &journal;
+                    let output = &output;
+                    let in_flight = &in_flight;
+                    let hub = &agents.hub;
+                    workers.spawn(move || {
+                        let (result, retained) = journal.run(id, *request, hub);
+                        in_flight.fetch_sub(1, Ordering::AcqRel);
+                        if let Ok(mut writer) = output.lock()
+                            && writer.send(channel, Message::Response(result)).is_ok()
+                            && retained
+                        {
+                            let sequence = writer.sequence;
+                            writer.unacknowledged.push_back((sequence, id));
+                        }
+                    });
+                }
+                (channel, Message::WatchSubscribe { path }) if channel != 0 => {
+                    let (sender, receiver) = mpsc::channel();
+                    streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .insert(channel, sender);
+                    let output = Arc::clone(&output);
+                    workers.spawn(move || watch_proxy(receiver, output, channel, path));
+                }
+                (
+                    channel,
+                    Message::TerminalAttach {
+                        session,
+                        after_seq,
+                        cols,
+                        rows,
+                    },
+                ) if channel != 0 => {
+                    let (sender, receiver) = mpsc::channel();
+                    streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .insert(channel, sender);
+                    let output = Arc::clone(&output);
+                    let agents = &agents;
+                    workers.spawn(move || {
+                        terminal_proxy(
+                            receiver,
+                            output,
+                            channel,
+                            session,
+                            after_seq,
+                            (cols, rows),
+                            agents,
+                        )
+                    });
+                }
+                (channel, Message::WatchStop) | (channel, Message::TerminalDetach)
+                    if channel != 0 =>
+                {
+                    if let Some(sender) = streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .remove(&channel)
+                    {
+                        let _ = sender.send(StreamCommand::Stop);
+                    }
+                }
+                (channel, Message::TerminalWrite { data }) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Write(data))?;
+                }
+                (channel, Message::TerminalResize { cols, rows }) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Resize(cols, rows))?;
+                }
+                (channel, Message::AgentToolReply { id, result }) if channel != 0 => {
+                    agents.reply(channel, id, result);
+                }
+                (channel, Message::TerminalKill) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Kill)?;
+                }
+                (channel, Message::TunnelOpen { port }) if channel != 0 => {
+                    let (sender, receiver) = mpsc::channel();
+                    streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .insert(channel, sender);
+                    let output = Arc::clone(&output);
+                    workers.spawn(move || tunnel_proxy(receiver, output, channel, port));
+                }
+                (channel, Message::TunnelData { data }) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Data(data))?;
+                }
+                (channel, Message::TunnelClose) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Close)?;
+                }
+                _ => return Err(ProtocolError::InvalidFrame),
+            }
+        }
+        // Dropping the registry closes every proxy's input, so their threads leave.
+        drop(streams);
+        Ok(())
+    })
+}
+
+enum StreamCommand {
+    Write(String),
+    Resize(u16, u16),
+    Kill,
+    Data(Vec<u8>),
+    Close,
+    Stop,
+}
+
+fn stream_command(
+    streams: &Mutex<BTreeMap<u32, mpsc::Sender<StreamCommand>>>,
+    channel: u32,
+    command: StreamCommand,
+) -> Result<(), ProtocolError> {
+    let streams = streams.lock().map_err(|_| ProtocolError::InvalidFrame)?;
+    if let Some(sender) = streams.get(&channel) {
+        let _ = sender.send(command);
+    }
+    Ok(())
+}
+
+fn send_event(output: &Mutex<Output>, channel: u32, event: ServerEvent) -> bool {
+    output
+        .lock()
+        .is_ok_and(|mut writer| writer.send(channel, Message::Event(event)).is_ok())
+}
+
+/// Connects to this host's loopback on `port`, IPv4 first, then IPv6: dev servers bind either.
+fn connect_loopback(port: u16) -> io::Result<TcpStream> {
+    let mut last = None;
+    let loopback6 = IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]);
+    for ip in [IpAddr::from([127, 0, 0, 1]), loopback6] {
+        match TcpStream::connect_timeout(&SocketAddr::new(ip, port), Duration::from_secs(5)) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(last.expect("two loopback addresses"))
+}
+
+/// Proxies one preview stream between its channel and this host's loopback server.
+fn tunnel_proxy(
+    input: mpsc::Receiver<StreamCommand>,
+    output: Arc<Mutex<Output>>,
+    channel: u32,
+    port: u16,
+) {
+    let mut upstream = match connect_loopback(port) {
+        Ok(stream) => stream,
+        Err(error) => {
+            send_event(
+                &output,
+                channel,
+                ServerEvent::TunnelError {
+                    message: format!("Nothing is listening on port {port} on this host: {error}"),
+                },
+            );
+            return;
+        }
+    };
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut reader_stream = match upstream.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    {
+        let output = Arc::clone(&output);
+        let done = Arc::clone(&done);
+        thread::spawn(move || {
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                match reader_stream.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if !send_event(
+                            &output,
+                            channel,
+                            ServerEvent::TunnelData {
+                                data: buffer[..count].to_vec(),
+                            },
+                        ) {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            send_event(&output, channel, ServerEvent::TunnelClosed);
+            done.store(true, std::sync::atomic::Ordering::Release);
+        });
+    }
+    loop {
+        if done.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        match input.recv_timeout(Duration::from_millis(50)) {
+            Ok(StreamCommand::Data(data)) => {
+                if upstream.write_all(&data).is_err() {
+                    send_event(
+                        &output,
+                        channel,
+                        ServerEvent::TunnelError {
+                            message: format!("The server on port {port} went away."),
+                        },
+                    );
+                    let _ = upstream.shutdown(Shutdown::Both);
+                    return;
+                }
+            }
+            Ok(StreamCommand::Close) => {
+                let _ = upstream.shutdown(Shutdown::Write);
+            }
+            Ok(StreamCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = upstream.shutdown(Shutdown::Both);
+                return;
+            }
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// Watches one worktree on this host and forwards each settled burst on its channel.
+fn watch_proxy(
+    input: mpsc::Receiver<StreamCommand>,
+    output: Arc<Mutex<Output>>,
+    channel: u32,
+    path: String,
+) {
+    let checkout = match checkout::inspect(&path) {
+        Ok(checkout) => checkout,
+        Err(error) => {
+            send_event(
+                &output,
+                channel,
+                ServerEvent::WatchError {
+                    message: error.to_string(),
+                },
+            );
+            return;
+        }
+    };
+    let root = Path::new(&checkout.path).to_path_buf();
+    let reported = checkout.path.clone();
+    let (sender, changes) = mpsc::sync_channel::<WorktreeChange>(64);
+    let sink: lynx_core::watching::ChangeSink = Arc::new(move |change| {
+        let _ = sender.send(change);
+    });
+    let _watcher = match WorktreeWatcher::start(&root, reported, sink) {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            send_event(
+                &output,
+                channel,
+                ServerEvent::WatchError {
+                    message: error.to_string(),
+                },
+            );
+            return;
+        }
+    };
+    loop {
+        match input.try_recv() {
+            Ok(StreamCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+            Ok(_) | Err(mpsc::TryRecvError::Empty) => {}
+        }
+        match changes.recv_timeout(Duration::from_millis(100)) {
+            Ok(change) => {
+                if !send_event(
+                    &output,
+                    channel,
+                    ServerEvent::WatchChanged {
+                        directories: change.directories,
+                        everything: change.everything,
+                        git: change.git,
+                    },
+                ) {
+                    return;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Proxies one attached terminal between its channel and the host's PTY daemon.
+fn terminal_proxy(
+    input: mpsc::Receiver<StreamCommand>,
+    output: Arc<Mutex<Output>>,
+    channel: u32,
+    session: String,
+    after_seq: u32,
+    (cols, rows): (u16, u16),
+    agents: &AgentBridge,
+) {
+    let send_error = |output: &Mutex<Output>, message: String| {
+        send_event(
+            output,
+            channel,
+            ServerEvent::TerminalError {
+                session: session.clone(),
+                message,
+            },
+        );
+    };
+    let mut client = match terminal_daemon::attach_client() {
+        Ok(client) => client,
+        Err(error) => {
+            send_error(&output, format!("no session {session}: {error}"));
+            return;
+        }
+    };
+    let agent = agents.attach(channel, &session);
+    agent_bridge::replay_hooks(&mut client, &session, &output, channel);
+    if cols > 0 && rows > 0 {
+        let _ = client.send(&DaemonRequest::Resize {
+            id: session.clone(),
+            cols,
+            rows,
+        });
+    }
+    if client
+        .send(&DaemonRequest::AttachAfter {
+            id: session.clone(),
+            after_seq,
+        })
+        .is_err()
+    {
+        send_error(&output, format!("no session {session}"));
+        return;
+    }
+    let mut plain_attach_tried = false;
+    loop {
+        if !agent.forward_hooks(&output) {
+            return;
+        }
+        match input.try_recv() {
+            Ok(StreamCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
+            Ok(StreamCommand::Write(data)) => {
+                let _ = client.send(&DaemonRequest::Write {
+                    id: session.clone(),
+                    data,
+                });
+            }
+            Ok(StreamCommand::Resize(cols, rows)) => {
+                let _ = client.send(&DaemonRequest::Resize {
+                    id: session.clone(),
+                    cols,
+                    rows,
+                });
+            }
+            Ok(StreamCommand::Kill) => {
+                let _ = client.send(&DaemonRequest::Kill {
+                    id: session.clone(),
+                });
+            }
+            Ok(_) => {}
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        let started = std::time::Instant::now();
+        match client.next(Duration::from_millis(50)) {
+            Some(DaemonMessage::Snapshot {
+                data,
+                last_seq,
+                pid,
+                ..
+            }) => {
+                if !send_event(
+                    &output,
+                    channel,
+                    ServerEvent::TerminalSnapshot {
+                        session: session.clone(),
+                        data,
+                        last_seq,
+                        pid,
+                    },
+                ) {
+                    return;
+                }
+            }
+            Some(DaemonMessage::Output { seq, data, .. }) => {
+                if !send_event(
+                    &output,
+                    channel,
+                    ServerEvent::TerminalOutput {
+                        session: session.clone(),
+                        seq,
+                        data,
+                    },
+                ) {
+                    return;
+                }
+            }
+            Some(DaemonMessage::Exit { code, .. }) => {
+                let _ = agent.forward_hooks(&output);
+                send_event(
+                    &output,
+                    channel,
+                    ServerEvent::TerminalExit {
+                        session: session.clone(),
+                        code,
+                    },
+                );
+                return;
+            }
+            Some(DaemonMessage::Error { message }) => {
+                if !plain_attach_tried {
+                    // A daemon from before AttachAfter existed: the plain attach still replays.
+                    plain_attach_tried = true;
+                    if client
+                        .send(&DaemonRequest::Attach {
+                            id: session.clone(),
+                        })
+                        .is_err()
+                    {
+                        send_error(&output, message);
+                        return;
+                    }
+                } else {
+                    send_error(&output, message);
+                    return;
+                }
+            }
+            Some(_) => {}
+            None => {
+                // `next` cannot tell a timeout from the daemon going away; a reply that
+                // comes back far sooner than the wait means the channel closed.
+                if started.elapsed() < Duration::from_millis(40) {
+                    send_error(&output, format!("no session {session}"));
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::connect_loopback;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+
+    #[test]
+    fn loopback_dial_reaches_ipv4_and_ipv6_only_servers() {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = connect_loopback(v4.local_addr().unwrap().port()).unwrap();
+        drop(stream);
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
+        let stream = connect_loopback(v6.local_addr().unwrap().port()).unwrap();
+        drop(stream);
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(connect_loopback(port).is_err());
+    }
+}

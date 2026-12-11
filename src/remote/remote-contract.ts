@@ -1,9 +1,7 @@
 // The workbench state uses the remote domain, independently of how IPC reports errors.
-export interface Host {
-  id: string;
-  label: string;
-  alias: string;
-}
+import type { RemoteHost } from "@/bindings";
+
+export type Host = RemoteHost;
 
 export interface Checkout {
   id: string;
@@ -20,32 +18,6 @@ export interface Checkout {
   };
 }
 
-export interface FileEntry {
-  name: string;
-  path: string;
-  kind: "directory" | "file" | "symlink";
-}
-
-export interface FileVersion {
-  path: string;
-  content: string;
-  revision: string;
-}
-
-export interface GitFile {
-  path: string;
-  originalPath: string | null;
-  indexStatus: string;
-  worktreeStatus: string;
-}
-
-export interface Worktree {
-  path: string;
-  branch: string | null;
-  bare: boolean;
-  prunable: boolean;
-}
-
 export interface Preview {
   id: string;
   hostId: string;
@@ -58,27 +30,16 @@ export interface Preview {
 
 export interface RemoteApi {
   hosts(): Promise<Host[]>;
-  saveHost(label: string, alias: string): Promise<Host>;
+  saveHost(
+    label: string,
+    alias: string,
+    directory?: string,
+    id?: string,
+  ): Promise<Host>;
   removeHost(id: string): Promise<unknown>;
   probeHost(id: string): Promise<unknown>;
   checkouts(): Promise<Checkout[]>;
-  openCheckout(hostId: string, path: string): Promise<Checkout>;
-  forgetCheckout(id: string): Promise<unknown>;
-  files(id: string, path: string): Promise<FileEntry[]>;
-  read(id: string, path: string): Promise<FileVersion>;
-  save(
-    id: string,
-    path: string,
-    revision: string,
-    text: string,
-  ): Promise<FileVersion>;
-  git(id: string): Promise<GitFile[]>;
-  diff(id: string, path: string | null, staged: boolean): Promise<string>;
-  worktrees(id: string): Promise<Worktree[]>;
-  createWorktree(id: string, path: string, branch: string): Promise<Checkout>;
   startPreview(hostId: string, port: number): Promise<Preview>;
   previews(): Promise<Preview[]>;
   stopPreview(id: string): Promise<unknown>;
 }
-
-export class RemoteFileConflict extends Error {}

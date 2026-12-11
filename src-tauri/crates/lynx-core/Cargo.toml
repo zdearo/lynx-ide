@@ -1,0 +1,27 @@
+[package]
+name = "lynx-core"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[features]
+test-support = []
+
+[dependencies]
+log = "0.4"
+lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
+toml_edit = "0.25"
+uuid = { version = "1.28.0", features = ["v4"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+tempfile = "3.27.0"
+ignore = "0.4.33"
+notify = "8.2.0"
+thiserror = "2"
+
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }

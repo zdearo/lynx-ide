@@ -9,19 +9,19 @@ mod config;
 mod dev_scope;
 mod error;
 mod files;
-mod git;
+use lynx_core::git;
 mod ipc;
 mod links;
 mod orchestration;
 mod performance;
 mod persistence;
-mod private_file;
+use lynx_core::private_file;
 mod process;
 mod pull_request;
 mod remote;
 mod team;
 mod terminal;
-mod unix_secs;
+use lynx_core::unix_secs;
 mod updates;
 mod usage;
 mod watching;
@@ -156,9 +156,7 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             let user_home = app.path().home_dir()?;
-            app.manage(Arc::new(remote::RemoteState::new(lynx_home(
-                user_home.clone(),
-            ))));
+            let remote_profile = lynx_home(user_home.clone());
             // The log starts first, so what follows is recorded. Without it the app still runs.
             if let Err(error) = app_log::init(&lynx_home(user_home.clone())) {
                 eprintln!("lynx: could not start the log: {error}");
@@ -277,10 +275,16 @@ pub fn run() {
             // AppDatabase::open creates the folder the file sits in.
             let database_file = app_database_file(app.path().app_data_dir()?);
             let worktrees_config = Arc::clone(&config);
-            app.manage(WorkspaceService::new(
+            let workspace = WorkspaceService::new(
                 AppDatabase::open(&database_file)?,
                 Arc::new(move || worktrees_config.worktrees_directory()),
-            ));
+            );
+            app.manage(Arc::new(remote::RemoteState::new(
+                remote_profile,
+                workspace.database(),
+                app.path().resource_dir()?,
+            )));
+            app.manage(workspace);
 
             app.manage(WatchState::default());
             app.manage(PlanUsageService::new(
@@ -509,9 +513,10 @@ pub fn run() {
             ));
             app.manage(Arc::clone(&wakes));
             // Restore after both are managed: a restored session's status event reaches them from its own thread.
-            terminals.restore();
-            orchestration::host::close_expired_one_task_workers(app.handle());
-            wakes.resume_reports();
+            match orchestration::host::restore_terminals(app.handle()) {
+                Ok(()) => wakes.resume_reports(),
+                Err(error) => log::error!("Terminal restore was skipped: {error}"),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -519,7 +524,7 @@ pub fn run() {
         .run(|app, event| {
             // Local shells end with the app. The daemon's sessions end too, unless the user kept them.
             if let RunEvent::Exit = event {
-                orchestration::host::close_expired_one_task_workers(app);
+                orchestration::host::close_one_task_workers_on_exit(app);
                 app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<browser::BrowserService>>().shutdown();

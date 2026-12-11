@@ -1,4 +1,8 @@
-import { ArrowLeftIcon } from "@phosphor-icons/react";
+import {
+  ArrowLeftIcon,
+  CornersInIcon,
+  CornersOutIcon,
+} from "@phosphor-icons/react";
 
 import type { QueryView } from "@/bindings";
 import { BotWorkList } from "@/bots/activity/BotWorkList";
@@ -16,6 +20,7 @@ import { TeamQueryList } from "@/team/TeamQueryList";
 import { TeamReportPanel } from "@/team/TeamReportPanel";
 import { TeamStatusIcon } from "@/team/TeamStatus";
 import { botOf, engineOf, openMember, useTeamStore } from "@/team/team-store";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 
 /**
@@ -35,6 +40,17 @@ export function TeamMemberPanel({
   const bots = useBotsStore((state) => state.bots);
   const bot = botOf(member, bots);
   const open = useTeamStore((state) => state.openIds.includes(member.id));
+  const focused = useTeamStore(
+    (state) => state.focusedTerminalId === member.id,
+  );
+  // Focus mode is for an open terminal with a live session.
+  const canFocus = useTerminalStore(
+    (state) =>
+      open &&
+      member.kind === "agent" &&
+      member.sessionId !== null &&
+      state.sessions.some((session) => session.id === member.sessionId),
+  );
   const isBot = member.kind === "bot";
   const engine = engineOf(member, bots);
 
@@ -43,7 +59,8 @@ export function TeamMemberPanel({
       <header className="flex shrink-0 items-center gap-2 px-3 pt-3 pb-3">
         <TooltipIconButton
           label={copy.rightPanel.back}
-          onClick={() => useTeamStore.getState().select(null)}
+          // Back to the overview only: the pick and a focused terminal stay.
+          onClick={() => useTeamStore.getState().showDetails(null)}
         >
           <ArrowLeftIcon weight="regular" />
         </TooltipIconButton>
@@ -83,20 +100,42 @@ export function TeamMemberPanel({
           <p className="mt-1 px-1.5 text-nested break-words whitespace-pre-wrap">
             {hasTask(member) ? member.task : copy.team.noTask}
           </p>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            className="mt-2 w-full"
-            onClick={() =>
-              open
-                ? useTeamStore.getState().closeTerminal(member.id)
-                : openMember(member.id)
-            }
-          >
-            <TerminalWindowIcon aria-hidden />
-            {terminalLabelOf(isBot, open)}
-          </Button>
+          <div className="mt-2 flex gap-1.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              className="min-w-0 flex-1"
+              onClick={() =>
+                open
+                  ? useTeamStore.getState().closeTerminal(member.id)
+                  : openMember(member.id)
+              }
+            >
+              <TerminalWindowIcon aria-hidden />
+              {terminalLabelOf(isBot, open)}
+            </Button>
+            {canFocus && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="min-w-0 flex-1"
+                onClick={() =>
+                  useTeamStore
+                    .getState()
+                    .focusTerminal(focused ? null : member.id)
+                }
+              >
+                {focused ? (
+                  <CornersInIcon aria-hidden />
+                ) : (
+                  <CornersOutIcon aria-hidden />
+                )}
+                {focused ? copy.team.exitFocus : copy.team.focusTerminal}
+              </Button>
+            )}
+          </div>
         </section>
         {/* Keyed by member: the files list is open or shut for one member's report, not carried to the next. */}
         <TeamReportPanel

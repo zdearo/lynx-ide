@@ -140,6 +140,10 @@ function worktree(
   };
 }
 
+/** The seeded SSH host of the full mock, and its checkout paths on that host. */
+const MOCK_HOST_ID = "11111111-1111-4111-8111-111111111111";
+const MOCK_HOST_LABEL = "Build PC";
+
 function seedRepos(): {
   repos: Repo[];
   worktrees: Record<string, WorktreeInfo[]>;
@@ -158,6 +162,14 @@ function seedRepos(): {
       name: "api-server",
       path: "/home/dev/api-server",
       folderId: "f-client",
+      linkedRootId: null,
+      missing: false,
+    },
+    {
+      id: "r-remote",
+      name: "web-app",
+      path: "lynx-ssh://mock-web-app",
+      folderId: null,
       linkedRootId: null,
       missing: false,
     },
@@ -180,6 +192,38 @@ function seedRepos(): {
           "feature/very-long-branch-name-that-must-truncate-cleanly-123",
           "origin/release",
         ),
+      ],
+      "r-remote": [
+        {
+          path: "lynx-ssh://mock-web-app",
+          name: "web-app",
+          branch: "main",
+          head: "9f2c1a7b8d",
+          baseRef: null,
+          isMain: true,
+          locked: false,
+          prunable: false,
+          destination: {
+            hostId: MOCK_HOST_ID,
+            label: MOCK_HOST_LABEL,
+            path: "/home/dev/web-app",
+          },
+        },
+        {
+          path: "lynx-ssh://mock-web-app-feat",
+          name: "feat-preview",
+          branch: "feat/preview",
+          head: "9f2c1a7b8d",
+          baseRef: "main",
+          isMain: false,
+          locked: false,
+          prunable: false,
+          destination: {
+            hostId: MOCK_HOST_ID,
+            label: MOCK_HOST_LABEL,
+            path: "/home/dev/web-app-feat",
+          },
+        },
       ],
     },
   };
@@ -575,6 +619,85 @@ export function installMockTauri(scenario: string): void {
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
   if (scenario === "bench") seedBenchmark(seeded);
+  // One SSH host with two checkouts, so the Remote view and the worktree
+  // previews have something to show without a real host.
+  const mockRemoteHosts = full
+    ? [
+        {
+          id: MOCK_HOST_ID,
+          label: MOCK_HOST_LABEL,
+          alias: "build-pc",
+          serverDirectory: null,
+          status: "connected",
+          connectionDetail: null,
+        },
+      ]
+    : [];
+  const mockRemoteCheckouts = full
+    ? [
+        {
+          id: "mock-web-app",
+          hostId: MOCK_HOST_ID,
+          checkout: {
+            path: "/home/dev/web-app",
+            gitCommonDir: "/home/dev/web-app/.git",
+            gitIdentity: "mock-main",
+            branch: "main",
+            head: "9f2c1a7b8d",
+          },
+          linkedRepoId: null,
+          scopeId: null,
+          displayName: "web-app",
+        },
+        {
+          id: "mock-web-app-feat",
+          hostId: MOCK_HOST_ID,
+          checkout: {
+            path: "/home/dev/web-app-feat",
+            gitCommonDir: "/home/dev/web-app/.git",
+            gitIdentity: "mock-main",
+            branch: "feat/preview",
+            head: "9f2c1a7b8d",
+          },
+          linkedRepoId: null,
+          scopeId: null,
+          displayName: "feat-preview",
+        },
+      ]
+    : [];
+  const mockRemotePreviews = new Map<
+    string,
+    {
+      id: string;
+      hostId: string;
+      remotePort: number;
+      localPort: number;
+      url: string;
+      state: string;
+      detail: null;
+    }
+  >();
+  let mockPreviewSeq = 0;
+  const mockStartPreview = (hostId: string, remotePort: number) => {
+    for (const preview of mockRemotePreviews.values()) {
+      if (preview.hostId === hostId && preview.remotePort === remotePort) {
+        return preview;
+      }
+    }
+    mockPreviewSeq += 1;
+    const localPort = 15000 + mockPreviewSeq;
+    const preview = {
+      id: `mock-preview-${mockPreviewSeq}`,
+      hostId,
+      remotePort,
+      localPort,
+      url: `http://127.0.0.1:${localPort}/`,
+      state: "ready",
+      detail: null,
+    };
+    mockRemotePreviews.set(preview.id, preview);
+    return preview;
+  };
   let configSnapshot: ConfigSnapshot = {
     config: structuredClone(DEFAULT_CONFIG),
     defaults: structuredClone(DEFAULT_CONFIG),
@@ -3827,33 +3950,37 @@ export function installMockTauri(scenario: string): void {
             });
             return { ok: true, text: answer };
           }
-          // Asking to start agents leaves the same card, for one project.
+          // A granted project lets the bot read and coordinate workers without asking again.
           if (text.includes("lançar um agente")) {
-            const answer = "Pedi à pessoa: lançar agentes em lynx";
+            const granted = (mockGrants.get(id) ?? []).some(
+              (grant) => grant.id === "lynx",
+            );
+            const answer = granted
+              ? "Certo! Vou lançar agentes em lynx."
+              : "Pedi acesso ao projeto lynx para lançar agentes.";
+            const replyId = crypto.randomUUID();
             log.push({
-              id: crypto.randomUUID(),
+              id: replyId,
               author: "bot",
               text: answer,
               at: Math.floor(Date.now() / 1000),
             });
-            const request: ChatMessage = {
-              id: crypto.randomUUID(),
-              author: "bot",
-              text: "Vou pedir a um agente para revisar o PR.",
-              at: Math.floor(Date.now() / 1000),
-              speaker: id,
-              request: {
-                kind: "workers",
-                items: ["lynx"],
-                repoId: "lynx",
-                state: "pending",
-              },
-            };
-            log.push(request);
-            void emit("chat-message-added", {
-              thread: `bot:${id}:${thread}`,
-              message: request,
-            });
+            if (!granted) {
+              log.push({
+                id: crypto.randomUUID(),
+                author: "bot",
+                text: "Vou pedir a um agente para revisar o PR.",
+                at: Math.floor(Date.now() / 1000),
+                speaker: id,
+                request: {
+                  kind: "project",
+                  items: ["lynx"],
+                  repoId: "lynx",
+                  state: "pending",
+                  afterReply: replyId,
+                },
+              });
+            }
             return { ok: true, text: answer };
           }
           // Asking to run commands leaves the same kind of card, listing the patterns.
@@ -4090,9 +4217,68 @@ export function installMockTauri(scenario: string): void {
           return data;
         }
         case "remote_hosts":
+          return structuredClone(mockRemoteHosts);
         case "remote_checkouts":
+          return structuredClone(mockRemoteCheckouts);
         case "remote_previews":
-          return [];
+          return structuredClone([...mockRemotePreviews.values()]);
+        case "remote_preview_start":
+          return structuredClone(
+            mockStartPreview(String(args.hostId), Number(args.remotePort)),
+          );
+        case "remote_preview_stop":
+          mockRemotePreviews.delete(String(args.id));
+          return null;
+        case "remote_worktree_ports":
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? [5173]
+            : [];
+        case "remote_worktree_preview_open": {
+          const preview = mockStartPreview(MOCK_HOST_ID, Number(args.port));
+          const page: BrowserPageInfo = {
+            id: mockPages.reduce((max, item) => Math.max(max, item.id), 0) + 1,
+            owner: {
+              kind: "workspace",
+              worktreePath: String(args.worktreePath),
+            },
+            url: preview.url,
+            title: `localhost:${args.port}`,
+            loading: false,
+            agent: null,
+            detached: false,
+            agentPage: false,
+            holder: "agent",
+          };
+          mockPages.push(page);
+          return structuredClone(page);
+        }
+        case "remote_host_preview_open": {
+          const preview = mockRemotePreviews.get(String(args.id));
+          if (!preview) {
+            throw { kind: "internal", message: "preview not found" };
+          }
+          const page: BrowserPageInfo = {
+            id: mockPages.reduce((max, item) => Math.max(max, item.id), 0) + 1,
+            owner: {
+              kind: "workspace",
+              worktreePath: `lynx-remote-host:${args.hostId}`,
+            },
+            url: preview.url,
+            title: `localhost:${preview.remotePort}`,
+            loading: false,
+            agent: null,
+            detached: false,
+            agentPage: false,
+            holder: "agent",
+          };
+          mockPages.push(page);
+          return structuredClone(page);
+        }
+        case "remote_host_preview_open_external":
+          return null;
+        case "prepare_agent_prompt":
+          lastAgentPrompt = String(args.prompt);
+          return "/tmp/lynx-prompts/prompt-mock.md";
         case "list_repos":
           // Copies, like real IPC: the app must never share memory with the backend.
           return structuredClone(repos);

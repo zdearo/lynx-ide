@@ -59,7 +59,7 @@ impl BotBridge {
     /// threads of a bot can answer at once and each call is told from the other.
     pub fn open_session(&self, session: &str) -> SessionGuard {
         let (sender, _receiver) = mpsc::channel::<AgentInput>();
-        self.hub.register(session, sender);
+        crate::agents::agent_monitor::register_hooks(&self.hub, session, sender);
         SessionGuard {
             hub: self.hub.clone(),
             session: session.to_owned(),

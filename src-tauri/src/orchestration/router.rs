@@ -101,6 +101,7 @@ mod tests {
         }
         fn launch_line(
             &self,
+            _worktree: &str,
             _harness: HarnessId,
             _unattended: bool,
             _effort: Option<AgentEffort>,

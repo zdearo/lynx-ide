@@ -1,4 +1,3 @@
-import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useState, type KeyboardEvent } from "react";
 
 import { commitFailurePrompt } from "@/agents/fix-prompts";
@@ -82,7 +81,6 @@ interface CommitAreaProps {
 
 /** The message box under the file list. Commit takes what is staged, with what the user wrote. */
 export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
-  const isSsh = isSshWorktreeKey(worktreePath);
   const draft = useCommitDraftStore((state) =>
     draftOf(state.drafts, worktreePath),
   );
@@ -275,28 +273,26 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
           aria-label={copy.changes.summaryLabel}
           placeholder={copy.changes.summaryPlaceholder}
           value={draft.summary}
-          className={isSsh ? undefined : "pr-9"}
+          className="pr-9"
           onChange={(event) =>
             useCommitDraftStore
               .getState()
               .update(worktreePath, { summary: event.target.value })
           }
         />
-        {!isSsh && (
-          <TooltipIconButton
-            label={copy.changes.generate}
-            tooltipSide="top"
-            disabled={busyElsewhere}
-            aria-busy={generating}
-            className={cn(
-              "absolute top-1/2 right-1 size-6 -translate-y-1/2 active:not-aria-[haspopup]:-translate-y-1/2",
-              stagedCount === 0 && "opacity-60",
-            )}
-            onClick={() => void generate()}
-          >
-            <SparkleIcon />
-          </TooltipIconButton>
-        )}
+        <TooltipIconButton
+          label={copy.changes.generate}
+          tooltipSide="top"
+          disabled={busyElsewhere}
+          aria-busy={generating}
+          className={cn(
+            "absolute top-1/2 right-1 size-6 -translate-y-1/2 active:not-aria-[haspopup]:-translate-y-1/2",
+            stagedCount === 0 && "opacity-60",
+          )}
+          onClick={() => void generate()}
+        >
+          <SparkleIcon />
+        </TooltipIconButton>
       </div>
       <Textarea
         aria-label={copy.changes.descriptionLabel}
@@ -371,7 +367,7 @@ export function CommitArea({ worktreePath, stagedCount }: CommitAreaProps) {
           <p role="alert" className="text-meta break-words text-destructive">
             {error}
           </p>
-          {!isSsh && commitFailed && hasFixAgent && (
+          {commitFailed && hasFixAgent && (
             <Button
               type="button"
               variant="outline"

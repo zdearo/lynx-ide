@@ -1,4 +1,5 @@
 import type { TerminalInfo } from "@/bindings";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import type { TeamMember, TeamStatus, WorkerState } from "@/team/team-fixtures";
 
 /**
@@ -16,7 +17,7 @@ export function liveSessionOf(
 
 /** The status an agent's card shows, from its session: what the agent reports while it runs, "closed" once the session is gone or its program ended. */
 export function statusOfSession(session: TerminalInfo | undefined): TeamStatus {
-  if (session?.restorable && session.worktreePath.startsWith("lynx-ssh://"))
+  if (session?.restorable && isSshWorktreeKey(session.worktreePath))
     return "disconnected";
   if (!session?.running) return "closed";
   return session.agentStatus ?? "idle";
@@ -54,7 +55,7 @@ function statusNow(
     if (
       member.workerState === "running" &&
       session?.running &&
-      session.worktreePath.startsWith("lynx-ssh://") &&
+      isSshWorktreeKey(session.worktreePath) &&
       session.agentStatus === "needsYou"
     ) {
       return "needsYou";

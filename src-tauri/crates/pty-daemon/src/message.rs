@@ -41,6 +41,13 @@ pub enum Request {
     Attach {
         id: String,
     },
+    /// Like `Attach`, but replays only the output after `after_seq`: the batches the client
+    /// missed while away, when the daemon still holds them. Otherwise it falls back to a
+    /// `Snapshot`, as `Attach` does.
+    AttachAfter {
+        id: String,
+        after_seq: u32,
+    },
     Kill {
         id: String,
     },

@@ -1,7 +1,7 @@
 //! Runs real shells on a PTY, so these are Unix-only.
 
 use crate::unix_secs::UnixSecs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -708,6 +708,42 @@ fn a_session_without_an_agent_or_its_conversation_is_not_listed_after_a_restart(
             .expect("read")
             .is_some()
     );
+}
+
+#[test]
+fn temporary_access_never_restores_the_old_terminal() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let database = database_in(&dir);
+    let worktree = path_of(&dir);
+    for id in ["regular", "temporary"] {
+        database
+            .insert_terminal_session(&left_at_quit(
+                id,
+                &worktree,
+                Some("claude"),
+                Some(id),
+                "/bin/sh",
+            ))
+            .unwrap();
+    }
+
+    let next = app_run(&database, &Arc::new(RecordingSink::default()));
+    next.restore_excluding(&BTreeSet::from(["temporary".to_owned()]));
+    assert!(next.info("regular").unwrap().restorable);
+    assert!(next.info("temporary").is_err());
+    assert!(
+        next.relaunch("temporary", LaunchMode::Yolo, &BTreeMap::new())
+            .is_err()
+    );
+    next.expire_one_task("temporary").unwrap();
+    let expired = database.terminal_session("temporary").unwrap().unwrap();
+    assert!(expired.ended_at.is_some());
+    assert!(!expired.open_at_quit);
+
+    let restarted = app_run(&database, &Arc::new(RecordingSink::default()));
+    restarted.restore();
+    assert!(restarted.info("temporary").is_err());
+    assert!(restarted.info("regular").unwrap().restorable);
 }
 
 /// A session the app never ended, as after a crash, waits to be restored too, with its conversation.

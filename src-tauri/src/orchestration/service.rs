@@ -1165,7 +1165,10 @@ impl Orchestration {
         name: &str,
         content: &str,
     ) -> Result<(), OrchestrationError> {
-        Ok(self.team.write_note(worktree, name, content)?)
+        self.team.write_note(worktree, name, content)?;
+        // Notes from the CLI must reach the canvas, which reloads only on TeamChanged.
+        self.host.changed();
+        Ok(())
     }
 
     pub fn edit_note(
@@ -1175,7 +1178,9 @@ impl Orchestration {
         old: &str,
         new: &str,
     ) -> Result<(), OrchestrationError> {
-        Ok(self.team.edit_note(worktree, name, old, new)?)
+        self.team.edit_note(worktree, name, old, new)?;
+        self.host.changed();
+        Ok(())
     }
 
     /// Deleting is for an orchestrator: a worker writes notes but never removes the team's.
@@ -1186,7 +1191,9 @@ impl Orchestration {
         name: &str,
     ) -> Result<(), OrchestrationError> {
         self.orchestrators(caller)?;
-        Ok(self.team.delete_note(worktree, name)?)
+        self.team.delete_note(worktree, name)?;
+        self.host.changed();
+        Ok(())
     }
 
     /// A worker reports how its task ended, with a summary for its orchestrator.
@@ -1400,7 +1407,9 @@ impl Orchestration {
         member_ref: &str,
     ) -> Result<(), OrchestrationError> {
         let member = self.linkable_member(caller, worktree, member_ref)?;
-        Ok(self.team.link_note(worktree, name, &member.id)?)
+        self.team.link_note(worktree, name, &member.id)?;
+        self.host.changed();
+        Ok(())
     }
 
     /// Takes the link between a note and a member away.
@@ -1412,7 +1421,9 @@ impl Orchestration {
         member_ref: &str,
     ) -> Result<(), OrchestrationError> {
         let member = self.linkable_member(caller, worktree, member_ref)?;
-        Ok(self.team.unlink_note(worktree, name, &member.id)?)
+        self.team.unlink_note(worktree, name, &member.id)?;
+        self.host.changed();
+        Ok(())
     }
 
     /// Whether a member's worker is running now: its dispatch runs and its process is alive.

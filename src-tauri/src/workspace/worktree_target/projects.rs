@@ -100,14 +100,29 @@ impl WorktreeTarget {
             if item.is_main {
                 return Err(AppError::CannotRemoveMainWorktree);
             }
+            // The host removes the worktree with the same rules as a local one; only
+            // once that worked does the app forget its registration of the checkout.
+            let Self::Remote(_, entry, endpoint) = Self::from_key(
+                Some(remote),
+                &worktree_path,
+                "SSH worktrees are unavailable.",
+            )
+            .map_err(AppError::TaskFailed)?
+            else {
+                return Err(AppError::WorktreeNotFound(worktree_path.clone()));
+            };
+            let result: RemoveWorktreeResult = rpc(
+                &endpoint,
+                &entry,
+                Operation::RemoveWorktree {
+                    force,
+                    merged_head: None,
+                },
+            )?;
             remote
                 .forget_worktree_key(id, terminals)
                 .map_err(AppError::TaskFailed)?;
-            return Ok(RemoveWorktreeResult {
-                branch: item.branch.clone(),
-                branch_deleted: false,
-                branch_kept_reason: None,
-            });
+            return Ok(result);
         }
         service.remove_worktree(&repo_id, &worktree_path, force)
     }

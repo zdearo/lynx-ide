@@ -292,7 +292,7 @@ export function ChangesPanel({
                           </span>
                         )}
                       </h3>
-                      {!remote && STAGE_ALL.has(section.id) && (
+                      {STAGE_ALL.has(section.id) && (
                         <TooltipIconButton
                           label={copy.changes.discard.all(
                             copy.changes.sections[section.id],
@@ -346,7 +346,7 @@ export function ChangesPanel({
                             }
                             index={indexActionFor(section.id, entry)}
                             onDiscard={
-                              !remote && STAGE_ALL.has(section.id)
+                              STAGE_ALL.has(section.id)
                                 ? () =>
                                     useDialogStore.getState().askDiscard({
                                       worktreePath: path,

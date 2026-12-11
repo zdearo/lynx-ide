@@ -37,7 +37,7 @@ pub enum GitHubRemoteError {
 }
 
 /// The account `gh` is signed in with, and the organizations it can create repositories for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubAccount {
     pub login: String,

@@ -1,30 +1,30 @@
-//! A preview owns a loopback listener, never a public proxy. OpenSSH forwards
-//! each accepted stream to the selected host's loopback; a separate SSH lease
-//! tells the UI whether that one host is still reachable.
+//! A preview owns a loopback listener, never a public proxy. Each accepted stream rides
+//! a tunnel channel of the host's multiplexed connection to the server, which dials its
+//! own loopback; losing that connection marks the preview disconnected until it returns.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use lynx_server::protocol::{Message, ServerEvent};
 use serde::Serialize;
 use specta::Type;
 use uuid::Uuid;
 
-use super::{hosts::RemoteHost, ssh};
+use super::hosts::RemoteHost;
+use super::server_connection::Endpoint;
 
 const MAX_PREVIEWS: usize = 12;
 const MAX_STREAMS: usize = 12;
 const ACCEPT_BUDGET: usize = 8;
 const TICK: Duration = Duration::from_millis(40);
-const OFFLINE_TICK: Duration = Duration::from_millis(200);
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(10);
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
-const READY_MARKER: &str = "lynx-preview-ready-v1";
+const OFFLINE_TICK: Duration = Duration::from_millis(100);
+const RETRY_AFTER: Duration = Duration::from_secs(2);
+const CHUNK: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +46,110 @@ pub struct RemotePreview {
     pub detail: Option<String>,
 }
 
+/// One opened tunnel: bytes written go to the host port, events come back from it.
+pub(crate) struct TunnelStream {
+    to_host: mpsc::SyncSender<Vec<u8>>,
+    from_host: mpsc::Receiver<TunnelEvent>,
+}
+
+#[derive(Debug)]
+pub(crate) enum TunnelEvent {
+    Data(Vec<u8>),
+    Closed,
+    Error,
+}
+
+/// How previews reach a host port. The endpoint opener rides the multiplexed connection;
+/// tests substitute a loopback one.
+pub(crate) trait TunnelOpener: Send + Sync {
+    /// Establishes the host connection if needed (this may wait on SSH).
+    fn ensure_connected(&self) -> Result<(), String>;
+    /// Whether the host connection is up right now, without opening anything.
+    fn connected(&self) -> bool;
+    /// Opens one byte stream to the host's loopback `port`.
+    fn open(&self, port: u16) -> Result<TunnelStream, String>;
+}
+
+/// The preview opener over a host's multiplexed server connection.
+pub(crate) struct EndpointOpener(pub Arc<Endpoint>);
+
+impl TunnelOpener for EndpointOpener {
+    fn ensure_connected(&self) -> Result<(), String> {
+        self.0.connect().map_err(|error| error.to_string())
+    }
+
+    fn connected(&self) -> bool {
+        self.0.is_connected()
+    }
+
+    fn open(&self, port: u16) -> Result<TunnelStream, String> {
+        let connection = self
+            .0
+            .connection(false)
+            .map_err(|error| error.to_string())?;
+        let (events, incoming) = mpsc::sync_channel(256);
+        let channel = connection
+            .register_stream(events)
+            .map_err(|error| error.to_string())?;
+        if connection
+            .send_on(channel, Message::TunnelOpen { port })
+            .is_err()
+        {
+            connection.unregister_stream(channel);
+            return Err("The connection to the host was lost.".to_owned());
+        }
+        let (to_host, upload) = mpsc::sync_channel(64);
+        let (download, from_host) = mpsc::sync_channel(64);
+        {
+            let connection = Arc::clone(&connection);
+            thread::Builder::new()
+                .name("lynx-preview-tunnel-up".to_owned())
+                .spawn(move || {
+                    while let Ok(data) = upload.recv() {
+                        if connection
+                            .send_on(channel, Message::TunnelData { data })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let _ = connection.send_on(channel, Message::TunnelClose);
+                    connection.unregister_stream(channel);
+                })
+                .map_err(|_| "Could not start the preview tunnel".to_owned())?;
+        }
+        thread::Builder::new()
+            .name("lynx-preview-tunnel-down".to_owned())
+            .spawn(move || {
+                let forward = |event: TunnelEvent| download.send(event).is_ok();
+                loop {
+                    match incoming.recv() {
+                        Ok(ServerEvent::TunnelData { data }) => {
+                            if !forward(TunnelEvent::Data(data)) {
+                                return;
+                            }
+                        }
+                        Ok(ServerEvent::TunnelClosed) => {
+                            let _ = forward(TunnelEvent::Closed);
+                            return;
+                        }
+                        Ok(ServerEvent::TunnelError { .. }) => {
+                            let _ = forward(TunnelEvent::Error);
+                            return;
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            let _ = forward(TunnelEvent::Error);
+                            return;
+                        }
+                    }
+                }
+            })
+            .map_err(|_| "Could not start the preview tunnel".to_owned())?;
+        Ok(TunnelStream { to_host, from_host })
+    }
+}
+
 #[derive(Default)]
 pub struct RemotePreviews {
     entries: Mutex<BTreeMap<String, PreviewEntry>>,
@@ -63,8 +167,8 @@ impl Drop for PreviewEntry {
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
-        // The listener is owned by the worker. It wakes promptly to drop it and
-        // reap its children; do not wait on the desktop event loop.
+        // The listener is owned by the worker. It wakes promptly to drop it;
+        // do not wait on the desktop event loop.
     }
 }
 
@@ -110,19 +214,22 @@ impl RemotePreviews {
         }
     }
 
-    pub fn start(&self, host: RemoteHost, remote_port: u16) -> Result<RemotePreview, String> {
+    pub fn start(
+        &self,
+        host: RemoteHost,
+        opener: Arc<dyn TunnelOpener>,
+        remote_port: u16,
+    ) -> Result<RemotePreview, String> {
         if remote_port == 0 {
             return Err("Choose a port from 1 to 65535".to_owned());
         }
-        // Validate the transport before reserving a socket or publishing a row.
-        ssh::command(&host.alias)?;
         let mut entries = lock(&self.entries);
         for entry in entries.values() {
             let mut preview = lock(&entry.snapshot);
             if preview.host_id == host.id && preview.remote_port == remote_port {
                 if preview.state == RemotePreviewState::Disconnected {
-                    // The same worker still holds the port. Waking it restarts
-                    // only SSH, not the origin already open in a browser.
+                    // The same worker still holds the port. Waking it reconnects
+                    // the tunnel, not the origin already open in a browser.
                     preview.state = RemotePreviewState::Connecting;
                     preview.detail = None;
                     if let Some(worker) = &entry.worker {
@@ -157,17 +264,9 @@ impl RemotePreviews {
         let stop = Arc::new(AtomicBool::new(false));
         let (worker_state, worker_stop) = (Arc::clone(&state), Arc::clone(&stop));
         let worker = thread::Builder::new()
-            .name("lynx-ssh-preview".to_owned())
-            .spawn(move || {
-                run(
-                    listener,
-                    &host.alias,
-                    remote_port,
-                    &worker_state,
-                    &worker_stop,
-                )
-            })
-            .map_err(|_| "Could not start the SSH preview".to_owned())?;
+            .name("lynx-preview".to_owned())
+            .spawn(move || run(listener, opener, remote_port, &worker_state, &worker_stop))
+            .map_err(|_| "Could not start the preview".to_owned())?;
         entries.insert(
             snapshot.id.clone(),
             PreviewEntry {
@@ -180,56 +279,15 @@ impl RemotePreviews {
     }
 }
 
-struct ChildGuard(Child);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Keep an authenticated SSH connection open while the preview exists.
-/// No shell input from browser requests enters this lease.
-fn lease(alias: &str) -> Result<(ChildGuard, ChildStdin, mpsc::Receiver<bool>), String> {
-    let mut command = ssh::command(alias)?;
-    let command_line = format!("printf '%s\\n' {READY_MARKER}; exec cat >/dev/null");
-    let mut child = ChildGuard(
-        command
-            .args(["-o", "ClearAllForwardings=yes", "-T", "--", alias])
-            .arg(command_line)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Could not launch OpenSSH".to_owned())?,
-    );
-    let input = child.0.stdin.take().ok_or("SSH did not open stdin")?;
-    let output = child.0.stdout.take().ok_or("SSH did not open stdout")?;
-    let (send, receive) = mpsc::sync_channel(1);
-    thread::Builder::new()
-        .name("lynx-ssh-preview-handshake".to_owned())
-        .spawn(move || {
-            let reader = BufReader::new(output.take(4096));
-            let matched = reader
-                .lines()
-                .map_while(Result::ok)
-                .any(|line| line == READY_MARKER);
-            let _ = send.send(matched);
-        })
-        .map_err(|_| "Could not start the SSH handshake".to_owned())?;
-    Ok((child, input, receive))
-}
-
 fn run(
     listener: TcpListener,
-    alias: &str,
+    opener: Arc<dyn TunnelOpener>,
     remote_port: u16,
     snapshot: &Mutex<RemotePreview>,
     stop: &AtomicBool,
 ) {
     while !stop.load(Ordering::Acquire) {
-        let result = serve(&listener, alias, remote_port, snapshot, stop);
+        let result = serve(&listener, &opener, remote_port, snapshot, stop);
         if stop.load(Ordering::Acquire) {
             break;
         }
@@ -239,17 +297,27 @@ fn run(
             state.detail = result.err();
         }
         // Hold on to the listener while offline, but never queue requests for
-        // a future connection. Explicit Close drops the listener and origin.
+        // a future connection. The tunnel retries on its own; an explicit
+        // start wakes it sooner.
+        let retry_at = Instant::now() + RETRY_AFTER;
         while !stop.load(Ordering::Acquire)
             && lock(snapshot).state == RemotePreviewState::Disconnected
+            && Instant::now() < retry_at
         {
             let _ = reject_waiting(&listener);
             thread::park_timeout(OFFLINE_TICK);
         }
+        if !stop.load(Ordering::Acquire) {
+            let mut state = lock(snapshot);
+            if state.state == RemotePreviewState::Disconnected {
+                state.state = RemotePreviewState::Connecting;
+                state.detail = None;
+            }
+        }
     }
 }
 
-/// Reject connections which arrived while SSH was not ready. Always bounded:
+/// Reject connections which arrived while the host was not connected. Always bounded:
 /// even a busy local client must not prevent closing or cancelling the tunnel.
 fn reject_waiting(listener: &TcpListener) -> Result<bool, String> {
     for _ in 0..ACCEPT_BUDGET {
@@ -267,47 +335,23 @@ fn reject_waiting(listener: &TcpListener) -> Result<bool, String> {
 
 fn serve(
     listener: &TcpListener,
-    alias: &str,
+    opener: &Arc<dyn TunnelOpener>,
     remote_port: u16,
     snapshot: &Mutex<RemotePreview>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
-    let (mut lease, _keep_open, ready) = lease(alias)?;
-    let deadline = Instant::now() + HANDSHAKE_DEADLINE;
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        reject_waiting(listener)?;
-        match ready.recv_timeout(TICK) {
-            Ok(true) => break,
-            Ok(false) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("SSH did not connect. Check the host and its SSH trust.".to_owned());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= deadline => {
-                return Err("SSH connection timed out".to_owned());
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
+    opener.ensure_connected()?;
+    {
+        let mut state = lock(snapshot);
+        state.state = RemotePreviewState::Ready;
+        state.detail = None;
     }
-    // Also discard socket attempts made during the authentication round trip.
-    // Fail closed if the queue cannot be cleared instead of forwarding it.
-    while !reject_waiting(listener)? {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err("Could not clear pending preview connections".to_owned());
-        }
-        thread::park_timeout(TICK);
-    }
-    lock(snapshot).state = RemotePreviewState::Ready;
-    let mut streams = Vec::<Bridge>::with_capacity(MAX_STREAMS);
+    let mut bridges = Vec::<Bridge>::with_capacity(MAX_STREAMS);
     while !stop.load(Ordering::Acquire) {
-        if !matches!(lease.0.try_wait(), Ok(None)) {
-            return Err("SSH disconnected. Reconnect to resume this preview.".to_owned());
+        if !opener.connected() {
+            return Err("The connection to the host was lost.".to_owned());
         }
-        streams.retain_mut(Bridge::pending);
+        bridges.retain(|bridge| !bridge.done.load(Ordering::Acquire));
         for _ in 0..ACCEPT_BUDGET {
             let (socket, from) = match listener.accept() {
                 Ok(stream) => stream,
@@ -316,10 +360,10 @@ fn serve(
                 Err(_) => return Err("The preview listener closed".to_owned()),
             };
             if from.ip().is_loopback()
-                && streams.len() < MAX_STREAMS
-                && let Ok(bridge) = Bridge::start(socket, alias, remote_port)
+                && bridges.len() < MAX_STREAMS
+                && let Ok(bridge) = Bridge::start(socket, opener, remote_port)
             {
-                streams.push(bridge);
+                bridges.push(bridge);
             }
         }
         thread::park_timeout(TICK);
@@ -327,105 +371,63 @@ fn serve(
     Ok(())
 }
 
-// Child pipes are blocking, while OpenSSH may set its end to nonblocking.
-// Relay promptly in bounded chunks rather than asking the kernel to splice
-// socket/pipe pairs (which can wait on more bytes on some hosts).
-fn relay(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<()> {
-    let mut buffer = [0; 16 * 1024];
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(count) => writer.write_all(&buffer[..count])?,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 struct Bridge {
-    child: ChildGuard,
-    socket: TcpStream,
-    stdout_done: Arc<AtomicBool>,
-    exited_at: Option<Instant>,
+    done: Arc<AtomicBool>,
 }
 
 impl Bridge {
-    fn start(socket: TcpStream, alias: &str, remote_port: u16) -> Result<Self, String> {
+    fn start(
+        socket: TcpStream,
+        opener: &Arc<dyn TunnelOpener>,
+        remote_port: u16,
+    ) -> Result<Self, String> {
         socket
             .set_nonblocking(false)
             .map_err(|error| error.to_string())?;
-        let mut upload = socket.try_clone().map_err(|error| error.to_string())?;
-        let mut download = socket.try_clone().map_err(|error| error.to_string())?;
-        let mut command = ssh::command(alias)?;
-        let endpoint = format!("127.0.0.1:{remote_port}");
-        let child = command
-            // -W sends only the byte stream (including WebSocket upgrades).
-            // It does not read a shell or inherit the user's configured forwards.
-            .args([
-                "-o",
-                "ClearAllForwardings=yes",
-                "-W",
-                &endpoint,
-                "--",
-                alias,
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| error.to_string())?;
-        let mut bridge = Self {
-            child: ChildGuard(child),
-            socket,
-            stdout_done: Arc::new(AtomicBool::new(false)),
-            exited_at: None,
-        };
-        let mut input = bridge
-            .child
-            .0
-            .stdin
-            .take()
-            .ok_or("SSH did not open stdin")?;
-        let mut output = bridge
-            .child
-            .0
-            .stdout
-            .take()
-            .ok_or("SSH did not open stdout")?;
+        let mut upload_socket = socket.try_clone().map_err(|error| error.to_string())?;
+        let mut download_socket = socket.try_clone().map_err(|error| error.to_string())?;
+        let TunnelStream { to_host, from_host } = opener.open(remote_port)?;
+        let done = Arc::new(AtomicBool::new(false));
         thread::Builder::new()
-            .name("lynx-ssh-preview-upstream".to_owned())
+            .name("lynx-preview-upstream".to_owned())
             .spawn(move || {
-                let _ = relay(&mut upload, &mut input);
+                let mut buffer = [0u8; CHUNK];
+                loop {
+                    match upload_socket.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(count) => {
+                            if to_host.send(buffer[..count].to_vec()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                // Dropping the sender half-closes the tunnel; the reply still
+                // arrives on the download thread.
             })
-            .map_err(|error| error.to_string())?;
-        let done = Arc::clone(&bridge.stdout_done);
+            .map_err(|_| "Could not start the preview stream".to_owned())?;
+        let download_done = Arc::clone(&done);
         thread::Builder::new()
-            .name("lynx-ssh-preview-downstream".to_owned())
+            .name("lynx-preview-downstream".to_owned())
             .spawn(move || {
-                let _ = relay(&mut output, &mut download);
-                let _ = download.shutdown(Shutdown::Write);
-                done.store(true, Ordering::Release);
+                loop {
+                    match from_host.recv() {
+                        Ok(TunnelEvent::Data(data)) => {
+                            if download_socket.write_all(&data).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(TunnelEvent::Closed) | Ok(TunnelEvent::Error) => break,
+                        Err(_) => break,
+                    }
+                }
+                let _ = download_socket.shutdown(Shutdown::Both);
+                download_done.store(true, Ordering::Release);
             })
-            .map_err(|error| error.to_string())?;
-        Ok(bridge)
-    }
-
-    fn pending(&mut self) -> bool {
-        if self.stdout_done.load(Ordering::Acquire) {
-            return false;
-        }
-        // EOF from the child doesn't mean its pipe has been drained yet. A
-        // short HTTP response must still reach the browser before we close TCP.
-        if !matches!(self.child.0.try_wait(), Ok(None)) {
-            return self.exited_at.get_or_insert_with(Instant::now).elapsed() < DRAIN_GRACE;
-        }
-        true
-    }
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
+            .map_err(|_| "Could not start the preview stream".to_owned())?;
+        Ok(Self { done })
     }
 }
 

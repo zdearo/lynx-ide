@@ -1,4 +1,4 @@
-import { ArrowsOutIcon, UserPlusIcon } from "@phosphor-icons/react";
+import { ArrowsOutIcon, LinkSimpleIcon, UserPlusIcon } from "@phosphor-icons/react";
 
 import {
   MinusIcon,
@@ -7,14 +7,19 @@ import {
   TerminalWindowIcon,
 } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { useDialogStore } from "@/dialog-store";
 import { useTeamStore } from "@/team/team-store";
 import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { copy } from "@/ui-copy";
+import { remoteCopy } from "@/ui-copy/remote";
+import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 
 /** How much one zoom button changes the zoom: the reference's step. */
 const ZOOM_STEP = 1.16;
 
 export function TeamMapActions() {
+  const selected = useSelectedWorktree();
+  const remoteWorktree = selected?.worktree.destination ? selected.worktree : null;
   const control = "h-[30px] w-[34px] border border-hairline bg-sidebar px-0";
   return (
     <div
@@ -46,6 +51,18 @@ export function TeamMapActions() {
       >
         <UserPlusIcon />
       </TooltipIconButton>
+      {remoteWorktree && (
+        <TooltipIconButton
+          label={remoteCopy.worktreePreview}
+          size="default"
+          className={control}
+          onClick={() =>
+            useDialogStore.getState().askWorktreePreview(remoteWorktree)
+          }
+        >
+          <LinkSimpleIcon />
+        </TooltipIconButton>
+      )}
     </div>
   );
 }

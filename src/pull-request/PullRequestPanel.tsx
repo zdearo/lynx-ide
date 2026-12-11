@@ -1,4 +1,3 @@
-import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -60,9 +59,7 @@ const BADGE_DOT: Record<PullRequestBadge, string> = {
 /** What a failed read says, by the kind the backend named. */
 function errorText(
   view: Extract<PullRequestView, { status: "error" }>,
-  isSsh: boolean,
 ): string {
-  if (isSsh) return view.message;
   switch (view.kind) {
     case "ghNotInstalled":
       return copy.pullRequest.error.notInstalled;
@@ -126,7 +123,6 @@ export function PullRequestPanel({
   }
 
   const path = worktreePath;
-  const isSsh = isSshWorktreeKey(path);
   const refresh = () => void usePullRequestStore.getState().refresh(path);
 
   return (
@@ -157,14 +153,14 @@ export function PullRequestPanel({
               {copy.pullRequest.error.title}
             </p>
             <p className="text-meta break-words text-muted-foreground">
-              {errorText(view, isSsh)}
+              {errorText(view)}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={refresh}>
               {copy.pullRequest.retry}
             </Button>
-            {!isSsh && view.kind === "ghNoRemote" && (
+            {view.kind === "ghNoRemote" && (
               <Button
                 size="sm"
                 onClick={() => useDialogStore.getState().askCreateRemote(path)}
@@ -187,7 +183,6 @@ export function PullRequestPanel({
             pullRequest={view.pullRequest}
             onCleanUp={
               // The main worktree is the repository itself: there is nothing to clean up.
-              !isSsh &&
               view.pullRequest.state === "merged" &&
               !selected.worktree.isMain
                 ? () =>
@@ -222,7 +217,7 @@ function PullRequestDetails({
   const mergeStatusId = useId();
   const detailsContent = useRef<HTMLDivElement>(null);
   const canUseAgent = useHasFixAgent();
-  const hasFixAgent = canUseAgent && !isSshWorktreeKey(worktreePath);
+  const hasFixAgent = canUseAgent;
   const [subview, setSubview] = useState<"checks" | "discussion" | "files">(
     "discussion",
   );

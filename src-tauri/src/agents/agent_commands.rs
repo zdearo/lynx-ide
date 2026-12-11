@@ -72,6 +72,29 @@ pub async fn write_agent_prompt(prompt: String) -> Result<String, IpcError> {
     .await
 }
 
+/// The same, in the worktree the prompt is for: a remote worktree's terminals cannot
+/// read this machine's temp folder, so the prompt file is written on its host.
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_agent_prompt(
+    workspace: State<'_, crate::workspace::workspace_service::WorkspaceService>,
+    remote: State<'_, Arc<crate::remote::RemoteState>>,
+    worktree_path: String,
+    prompt: String,
+) -> Result<String, IpcError> {
+    let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
+    run_blocking(move || {
+        crate::workspace::worktree_target::WorktreeTarget::resolve(
+            &workspace,
+            &remote,
+            &worktree_path,
+        )?
+        .prepare_agent_prompt(&prompt)
+    })
+    .await
+}
+
 /// The presets a new terminal offers: the shell, then each agent Lynx supports.
 #[tauri::command]
 #[specta::specta]

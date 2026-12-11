@@ -16,11 +16,6 @@ export const remoteProjectCopy = {
   baseHint: "Uses a published Git base. Lynx never pushes local changes.",
   preparing: "Preparing…",
   failed: "Could not prepare",
-  forgetSshWorktree: "Forget SSH worktree",
-  forgetWorktreeTitle: (label: string) => `Forget ${label}?`,
-  forgetWorktreeBody:
-    "The worktree and its branch stay on the SSH host. Close its SSH terminals before removing the shortcut.",
-  forgetWorktree: "Forget worktree",
   back: "Back",
   remoteLocation: (host: string) => `SSH · ${host}`,
 } as const;

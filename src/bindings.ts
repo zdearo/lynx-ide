@@ -20,6 +20,8 @@ export const commands = {
 	remotePreviewStart: (hostId: string, remotePort: number) => typedError<RemotePreview, string>(__TAURI_INVOKE("remote_preview_start", { hostId, remotePort })),
 	remotePreviews: () => typedError<RemotePreview[], string>(__TAURI_INVOKE("remote_previews")),
 	remotePreviewStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_stop", { id })),
+	remoteWorktreePorts: (worktreePath: string) => typedError<number[], string>(__TAURI_INVOKE("remote_worktree_ports", { worktreePath })),
+	remoteWorktreePreviewOpen: (worktreePath: string, port: number) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_worktree_preview_open", { worktreePath, port })),
 	remoteTerminalWrite: (sessionId: string, data: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_write", { sessionId, data })),
 	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),
 	remoteTerminalResize: (sessionId: string, cols: number, rows: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_resize", { sessionId, cols, rows })),
@@ -344,6 +346,11 @@ export const commands = {
 	removeHooks: (harness: HarnessId) => typedError<HookInstallStatus, IpcError>(__TAURI_INVOKE("remove_hooks", { harness })),
 	/**  Saves a long prompt to a file and returns its path, for an agent to be told to read. */
 	writeAgentPrompt: (prompt: string) => typedError<string, IpcError>(__TAURI_INVOKE("write_agent_prompt", { prompt })),
+	/**
+	 *  The same, in the worktree the prompt is for: a remote worktree's terminals cannot
+	 *  read this machine's temp folder, so the prompt file is written on its host.
+	 */
+	prepareAgentPrompt: (worktreePath: string, prompt: string) => typedError<string, IpcError>(__TAURI_INVOKE("prepare_agent_prompt", { worktreePath, prompt })),
 	getConfig: () => typedError<ConfigSnapshot, IpcError>(__TAURI_INVOKE("get_config")),
 	updateConfig: (config: AppConfig) => typedError<ConfigSnapshot, IpcError>(__TAURI_INVOKE("update_config", { config })),
 	/**  Shells the settings can offer for new terminals. */
@@ -456,8 +463,11 @@ export const commands = {
 	getMergeMethods: (worktreePath: string) => typedError<MergeMethod[], IpcError>(__TAURI_INVOKE("get_merge_methods", { worktreePath })),
 	/**  Merges, closes, reopens or changes the draft state of a pull request. The interface confirms a merge. */
 	runPullRequestAction: (worktreePath: string, number: number, action: PullRequestAction, expectedHead: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("run_pull_request_action", { worktreePath, number, action, expectedHead })),
-	/**  The login and organizations `gh` is signed in with, for the account picker of the remote dialog. */
-	getGithubAccount: () => typedError<GitHubAccount, IpcError>(__TAURI_INVOKE("get_github_account")),
+	/**
+	 *  The login and organizations `gh` is signed in with, for the account picker of the remote dialog.
+	 *  With a worktree, the account of the machine that worktree lives on.
+	 */
+	getGithubAccount: (worktreePath: string | null) => typedError<GitHubAccount, IpcError>(__TAURI_INVOKE("get_github_account", { worktreePath })),
 	/**  Creates the GitHub repository for a local one that has no remote, and connects it as `origin`. */
 	createGithubRemote: (worktreePath: string, request: CreateRemoteRequest) => typedError<null, IpcError>(__TAURI_INVOKE("create_github_remote", { worktreePath, request })),
 	/**  What the create-pull-request form starts from: the bases, the default one and a title. */

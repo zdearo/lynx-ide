@@ -1,6 +1,8 @@
 use lynx_core::agents::harness::HarnessId;
+use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::changes::turn_changes::{TurnSnapshot, TurnWindow};
 use lynx_core::changes::{branch_sync::PullKind, file_diff::DiffSource};
+use lynx_core::pull_request::github_remote::CreateRemoteRequest;
 use lynx_core::pull_request::{
     pull_request_actions::PullRequestAction, pull_request_create::CreatePullRequestRequest,
 };
@@ -180,6 +182,30 @@ pub enum Operation {
         details_url: String,
         failed_only: bool,
     },
+    Discard {
+        paths: Vec<String>,
+    },
+    DraftCommit {
+        agent: CommitMessageAgent,
+        style: String,
+    },
+    DraftPr {
+        base: String,
+        agent: CommitMessageAgent,
+        style: String,
+    },
+    CreateGithubRemote {
+        request: CreateRemoteRequest,
+    },
+    GithubAccount,
+    /// Removes this worktree from its repository on the host. With `merged_head`, the branch
+    /// goes too when it still points at that commit (the merged-cleanup path).
+    RemoveWorktree {
+        force: bool,
+        merged_head: Option<String>,
+    },
+    /// The loopback ports listening processes of this worktree hold open.
+    Ports,
 }
 
 #[cfg(target_os = "linux")]
@@ -212,6 +238,11 @@ impl Request {
                     | Operation::PrComment { .. }
                     | Operation::Reply { .. }
                     | Operation::Resolve { .. }
+                    | Operation::Discard { .. }
+                    | Operation::DraftCommit { .. }
+                    | Operation::DraftPr { .. }
+                    | Operation::CreateGithubRemote { .. }
+                    | Operation::RemoveWorktree { .. }
             ),
         }
     }
@@ -247,6 +278,8 @@ pub enum FailureKind {
     BinaryFile,
     FileChanged,
     FileSystem,
+    WorktreeHasChanges,
+    CommitDraft,
     Internal,
 }
 

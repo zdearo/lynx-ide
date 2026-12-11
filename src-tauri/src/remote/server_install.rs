@@ -31,21 +31,30 @@ pub(super) fn server_command(alias: &str, remote_command: &str) -> Result<Comman
     Ok(command)
 }
 
-fn asset(target: &str, resources: &Path) -> Result<PathBuf, InstallError> {
-    let bundled = resources.join("remote-server").join(target);
-    if bundled.is_file() {
-        return Ok(bundled);
-    }
-    #[cfg(debug_assertions)]
-    {
-        let target_dir = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
+fn asset(target: &str, resources: Option<&Path>) -> Result<PathBuf, InstallError> {
+    let target_dir = cfg!(any(debug_assertions, test)).then(|| {
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
             PathBuf::from,
-        );
-        let dev = target_dir.join(target).join("release").join("lynx-server");
-        if dev.is_file() {
-            return Ok(dev);
-        }
+        )
+    });
+    locate_asset(target, resources, target_dir.as_deref())
+}
+
+fn locate_asset(
+    target: &str,
+    resources: Option<&Path>,
+    target_dir: Option<&Path>,
+) -> Result<PathBuf, InstallError> {
+    if let Some(bundled) = resources.map(|root| root.join("remote-server").join(target))
+        && bundled.is_file()
+    {
+        return Ok(bundled);
+    }
+    if let Some(dev) = target_dir.map(|root| root.join(target).join("release").join("lynx-server"))
+        && dev.is_file()
+    {
+        return Ok(dev);
     }
     Err(InstallError::Offline(format!(
         "Lynx Server for {target} is missing from this build."
@@ -55,7 +64,7 @@ fn asset(target: &str, resources: &Path) -> Result<PathBuf, InstallError> {
 pub(super) fn install(
     alias: &str,
     directory: Option<&str>,
-    resources: &Path,
+    resources: Option<&Path>,
 ) -> Result<String, InstallError> {
     let output = run_capped(
         &mut server_command(alias, "uname -s -m").map_err(InstallError::Offline)?,
@@ -133,4 +142,31 @@ pub(super) fn install(
         }
     }
     Err(InstallError::Unsupported("Lynx Server could not run from the home directory, runtime directory or configured directory. Set Server directory to an absolute path where your SSH account can write and execute files.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_assets_are_selected_without_a_bundle_root() {
+        let root = tempfile::tempdir().unwrap();
+        let target = "x86_64-unknown-linux-musl";
+        let packaged = root.path().join("fixture-resources");
+        let bundled_binary = packaged.join("remote-server").join(target);
+        let build_binary = root.path().join(target).join("release").join("lynx-server");
+        for binary in [&bundled_binary, &build_binary] {
+            fs::create_dir_all(binary.parent().unwrap()).unwrap();
+            fs::write(binary, []).unwrap();
+        }
+
+        assert_eq!(
+            locate_asset(target, Some(&packaged), Some(root.path())).unwrap(),
+            bundled_binary
+        );
+        assert_eq!(
+            locate_asset(target, None, Some(root.path())).unwrap(),
+            build_binary
+        );
+    }
 }

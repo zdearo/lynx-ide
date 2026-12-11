@@ -83,12 +83,24 @@ pub struct RemoteState {
 
 impl RemoteState {
     pub fn new(profile: PathBuf, database: Arc<AppDatabase>, resources: PathBuf) -> Self {
+        Self::with_servers(
+            profile,
+            database,
+            server_connection::Servers::new(Some(resources)),
+        )
+    }
+
+    fn with_servers(
+        profile: PathBuf,
+        database: Arc<AppDatabase>,
+        servers: server_connection::Servers,
+    ) -> Self {
         Self {
             hosts: HostRegistry(Arc::new(registry::Registry::new(
                 database,
                 profile.join("remote"),
             ))),
-            servers: server_connection::Servers::new(resources),
+            servers,
             registry: Mutex::new(()),
             terminal_starts: Mutex::new(BTreeMap::new()),
             previews: RemotePreviews::default(),

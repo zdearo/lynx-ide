@@ -1,13 +1,12 @@
 import type { HostSetupPackage, HostSetupReport } from "@/bindings";
 
 export const hostSetupPackages = [
-  "tmux",
   "git",
-  "python3",
+  "gh",
 ] as const satisfies readonly HostSetupPackage[];
 
-export const isHostReady = (report: HostSetupReport) =>
-  hostSetupPackages.every((tool) => report[tool] === "ready");
+/** Git is required; the GitHub CLI is optional, so only it gates readiness. */
+export const isHostReady = (report: HostSetupReport) => report.git === "ready";
 
 export const missingHostPackages = (report: HostSetupReport) =>
   hostSetupPackages.filter(
@@ -20,11 +19,7 @@ export const canInstallHostPackages = (report: HostSetupReport) =>
 export function hostSetupManualCommand(report: HostSetupReport) {
   const packages = missingHostPackages(report);
   if (!packages.length || !report.manager) return null;
-  const tokens = packages
-    .map((name) =>
-      report.manager === "pacman" && name === "python3" ? "python" : name,
-    )
-    .join(" ");
+  const tokens = packages.join(" ");
   switch (report.manager) {
     case "apt":
       return `apt-get update && apt-get install ${tokens}`;

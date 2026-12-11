@@ -37,6 +37,20 @@ pub enum Request {
         checkout: RemoteCheckout,
         operation: Operation,
     },
+    TerminalCreate {
+        session: String,
+        cwd: String,
+        /// Empty means the host account's own shell.
+        program: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalKill {
+        session: String,
+    },
+    TerminalList,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -156,8 +170,9 @@ pub enum Operation {
 impl Request {
     pub(crate) fn mutates(&self) -> bool {
         match self {
-            Self::Inspect { .. } => false,
+            Self::Inspect { .. } | Self::TerminalList => false,
             Self::Clone { .. } | Self::Bootstrap { .. } => true,
+            Self::TerminalCreate { .. } | Self::TerminalKill { .. } => true,
             Self::Worktree { operation, .. } => matches!(
                 operation,
                 Operation::CreateWorktree { .. }

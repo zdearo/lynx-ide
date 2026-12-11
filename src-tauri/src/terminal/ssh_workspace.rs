@@ -1,18 +1,20 @@
-//! The canvas runs a normal terminal session around an SSH transport. The
-//! worktree key is its UI identity, not a path on the client.
+//! Remote worktree terminals run in the host's PTY daemon, reached through the host's
+//! lynx-server connection. The worktree key is their UI identity, not a path on this machine.
 
-use std::process::Command;
+use std::sync::Arc;
 
+use lynx_server::rpc::Request;
 use portable_pty::CommandBuilder;
 
-use crate::remote::{RemoteState, persistent_terminal::PersistentTerminal};
+use crate::remote::RemoteState;
+use crate::remote::server_connection::Endpoint;
 use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::{Shell, TerminalError};
 
 pub(super) enum LaunchTarget {
     Local(Shell),
-    Ssh(PersistentTerminal),
+    Ssh(RemoteTerminal),
 }
 
 impl LaunchTarget {
@@ -24,19 +26,64 @@ impl LaunchTarget {
     }
 }
 
+/// What a remote terminal needs: the connection to its host's server, and the folder on
+/// that host it starts in.
+#[derive(Clone)]
+pub(super) struct RemoteTerminal {
+    endpoint: Arc<Endpoint>,
+    cwd: String,
+}
+
+impl RemoteTerminal {
+    pub(super) fn endpoint(&self) -> &Arc<Endpoint> {
+        &self.endpoint
+    }
+
+    pub(super) fn cwd(&self) -> &str {
+        &self.cwd
+    }
+
+    /// Whether the host daemon still holds this session. Asking never starts one.
+    pub(super) fn exists(&self, id: &str) -> Result<bool, String> {
+        let ids: Vec<String> = self
+            .endpoint
+            .call(Request::TerminalList)
+            .map_err(|error| error.to_string())?;
+        Ok(ids.iter().any(|held| held == id))
+    }
+
+    /// Ends the session in the host daemon, so closing the card forgets it for good.
+    pub(super) fn close(&self, id: &str) -> Result<(), String> {
+        let _: serde_json::Value = self
+            .endpoint
+            .call(Request::TerminalKill {
+                session: id.to_owned(),
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+}
+
 pub(super) fn resolve(
     remote: Option<&RemoteState>,
     key: &str,
-    id: &str,
+    _id: &str,
     local_shell: impl FnOnce() -> Shell,
 ) -> Result<LaunchTarget, TerminalError> {
     match WorktreeTarget::from_key(remote, key, "SSH worktrees are not available")
         .map_err(TerminalError::Refused)?
     {
         WorktreeTarget::Local(_) => Ok(LaunchTarget::Local(local_shell())),
-        WorktreeTarget::Remote(host, saved, _) => PersistentTerminal::new(&host, &saved, id)
-            .map(LaunchTarget::Ssh)
-            .map_err(TerminalError::Refused),
+        WorktreeTarget::Remote(host, saved, _) => {
+            let remote = remote.ok_or_else(|| {
+                TerminalError::Refused("SSH worktrees are not available".to_owned())
+            })?;
+            let endpoint = remote.endpoint(&host).map_err(TerminalError::Refused)?;
+            Ok(LaunchTarget::Ssh(RemoteTerminal {
+                endpoint,
+                cwd: saved.checkout.path,
+            }))
+        }
     }
 }
 
@@ -76,28 +123,6 @@ pub(crate) fn configure_client(command: &mut CommandBuilder) {
     command.env("TERM", "xterm-256color");
 }
 
-pub(crate) fn configure_process(command: &mut Command) {
-    // ssh::command already applied AppImage cleanup. Its explicit removals
-    // and replacements win over inherited environment values.
-    let present: Vec<_> = ALLOWED_ENV
-        .iter()
-        .filter_map(|&key| {
-            let value = command
-                .get_envs()
-                .find(|(name, _)| *name == std::ffi::OsStr::new(key))
-                .map_or_else(
-                    || std::env::var_os(key),
-                    |(_, value)| value.map(ToOwned::to_owned),
-                );
-            value.map(|value| (key, value))
-        })
-        .collect();
-    command
-        .env_clear()
-        .envs(present)
-        .env("SSH_ASKPASS_REQUIRE", "never");
-}
-
 #[cfg(unix)]
 pub(crate) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), TerminalError> {
     use nix::sys::termios::{SetArg, SpecialCharacterIndices, cfmakeraw, tcgetattr, tcsetattr};
@@ -112,11 +137,8 @@ pub(crate) fn prepare_pty(master: &dyn portable_pty::MasterPty) -> Result<(), Te
         tcgetattr(fd).map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
     cfmakeraw(&mut state);
     // portable-pty sends "\n" + VEOF when dropping an ordinary Unix writer.
-    // Closing an SSH transport must not inject input into a persistent remote pane.
+    // Closing an SSH transport must not inject input into a remote pane.
     state.control_chars[SpecialCharacterIndices::VEOF as usize] = 0;
-    // Keystrokes can be written just after attach starts, while OpenSSH is
-    // still authenticating. Preserve queued data and prevent a cooked local
-    // terminal from echoing or processing it before it reaches the host.
     tcsetattr(fd, SetArg::TCSANOW, &state)
         .map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
     Ok(())
@@ -152,8 +174,6 @@ mod tests {
         let pair = native_pty_system().openpty(PtySize::default()).unwrap();
         prepare_pty(&*pair.master).unwrap();
         let state = pair.master.get_termios().expect("SSH tty state");
-        // portable-pty's termios types and Lynx's direct nix dependency
-        // use different crate versions. Verify identical POSIX bit values.
         assert_eq!(
             state.local_flags.bits() as u64 & (LocalFlags::ICANON | LocalFlags::ECHO).bits() as u64,
             0

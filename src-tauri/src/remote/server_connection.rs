@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lynx_server::protocol::{self, Frame, Message, ProtocolError};
+use lynx_server::protocol::{self, Frame, Message, ProtocolError, ServerEvent};
 use lynx_server::rpc::{Request, RpcFailure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -17,6 +17,7 @@ const HEARTBEAT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(12);
 const RPC_TIMEOUT: Duration = Duration::from_secs(260);
 const MAX_PENDING: usize = 8;
+const MAX_STREAMS: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const RECOVERY_TIME: Duration = Duration::from_secs(30);
 
@@ -164,7 +165,31 @@ impl Endpoint {
         self.connection(true).map(|_| ())
     }
 
-    fn connection(&self, explicit: bool) -> Result<Arc<Connection>, ConnectionError> {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Subscribes to the host watcher's events for one worktree. The subscription survives
+    /// reconnects: the supervisor re-subscribes on the new connection by itself. Dropping the
+    /// returned handle unsubscribes.
+    pub(crate) fn watch(
+        self: &Arc<Self>,
+        path: String,
+        sink: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    ) -> Arc<WatchHandle> {
+        let handle = Arc::new(WatchHandle {
+            closed: AtomicBool::new(false),
+            current: Mutex::new(None),
+        });
+        let endpoint = Arc::clone(self);
+        let supervisor_handle = Arc::clone(&handle);
+        thread::spawn(move || {
+            watch_supervisor(endpoint, path, sink, supervisor_handle);
+        });
+        handle
+    }
+
+    pub(crate) fn connection(&self, explicit: bool) -> Result<Arc<Connection>, ConnectionError> {
         let mut slot = self.slot.lock().map_err(|_| ConnectionError::Unavailable)?;
         if self.closed.load(Ordering::Acquire) {
             return Err(ConnectionError::Unavailable);
@@ -294,13 +319,14 @@ type Response = Result<serde_json::Value, RpcFailure>;
 
 struct Pending {
     replies: BTreeMap<u32, mpsc::SyncSender<Response>>,
+    streams: BTreeMap<u32, mpsc::SyncSender<ServerEvent>>,
     received: u64,
     acknowledged: u64,
     last_frame: Instant,
     live: bool,
 }
 
-struct Connection {
+pub(crate) struct Connection {
     journal: uuid::Uuid,
     pending: Arc<Mutex<Pending>>,
     outgoing: Arc<Mutex<Outgoing>>,
@@ -367,6 +393,7 @@ impl Connection {
             journal,
             pending: Arc::new(Mutex::new(Pending {
                 replies: BTreeMap::new(),
+                streams: BTreeMap::new(),
                 received: 0,
                 acknowledged: 0,
                 last_frame: Instant::now(),
@@ -386,7 +413,59 @@ impl Connection {
         if let Ok(mut pending) = self.pending.lock() {
             pending.live = false;
             pending.replies.clear();
+            pending.streams.clear();
         }
+    }
+
+    /// Registers a stream (watch or terminal) on this connection and returns its channel.
+    /// The registration dies with the connection: the owner re-registers after a reconnect.
+    pub(crate) fn register_stream(
+        &self,
+        events: mpsc::SyncSender<ServerEvent>,
+    ) -> Result<u32, ConnectionError> {
+        let mut outgoing = self
+            .outgoing
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        if !pending.live {
+            return Err(ConnectionError::Disconnected);
+        }
+        if pending.streams.len() >= MAX_STREAMS {
+            return Err(ConnectionError::Busy);
+        }
+        let channel = outgoing
+            .channel
+            .checked_add(1)
+            .ok_or(ConnectionError::Unavailable)?;
+        outgoing.channel = channel;
+        pending.streams.insert(channel, events);
+        Ok(channel)
+    }
+
+    pub(crate) fn unregister_stream(&self, channel: u32) {
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.streams.remove(&channel);
+        }
+    }
+
+    /// Sends one stream frame (subscribe, attach, input) on a registered channel.
+    pub(crate) fn send_on(&self, channel: u32, body: Message) -> Result<(), ConnectionError> {
+        let mut outgoing = self
+            .outgoing
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        let pending = self
+            .pending
+            .lock()
+            .map_err(|_| ConnectionError::Unavailable)?;
+        if !pending.live {
+            return Err(ConnectionError::Disconnected);
+        }
+        outgoing.send(channel, pending.received, body)
     }
 
     fn is_live(&self) -> bool {
@@ -486,6 +565,16 @@ impl Connection {
                                     let _ = reply.try_send(response);
                                 }
                             }
+                            (channel, Message::Event(event)) if channel != 0 => {
+                                match pending.streams.get(&channel) {
+                                    // A full queue drops the event: watch bursts coalesce, and a
+                                    // terminal supervisor drains into an unbounded reader.
+                                    Some(events) => {
+                                        let _ = events.try_send(event);
+                                    }
+                                    None => break,
+                                }
+                            }
                             _ => break,
                         }
                     }
@@ -521,6 +610,7 @@ impl Connection {
                 );
                 pending.live = false;
                 pending.replies.clear();
+                pending.streams.clear();
             }
         });
     }
@@ -550,5 +640,91 @@ impl Drop for SshChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+}
+
+/// One worktree subscription. Dropping it unsubscribes on the host.
+pub(crate) struct WatchHandle {
+    closed: AtomicBool,
+    current: Mutex<Option<(Arc<Connection>, u32)>>,
+}
+
+impl Drop for WatchHandle {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        if let Ok(mut current) = self.current.lock()
+            && let Some((connection, channel)) = current.take()
+        {
+            let _ = connection.send_on(channel, Message::WatchStop);
+            connection.unregister_stream(channel);
+        }
+    }
+}
+
+fn watch_supervisor(
+    endpoint: Arc<Endpoint>,
+    path: String,
+    sink: Arc<dyn Fn(ServerEvent) + Send + Sync>,
+    handle: Arc<WatchHandle>,
+) {
+    loop {
+        if handle.closed.load(Ordering::Acquire) || endpoint.is_closed() {
+            return;
+        }
+        let connection = match endpoint.connection(false) {
+            Ok(connection) => connection,
+            Err(_) => {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
+        let (events, incoming) = mpsc::sync_channel(64);
+        let channel = match connection.register_stream(events) {
+            Ok(channel) => channel,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+        };
+        if let Ok(mut current) = handle.current.lock() {
+            *current = Some((Arc::clone(&connection), channel));
+        }
+        if connection
+            .send_on(channel, Message::WatchSubscribe { path: path.clone() })
+            .is_err()
+        {
+            connection.unregister_stream(channel);
+            if let Ok(mut current) = handle.current.lock() {
+                *current = None;
+            }
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        let mut failed = false;
+        loop {
+            if handle.closed.load(Ordering::Acquire) {
+                break;
+            }
+            match incoming.recv_timeout(Duration::from_millis(500)) {
+                Ok(event) => {
+                    failed = matches!(event, ServerEvent::WatchError { .. });
+                    sink(event);
+                    if failed {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        connection.unregister_stream(channel);
+        if let Ok(mut current) = handle.current.lock() {
+            *current = None;
+        }
+        // A watcher the host could not start stays stopped; the caller's slow read covers it.
+        if failed || handle.closed.load(Ordering::Acquire) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(250));
     }
 }

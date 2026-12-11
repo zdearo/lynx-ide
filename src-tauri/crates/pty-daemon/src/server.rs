@@ -1,6 +1,6 @@
 //! The daemon: owns the sessions, serves any number of connections, and leaves by itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,9 @@ pub const TOKEN_FILE: &str = "token";
 pub const VERSION_FILE: &str = "version";
 const SOCKET_FILE: &str = "link.sock";
 const SCROLLBACK_BYTES: usize = 1024 * 1024;
+/// Recent output batches kept so a reattaching client can be replayed only what it missed.
+const RECENT_BATCHES: usize = 512;
+const RECENT_BYTES: usize = 1024 * 1024;
 const READ_BYTES: usize = 16 * 1024;
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
 /// Output leaves in batches: a program printing tiny pieces becomes a few messages, not thousands.
@@ -392,6 +395,15 @@ impl Server {
                     Err(message) => Some(Message::Error { message }),
                 };
             }
+            Request::AttachAfter { id, after_seq } => {
+                return match self.session(&id) {
+                    Ok(session) => {
+                        session.attach_after(sink, after_seq);
+                        None
+                    }
+                    Err(message) => Some(Message::Error { message }),
+                };
+            }
             Request::Kill { id } => self.session(&id).map(|session| {
                 session.kill();
                 lock(&self.sessions).remove(&id);
@@ -482,6 +494,9 @@ struct State {
     output_done: bool,
     /// Read but not yet sent; it goes out with the next batch.
     pending: String,
+    /// The last batches sent, by their `seq`, for a reattaching client's replay.
+    recent: VecDeque<(u32, String)>,
+    recent_bytes: usize,
     flush_scheduled: bool,
     /// Some once the process ended; the inner value is its exit code.
     exit: Option<Option<i32>>,
@@ -502,6 +517,8 @@ impl State {
             seq: 0,
             output_done: false,
             pending: String::new(),
+            recent: VecDeque::new(),
+            recent_bytes: 0,
             flush_scheduled: false,
             exit: None,
             #[cfg(unix)]
@@ -522,6 +539,14 @@ impl State {
         let seq = self.seq;
         let data = std::mem::take(&mut self.pending);
         self.scrollback.push(data.clone());
+        self.recent_bytes += data.len();
+        self.recent.push_back((seq, data.clone()));
+        while self.recent.len() > RECENT_BATCHES || self.recent_bytes > RECENT_BYTES {
+            let Some((_, dropped)) = self.recent.pop_front() else {
+                break;
+            };
+            self.recent_bytes = self.recent_bytes.saturating_sub(dropped.len());
+        }
         self.broadcast(&Message::Output {
             id: id.to_owned(),
             seq,
@@ -668,6 +693,52 @@ impl Session {
             id: self.id.clone(),
             code,
         });
+    }
+
+    /// Reattaches a client that already saw the output up to `after_seq`: it gets only the
+    /// batches after that, when they are all still recent; otherwise the full snapshot, as
+    /// `attach` sends.
+    fn attach_after(&self, sink: &Sink, after_seq: u32) {
+        self.resume_in_shell_then_wait();
+        let mut state = lock(&self.state);
+        let replayable = after_seq > 0
+            && after_seq <= state.seq
+            && (after_seq == state.seq
+                || state
+                    .recent
+                    .front()
+                    .is_some_and(|(first, _)| *first <= after_seq + 1));
+        if !replayable {
+            drop(state);
+            self.attach(sink);
+            return;
+        }
+        let missed: Vec<Message> = state
+            .recent
+            .iter()
+            .filter(|(seq, _)| *seq > after_seq)
+            .map(|(seq, data)| Message::Output {
+                id: self.id.clone(),
+                seq: *seq,
+                data: data.clone(),
+            })
+            .collect();
+        for message in missed {
+            if !send(sink, message) {
+                return;
+            }
+        }
+        if let Some(code) = state.exit {
+            send(
+                sink,
+                Message::Exit {
+                    id: self.id.clone(),
+                    code,
+                },
+            );
+            return;
+        }
+        state.attached.push(sink.clone());
     }
 
     fn attach(&self, sink: &Sink) {

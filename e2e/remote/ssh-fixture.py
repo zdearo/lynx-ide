@@ -162,7 +162,7 @@ async def run_pty_command(root, env, process):
                 continue
             if not data:
                 # SSH channel EOF closes the transport; it is not a Ctrl-D
-                # keystroke. Injecting one here would stop a detached tmux job.
+                # keystroke. Injecting one here would stop a detached job.
                 return
             block = memoryview(data)
             while block:
@@ -326,7 +326,7 @@ class FixtureHost:
             await self.start()
 
 
-async def serve(directory, allow_override, allow_git_origin, allow_git_write, host_pty, tmux_fixture):
+async def serve(directory, allow_override, allow_git_origin, allow_git_write, host_pty):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if any(directory.iterdir()):
         raise ValueError("The fixture directory must be new or empty")
@@ -349,10 +349,6 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
         encoding="utf-8",
     )
     launcher.chmod(0o700)
-    if tmux_fixture:
-        double = shim / "tmux"
-        double.symlink_to(Path(__file__).resolve().with_name("tmux-fixture.py"))
-
     metadata = {"path": str(shim), "remotePort": REMOTE_PORT, "hosts": {}}
     known_keys = []
     configs = []
@@ -409,17 +405,9 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
                 f"  IdentitiesOnly yes\n"
             )
 
-        def cleanup_terminal_doubles():
-            for pidfile in directory.glob("*/home/.lynx-tmux-fixture/*/pid"):
-                with contextlib.suppress(ValueError, OSError):
-                    os.killpg(int(pidfile.read_text(encoding="ascii")), signal.SIGTERM)
-                pidfile.unlink(missing_ok=True)
-
-        if tmux_fixture:
-            stack.callback(cleanup_terminal_doubles)
         for name in ("alpha", "beta"):
             home, root, env = create_repo(directory, name)
-            if allow_git_origin or tmux_fixture:
+            if allow_git_origin:
                 env["PATH"] = os.pathsep.join((str(shim), env["PATH"]))
             if allow_git_write:
                 # Test account identity, not the operator's regular Git config.
@@ -495,14 +483,8 @@ if __name__ == "__main__":
         action="store_true",
         help="Allocate an OS PTY on fixture hosts when requested by SSH (Unix-only tests)",
     )
-    parser.add_argument(
-        "--tmux-fixture",
-        action="store_true",
-        help="Use the test-only tmux double for sandboxed terminal reconnect tests",
-    )
     args = parser.parse_args()
     asyncio.run(serve(
         args.dir.resolve(), args.allow_dev_servers,
         args.allow_git_origin or args.allow_git_write, args.allow_git_write, args.host_pty,
-        args.tmux_fixture,
     ))

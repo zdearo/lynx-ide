@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::bot_catalog::PreparedGitHubReview;
 use super::bot_configuration::ConfigurationChange;
 use crate::workspace::workspace_models::WorktreeInfo;
 
@@ -92,6 +93,8 @@ pub enum RequestKind {
     /// Legacy card: acknowledge existing project access, but never restore a revoked grant.
     Workers,
     Configuration,
+    #[serde(rename = "githubReview")]
+    GithubReview,
 }
 
 /// A bot's request, as the chat shows it.
@@ -106,6 +109,8 @@ pub struct AccessRequest {
     pub state: AccessState,
     /// The change a configuration request proposes; applied only when the person approves it.
     pub configuration: Option<ConfigurationChange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_review: Option<Box<PreparedGitHubReview>>,
     /// ID of the reply this nonblocking request belongs below, if it was made during a direct turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_reply: Option<String>,
@@ -122,6 +127,7 @@ impl AccessRequest {
         self.kind == other.kind
             && self.repo_id == other.repo_id
             && self.configuration == other.configuration
+            && self.github_review == other.github_review
             && sorted(self) == sorted(other)
     }
 }
@@ -134,6 +140,7 @@ impl Default for AccessRequest {
             repo_id: None,
             state: AccessState::Pending,
             configuration: None,
+            github_review: None,
             after_reply: None,
         }
     }

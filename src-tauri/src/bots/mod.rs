@@ -41,10 +41,6 @@ pub mod bot_turn;
 pub mod bot_turn_ipc;
 pub mod bots_commands;
 pub mod bots_events;
-mod catalog_github_api;
-mod catalog_github_device;
-mod catalog_github_pr;
-mod catalog_github_tokens;
 pub mod channel;
 pub mod channel_chat;
 pub mod chatgpt_bot;
@@ -79,5 +75,4 @@ pub mod worktree_command;
 mod mediation_tests;
 
 pub mod bot_catalog;
-mod catalog_github;
 mod catalog_mcp_oauth;

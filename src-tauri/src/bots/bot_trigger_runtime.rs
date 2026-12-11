@@ -345,8 +345,8 @@ impl TriggerRuntime {
     }
 
     fn publish(&self, job: &Arc<TriggerJob>, args: Value) -> Result<String, String> {
-        use super::catalog_github::GitHubClient;
-        use super::catalog_github_pr::{
+        use lynx_github::catalog_github::GitHubClient;
+        use lynx_github::catalog_github_pr::{
             GitHubAppSigner, GitHubPrRevision, GitHubReviewDraft, GitHubReviewPublishError,
         };
         #[derive(Deserialize)]
@@ -358,6 +358,43 @@ impl TriggerRuntime {
         let input: Publish = serde_json::from_value(args)
             .map_err(|_| "Check the review content and the base commit.")?;
         let (repository, pull, head) = pull_identity(job)?;
+        // An explicitly linked official connection includes COMMENT for this repository.
+        // No key path, app ID, installation, repository, event type or PR number comes from the bot.
+        if self.catalog.uses_official_scope(&job.bot, repository)? {
+            let input = lynx_github::broker_client::Review {
+                number: pull,
+                revision: GitHubPrRevision {
+                    head_sha: head.to_owned(),
+                    base_sha: input.base_sha,
+                },
+                draft: input.review,
+            };
+            let job = Arc::clone(job);
+            let catalog = Arc::clone(&self.catalog);
+            let triggers = Arc::clone(&self.triggers);
+            return await_connector(async move {
+                if !triggers
+                    .reserve_publication(&job, repository, pull, &input.revision.head_sha)
+                    .map_err(
+                        |_| "This trigger changed or the review could not be recorded safely.",
+                    )?
+                {
+                    return Err("A review of this revision has already been attempted by this bot. Check GitHub.".into());
+                }
+                let head = input.revision.head_sha.clone();
+                match catalog.trigger_publish(&job.bot, repository, input).await {
+                    Ok(receipt) => serde_json::to_string(&receipt)
+                        .map_err(|_| "Could not read the review receipt.".into()),
+                    Err(GitHubReviewPublishError::Refused(reason)) => {
+                        let _ = triggers.release_publication(&job, repository, pull, &head);
+                        Err(reason)
+                    }
+                    Err(GitHubReviewPublishError::Unconfirmed) => {
+                        Err(GitHubReviewPublishError::Unconfirmed.to_string())
+                    }
+                }
+            });
+        }
         if !job.config.allow_publish {
             return Err("Publishing reviews was not authorized for this trigger.".into());
         }

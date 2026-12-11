@@ -7,6 +7,7 @@ import {
 } from "@phosphor-icons/react";
 
 import type { BotTriggerView, TriggerRequest, TriggerView } from "@/bindings";
+import { useBotCatalog } from "@/bots/connections/use-bot-catalog";
 import { BotTriggerForm } from "@/bots/triggers/BotTriggerForm";
 import { botTriggerApi } from "@/bots/triggers/trigger-api";
 import {
@@ -44,6 +45,13 @@ export function BotTriggerSettings({
   onBack: () => void;
   api?: TriggerApi;
 }) {
+  const catalog = useBotCatalog(botId);
+  const officialRepository = catalog.view?.accounts.find(
+    (account) =>
+      account.provider === "github" &&
+      account.assigned &&
+      account.officialGithub,
+  )?.repository;
   const [step, setStep] = useState<Step>({ kind: "list" });
   const [view, setView] = useState<BotTriggerView>();
   const [busy, setBusy] = useState(false);
@@ -178,6 +186,7 @@ export function BotTriggerSettings({
           botId={botId}
           initial={step.row}
           sources={sources}
+          officialRepository={officialRepository}
           busy={busy}
           problem={problem}
           onCancel={() => change({ kind: "list" })}
@@ -258,7 +267,14 @@ export function BotTriggerSettings({
                       const detail = [
                         sourceName(source),
                         ...row.config.events.map((event) => text.labels[event]),
-                        row.config.allowPublish && text.publishSummary,
+                        (row.config.allowPublish ||
+                          (source?.kind === "githubEvents" &&
+                            source.label.toLowerCase() ===
+                              officialRepository?.toLowerCase() &&
+                            row.config.events.some((event) =>
+                              event.startsWith("github.pull_request."),
+                            ))) &&
+                          text.publishSummary,
                         row.config.checkProfile &&
                           text.checkProfileSummary(row.config.checkProfile),
                       ]

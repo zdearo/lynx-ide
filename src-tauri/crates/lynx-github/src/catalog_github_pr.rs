@@ -48,7 +48,7 @@ pub struct GitHubPrRevision {
     pub base_sha: String,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubPullRequestDetails {
     pub repository: GitHubRepository,
@@ -71,7 +71,7 @@ pub struct GitHubPullRequestDetails {
     pub url: String,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubPullFilesPage {
     pub revision: GitHubPrRevision,
@@ -84,7 +84,7 @@ pub struct GitHubPullFilesPage {
     pub files: Vec<GitHubPullFile>,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubPullFile {
     pub path: String,
@@ -96,7 +96,7 @@ pub struct GitHubPullFile {
     pub patch_status: GitHubPatchStatus,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum GitHubPatchStatus {
     Available,
@@ -104,7 +104,7 @@ pub enum GitHubPatchStatus {
     OmittedByLimit,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GitHubReviewDraft {
     pub body: String,
@@ -112,7 +112,7 @@ pub struct GitHubReviewDraft {
     pub comments: Vec<GitHubInlineComment>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GitHubInlineComment {
     pub path: String,
@@ -128,7 +128,7 @@ pub enum GitHubReviewSide {
     Right,
 }
 
-#[derive(Serialize, Type)]
+#[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubPublishedReview {
     #[specta(type = f64)]
@@ -251,7 +251,7 @@ impl GitHubAppSigner {
                     .timestamp();
                 if expires <= now
                     || expires > now.saturating_add(3720)
-                    || !review_permissions(&scoped.permissions)
+                    || !review_permissions(&scoped.permissions, !client.official)
                 {
                     return Err(GitHubFailure::Message(UNSCOPED));
                 }
@@ -285,18 +285,19 @@ impl GitHubAppSigner {
     }
 }
 
-fn review_permissions(permissions: &BTreeMap<String, String>) -> bool {
-    permissions
-        .get("contents")
-        .is_some_and(|value| value == "read")
+fn review_permissions(permissions: &BTreeMap<String, String>, contents: bool) -> bool {
+    (!contents
+        || permissions
+            .get("contents")
+            .is_some_and(|value| value == "read"))
         && permissions
             .get("pull_requests")
             .is_some_and(|value| value == "write")
         && permissions.iter().all(|(name, value)| {
             matches!(
                 (name.as_str(), value.as_str()),
-                ("metadata" | "contents", "read") | ("pull_requests", "write")
-            )
+                ("metadata", "read") | ("pull_requests", "write")
+            ) || (contents && name == "contents" && value == "read")
         })
 }
 
@@ -765,6 +766,13 @@ fn refusal(error: GitHubFailure) -> GitHubReviewPublishError {
     GitHubReviewPublishError::Refused(error.to_string())
 }
 
+pub fn check_review_draft(
+    revision: &GitHubPrRevision,
+    draft: &GitHubReviewDraft,
+) -> Result<(), String> {
+    validate_draft(revision, draft).map_err(|error| error.to_string())
+}
+
 fn validate_draft(revision: &GitHubPrRevision, draft: &GitHubReviewDraft) -> ProviderResult<()> {
     validate_revision(revision)?;
     let mut seen = BTreeSet::new();
@@ -936,7 +944,7 @@ fn valid_body(value: &str, max: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bots::catalog_github::tests::{
+    use crate::catalog_github::tests::{
         ACCESS, Fixture, Request, Response, good_permissions, runtime,
     };
     use serde_json::{Value, json};
@@ -1347,6 +1355,135 @@ mod tests {
             let publisher = signer.mint_review_publisher(&client, 10, 11).await.unwrap();
             assert_eq!(publisher.repository_id, 11);
             assert!(signer.mint_review_publisher(&client, 10, 11).await.is_err());
+        });
+    }
+
+    #[test]
+    fn official_single_app_rechecks_membership_and_posts_only_comment_on_exact_head() {
+        use crate::broker_provider::{BrokerPublishFailure, OfficialGitHubProvider};
+        let pem = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{FIXTURE_KEY_DER_B64}\n-----END RSA PRIVATE KEY-----"
+        );
+        let mut provider = OfficialGitHubProvider::new(
+            489,
+            &pem,
+            "Iv1.0123456789012345",
+            "fixture_secret_not_real_123456789",
+            "https://github-broker.invalid/v1/oauth/callback"
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        let scenario = Arc::new(AtomicU32::new(0));
+        let fixture_scenario = scenario.clone();
+        let called = Arc::new(AtomicU32::new(0));
+        let writes = called.clone();
+        let fixture = Fixture::start(move |request| {
+            let phase = fixture_scenario.load(Ordering::SeqCst);
+            let auth = request
+                .authorization
+                .as_deref()
+                .unwrap()
+                .strip_prefix("Bearer ")
+                .unwrap();
+            match request.target.split('?').next().unwrap() {
+                "/user/installations" => {
+                    assert_eq!(auth, ACCESS);
+                    let rows = if phase == 0 {
+                        vec![]
+                    } else {
+                        vec![json!({"id": 10, "permissions": {
+                            "checks":"read", "actions":"read", "metadata":"read", "pull_requests":"write"
+                        }})]
+                    };
+                    Response::json(json!({"total_count":rows.len(),"installations":rows}))
+                }
+                "/user/installations/10/repositories" => {
+                    assert_eq!(auth, ACCESS);
+                    let rows = if phase == 1 {
+                        vec![]
+                    } else {
+                        vec![json!({"id":11,"full_name":"acme/demo","private":true})]
+                    };
+                    Response::json(json!({"total_count":rows.len(),"repositories":rows}))
+                }
+                "/repos/acme/demo" => {
+                    assert_eq!(auth, ACCESS);
+                    Response::json(json!({"id":11,"permissions":{"push":phase != 2}}))
+                }
+                "/app/installations/10/access_tokens" => {
+                    assert!(matches!(phase, 3 | 4));
+                    assert_eq!(request.method, "POST");
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&request.body).unwrap(),
+                        json!({"repository_ids":[11],"permissions":{"pull_requests":"write"}})
+                    );
+                    Response::json(json!({
+                        "token":INSTALL,"expires_at":(chrono::Utc::now()+chrono::Duration::hours(1)).to_rfc3339(),
+                        "permissions":{"pull_requests":"write","metadata":"read"}
+                    }))
+                }
+                "/installation/repositories" => {
+                    assert_eq!(auth, INSTALL);
+                    Response::json(
+                        json!({"total_count":1,"repositories":[{"id":11,"full_name":"acme/demo"}]}),
+                    )
+                }
+                ROOT => {
+                    assert_eq!(auth, INSTALL);
+                    fixture_pr(1, BASE)
+                }
+                "/repos/acme/demo/pulls/7/files" => {
+                    assert_eq!(auth, INSTALL);
+                    Response::json(json!([file("src/main.rs", Some(PATCH))]))
+                }
+                "/repos/acme/demo/pulls/7/reviews" => {
+                    assert_eq!(phase, 4);
+                    assert_eq!(auth, INSTALL);
+                    assert_eq!(request.method, "POST");
+                    let body: Value = serde_json::from_str(&request.body).unwrap();
+                    assert_eq!(body["event"], "COMMENT");
+                    assert_eq!(body["commit_id"], HEAD);
+                    writes.fetch_add(1, Ordering::SeqCst);
+                    Response(
+                        200,
+                        vec![],
+                        json!({
+                            "id":302, "commit_id": HEAD, "state":"COMMENTED",
+                            "pull_request_url":"https://api.github.com/repos/acme/demo/pulls/7"
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    )
+                }
+                _ => panic!("unexpected route for official GitHub App"),
+            }
+        });
+        provider.use_fixture(fixture.client());
+        runtime().block_on(async {
+            for phase in 0..=3 {
+                scenario.store(phase, Ordering::SeqCst);
+                let mut rev = revision();
+                if phase == 3 {
+                    rev.head_sha = SHIFTED.to_owned();
+                }
+                assert!(matches!(
+                    provider.publish(ACCESS, 10, 11, 7, &rev, draft()).await,
+                    Err(BrokerPublishFailure::Access
+                        | BrokerPublishFailure::Review(GitHubReviewPublishError::Refused(_)))
+                ));
+            }
+            assert_eq!(called.load(Ordering::SeqCst), 0);
+            scenario.store(4, Ordering::SeqCst);
+            let published = provider
+                .publish(ACCESS, 10, 11, 7, &revision(), draft())
+                .await
+                .unwrap();
+            assert_eq!(published.commit_sha, HEAD);
+            let wire = serde_json::to_string(&published).unwrap();
+            assert!(!wire.contains(ACCESS));
+            assert!(!wire.contains(INSTALL));
+            assert_eq!(called.load(Ordering::SeqCst), 1);
         });
     }
 

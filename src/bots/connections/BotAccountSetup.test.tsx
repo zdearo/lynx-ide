@@ -19,6 +19,7 @@ function renderFixture(
             prompt: null,
             repositories: [],
             githubConfigured: false,
+            officialGithubReady: false,
             remoteRevoked: false,
           },
           busy: false,
@@ -47,6 +48,47 @@ describe("account permissions in bot setup", () => {
     expect(markup).toContain("Set up GitHub event webhook");
   });
 
+  it("shows the official app as default with comment permission and no key input", () => {
+    const markup = renderFixture({
+      provider: "github",
+      view: {
+        accounts: [],
+        prompt: null,
+        repositories: [],
+        githubConfigured: false,
+        officialGithubReady: true,
+        remoteRevoked: false,
+      },
+    });
+    expect(markup).toContain("review comments as Lynx");
+    expect(markup).toContain("Use your own read-only GitHub App");
+    expect(markup).not.toContain("GitHub App client ID");
+  });
+
+  it("asks for an official app pairing code, not a Client Secret or GitHub token", () => {
+    const markup = renderFixture({
+      provider: "github",
+      view: {
+        accounts: [],
+        prompt: {
+          id: "flow",
+          provider: "github",
+          url: "https://github.com/login/oauth/authorize",
+          code: null,
+          needsConnectionCode: true,
+          retryAfterSecs: 2,
+        },
+        repositories: [],
+        githubConfigured: false,
+        officialGithubReady: true,
+        remoteRevoked: false,
+      },
+    });
+    expect(markup).toContain("Connection code");
+    expect(markup).toContain("shown in your browser");
+    expect(markup).not.toContain("GitHub App client ID");
+  });
+
   it("shows a connected but unassigned account as not granted", () => {
     const markup = renderFixture({
       provider: "linear",
@@ -57,12 +99,14 @@ describe("account permissions in bot setup", () => {
             provider: "linear",
             label: "Demo",
             assigned: false,
+            officialGithub: false,
             repository: null,
           },
         ],
         prompt: null,
         repositories: [],
         githubConfigured: false,
+        officialGithubReady: false,
         remoteRevoked: false,
       },
     });
@@ -81,12 +125,14 @@ describe("account permissions in bot setup", () => {
             provider: "github",
             label: "Demo",
             assigned: true,
+            officialGithub: false,
             repository: "demo/api",
           },
         ],
         prompt: null,
         repositories: [],
         githubConfigured: false,
+        officialGithubReady: false,
         remoteRevoked: false,
       },
     });

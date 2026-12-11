@@ -61,6 +61,8 @@ export const botTriggers = {
   filters: "Optional filters",
   prCapabilities: "GitHub permissions",
   allowPublish: "Allow GitHub review comments",
+  officialGitHubComments:
+    "The GitHub connection already allows review comments in this repository. To post one, ask for it in the trigger instructions.",
   publishHint:
     "Requires a GitHub App with review access. The bot cannot approve or merge.",
   publishSummary: "GitHub review comments allowed",

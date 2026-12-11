@@ -313,6 +313,22 @@ impl BotChat {
         let _ = self.announce.set(announce);
     }
 
+    /// Record native publication, including definitive and uncertain refusals. This does not
+    /// start another model turn or depend on the bot accurately relaying the result.
+    pub(super) fn record_github_review_result(
+        &self,
+        bot: &str,
+        thread: &str,
+        ok: bool,
+        note: &str,
+    ) -> Result<ChatMessage, BotError> {
+        let dir = self.thread_dir(bot, thread)?;
+        let _guard = self.lock();
+        let message = ChatMessage::new(if ok { Author::Bot } else { Author::Error }, note);
+        bot_conversation::append(&dir, std::slice::from_ref(&message))?;
+        Ok(message)
+    }
+
     /// Queues a note for a bot, for the thread (or channel) the run came from: what changed in its
     /// runs. It is read there on the bot's next turn.
     pub fn wake(&self, session: &SessionKey, note: &str) {

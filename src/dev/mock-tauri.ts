@@ -833,6 +833,7 @@ export function installMockTauri(scenario: string): void {
       id: string;
       url: string;
       code: string | null;
+      needsConnectionCode: boolean;
       retryAfterSecs: number;
     }
   >();
@@ -842,12 +843,14 @@ export function installMockTauri(scenario: string): void {
       ...account,
       id,
       assigned: demoAssignments.get(bot)?.has(id) ?? false,
+      officialGithub: false,
       repository: demoAssignments.get(bot)?.get(id) ?? null,
     })),
     prompt:
       Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
     repositories: [] as (typeof demoRepo)[],
     githubConfigured: false,
+    officialGithubReady: false,
     remoteRevoked: false,
   });
   const demoTriggerRows = new Map<string, TriggerView[]>();
@@ -2941,6 +2944,7 @@ export function installMockTauri(scenario: string): void {
               id,
               url: urls[provider],
               code: provider === "github" ? "QA00-ONLY" : null,
+              needsConnectionCode: false,
               retryAfterSecs: 2,
             });
           }

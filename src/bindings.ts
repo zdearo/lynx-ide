@@ -623,6 +623,7 @@ export type AccessRequest_Deserialize = {
 	state?: AccessState,
 	/**  The change a configuration request proposes; applied only when the person approves it. */
 	configuration?: ConfigurationChange | null,
+	githubReview?: PreparedGitHubReview | null,
 	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
 	afterReply?: string | null,
 };
@@ -637,6 +638,7 @@ export type AccessRequest_Serialize = {
 	state: AccessState,
 	/**  The change a configuration request proposes; applied only when the person approves it. */
 	configuration: ConfigurationChange | null,
+	githubReview?: PreparedGitHubReview | null,
 	/**  ID of the reply this nonblocking request belongs below, if it was made during a direct turn. */
 	afterReply?: string | null,
 };
@@ -1066,6 +1068,7 @@ export type CatalogAccountView = {
 	provider: CatalogProvider,
 	label: string,
 	assigned: boolean,
+	officialGithub: boolean,
 	repository: string | null,
 };
 
@@ -1074,6 +1077,7 @@ export type CatalogPrompt = {
 	provider: CatalogProvider,
 	url: string,
 	code: string | null,
+	needsConnectionCode: boolean,
 	retryAfterSecs: number,
 };
 
@@ -1084,13 +1088,14 @@ export type CatalogRepositoryView = {
 	label: string,
 };
 
-export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider; clientId: string | null } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
+export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider; clientId: string | null } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
 
 export type CatalogView = {
 	accounts: CatalogAccountView[],
 	prompt: CatalogPrompt | null,
 	repositories: CatalogRepositoryView[],
 	githubConfigured: boolean,
+	officialGithubReady: boolean,
 	remoteRevoked: boolean,
 };
 
@@ -1574,6 +1579,25 @@ export type GitHubAccount = {
 	organizations: string[],
 };
 
+export type GitHubInlineComment = {
+	path: string,
+	line: number,
+	side: GitHubReviewSide,
+	body: string,
+};
+
+export type GitHubPrRevision = {
+	headSha: string,
+	baseSha: string,
+};
+
+export type GitHubReviewDraft = {
+	body: string,
+	comments?: GitHubInlineComment[],
+};
+
+export type GitHubReviewSide = "LEFT" | "RIGHT";
+
 /**  A project the person let a bot read and coordinate workers in. */
 export type Grant = {
 	id: string,
@@ -1876,6 +1900,16 @@ export type PlanWindow = {
 	resetsAt: UnixSecs | null,
 };
 
+/**
+ *  The exact review shown in the one-shot owner's approval card. `generation` is an opaque
+ *  identifier, never a bearer credential. Re-linking invalidates a prepared review.
+ */
+export type PreparedGitHubReview = {
+	repository: string,
+	generation: string,
+	review: Review,
+};
+
 export type PresetKind = "shell" | "agent";
 
 /**  What a worker shows in the thread that started it. */
@@ -2071,9 +2105,15 @@ export type RequestKind =
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
 /**  Legacy card: acknowledge existing project access, but never restore a revoked grant. */
-"workers" | "configuration";
+"workers" | "configuration" | "githubReview";
 
 export type RequirementState = "ready" | "missing" | "outdated" | "unavailable";
+
+export type Review = {
+	number: number | null,
+	revision: GitHubPrRevision,
+	draft: GitHubReviewDraft,
+};
 
 export type ReviewDecision = "approved" | "changesRequested" | "reviewRequired";
 

@@ -53,6 +53,7 @@ export function BotTriggerForm({
   botId,
   initial,
   sources,
+  officialRepository,
   busy,
   problem,
   onCancel,
@@ -61,6 +62,7 @@ export function BotTriggerForm({
   botId: string;
   initial?: TriggerView;
   sources: TriggerSource[];
+  officialRepository?: string | null;
   busy: boolean;
   problem: string;
   onCancel: () => void;
@@ -107,6 +109,10 @@ export function BotTriggerForm({
   const choices = eventOptions(source);
   const branchFilters = allowsBranch(config.events);
   const prFilters = allowsPrFilters(config.events);
+  const canComment =
+    source?.kind === "githubEvents" &&
+    !!officialRepository &&
+    source.label.toLowerCase() === officialRepository.toLowerCase();
   const references = triggerSkillLinks(instructions);
   const missingSkill = references.names.find(
     (name) => !skills?.some((skill) => skill.name === name),
@@ -167,7 +173,8 @@ export function BotTriggerForm({
     .filter(Boolean)
     .join(" · ");
   const capabilityCount =
-    Number(config.allowPublish === true) + Number(!!config.checkProfile);
+    Number(canComment || config.allowPublish === true) +
+    Number(!!config.checkProfile);
 
   return (
     <form
@@ -417,26 +424,30 @@ export function BotTriggerForm({
                   }
                 >
                   <div className="grid min-w-0 gap-3">
-                    <div className="grid gap-1">
-                      <div className="flex min-w-0 items-center justify-between gap-2">
-                        <label
-                          htmlFor={`${field}-publish`}
-                          className="text-nested"
-                        >
-                          {text.allowPublish}
-                        </label>
-                        <Switch
-                          id={`${field}-publish`}
-                          size="sm"
-                          disabled={busy}
-                          checked={config.allowPublish === true}
-                          onCheckedChange={(value) =>
-                            set("allowPublish", value)
-                          }
-                        />
+                    {canComment ? (
+                      <p className={hint}>{text.officialGitHubComments}</p>
+                    ) : (
+                      <div className="grid gap-1">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <label
+                            htmlFor={`${field}-publish`}
+                            className="text-nested"
+                          >
+                            {text.allowPublish}
+                          </label>
+                          <Switch
+                            id={`${field}-publish`}
+                            size="sm"
+                            disabled={busy}
+                            checked={config.allowPublish === true}
+                            onCheckedChange={(value) =>
+                              set("allowPublish", value)
+                            }
+                          />
+                        </div>
+                        <p className={hint}>{text.publishHint}</p>
                       </div>
-                      <p className={hint}>{text.publishHint}</p>
-                    </div>
+                    )}
                     <label className={labelClass}>
                       {text.checkProfile}
                       <Input

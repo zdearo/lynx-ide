@@ -56,6 +56,19 @@ export const botCatalog = {
       sentry:
         "Find and read issues in the organizations and projects this Sentry account can access. This version cannot limit access to one project.",
     },
+    officialGitHubGrant:
+      "Read pull requests, checks and workflows in the selected repository. Active GitHub PR triggers can post review comments as Lynx if you have repository write access. No approval, merge or push.",
+    officialConnectionCode: "Connection code",
+    officialConnectionCodeHint:
+      "Sign in on GitHub, then paste the connection code shown in your browser.",
+    officialDisconnectHint:
+      "Removes this GitHub account and its repository grants for every bot in this Lynx profile.",
+    officialDisconnected:
+      "The Lynx GitHub service ended this session and removed its repository grants.",
+    officialDisconnectUnconfirmed:
+      "The local account was removed. If you want to revoke GitHub access now, use GitHub’s application settings.",
+    useOwnGitHubApp: "Use your own read-only GitHub App",
+    useOfficialGitHub: "Use the official Lynx GitHub App",
     clientId: "GitHub App client ID",
     clientIdHint:
       "Use the public client ID of your installed GitHub App with Device Flow enabled. Do not enter a secret or access token.",

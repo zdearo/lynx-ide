@@ -2785,6 +2785,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "lynx-github"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "ring",
+ "serde",
+ "serde_json",
+ "specta",
+ "tokio",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "lynx-github-broker"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "lynx-github",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "lynx-ide"
 version = "0.9.13"
 dependencies = [
@@ -2802,6 +2835,7 @@ dependencies = [
  "log",
  "lynx-browser-protocol",
  "lynx-core",
+ "lynx-github",
  "lynx-pty-daemon",
  "lynx-server",
  "minisign-verify",

@@ -1486,7 +1486,9 @@ impl BotTriggers {
         pr: u64,
         head: &str,
     ) -> Result<bool> {
-        if !self.valid_job(job) || !job.config.allow_publish {
+        // The runtime checks official repository grants or the legacy authorization
+        // before reserving. This database operation also rechecks the live trigger.
+        if !self.valid_job(job) {
             return Err(MISSING);
         }
         self.db()?

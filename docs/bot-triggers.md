@@ -1,5 +1,7 @@
 # Gatilhos dos bots
 
+Com o [GitHub App oficial do Lynx](../services/github-broker/README.md), a concessão normal do repositório já permite que um trigger ativo de PR publique um comentário sob as instruções configuradas, sem chave no executor ou opção extra de escrita. A configuração privada de publicadores descrita abaixo serve somente para instalações legadas.
+
 Gatilhos não são fluxos de revisão de PR. A conexão recebe um evento e o bot decide como cumprir a instrução escrita pelo dono. Cada execução aparece em **Activity**, com a conversa que o bot abriu para tratar o evento. Um evento não vira automaticamente uma tarefa do Team.
 
 ## Configurar

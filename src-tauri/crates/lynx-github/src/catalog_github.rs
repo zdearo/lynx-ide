@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 pub(super) const GITHUB_WEB: &str = "https://github.com";
@@ -31,7 +31,7 @@ pub(super) const CHECK_LIMIT: usize = 10;
 pub(super) const REPO_UNAVAILABLE: &str = "The reviewed GitHub repository is no longer available to this installation. Review its access in GitHub and select it again.";
 pub(super) const PERMISSIONS: &str = "The installation needs read access to Actions, Checks, Pull requests, and Metadata. Use a dedicated GitHub App without write permissions.";
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubDevicePrompt {
     pub user_code: String,
@@ -53,7 +53,7 @@ pub enum GitHubDevicePoll {
     Authorized(GitHubCredentials),
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubIdentity {
     #[specta(type = f64)]
@@ -61,7 +61,7 @@ pub struct GitHubIdentity {
     pub login: String,
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubRepository {
     #[specta(type = f64)]
@@ -72,7 +72,7 @@ pub struct GitHubRepository {
     pub private: bool,
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubPullRequest {
     #[specta(type = f64)]
@@ -83,7 +83,7 @@ pub struct GitHubPullRequest {
     pub url: String,
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubWorkflowRun {
     #[specta(type = f64)]
@@ -95,7 +95,7 @@ pub struct GitHubWorkflowRun {
     pub url: String,
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubCheck {
     #[specta(type = f64)]
@@ -105,7 +105,7 @@ pub struct GitHubCheck {
     pub conclusion: Option<String>,
 }
 
-#[derive(Clone, Serialize, Type)]
+#[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubSummary {
     pub repository: GitHubRepository,
@@ -133,6 +133,7 @@ pub struct GitHubClient {
     pub(super) api: String,
     pub(super) web: String,
     pub(super) retry_at: Arc<Mutex<Option<Instant>>>,
+    pub(super) official: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -205,6 +206,7 @@ impl GitHubClient {
             web: web.to_owned(),
             api: api.to_owned(),
             retry_at: Arc::new(Mutex::new(None)),
+            official: false,
         }
     }
 
@@ -253,9 +255,10 @@ pub(super) fn invalid_reply() -> GitHubFailure {
 pub(super) use super::catalog_github_api::{
     display_name, display_timestamp, valid_full_name, valid_id, valid_owner,
 };
+pub use super::catalog_github_tokens::RefreshError;
+pub(super) use super::catalog_github_tokens::validate_installation_token;
 #[allow(unused_imports)]
 use super::catalog_github_tokens::validated_client_id;
-pub(super) use super::catalog_github_tokens::{RefreshError, validate_installation_token};
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -371,6 +374,10 @@ pub(super) mod tests {
                 stop,
                 worker: Some(worker),
             }
+        }
+
+        pub(crate) fn origin(&self) -> &str {
+            &self.origin
         }
 
         pub(crate) fn client(&self) -> GitHubClient {

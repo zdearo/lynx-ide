@@ -321,6 +321,7 @@ export const botsCopy = {
     access: {
       kinds: {
         configuration: "Wants to change bot configuration",
+        githubReview: "GitHub review comment",
         project: "Wants to read and coordinate workers in this project",
         commands: "Wants to run these commands",
         workers: "Wants to coordinate workers in an approved project",
@@ -343,6 +344,13 @@ export const botsCopy = {
           arguments: "Arguments",
           noArguments: "None",
         },
+      },
+      githubReview: {
+        pull: "Pull request",
+        head: "Head commit",
+        comment: "Comment",
+        requested: "Publication requested",
+        post: "Post review",
       },
       kindFallback: "Asks for your permission",
       states: {

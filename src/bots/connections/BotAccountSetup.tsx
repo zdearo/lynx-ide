@@ -26,9 +26,11 @@ const hint = "text-meta leading-relaxed text-muted-foreground";
 export function BotAccountDisconnectResult({
   provider,
   remoteRevoked,
+  official = false,
 }: {
   provider: AppProvider;
   remoteRevoked: boolean;
+  official?: boolean;
 }) {
   const [openFailed, setOpenFailed] = useState(false);
   return (
@@ -37,7 +39,11 @@ export function BotAccountDisconnectResult({
         <p className="text-nested font-medium">{text.disconnected}</p>
         <p className={hint}>
           {provider === "github"
-            ? text.disconnectGitHub
+            ? official
+              ? remoteRevoked
+                ? text.officialDisconnected
+                : text.officialDisconnectUnconfirmed
+              : text.disconnectGitHub
             : remoteRevoked
               ? text.disconnectRevoked
               : text.disconnectUnconfirmed}
@@ -88,11 +94,14 @@ export function BotAccountSetup({
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [provider]);
   const [clientId, setClientId] = useState("");
+  const [connectionCode, setConnectionCode] = useState("");
+  const [useOwnApp, setUseOwnApp] = useState(false);
   const [repository, setRepository] = useState("");
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [disconnectResult, setDisconnectResult] = useState<{
     provider: AppProvider;
     remoteRevoked: boolean;
+    official: boolean;
   }>();
   const [copyFailed, setCopyFailed] = useState(false);
   const [guideFailed, setGuideFailed] = useState(false);
@@ -106,7 +115,13 @@ export function BotAccountSetup({
   const prompt = view?.prompt;
   const ownPrompt = prompt?.provider === provider ? prompt : null;
   const name = botCatalog.providers[provider].label;
-  const needClientId = provider === "github" && !view?.githubConfigured;
+  const officialAvailable = provider === "github" && view?.officialGithubReady;
+  const needClientId =
+    provider === "github" &&
+    (useOwnApp || (!officialAvailable && !view?.githubConfigured));
+  const githubAccess = account?.officialGithub
+    ? text.officialGitHubGrant
+    : text.providerGrant.github;
   const repositories =
     repoSource && repoSource.accountId === account?.id
       ? repoSource.rows
@@ -123,7 +138,9 @@ export function BotAccountSetup({
         <DialogDescription>
           {confirmDisconnect && account
             ? provider === "github"
-              ? text.disconnectGitHubHint
+              ? account.officialGithub
+                ? text.officialDisconnectHint
+                : text.disconnectGitHubHint
               : text.disconnectHint
             : account
               ? account.assigned
@@ -175,6 +192,7 @@ export function BotAccountSetup({
                 setDisconnectResult({
                   provider,
                   remoteRevoked: next.remoteRevoked,
+                  official: account.officialGithub,
                 });
                 setClientId("");
                 setRepository("");
@@ -209,9 +227,7 @@ export function BotAccountSetup({
                 <CheckCircleIcon aria-hidden="true" className="size-4" />
                 {text.granted}
               </p>
-              {provider === "github" && (
-                <p className={hint}>{text.providerGrant.github}</p>
-              )}
+              {provider === "github" && <p className={hint}>{githubAccess}</p>}
             </div>
           ) : provider === "github" ? (
             <div className="grid min-w-0 gap-2">
@@ -258,7 +274,7 @@ export function BotAccountSetup({
                 <p className={hint}>{text.noRepositories}</p>
               )}
               <p className={hint}>{text.repositoryHint}</p>
-              <p className={hint}>{text.providerGrant.github}</p>
+              <p className={hint}>{githubAccess}</p>
             </div>
           ) : (
             <p className={hint}>{text.providerGrant[provider]}</p>
@@ -307,7 +323,26 @@ export function BotAccountSetup({
           <p role="status" className="text-nested font-medium">
             {text.pending}
           </p>
-          <p className={hint}>{text.redirectHint}</p>
+          <p className={hint}>
+            {ownPrompt.needsConnectionCode
+              ? text.officialConnectionCodeHint
+              : text.redirectHint}
+          </p>
+          {ownPrompt.needsConnectionCode && (
+            <label className="grid gap-1 text-nested">
+              {text.officialConnectionCode}
+              <Input
+                value={connectionCode}
+                onChange={(event) =>
+                  setConnectionCode(event.currentTarget.value)
+                }
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={48}
+                disabled={busy}
+              />
+            </label>
+          )}
           {ownPrompt.code && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-meta">{text.code}</span>
@@ -351,8 +386,24 @@ export function BotAccountSetup({
             <Button
               variant="outline"
               size="xs"
-              disabled={busy}
-              onClick={() => void run({ action: "poll", flowId: ownPrompt.id })}
+              disabled={
+                busy ||
+                (ownPrompt.needsConnectionCode &&
+                  connectionCode.trim().length !== 43)
+              }
+              onClick={() => {
+                if (ownPrompt.needsConnectionCode) {
+                  void run({
+                    action: "finishGitHub",
+                    flowId: ownPrompt.id,
+                    code: connectionCode.trim(),
+                  }).then((result) => {
+                    if (result) setConnectionCode("");
+                  });
+                } else {
+                  void run({ action: "poll", flowId: ownPrompt.id });
+                }
+              }}
             >
               {text.finish}
             </Button>
@@ -360,9 +411,10 @@ export function BotAccountSetup({
               variant="ghost"
               size="xs"
               disabled={busy}
-              onClick={() =>
-                void run({ action: "cancel", flowId: ownPrompt.id })
-              }
+              onClick={() => {
+                setConnectionCode("");
+                void run({ action: "cancel", flowId: ownPrompt.id });
+              }}
             >
               {text.cancel}
             </Button>
@@ -381,6 +433,9 @@ export function BotAccountSetup({
             });
           }}
         >
+          {officialAvailable && !useOwnApp && (
+            <p className={hint}>{text.officialGitHubGrant}</p>
+          )}
           {needClientId && (
             <label className="grid gap-1 text-nested">
               {text.clientId}
@@ -439,6 +494,18 @@ export function BotAccountSetup({
             {text.connect} <ArrowUpRightIcon />
           </Button>
           <p className={hint}>{prompt ? text.otherSignIn : text.tls}</p>
+          {officialAvailable && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="w-fit"
+              disabled={busy || !!prompt}
+              onClick={() => setUseOwnApp(!useOwnApp)}
+            >
+              {useOwnApp ? text.useOfficialGitHub : text.useOwnGitHubApp}
+            </Button>
+          )}
           {initialError && (
             <Button
               type="button"

@@ -753,7 +753,10 @@ export const useBotChatStore = create<ChatState>((set, get) => {
       // An idle approval starts an answer. An approval during another turn queues
       // its continuation on the backend and must not reset that turn's stream.
       const writesNow =
-        approve && request.kind !== "configuration" && !isWriting(current);
+        approve &&
+        request.kind !== "configuration" &&
+        request.kind !== "githubReview" &&
+        !isWriting(current);
       const reads = readsOf(thread);
       patch(thread, { deciding: { ...current.deciding, [messageId]: true } });
       const apply = () =>

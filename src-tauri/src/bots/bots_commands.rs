@@ -17,6 +17,7 @@ use crate::team::team_model::NewTeamMember;
 use crate::team::team_service::TeamService;
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
+use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration;
 use super::bot_conversation::{Author, ChatMessage};
@@ -778,6 +779,7 @@ pub async fn bots_approve_access(
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
     team: State<'_, Arc<TeamService>>,
+    catalog: State<'_, Arc<BotCatalog>>,
     id: String,
     thread: String,
     message_id: String,
@@ -786,9 +788,17 @@ pub async fn bots_approve_access(
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     let team = Arc::clone(team.inner());
+    let catalog = Arc::clone(catalog.inner());
     run_blocking(move || {
-        let (note, configuration) =
+        let (note, configuration, review) =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
+                if asked.kind == RequestKind::GithubReview {
+                    let draft = asked
+                        .github_review
+                        .clone()
+                        .ok_or(BotError::UnknownRequest)?;
+                    return Ok((String::new(), false, Some(draft)));
+                }
                 Ok((
                     apply_access(
                         &root.0,
@@ -799,9 +809,26 @@ pub async fn bots_approve_access(
                         asked,
                     )?,
                     asked.kind == RequestKind::Configuration,
+                    None,
                 ))
             })?;
         let session = SessionKey::thread(&id, &thread);
+        if let Some(review) = review {
+            // The stored request has been consumed. A lost remote response cannot make the
+            // same chat card send a second time; the broker also reserves this exact SHA.
+            let result = tauri::async_runtime::block_on(catalog.publish_direct(&id, *review));
+            let (ok, note) = match result {
+                Ok(receipt) => (true, format!("GitHub review posted: {}", receipt.url)),
+                Err(error) => (false, error),
+            };
+            let message = chat.record_github_review_result(&id, &thread, ok, &note)?;
+            let _ = ChatMessageAdded {
+                thread: bot_thread::key_of(&id, &thread),
+                message,
+            }
+            .emit(&app);
+            return Ok(BotReply { ok, text: note });
+        }
         if configuration {
             chat.wake(&session, &note);
             BotChat::kick(Arc::clone(&chat), session);
@@ -903,6 +930,7 @@ fn apply_access(
                 asked.items.join(", ")
             )
         }
+        RequestKind::GithubReview => return Err(BotError::UnknownRequest),
         RequestKind::Configuration => asked
             .configuration
             .as_ref()
@@ -1022,13 +1050,16 @@ pub async fn bots_deny_access(
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
-        let configuration =
+        let kind =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Denied, |asked| {
-                Ok(asked.kind == RequestKind::Configuration)
+                Ok(asked.kind)
             })?;
-        if configuration {
+        if matches!(kind, RequestKind::Configuration | RequestKind::GithubReview) {
             let session = SessionKey::thread(&id, &thread);
-            chat.wake(&session, bot_configuration::REFUSED);
+            let note = if kind == RequestKind::GithubReview {
+                "The owner refused to post this review. Do not publish or ask again without a new request."
+            } else { bot_configuration::REFUSED };
+            chat.wake(&session, note);
             BotChat::kick(Arc::clone(&chat), session);
         }
         Ok::<_, AppError>(())

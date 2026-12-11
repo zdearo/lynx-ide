@@ -22,7 +22,7 @@ pub(super) struct TokenResponse {
 /// or the attempt was transient (`Transient`: network or rate limit; the stored token may
 /// still be valid, so the caller must not discard it).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RefreshError {
+pub enum RefreshError {
     Reconnect,
     Transient(String),
 }

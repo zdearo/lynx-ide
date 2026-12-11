@@ -248,10 +248,13 @@ impl GitHubClient {
         let timeout = budget.spend()?;
         self.check_rate_limit()?;
         let authorization = authorization(jwt)?;
-        let requested = serde_json::json!({
-            "repository_ids": [repository_id],
-            "permissions": {"contents":"read", "pull_requests":"write"},
-        });
+        let permissions = if self.official {
+            serde_json::json!({"pull_requests":"write"})
+        } else {
+            serde_json::json!({"contents":"read", "pull_requests":"write"})
+        };
+        let requested =
+            serde_json::json!({"repository_ids": [repository_id], "permissions": permissions});
         let response = self
             .agent
             .post(format!(
@@ -372,7 +375,7 @@ impl GitHubClient {
         let mut repositories = BTreeMap::new();
         let mut eligible = false;
         for installation in &installations {
-            if !eligible_installation(installation) {
+            if !eligible_installation(installation, self.official) {
                 continue;
             }
             eligible = true;
@@ -481,7 +484,7 @@ impl GitHubClient {
             .into_iter()
             .find(|row| row.id == installation_id)
             .ok_or(GitHubFailure::NotFound)?;
-        if !eligible_installation(&installation) {
+        if !eligible_installation(&installation, self.official) {
             return Err(GitHubFailure::Message(PERMISSIONS));
         }
         self.find_repository(budget, token, installation_id, repository_id)
@@ -630,19 +633,21 @@ fn authorization(token: &str) -> ProviderResult<HeaderValue> {
     Ok(value)
 }
 
-fn eligible_installation(row: &Installation) -> bool {
+fn eligible_installation(row: &Installation, official: bool) -> bool {
     valid_id(row.id)
         && row.suspended_at.is_none()
-        && row
-            .permissions
-            .values()
-            .all(|permission| matches!(permission.as_str(), "read" | "none"))
+        && (official
+            || row
+                .permissions
+                .values()
+                .all(|permission| matches!(permission.as_str(), "read" | "none")))
         && ["metadata", "actions", "checks", "pull_requests"]
             .iter()
             .all(|required| {
-                row.permissions
-                    .get(*required)
-                    .is_some_and(|permission| permission == "read")
+                row.permissions.get(*required).is_some_and(|permission| {
+                    permission == "read"
+                        || (official && *required == "pull_requests" && permission == "write")
+                })
             })
 }
 

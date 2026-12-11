@@ -26,7 +26,11 @@ export function useBotCatalog(botId: string) {
         setView(next);
         if (request.action === "list") setInitialError(false);
         if (request.action === "start" && next.prompt) {
-          const url = browserSignInUrl(next.prompt.provider, next.prompt.url);
+          const url = browserSignInUrl(
+            next.prompt.provider,
+            next.prompt.url,
+            next.prompt.needsConnectionCode,
+          );
           if (!url) {
             setProblem(text.account.formatError);
             return;
@@ -62,7 +66,7 @@ export function useBotCatalog(botId: string) {
 
   const { prompt } = view ?? {};
   useEffect(() => {
-    if (!prompt || busy || problem) return;
+    if (!prompt || prompt.needsConnectionCode || busy || problem) return;
     const after = Math.max(1, prompt.retryAfterSecs);
     const timer = window.setTimeout(
       () => void run({ action: "poll", flowId: prompt.id }),
@@ -73,7 +77,11 @@ export function useBotCatalog(botId: string) {
 
   async function reopen() {
     if (running.current || !prompt) return;
-    const url = browserSignInUrl(prompt.provider, prompt.url);
+    const url = browserSignInUrl(
+      prompt.provider,
+      prompt.url,
+      prompt.needsConnectionCode,
+    );
     if (!url) {
       setProblem(text.account.formatError);
       return;

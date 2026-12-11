@@ -21,10 +21,17 @@ const providerAuthorization = {
   sentry: { host: "mcp.sentry.dev", path: "/oauth/authorize" },
 } as const satisfies Record<AppProvider, { host: string; path: string }>;
 
-export function browserSignInUrl(provider: AppProvider, input: string) {
+export function browserSignInUrl(
+  provider: AppProvider,
+  input: string,
+  official = false,
+) {
   try {
     const url = new URL(input);
-    const expected = providerAuthorization[provider];
+    const expected =
+      provider === "github" && official
+        ? { host: "github.com", path: "/login/oauth/authorize" }
+        : providerAuthorization[provider];
     if (
       url.protocol === "https:" &&
       !url.port &&

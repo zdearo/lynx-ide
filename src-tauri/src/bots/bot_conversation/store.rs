@@ -383,14 +383,16 @@ mod tests {
     #[test]
     fn a_repeated_id_in_the_legacy_json_is_skipped_not_fatal() {
         let dir = TempDir::new().expect("dir");
-        let original = vec![chat(1), chat(1), chat(2)];
+        let first = chat(1);
+        let last = chat(2);
+        let original = [first.clone(), first.clone(), last.clone()];
         fs::write(
             dir.path().join(LEGACY_CONVERSATION_FILE),
             serde_json::to_vec(&original).expect("json"),
         )
         .expect("legacy");
 
-        assert_eq!(read(dir.path()).expect("import"), [chat(1), chat(2)]);
+        assert_eq!(read(dir.path()).expect("import"), [first, last]);
     }
 
     #[test]

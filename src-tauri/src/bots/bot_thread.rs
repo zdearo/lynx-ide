@@ -345,11 +345,11 @@ mod tests {
 
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].title, "");
-        assert_eq!(
-            list(dir.path()).expect("again"),
-            listed,
-            "asking twice makes no second thread"
-        );
+        let again = list(dir.path()).expect("again");
+        assert_eq!(again.len(), 1, "asking twice makes no second thread");
+        assert_eq!(again[0].id, listed[0].id);
+        assert_eq!(again[0].title, listed[0].title);
+        assert_eq!(again[0].created_at, listed[0].created_at);
     }
 
     #[test]

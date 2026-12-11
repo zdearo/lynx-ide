@@ -1,6 +1,6 @@
 //! Uses the built musl assets for the opt-in disposable SSH fixture tests.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use lynx_server::rpc::{Operation, RemoteCheckout, Request};
@@ -8,20 +8,19 @@ use serde::de::DeserializeOwned;
 
 use super::{RemoteState, hosts::RemoteHost, server_connection::Servers};
 
-fn resources() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join("fixture-resources")
-}
-
 fn servers() -> &'static Servers {
     static SERVERS: OnceLock<Servers> = OnceLock::new();
-    SERVERS.get_or_init(|| Servers::new(resources()))
+    // The fixture exercises the musl build, independent of installed app resources.
+    SERVERS.get_or_init(|| Servers::new(None))
 }
 
 pub(super) fn state(profile: &Path) -> RemoteState {
     let database = crate::persistence::AppDatabase::open(&profile.join("app.db")).unwrap();
-    RemoteState::new(profile.to_path_buf(), Arc::new(database), resources())
+    RemoteState::with_servers(
+        profile.to_path_buf(),
+        Arc::new(database),
+        Servers::new(None),
+    )
 }
 
 pub(super) fn endpoint(

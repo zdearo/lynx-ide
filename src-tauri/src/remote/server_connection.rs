@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -66,12 +66,12 @@ pub(crate) enum ConnectionError {
 }
 
 pub(super) struct Servers {
-    resources: PathBuf,
+    resources: Option<PathBuf>,
     endpoints: Mutex<BTreeMap<String, Arc<Endpoint>>>,
 }
 
 impl Servers {
-    pub(super) fn new(resources: PathBuf) -> Self {
+    pub(super) fn new(resources: Option<PathBuf>) -> Self {
         Self {
             resources,
             endpoints: Mutex::new(BTreeMap::new()),
@@ -141,7 +141,7 @@ pub(crate) struct Endpoint {
     id: String,
     alias: String,
     directory: Option<String>,
-    resources: PathBuf,
+    resources: Option<PathBuf>,
     slot: Mutex<Slot>,
     status: Arc<Mutex<Status>>,
     closed: AtomicBool,
@@ -270,7 +270,7 @@ impl Endpoint {
         let path = server_install::install(
             &self.alias,
             self.directory.as_deref(),
-            Path::new(&self.resources),
+            self.resources.as_deref(),
         )?;
         let connection = Connection::start(&self.alias, &path, &self.id, &self.status)?;
         slot.installed = Some(path);

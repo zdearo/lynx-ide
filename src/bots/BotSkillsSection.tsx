@@ -1,16 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import { BookOpenTextIcon } from "@phosphor-icons/react";
 import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import { commands } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
-import { DetailRow, DetailSection } from "@/bots/DetailSection";
+import { DetailRow } from "@/bots/DetailSection";
 import {
   botToolsIpc,
   type ManagedSkill,
   type SkillPreview,
 } from "@/bots/tools/bot-tools-ipc";
+import { ToolShelf, ToolShelfRow } from "@/bots/tools/ToolShelf";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +48,7 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
     source?: string;
   } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
   const text = copy.bots.skills;
 
   useEffect(() => {
@@ -135,6 +138,7 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
     try {
       await unwrap(commands.botsSkillRemove(botId, name));
       setSkills((previous) => previous?.filter((s) => s.name !== name) ?? null);
+      setPreview(null);
     } catch (error) {
       toast.error(text.removeFailed, { description: errorMessage(error) });
     } finally {
@@ -143,12 +147,7 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
   }
 
   const addButton = (
-    <Button
-      variant={inline ? "outline" : "default"}
-      size={inline ? "xs" : "default"}
-      disabled={pending}
-      onClick={() => void choose()}
-    >
+    <Button variant="default" disabled={pending} onClick={() => void choose()}>
       <PlusIcon />
       {text.add}
     </Button>
@@ -160,9 +159,33 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
   ) : skills === null ? (
     <p className="text-ui text-muted-foreground">{text.loading}</p>
   ) : skills.length === 0 ? (
-    <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-nested text-muted-foreground">
+    <p className="rounded-md bg-card/50 px-3 py-2 text-nested text-muted-foreground">
       {text.none}
     </p>
+  ) : inline ? (
+    <ul
+      aria-label={text.title}
+      className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md border border-sidebar-border bg-card/50"
+    >
+      {skills.map((skill) => (
+        <ToolShelfRow
+          key={skill.name}
+          icon={<BookOpenTextIcon />}
+          label={skill.name}
+          info={skill.enabled ? text.enabled : text.disabled}
+          onOpen={() => void inspect(skill.name)}
+          action={
+            <Switch
+              size="sm"
+              checked={skill.enabled}
+              disabled={pending}
+              aria-label={text.activeLabel(skill.name)}
+              onCheckedChange={(enabled) => void toggle(skill.name, enabled)}
+            />
+          }
+        />
+      ))}
+    </ul>
   ) : (
     <ul aria-label={text.title} className="grid min-w-0 gap-1.5">
       {skills.map((skill) => (
@@ -205,9 +228,15 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
   return (
     <>
       {inline ? (
-        <DetailSection title={text.title} hint={text.hint} actions={addButton}>
+        <ToolShelf
+          title={text.title}
+          add={text.add}
+          count={skills?.length}
+          disabled={pending}
+          onAdd={() => void choose()}
+        >
           {list}
-        </DetailSection>
+        </ToolShelf>
       ) : (
         <>
           <BotConfigRow
@@ -241,7 +270,15 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
           open
           onOpenChange={(value) => !value && !pending && setPreview(null)}
         >
-          <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+          <DialogContent
+            className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
+            onCloseAutoFocus={(event) => {
+              if (!preview.source && detailTrigger.current?.isConnected) {
+                event.preventDefault();
+                detailTrigger.current.focus();
+              }
+            }}
+          >
             <DialogHeader>
               <DialogTitle>
                 {preview.source ? text.reviewTitle : preview.skill.name}
@@ -278,6 +315,16 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
               </p>
             )}
             <DialogFooter>
+              {inline && !preview.source && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={pending}
+                  onClick={() => void remove(preview.skill.name)}
+                >
+                  {text.remove}
+                </Button>
+              )}
               <Button
                 variant="outline"
                 disabled={pending}

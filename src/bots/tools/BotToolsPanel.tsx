@@ -1,43 +1,78 @@
 import { useState } from "react";
+import { CaretRightIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 
+import { BotCommandsSection } from "@/bots/BotCommandsSection";
 import { BotMcpSection } from "@/bots/BotMcpSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
-import { useBotsStore } from "@/bots/bots-store";
 import { McpRulesSection } from "@/bots/mcp-approval/McpRulesSection";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { copy } from "@/ui-copy";
 
+import { BotExecutionPanel } from "./BotExecutionPanel";
+
 export function BotToolsPanel({ botId }: { botId: string }) {
-  const [revision, setRevision] = useState(0);
-  const provider = useBotsStore(
-    (state) => state.bots?.find((bot) => bot.id === botId)?.provider,
-  );
-  const providers = copy.bots.providers;
-  const name =
-    provider === "claude" || provider === "chatgpt" || provider === "grok"
-      ? providers[provider]
-      : null;
+  const [open, setOpen] = useState(false);
+  const text = copy.bots.tools;
   return (
-    <div className="grid min-w-0 gap-4 px-3 pb-4" data-bot-tools={botId}>
-      {name && (
-        <div className="grid gap-1 pt-3 text-meta text-muted-foreground">
-          <p>{copy.bots.mcp.activeEngine(name)}</p>
-          <p>{copy.bots.mcp.availability}</p>
-        </div>
-      )}
-      <BotMcpSection
-        botId={botId}
-        inline
-        onChanged={() => setRevision((value) => value + 1)}
-      />
+    <div className="grid min-w-0 gap-5 p-3" data-bot-tools={botId}>
+      <BotMcpSection botId={botId} inline />
       <BotSkillsSection botId={botId} inline />
-      <details className="border-t border-border pt-3">
-        <summary className="cursor-pointer text-ui font-medium">
-          {copy.bots.mcp.permissions}
-        </summary>
-        <div className="mt-3 grid gap-3">
-          <McpRulesSection key={`${botId}:${revision}`} botId={botId} />
-        </div>
-      </details>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>
+          <button
+            type="button"
+            className="flex min-w-0 items-center gap-2 rounded-md border border-sidebar-border px-3 py-2.5 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <ShieldCheckIcon
+              aria-hidden="true"
+              className="shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0 flex-1 font-medium">
+              {text.permissions}
+            </span>
+            <CaretRightIcon
+              aria-hidden="true"
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          </button>
+        </DialogTrigger>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{text.permissions}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {text.permissionsHint}
+            </DialogDescription>
+          </DialogHeader>
+          <Tabs
+            defaultValue="execution"
+            activationMode="manual"
+            className="min-w-0"
+          >
+            <TabsList variant="line" className="max-w-full">
+              <TabsTrigger value="execution">{text.execution}</TabsTrigger>
+              <TabsTrigger value="approvals">{text.approvals}</TabsTrigger>
+              <TabsTrigger value="commands">{text.commands}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="execution">
+              <BotExecutionPanel key={botId} botId={botId} />
+            </TabsContent>
+            <TabsContent value="approvals" className="py-2">
+              <McpRulesSection botId={botId} />
+            </TabsContent>
+            <TabsContent value="commands" className="py-2">
+              <BotCommandsSection botId={botId} />
+            </TabsContent>
+          </Tabs>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

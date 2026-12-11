@@ -20,7 +20,6 @@ import { toast } from "sonner";
 
 import { commands, type BotSummary, type ChannelSummary } from "@/bindings";
 import { BotInspectorDock } from "@/bots/BotInspectorDock";
-import { BotCommandsSection } from "@/bots/BotCommandsSection";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { useWorkAttention } from "@/bots/activity/bot-work-store";
@@ -89,11 +88,6 @@ const BotHome = lazy(() =>
 const BotTools = lazy(() =>
   import("@/bots/tools/BotToolsPanel").then(({ BotToolsPanel }) => ({
     default: BotToolsPanel,
-  })),
-);
-const BotExecution = lazy(() =>
-  import("@/bots/tools/BotExecutionPanel").then(({ BotExecutionPanel }) => ({
-    default: BotExecutionPanel,
   })),
 );
 const BotConnections = lazy(() =>
@@ -461,20 +455,7 @@ export function BotWorkspace({
               <BotHome botId={bot.id} />
             </TabsContent>
             <TabsContent value="tools" className="min-h-0 overflow-y-auto">
-              <div className="border-b border-sidebar-border px-3 py-3">
-                <BotExecution botId={bot.id} />
-              </div>
-              <BotTools botId={bot.id} />
-              <div className="px-3 pb-4">
-                <details className="rounded-lg border border-sidebar-border bg-card/50 px-3 py-2.5">
-                  <summary className="cursor-pointer text-nested font-medium focus-visible:outline-ring">
-                    {text.advancedPermissions}
-                  </summary>
-                  <div className="mt-2">
-                    <BotCommandsSection botId={bot.id} />
-                  </div>
-                </details>
-              </div>
+              <BotTools key={bot.id} botId={bot.id} />
             </TabsContent>
             <TabsContent
               value="connections"

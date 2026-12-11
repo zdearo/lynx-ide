@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { GlobeSimpleIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import { commands, type BotMcpServer } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
-import { DetailSection } from "@/bots/DetailSection";
 import { McpServerDialog } from "@/bots/McpServerDialog";
 import { botToolsIpc, type McpProbe } from "@/bots/tools/bot-tools-ipc";
+import { ToolShelf, ToolShelfRow } from "@/bots/tools/ToolShelf";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,32 +25,15 @@ import { copy } from "@/ui-copy";
 export function BotMcpSection({
   botId,
   inline = false,
-  onChanged,
 }: {
   botId: string;
   inline?: boolean;
-  onChanged?: () => void;
 }) {
   // A different bot never inherits connection results from this one.
-  return (
-    <Connections
-      key={botId}
-      botId={botId}
-      inline={inline}
-      onChanged={onChanged}
-    />
-  );
+  return <Connections key={botId} botId={botId} inline={inline} />;
 }
 
-function Connections({
-  botId,
-  inline,
-  onChanged,
-}: {
-  botId: string;
-  inline: boolean;
-  onChanged?: () => void;
-}) {
+function Connections({ botId, inline }: { botId: string; inline: boolean }) {
   const [servers, setServers] = useState<BotMcpServer[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(false);
@@ -58,6 +42,9 @@ function Connections({
     {},
   );
   const [pending, setPending] = useState<string | null>(null);
+  const [selected, setSelected] = useState<BotMcpServer | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const detailTrigger = useRef<HTMLButtonElement>(null);
   const text = copy.bots.mcp;
 
   useEffect(() => {
@@ -80,7 +67,6 @@ function Connections({
     setServers(found);
     setLoadError(false);
     setResults({});
-    onChanged?.();
   }
 
   async function remove(name: string) {
@@ -88,6 +74,8 @@ function Connections({
     setPending(name);
     try {
       changed(await unwrap(commands.botsMcpRemove(botId, name)));
+      setSelected(null);
+      setConfirmRemove(false);
     } catch (error) {
       toast.error(text.removeFailed, { description: errorMessage(error) });
     } finally {
@@ -113,8 +101,7 @@ function Connections({
 
   const addButton = (
     <Button
-      variant={inline ? "outline" : "default"}
-      size={inline ? "xs" : "default"}
+      variant="default"
       disabled={pending !== null}
       onClick={() => setAdding(true)}
     >
@@ -122,26 +109,105 @@ function Connections({
       {text.add}
     </Button>
   );
-  const list = loadError ? (
-    <p role="alert" className="text-ui text-destructive">
-      {text.loadFailed}
-    </p>
-  ) : servers === null ? (
-    <p className="text-ui text-muted-foreground">{text.loading}</p>
-  ) : servers.length === 0 ? (
-    <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-nested text-muted-foreground">
-      {text.none}
-    </p>
-  ) : (
-    <ul aria-label={text.title} className="grid min-w-0 gap-1.5">
-      {servers.map((server) => {
-        const result = results[server.name];
-        return (
+  function testActions(server: BotMcpServer) {
+    const result = results[server.name];
+    return (
+      <>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={pending !== null}
+            aria-label={text.testLabel(server.name)}
+            title={server.kind === "command" ? text.commandTestHint : undefined}
+            onClick={() => void probe(server.name)}
+          >
+            {pending === server.name ? text.testing : text.test}
+          </Button>
+          <span
+            aria-live="polite"
+            className="min-w-0 break-words text-meta text-muted-foreground"
+          >
+            {result?.status === "connected"
+              ? text.connected(result.tools.length)
+              : result?.status === "failed"
+                ? result.message
+                : text.notTested}
+          </span>
+        </div>
+        {result?.status === "connected" && result.tools.length > 0 && (
+          <details className="border-t border-border/60 pt-2 text-meta text-muted-foreground">
+            <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+              {text.tools}
+            </summary>
+            <ul className="mt-1.5 grid gap-0.5 font-mono">
+              {result.tools.map((tool) => (
+                <li key={tool} className="break-all">
+                  {tool}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </>
+    );
+  }
+
+  const list =
+    loadError || servers === null || servers.length === 0 ? (
+      <p
+        role={loadError ? "alert" : "status"}
+        className={
+          inline
+            ? "rounded-md bg-card/50 px-3 py-2 text-nested text-muted-foreground"
+            : "text-ui text-muted-foreground"
+        }
+      >
+        {loadError
+          ? text.loadFailed
+          : servers === null
+            ? text.loading
+            : text.none}
+      </p>
+    ) : inline ? (
+      <ul
+        aria-label={text.title}
+        className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md border border-sidebar-border bg-card/50"
+      >
+        {servers.map((server) => (
+          <ToolShelfRow
+            key={server.name}
+            icon={
+              server.kind === "command" ? (
+                <TerminalWindowIcon />
+              ) : (
+                <GlobeSimpleIcon />
+              )
+            }
+            label={server.name}
+            info={
+              results[server.name]?.status === "connected"
+                ? text.tested
+                : results[server.name]?.status === "failed"
+                  ? text.needsAttention
+                  : text.transportLabel[server.kind]
+            }
+            onOpen={(button) => {
+              detailTrigger.current = button;
+              setConfirmRemove(false);
+              setSelected(server);
+            }}
+          />
+        ))}
+      </ul>
+    ) : (
+      <ul aria-label={text.title} className="grid min-w-0 gap-1.5">
+        {servers.map((server) => (
           <li
             key={server.name}
             className="grid min-w-0 gap-2 rounded-md border border-border bg-muted/25 px-2.5 py-2"
           >
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 justify-between gap-2">
               <div className="min-w-0">
                 <p className="truncate text-ui font-medium">{server.name}</p>
                 <p className="truncate font-mono text-meta text-muted-foreground">
@@ -156,56 +222,24 @@ function Connections({
                 <XIcon />
               </TooltipIconButton>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={pending !== null}
-                aria-label={text.testLabel(server.name)}
-                title={
-                  server.kind === "command" ? text.commandTestHint : undefined
-                }
-                onClick={() => void probe(server.name)}
-              >
-                {pending === server.name ? text.testing : text.test}
-              </Button>
-              <span
-                aria-live="polite"
-                className="min-w-0 flex-1 break-words text-meta text-muted-foreground"
-              >
-                {result?.status === "connected"
-                  ? text.connected(result.tools.length)
-                  : result?.status === "failed"
-                    ? result.message
-                    : text.notTested}
-              </span>
-            </div>
-            {result?.status === "connected" && result.tools.length > 0 && (
-              <details className="border-t border-border/60 pt-1.5 text-meta text-muted-foreground">
-                <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
-                  {text.tools}
-                </summary>
-                <ul className="mt-1.5 grid gap-0.5 font-mono">
-                  {result.tools.map((tool) => (
-                    <li key={tool} className="break-all">
-                      {tool}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
+            {testActions(server)}
           </li>
-        );
-      })}
-    </ul>
-  );
+        ))}
+      </ul>
+    );
 
   return (
     <>
       {inline ? (
-        <DetailSection title={text.title} hint={text.hint} actions={addButton}>
+        <ToolShelf
+          title={text.title}
+          add={text.add}
+          count={servers?.length}
+          disabled={pending !== null}
+          onAdd={() => setAdding(true)}
+        >
           {list}
-        </DetailSection>
+        </ToolShelf>
       ) : (
         <>
           <BotConfigRow
@@ -231,6 +265,69 @@ function Connections({
             </DialogContent>
           </Dialog>
         </>
+      )}
+      {selected && (
+        <Dialog open onOpenChange={(value) => !value && setSelected(null)}>
+          <DialogContent
+            className="max-h-[90dvh] overflow-y-auto sm:max-w-md"
+            onCloseAutoFocus={(event) => {
+              if (detailTrigger.current?.isConnected) {
+                event.preventDefault();
+                detailTrigger.current.focus();
+              }
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{selected.name}</DialogTitle>
+              <DialogDescription>
+                {selected.kind === "command"
+                  ? text.detailCommandHint
+                  : text.detailHint}
+              </DialogDescription>
+            </DialogHeader>
+            <p className="break-all rounded-md bg-muted/40 p-2.5 font-mono text-meta text-muted-foreground">
+              {selected.target}
+            </p>
+            {testActions(selected)}
+            <DialogFooter>
+              {confirmRemove ? (
+                <>
+                  <p
+                    role="status"
+                    className="flex-1 text-meta text-muted-foreground"
+                  >
+                    {text.removeHint(selected.name)}
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={pending !== null}
+                    onClick={() => setConfirmRemove(false)}
+                  >
+                    {text.dialog.cancel}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={pending !== null}
+                    onClick={() => void remove(selected.name)}
+                  >
+                    {text.remove}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={pending !== null}
+                  onClick={() => setConfirmRemove(true)}
+                >
+                  {text.remove}
+                </Button>
+              )}
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
       {adding && (
         <McpServerDialog

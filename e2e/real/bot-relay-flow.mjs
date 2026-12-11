@@ -10,6 +10,7 @@ const relayScript = new URL(
   import.meta.url,
 );
 const connections = "[data-bot-connections]";
+const createForm = "[data-bot-connection-form]";
 
 /**
  * Exercise the native Bot Connections UI against a real loopback relay. The caller supplies its
@@ -61,17 +62,31 @@ export async function verifyBotConnections(session, botId, capture = null) {
   try {
     const port = await waitForRelay(relay);
     const origin = `http://127.0.0.1:${port}`;
-    await button(/^Connect GitHub$/);
+    await button(/^Add connection$/);
+    await session.click(
+      await session.waitFor(
+        () => session.find("[role=menuitem]", /^GitHub$/),
+        6000,
+        "GitHub connector option",
+      ),
+    );
+    await session.waitFor(
+      () => session.find(`${createForm} input[name=repo]`, /.*/),
+      6000,
+      "focused GitHub setup",
+    );
     await session.run(
       `for (const [name, value] of Object.entries(arguments[0])) {
-        const field = document.querySelector('[data-bot-connections] input[name="' + name + '"]');
+        const field = document.querySelector('[data-bot-connection-form] input[name="' + name + '"]');
         if (!field) throw new Error('Missing connection input ' + name);
         field.value = value;
         field.dispatchEvent(new Event('input', { bubbles: true }));
       }`,
       { relay: origin, token: admin, repo: "lynx-fixture/checkout" },
     );
-    await button(/^Create paused$/);
+    await session.click(
+      await session.find(`${createForm} button`, /^Create paused$/),
+    );
     const setup = "[data-bot-connection-setup]";
     await session.waitFor(
       () =>
@@ -141,7 +156,20 @@ export async function verifyBotConnections(session, botId, capture = null) {
       "new receipt reaches Connections via the desktop poller",
     );
     assert.equal(await seen(setup, "External event text"), false);
+    await button(/^Webhook setup$/);
+    assert.equal(await session.count('input[name="webhook-url"]'), 0);
+    assert.equal(await session.count('input[name="webhook-secret"]'), 0);
     if (capture) await capture("lynx-bots-github-conexao");
+    await button(/^Back to connections$/);
+    assert.equal(await session.count(setup), 0);
+    assert.equal(
+      await session.count(
+        `${connections} button`,
+        /^lynx-fixture\/checkout.*Active/,
+      ),
+      1,
+    );
+    if (capture) await capture("lynx-bots-conexoes-lista");
     await tab(/^Activity$/);
     const activity = "[data-bot-connection-activity]";
     await session.waitFor(
@@ -177,6 +205,58 @@ export async function verifyBotConnections(session, botId, capture = null) {
       final.connections[0].recent.some((item) => item.runId === "4193"),
       false,
     );
+    await button(/^Manage connection$/);
+    await session.click(
+      await session.waitFor(
+        () => session.find("[role=menuitem]", /^Rotate secret$/),
+        6000,
+        "rotate action in details menu",
+      ),
+    );
+    const rotate = await session.waitFor(
+      () => session.find("[role=dialog] button", /^Rotate secret$/),
+      6000,
+      "rotation confirmation",
+    );
+    await session.click(rotate);
+    await session.waitFor(
+      () =>
+        session.run(
+          "return Boolean(document.querySelector('[name=webhook-secret]'))",
+        ),
+      6000,
+      "secret revealed only after rotation",
+    );
+    assert.notEqual(
+      await session.run(
+        "return document.querySelector('[name=webhook-secret]').value",
+      ),
+      secret,
+    );
+    assert.equal((await local()).connections[0].tested, false);
+    assert.equal((await send(4194))[0], 401);
+    await button(/^Hide secret$/);
+
+    await button(/^Manage connection$/);
+    await session.click(
+      await session.waitFor(
+        () => session.find("[role=menuitem]", /^Remove connection$/),
+        6000,
+        "remove action in details menu",
+      ),
+    );
+    const remove = await session.waitFor(
+      () => session.find("[role=dialog] button", /^Remove connection$/),
+      6000,
+      "removal confirmation",
+    );
+    await session.click(remove);
+    await session.waitFor(
+      async () => (await local()).connections.length === 0,
+      6000,
+      "connection removed",
+    );
+    assert.equal(await seen(connections, "No connections yet"), true);
     return {
       activeReceipt: 4192,
       ignoredWhilePaused: 4193,

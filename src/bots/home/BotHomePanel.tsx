@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
   ArrowClockwiseIcon,
+  CaretRightIcon,
+  EyeIcon,
+  FloppyDiskIcon,
+  FolderSimpleIcon,
   FileTextIcon,
   NotePencilIcon,
   NotebookIcon,
@@ -14,10 +18,13 @@ import {
   type BotHomeFile,
   type BotHomeIndex,
 } from "@/bindings";
+import { BotAvatar } from "@/bots/BotAvatar";
+import { useBotsStore } from "@/bots/bots-store";
 import { BotMarkdown } from "@/bots/BotMarkdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
 import { homeFileKey, homeSession, type HomeDraft } from "./bot-home-session";
@@ -38,7 +45,10 @@ function Files({ botId }: { botId: string }) {
   const [refresh, setRefresh] = useState(0);
   const [index, setIndex] = useState<BotHomeIndex | null>(null);
   const [problem, setProblem] = useState(false);
-  const firstRow = useRef<HTMLButtonElement>(null);
+  const bot = useBotsStore((state) =>
+    state.bots?.find((item) => item.id === botId),
+  );
+  const rows = useRef(new Map<string, HTMLButtonElement>());
 
   useEffect(() => {
     function reportSaved(event: Event) {
@@ -72,8 +82,11 @@ function Files({ botId }: { botId: string }) {
   function open(next: BotHomeFile | null) {
     homeSession.select(botId, next);
     setFile(next);
-    if (next === null) {
-      requestAnimationFrame(() => firstRow.current?.focus());
+    if (next === null && file) {
+      const key = rowKey(file);
+      requestAnimationFrame(() =>
+        (rows.current.get(key) ?? rows.current.get("instructions"))?.focus(),
+      );
     }
   }
 
@@ -88,6 +101,11 @@ function Files({ botId }: { botId: string }) {
           key={homeFileKey(file)}
           botId={botId}
           file={file}
+          topicTitle={
+            file.kind === "topic"
+              ? index?.topics.find((topic) => topic.name === file.name)?.title
+              : undefined
+          }
           versions={
             file.kind === "report"
               ? index?.reports.find((report) => report.name === file.name)
@@ -100,13 +118,30 @@ function Files({ botId }: { botId: string }) {
           }}
         />
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto px-3 py-3">
-          <div className="mb-4 flex gap-2">
+        <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-auto p-3">
+          <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-sidebar-border bg-card/60 p-3">
+            {bot ? (
+              <BotAvatar
+                size="md"
+                name={bot.name}
+                seed={bot.id}
+                color={bot.color}
+              />
+            ) : (
+              <FolderSimpleIcon
+                aria-hidden="true"
+                className="shrink-0 text-muted-foreground"
+              />
+            )}
             <div className="min-w-0 flex-1">
-              <h3 className="text-ui font-semibold">{words.title}</h3>
-              <p className="mt-1 text-meta text-muted-foreground">
-                {words.summary}
-              </p>
+              <h3 className="truncate text-ui font-semibold">
+                {bot?.name ?? words.title}
+              </h3>
+              {bot && (
+                <p className="text-meta text-muted-foreground">
+                  {words.workspace}
+                </p>
+              )}
             </div>
             <TooltipIconButton
               label={words.refresh}
@@ -115,72 +150,87 @@ function Files({ botId }: { botId: string }) {
               <ArrowClockwiseIcon />
             </TooltipIconButton>
           </div>
-          <h4 className="mb-1 text-meta font-medium text-muted-foreground">
-            {words.profile}
-          </h4>
-          <ListRow
-            buttonRef={firstRow}
-            type="instructions"
-            title={words.instructions}
-            subtitle={words.instructionsPath}
-            onClick={() => open(INSTRUCTIONS)}
-          />
-          <ListRow
-            type="memory"
-            title={words.memory}
-            subtitle={words.memoryPath}
-            onClick={() => open(MEMORY)}
-          />
+          <FileGroup title={words.profile}>
+            <ul className="grid min-w-0 grid-cols-2 gap-1.5">
+              <ListRow
+                rows={rows}
+                file={INSTRUCTIONS}
+                title={words.instructions}
+                subtitle={words.instructionsHint}
+                onClick={() => open(INSTRUCTIONS)}
+                featured
+              />
+              <ListRow
+                rows={rows}
+                file={MEMORY}
+                title={words.memory}
+                subtitle={words.memoryHint}
+                onClick={() => open(MEMORY)}
+                featured
+              />
+            </ul>
+          </FileGroup>
           {problem && (
-            <p role="alert" className="my-3 text-meta text-destructive">
+            <p role="alert" className="text-meta text-destructive">
               {words.loadFailed}
             </p>
           )}
           {!index && !problem && (
-            <p role="status" className="my-3 text-meta text-muted-foreground">
+            <p role="status" className="text-meta text-muted-foreground">
               {words.loading}
             </p>
           )}
           {index && (
             <>
-              <h4 className="mt-4 mb-1 text-meta font-medium text-muted-foreground">
-                {words.topics}
-              </h4>
-              {index.topics.length === 0 && (
-                <p className="px-2 py-1 text-meta text-muted-foreground">
-                  {words.noTopics}
-                </p>
-              )}
-              {index.topics.map(({ name, title }) => (
-                <ListRow
-                  key={name}
-                  type="topic"
-                  title={title}
-                  subtitle={`${name}.md`}
-                  name={name}
-                  onClick={() => open({ kind: "topic", name })}
-                />
-              ))}
-              <h4 className="mt-4 mb-1 text-meta font-medium text-muted-foreground">
-                {words.reports}
-              </h4>
-              {index.reports.length === 0 && (
-                <p className="px-2 py-1 text-meta text-muted-foreground">
-                  {words.noReports}
-                </p>
-              )}
-              {index.reports.map(({ name, versions }) => (
-                <ListRow
-                  key={name}
-                  type="report"
-                  title={name}
-                  subtitle={words.version(versions[0])}
-                  name={name}
-                  onClick={() =>
-                    open({ kind: "report", name, version: versions[0] })
-                  }
-                />
-              ))}
+              <FileGroup title={words.topics} count={index.topics.length}>
+                {index.topics.length === 0 ? (
+                  <p className="px-1 text-meta text-muted-foreground">
+                    {words.noTopics}
+                  </p>
+                ) : (
+                  <ul className="grid min-w-0">
+                    {index.topics.map(({ name, title }) => {
+                      const topic = { kind: "topic", name } as const;
+                      return (
+                        <ListRow
+                          key={name}
+                          rows={rows}
+                          file={topic}
+                          title={title}
+                          onClick={() => open(topic)}
+                        />
+                      );
+                    })}
+                  </ul>
+                )}
+              </FileGroup>
+              <FileGroup title={words.reports} count={index.reports.length}>
+                {index.reports.length === 0 ? (
+                  <p className="px-1 text-meta text-muted-foreground">
+                    {words.noReports}
+                  </p>
+                ) : (
+                  <ul className="grid min-w-0">
+                    {index.reports.map(({ name, versions }) => {
+                      const report = {
+                        kind: "report",
+                        name,
+                        version: versions[0],
+                      } as const;
+                      return (
+                        <ListRow
+                          key={name}
+                          rows={rows}
+                          file={report}
+                          title={titleFromSlug(name)}
+                          subtitle={words.version(versions[0])}
+                          onClick={() => open(report)}
+                        />
+                      );
+                    })}
+                  </ul>
+                )}
+              </FileGroup>
             </>
           )}
         </div>
@@ -196,38 +246,97 @@ const icons = {
   report: FileTextIcon,
 };
 
+function titleFromSlug(name: string) {
+  const title = name.replace(/-/g, " ");
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
+function rowKey(file: BotHomeFile) {
+  return "name" in file ? `${file.kind}:${file.name}` : file.kind;
+}
+
+function FileGroup({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <section aria-label={title} className="min-w-0">
+      <h4 className="mb-1.5 flex items-center gap-1.5 px-1 text-meta font-medium text-muted-foreground">
+        {title}
+        {!!count && <span className="tabular-nums">{count}</span>}
+      </h4>
+      {children}
+    </section>
+  );
+}
+
 function ListRow({
-  buttonRef,
-  name,
+  rows,
+  file,
   title,
   subtitle,
-  type,
+  featured,
   onClick,
 }: {
-  buttonRef?: React.Ref<HTMLButtonElement>;
-  name?: string;
+  rows: React.RefObject<Map<string, HTMLButtonElement>>;
+  file: BotHomeFile;
   title: string;
-  subtitle: string;
-  type: BotHomeFile["kind"];
+  subtitle?: string;
+  featured?: boolean;
   onClick: () => void;
 }) {
-  const Icon = icons[type];
+  const Icon = icons[file.kind];
+  const key = rowKey(file);
   return (
-    <button
-      ref={buttonRef}
-      type="button"
-      onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-      data-bot-home-open={name ? `${type}:${name}` : type}
-    >
-      <Icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-ui">{title}</span>
-        <span className="block truncate text-meta text-muted-foreground">
-          {subtitle}
+    <li className="min-w-0">
+      <button
+        ref={(element) => {
+          if (element) rows.current.set(key, element);
+          else rows.current.delete(key);
+        }}
+        type="button"
+        onClick={onClick}
+        className={cn(
+          "flex size-full min-w-0 rounded-md text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring",
+          featured
+            ? "flex-col items-start gap-2 border border-sidebar-border bg-card/50 p-2.5"
+            : "items-center gap-2 px-1.5 py-2",
+        )}
+        data-bot-home-open={key}
+      >
+        <Icon
+          aria-hidden="true"
+          className={cn(
+            "size-4 shrink-0",
+            featured ? "text-foreground" : "text-muted-foreground",
+          )}
+        />
+        <span className="w-full min-w-0 flex-1">
+          <span
+            className="block truncate text-nested font-medium"
+            title={title}
+          >
+            {title}
+          </span>
+          {subtitle && (
+            <span className="mt-0.5 block text-meta leading-snug text-muted-foreground">
+              {subtitle}
+            </span>
+          )}
         </span>
-      </span>
-    </button>
+        {!featured && (
+          <CaretRightIcon
+            aria-hidden="true"
+            className="size-3 shrink-0 text-muted-foreground"
+          />
+        )}
+      </button>
+    </li>
   );
 }
 
@@ -242,12 +351,14 @@ function errorLabel(kind: string, file: BotHomeFile) {
 function Document({
   botId,
   file,
+  topicTitle,
   versions,
   onBack,
   onVersion,
 }: {
   botId: string;
   file: BotHomeFile;
+  topicTitle?: string;
   versions?: number[];
   onBack: () => void;
   onVersion: (version: number) => void;
@@ -364,35 +475,63 @@ function Document({
       ? words.instructions
       : file.kind === "memory"
         ? words.memory
-        : file.name;
+        : file.kind === "report"
+          ? titleFromSlug(file.name)
+          : (topicTitle ?? titleFromSlug(file.name));
+  const filename =
+    file.kind === "instructions"
+      ? words.instructionsPath
+      : file.kind === "memory"
+        ? words.memoryPath
+        : file.kind === "topic"
+          ? `${file.name}.md`
+          : words.readonly;
+  const Icon = icons[file.kind];
 
   return (
     <>
-      <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-sidebar-border px-2 py-2">
+      <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-sidebar-border p-2.5">
         <TooltipIconButton label={words.back} onClick={onBack}>
           <ArrowLeftIcon />
         </TooltipIconButton>
-        <h3
-          ref={focus}
-          tabIndex={-1}
-          className="min-w-0 flex-1 truncate text-ui font-semibold outline-none"
-        >
-          {title}
-        </h3>
-        {!readonly && (
-          <Button
-            size="xs"
-            variant="secondary"
-            disabled={!draft}
-            onClick={() => setPreview(!preview)}
+        <Icon
+          aria-hidden="true"
+          className="size-4 shrink-0 text-muted-foreground"
+        />
+        <div className="min-w-0 flex-1">
+          <h3
+            ref={focus}
+            tabIndex={-1}
+            className="truncate text-ui font-semibold outline-none"
           >
-            {preview ? words.edit : words.preview}
-          </Button>
+            {title}
+          </h3>
+          <p className="truncate text-meta text-muted-foreground">{filename}</p>
+        </div>
+        {!readonly && (
+          <>
+            <TooltipIconButton
+              label={preview ? words.edit : words.preview}
+              disabled={!draft || saving}
+              onClick={() => setPreview(!preview)}
+            >
+              {preview ? <NotePencilIcon /> : <EyeIcon />}
+            </TooltipIconButton>
+            <TooltipIconButton
+              label={words.save}
+              data-bot-home-save
+              disabled={!dirty || saving}
+              variant={dirty ? "secondary" : "ghost"}
+              onClick={() => void save()}
+            >
+              <FloppyDiskIcon />
+            </TooltipIconButton>
+          </>
         )}
         {file.kind === "report" && versions && versions.length > 1 && (
           <select
             aria-label={words.versions}
-            className="max-w-full rounded-md border border-border bg-sidebar p-1 text-meta"
+            className="max-w-full rounded-md border border-border bg-sidebar p-1 text-meta scheme-light dark:scheme-dark"
             value={file.version}
             onChange={(event) => onVersion(Number(event.target.value))}
           >
@@ -452,9 +591,10 @@ function Document({
             </div>
           ) : (
             <Textarea
-              className="min-h-40 flex-1 resize-none font-mono text-meta"
+              className="min-h-40 flex-1 resize-none rounded-md border-transparent bg-transparent px-1 py-1 font-mono text-nested leading-relaxed shadow-none focus-visible:border-sidebar-border focus-visible:ring-0 dark:bg-transparent"
               data-bot-home-draft
               aria-label={title}
+              spellCheck={false}
               disabled={saving}
               value={draft.text}
               onChange={(event) => change(event.target.value)}
@@ -470,30 +610,20 @@ function Document({
             />
           ))}
       </div>
-      <div className="flex min-h-11 shrink-0 items-center gap-2 border-t border-sidebar-border px-3 py-2">
-        <p
-          role="status"
-          className="min-w-0 flex-1 text-meta text-muted-foreground"
-        >
-          {readonly
-            ? words.readonly
-            : dirty
-              ? words.dirty
-              : saved
-                ? words.saved
-                : ""}
-        </p>
-        {!readonly && (
-          <Button
-            data-bot-home-save
-            size="sm"
-            disabled={!dirty || saving}
-            onClick={() => void save()}
-          >
-            {saving ? words.saving : words.save}
-          </Button>
-        )}
-      </div>
+      {!readonly && (
+        <div className="flex min-h-9 shrink-0 items-center justify-between gap-2 border-t border-sidebar-border px-3 py-1.5 text-meta text-muted-foreground">
+          <span>{words.contentLabel}</span>
+          <span role="status">
+            {saving
+              ? words.saving
+              : dirty
+                ? words.dirty
+                : saved
+                  ? words.saved
+                  : ""}
+          </span>
+        </div>
+      )}
     </>
   );
 }

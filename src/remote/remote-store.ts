@@ -2,15 +2,10 @@ import { create } from "zustand";
 
 import { errorMessage } from "@/lib/error-message";
 import {
-  RemoteFileConflict,
   type Checkout,
-  type FileEntry,
-  type FileVersion,
-  type GitFile,
   type Host,
   type Preview,
   type RemoteApi,
-  type Worktree,
 } from "@/remote/remote-contract";
 
 type Sparse<T> = Record<string, T | undefined>;
@@ -19,20 +14,6 @@ type Resource<T> =
   | { phase: "loading"; data?: T }
   | { phase: "ready"; data: T }
   | { phase: "error"; error: string; data?: T };
-
-interface Selection {
-  directory: string;
-  file: string | null;
-}
-
-export interface RemoteDocument {
-  current: FileVersion;
-  text: string;
-  editorRevision: number;
-  saving: boolean;
-  error?: string;
-  conflict?: Resource<FileVersion> | "unread";
-}
 
 interface HostProbe {
   phase: "checking" | "reachable" | "offline";
@@ -59,14 +40,7 @@ interface RemoteState {
   checkoutList: Resource<Checkout[]> | undefined;
   checkouts: Checkout[];
   hostId: string | null;
-  checkoutByHost: Sparse<string>;
   probes: Sparse<HostProbe>;
-  selection: Sparse<Selection>;
-  files: Sparse<Resource<FileEntry[]>>;
-  documents: Sparse<Resource<RemoteDocument>>;
-  git: Sparse<Resource<GitFile[]>>;
-  worktrees: Sparse<Resource<Worktree[]>>;
-  diffs: Sparse<Resource<string>>;
   previews: Sparse<PreviewSlot>;
   previewsError: string | undefined;
   load(): Promise<void>;
@@ -76,48 +50,13 @@ interface RemoteState {
   removeHost(id: string): Promise<void>;
   probe(id: string): Promise<void>;
   recordCheckout(checkout: Checkout): boolean;
-  selectCheckout(id: string): void;
-  openCheckout(hostId: string, path: string): Promise<void>;
-  forgetCheckout(id: string): Promise<void>;
-  listDirectory(id: string, directory: string): Promise<void>;
-  openFile(id: string, path: string): Promise<void>;
-  reloadFile(id: string, path: string): Promise<void>;
-  typeFile(id: string, path: string, text: string): void;
-  saveFile(id: string, path: string, text: string): Promise<void>;
-  compareFile(id: string, path: string): Promise<void>;
-  discardDraft(id: string, path: string): void;
-  refreshGit(id: string): Promise<void>;
-  createWorktree(id: string, path: string, branch: string): Promise<void>;
-  loadDiff(id: string, path: string | null, staged: boolean): Promise<void>;
   startPreview(hostId: string, port: number): Promise<void>;
   stopPreview(hostId: string, port: number): Promise<void>;
   refreshPreviews(): Promise<void>;
 }
 
-export const documentId = (checkoutId: string, path: string) =>
-  JSON.stringify(["remote", checkoutId, path]);
-export const directoryKey = (checkoutId: string, directory: string) =>
-  JSON.stringify([checkoutId, directory]);
-export const diffKey = (id: string, path: string | null, staged: boolean) =>
-  JSON.stringify([id, path, staged]);
 export const previewKey = (hostId: string, port: number) =>
   JSON.stringify([hostId, port]);
-
-const ROOT: Selection = { directory: "", file: null };
-
-const dirty = (doc: RemoteDocument) =>
-  doc.text !== doc.current.content || doc.saving;
-
-export function checkoutHasDraft(
-  documents: RemoteState["documents"],
-  checkoutId: string,
-) {
-  const prefix = JSON.stringify(["remote", checkoutId]).slice(0, -1) + ",";
-  return Object.entries(documents).some(
-    ([key, entry]) =>
-      key.startsWith(prefix) && entry?.data && dirty(entry.data),
-  );
-}
 
 function itemsOf<T extends { id: string }>(items: T[], item: T) {
   return items.some((existing) => existing.id === item.id)
@@ -125,22 +64,9 @@ function itemsOf<T extends { id: string }>(items: T[], item: T) {
     : [...items, item];
 }
 
-export function checkoutOf(
-  state: Pick<RemoteState, "checkouts" | "checkoutByHost">,
-  hostId: string,
-) {
-  return (
-    state.checkouts.find(
-      (item) =>
-        item.hostId === hostId && item.id === state.checkoutByHost[hostId],
-    ) ?? state.checkouts.find((item) => item.hostId === hostId)
-  );
-}
-
 export function createRemoteStore(api: RemoteApi) {
   // Every asynchronous operation owns only the resource it started, not what is on screen later.
   let sequence = 0;
-  let navigation = 0;
   const requests = new Map<string, number>();
   const start = (area: string, key = "") => {
     const scope = JSON.stringify([area, key]);
@@ -155,54 +81,6 @@ export function createRemoteStore(api: RemoteApi) {
 
   return create<RemoteState>((set, get) => {
     const hasHost = (id: string) => get().hosts.some((host) => host.id === id);
-    const hasCheckout = (id: string) =>
-      get().checkouts.some((item) => item.id === id);
-
-    const keyForDocument = (id: string, path: string) => documentId(id, path);
-    const documentOf = (key: string) => get().documents[key]?.data;
-    const updateDocument = (
-      key: string,
-      update: (doc: RemoteDocument) => RemoteDocument,
-    ) => {
-      const doc = documentOf(key);
-      if (doc) {
-        set((s) => ({
-          documents: {
-            ...s.documents,
-            [key]: { phase: "ready", data: update(doc) },
-          },
-        }));
-      }
-    };
-
-    async function loadResource<
-      K extends "files" | "git" | "worktrees" | "diffs",
-      T extends {
-        files: FileEntry[];
-        git: GitFile[];
-        worktrees: Worktree[];
-        diffs: string;
-      }[K],
-    >(area: K, key: string, load: () => Promise<T>, checkoutId: string) {
-      const latest = start(area, key);
-      const prior = get()[area][key]?.data;
-      const apply = (result: Resource<T>) =>
-        set((s) => ({ [area]: { ...s[area], [key]: result } }));
-      apply({ phase: "loading", data: prior as T | undefined });
-      try {
-        const data = await load();
-        if (latest() && hasCheckout(checkoutId))
-          apply({ phase: "ready", data });
-      } catch (error) {
-        if (latest() && hasCheckout(checkoutId)) {
-          apply({
-            phase: "error",
-            error: errorMessage(error),
-            data: prior as T | undefined,
-          });
-        }
-      }
-    }
 
     const setPreview = (key: string, slot: PreviewSlot | undefined) =>
       set((s) => ({ previews: { ...s.previews, [key]: slot } }));
@@ -220,14 +98,7 @@ export function createRemoteStore(api: RemoteApi) {
       checkoutList: undefined,
       checkouts: [],
       hostId: null,
-      checkoutByHost: {},
       probes: {},
-      selection: {},
-      files: {},
-      documents: {},
-      git: {},
-      worktrees: {},
-      diffs: {},
       previews: {},
       previewsError: undefined,
       async load() {
@@ -283,7 +154,6 @@ export function createRemoteStore(api: RemoteApi) {
       },
       selectHost(id) {
         if (hasHost(id) && id !== get().hostId) {
-          navigation += 1;
           set({ hostId: id });
         }
       },
@@ -306,14 +176,7 @@ export function createRemoteStore(api: RemoteApi) {
         set((s) => ({ probes: { ...s.probes, [id]: { phase: "reachable" } } }));
       },
       async removeHost(id) {
-        if (
-          !hasHost(id) ||
-          get().checkouts.some(
-            (item) =>
-              item.hostId === id && checkoutHasDraft(get().documents, item.id),
-          )
-        )
-          return;
+        if (!hasHost(id)) return;
         await api.removeHost(id);
         start("hosts");
         start("checkouts");
@@ -372,246 +235,6 @@ export function createRemoteStore(api: RemoteApi) {
           };
         });
         return true;
-      },
-      selectCheckout(id) {
-        const checkout = get().checkouts.find((item) => item.id === id);
-        if (checkout) {
-          navigation += 1;
-          start("openCheckout", checkout.hostId);
-          set((s) => ({
-            hostId: checkout.hostId,
-            checkoutByHost: { ...s.checkoutByHost, [checkout.hostId]: id },
-          }));
-        }
-      },
-      async openCheckout(hostId, path) {
-        navigation += 1;
-        const latest = start("openCheckout", hostId);
-        const checkout = await api.openCheckout(hostId, path);
-        if (!hasHost(hostId) || checkout.hostId !== hostId) return;
-        start("checkouts");
-        set((s) => {
-          const checkouts = itemsOf(s.checkouts, checkout);
-          return {
-            checkouts,
-            checkoutList: { phase: "ready", data: checkouts },
-            checkoutByHost: latest()
-              ? { ...s.checkoutByHost, [hostId]: checkout.id }
-              : s.checkoutByHost,
-          };
-        });
-      },
-      async forgetCheckout(id) {
-        if (!hasCheckout(id) || checkoutHasDraft(get().documents, id)) return;
-        await api.forgetCheckout(id);
-        start("checkouts");
-        set((s) => {
-          const checkouts = s.checkouts.filter((item) => item.id !== id);
-          return {
-            checkouts,
-            checkoutList: { phase: "ready", data: checkouts },
-          };
-        });
-      },
-      async listDirectory(id, directory) {
-        if (!hasCheckout(id)) return;
-        set((s) => ({
-          selection: {
-            ...s.selection,
-            [id]: { ...(s.selection[id] ?? ROOT), directory },
-          },
-        }));
-        const key = directoryKey(id, directory);
-        await loadResource("files", key, () => api.files(id, directory), id);
-      },
-      async openFile(id, path) {
-        if (!hasCheckout(id)) return;
-        const key = keyForDocument(id, path);
-        set((s) => ({
-          selection: {
-            ...s.selection,
-            [id]: { ...(s.selection[id] ?? ROOT), file: path },
-          },
-        }));
-        const entry = get().documents[key];
-        if (entry?.phase === "ready" || entry?.phase === "loading") return;
-        const latest = start("read", key);
-        const setFile = (value: Resource<RemoteDocument>) =>
-          set((s) => ({ documents: { ...s.documents, [key]: value } }));
-        setFile({ phase: "loading" });
-        try {
-          const current = await api.read(id, path);
-          if (latest() && hasCheckout(id)) {
-            setFile({
-              phase: "ready",
-              data: {
-                current,
-                text: current.content,
-                editorRevision: ++sequence,
-                saving: false,
-              },
-            });
-          }
-        } catch (error) {
-          if (latest() && hasCheckout(id))
-            setFile({ phase: "error", error: errorMessage(error) });
-        }
-      },
-      async reloadFile(id, path) {
-        if (!hasCheckout(id)) return;
-        const key = keyForDocument(id, path);
-        const doc = documentOf(key);
-        if (!doc || dirty(doc) || doc.conflict) return;
-        const latest = start("reload", key);
-        const stillClean = () => {
-          const now = documentOf(key);
-          return (
-            latest() &&
-            hasCheckout(id) &&
-            now &&
-            !dirty(now) &&
-            !now.conflict &&
-            now.current.revision === doc.current.revision
-          );
-        };
-        try {
-          const current = await api.read(id, path);
-          if (!stillClean()) return;
-          updateDocument(key, (now) => ({
-            ...now,
-            current,
-            text: current.content,
-            editorRevision:
-              current.revision === now.current.revision
-                ? now.editorRevision
-                : ++sequence,
-            error: undefined,
-          }));
-        } catch (error) {
-          if (stillClean())
-            updateDocument(key, (now) => ({
-              ...now,
-              error: errorMessage(error),
-            }));
-        }
-      },
-      typeFile(id, path, text) {
-        const key = keyForDocument(id, path);
-        if (documentOf(key)?.text !== text)
-          updateDocument(key, (doc) => ({ ...doc, text }));
-      },
-      async saveFile(id, path, text) {
-        if (!hasCheckout(id)) return;
-        const key = keyForDocument(id, path);
-        const doc = documentOf(key);
-        if (!doc || doc.saving || doc.conflict || text === doc.current.content)
-          return;
-        updateDocument(key, (current) => ({
-          ...current,
-          text,
-          saving: true,
-          error: undefined,
-        }));
-        try {
-          const current = await api.save(id, path, doc.current.revision, text);
-          if (hasCheckout(id)) {
-            // Keep edits made while this write was in flight.
-            updateDocument(key, (draft) => ({
-              ...draft,
-              current,
-              saving: false,
-            }));
-          }
-        } catch (error) {
-          if (!hasCheckout(id)) return;
-          updateDocument(key, (draft) => ({
-            ...draft,
-            saving: false,
-            error: errorMessage(error),
-            conflict:
-              error instanceof RemoteFileConflict ? "unread" : undefined,
-          }));
-        }
-      },
-      async compareFile(id, path) {
-        if (!hasCheckout(id)) return;
-        const key = keyForDocument(id, path);
-        if (!documentOf(key)?.conflict) return;
-        const latest = start("compare", key);
-        updateDocument(key, (doc) => ({
-          ...doc,
-          conflict: { phase: "loading" },
-        }));
-        try {
-          const data = await api.read(id, path);
-          if (latest() && hasCheckout(id)) {
-            updateDocument(key, (doc) => ({
-              ...doc,
-              conflict: { phase: "ready", data },
-            }));
-          }
-        } catch (error) {
-          if (latest() && hasCheckout(id)) {
-            updateDocument(key, (doc) => ({
-              ...doc,
-              conflict: { phase: "error", error: errorMessage(error) },
-            }));
-          }
-        }
-      },
-      discardDraft(id, path) {
-        const key = keyForDocument(id, path);
-        const conflict = documentOf(key)?.conflict;
-        if (!conflict || conflict === "unread" || conflict.phase !== "ready")
-          return;
-        const current = conflict.data;
-        start("compare", key);
-        updateDocument(key, () => ({
-          current,
-          text: current.content,
-          editorRevision: ++sequence,
-          saving: false,
-        }));
-      },
-      async refreshGit(id) {
-        if (!hasCheckout(id)) return;
-        await Promise.all([
-          loadResource("git", id, () => api.git(id), id),
-          loadResource("worktrees", id, () => api.worktrees(id), id),
-        ]);
-      },
-      async createWorktree(id, path, branch) {
-        const origin = get().checkouts.find((item) => item.id === id);
-        if (!origin) return;
-        const atNavigation = navigation;
-        const latest = start("createWorktree", id);
-        const workspace = await api.createWorktree(id, path, branch);
-        if (!hasHost(origin.hostId) || workspace.hostId !== origin.hostId)
-          return;
-        start("checkouts");
-        set((s) => {
-          const checkouts = itemsOf(s.checkouts, workspace);
-          const stillHere =
-            latest() &&
-            atNavigation === navigation &&
-            s.hostId === origin.hostId &&
-            checkoutOf(s, origin.hostId)?.id === id;
-          return {
-            checkouts,
-            checkoutList: { phase: "ready", data: checkouts },
-            checkoutByHost: stillHere
-              ? { ...s.checkoutByHost, [origin.hostId]: workspace.id }
-              : s.checkoutByHost,
-          };
-        });
-      },
-      loadDiff(id, path, staged) {
-        return loadResource(
-          "diffs",
-          diffKey(id, path, staged),
-          () => api.diff(id, path, staged),
-          id,
-        );
       },
       async startPreview(hostId, port) {
         if (

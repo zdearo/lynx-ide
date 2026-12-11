@@ -32,14 +32,7 @@ def denied(text, kind="changeRefused"):
 
 
 def host_tool(root, command, *, timeout, data=None, limit=3 * 1024 * 1024, tail=False):
-    # Honor this host's own Git identity, hooks, signing, credential helpers and gh login.
-    # Don't allow an SSH environment variable to redirect the repository or enable debug output.
-    stripped = {"GH_REPO", "GH_HOST", "GH_DEBUG", "GH_FORCE_TTY", "GH_PAGER", "PAGER",
-                "SSLKEYLOGFILE", "GCM_TRACE", "GCM_TRACE_SECRETS"}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in stripped}
-    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
-               GIT_EDITOR="true", GIT_SEQUENCE_EDITOR="true", GH_PROMPT_DISABLED="1",
-               GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1", NO_COLOR="1")
+    env = host_git_environment()
     with contextlib.ExitStack() as resources:
         stdin = subprocess.DEVNULL
         if data is not None:

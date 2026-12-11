@@ -179,10 +179,29 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
     assert_eq!(ready, "READY_FOR_SSH_EDIT");
     let checkout =
         project::inspect_checkout(&a.alias, alpha_meta["root"].as_str().unwrap()).unwrap();
-    let document = project::read_file(&a.alias, &checkout, "main.js").unwrap();
-    let updated = document.content.replace("alpha-before", "alpha-after");
-    assert_ne!(document.content, updated);
-    project::save_file(&a.alias, &checkout, "main.js", &document.revision, &updated).unwrap();
+    let document: serde_json::Value = project::ui(
+        &a.alias,
+        &checkout,
+        "read",
+        serde_json::json!({ "path": "main.js" }),
+    )
+    .unwrap();
+    let updated = document["content"]
+        .as_str()
+        .unwrap()
+        .replace("alpha-before", "alpha-after");
+    assert_ne!(document["content"], updated);
+    project::ui::<serde_json::Value>(
+        &a.alias,
+        &checkout,
+        "write",
+        serde_json::json!({
+            "path": "main.js",
+            "content": updated,
+            "expectedHash": document["hash"],
+        }),
+    )
+    .unwrap();
     let outcome = receive
         .recv_timeout(Duration::from_secs(20))
         .expect("observed HMR update");
@@ -214,9 +233,28 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
         receive.recv_timeout(Duration::from_secs(22)).unwrap(),
         "READY_FOR_SECOND_SSH_EDIT"
     );
-    let document = project::read_file(&a.alias, &checkout, "main.js").unwrap();
-    let updated = document.content.replace("alpha-after", "alpha-recovered");
-    project::save_file(&a.alias, &checkout, "main.js", &document.revision, &updated).unwrap();
+    let document: serde_json::Value = project::ui(
+        &a.alias,
+        &checkout,
+        "read",
+        serde_json::json!({ "path": "main.js" }),
+    )
+    .unwrap();
+    let updated = document["content"]
+        .as_str()
+        .unwrap()
+        .replace("alpha-after", "alpha-recovered");
+    project::ui::<serde_json::Value>(
+        &a.alias,
+        &checkout,
+        "write",
+        serde_json::json!({
+            "path": "main.js",
+            "content": updated,
+            "expectedHash": document["hash"],
+        }),
+    )
+    .unwrap();
     let outcome = receive
         .recv_timeout(Duration::from_secs(20))
         .expect("observed HMR after reconnect");

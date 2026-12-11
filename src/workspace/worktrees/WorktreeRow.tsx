@@ -24,6 +24,7 @@ import {
 import { useDialogStore } from "@/dialog-store";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { remoteProjectCopy } from "@/ui-copy/remote-project";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 
@@ -40,7 +41,7 @@ function RemoveWorktreeItem({ remote }: { remote: boolean }) {
   return (
     <>
       <TrashIcon aria-hidden />
-      {remote ? "Forget SSH worktree" : copy.worktree.remove}
+      {remote ? remoteProjectCopy.forgetSshWorktree : copy.worktree.remove}
     </>
   );
 }
@@ -88,9 +89,13 @@ export function WorktreeRow({
           <PlugsConnectedIcon
             className="size-3.5 shrink-0 text-muted-foreground"
             role="img"
-            aria-label={`SSH · ${worktree.destination.label}`}
+            aria-label={remoteProjectCopy.remoteLocation(
+              worktree.destination.label,
+            )}
           >
-            <title>{`SSH · ${worktree.destination.label}`}</title>
+            <title>
+              {remoteProjectCopy.remoteLocation(worktree.destination.label)}
+            </title>
           </PlugsConnectedIcon>
         )}
         {worktree.isMain && (

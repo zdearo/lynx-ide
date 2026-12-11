@@ -1,21 +1,11 @@
 import { describe, expect, test, vi } from "vitest";
 
 import {
-  RemoteFileConflict,
   type Checkout,
-  type FileEntry,
-  type FileVersion,
   type Preview,
   type RemoteApi,
 } from "@/remote/remote-contract";
-import {
-  checkoutHasDraft,
-  checkoutOf,
-  createRemoteStore,
-  directoryKey,
-  documentId,
-  previewKey,
-} from "@/remote/remote-store";
+import { createRemoteStore, previewKey } from "@/remote/remote-store";
 
 const hosts = [
   { id: "a", label: "Desk", alias: "desk" },
@@ -28,10 +18,6 @@ function checkout(hostId: string, id: string, path = "/repo"): Checkout {
     hostId,
     checkout: { path, gitCommonDir: "/repo/.git", branch: "main", head: "abc" },
   };
-}
-
-function file(content: string, revision = "base"): FileVersion {
-  return { path: "app.ts", content, revision };
 }
 
 function tunnel(
@@ -71,15 +57,6 @@ async function fixture(override: Partial<RemoteApi> = {}) {
       checkout("a", "alpha"),
       checkout("b", "beta"),
     ]),
-    openCheckout: vi.fn(async (id, path) => checkout(id, `${id}${path}`, path)),
-    forgetCheckout: vi.fn(async () => {}),
-    files: vi.fn(async () => []),
-    read: vi.fn(async (id) => file(id)),
-    save: vi.fn(async (_id, _path, _revision, text) => file(text, "written")),
-    git: vi.fn(async () => []),
-    diff: vi.fn(async () => ""),
-    worktrees: vi.fn(async () => []),
-    createWorktree: vi.fn(async (_id, path) => checkout("a", "new-tree", path)),
     startPreview: vi.fn(async (hostId) =>
       hostId === "a" ? tunnel("a", "a.1", 15173) : tunnel("b", "b.1", 25173),
     ),
@@ -109,156 +86,6 @@ describe("Remote workspace identity", () => {
       a: { phase: "reachable" },
       b: { phase: "reachable" },
     });
-  });
-
-  test("a slow checkout is remembered but cannot hijack later checkout selection", async () => {
-    const late = deferred<Checkout>();
-    const open = vi
-      .fn<RemoteApi["openCheckout"]>()
-      .mockImplementationOnce(() => late.promise)
-      .mockResolvedValueOnce(checkout("a", "chosen", "/new"));
-    const { s } = await fixture({ openCheckout: open });
-    const old = s().openCheckout("a", "/old");
-    await s().openCheckout("a", "/new");
-    s().selectHost("b");
-    late.resolve(checkout("a", "old", "/old"));
-    await old;
-    expect(s().hostId).toBe("b");
-    expect(checkoutOf(s(), "a")?.id).toBe("chosen");
-    expect(s().checkouts.some((item) => item.id === "old")).toBe(true);
-  });
-
-  test("an explicitly created worktree becomes selected only if the user stayed there", async () => {
-    const pending = deferred<Checkout>();
-    const { s, api } = await fixture({
-      createWorktree: vi
-        .fn<RemoteApi["createWorktree"]>()
-        .mockImplementationOnce(() => pending.promise)
-        .mockResolvedValueOnce(checkout("a", "newer", "/trees/chosen")),
-    });
-    const leaving = s().createWorktree(
-      "alpha",
-      "/trees/planned",
-      "feat/planned",
-    );
-    s().selectHost("b");
-    s().selectHost("a");
-    pending.resolve(checkout("a", "planned", "/trees/planned"));
-    await leaving;
-    expect(checkoutOf(s(), "a")?.id).toBe("alpha");
-    expect(s().checkouts.some((item) => item.id === "planned")).toBe(true);
-    await s().createWorktree("alpha", "/trees/chosen", "feat/chosen");
-    expect(checkoutOf(s(), "a")?.id).toBe("newer");
-    expect(api.createWorktree).toHaveBeenCalledWith(
-      "alpha",
-      "/trees/chosen",
-      "feat/chosen",
-    );
-  });
-
-  test("a late directory response does not change navigation or reopen stale contents", async () => {
-    const first = deferred<FileEntry[]>();
-    const files = vi
-      .fn<RemoteApi["files"]>()
-      .mockImplementationOnce(() => first.promise)
-      .mockResolvedValue([{ name: "current", path: "current", kind: "file" }]);
-    const { s } = await fixture({ files });
-    const slow = s().listDirectory("alpha", "src");
-    await s().listDirectory("alpha", "src");
-    await s().listDirectory("alpha", "other");
-    first.resolve([{ name: "stale", path: "stale", kind: "file" }]);
-    await slow;
-    expect(s().selection.alpha?.directory).toBe("other");
-    expect(s().files[directoryKey("alpha", "src")]?.data?.[0]?.name).toBe(
-      "current",
-    );
-  });
-});
-
-describe("Remote editor", () => {
-  test("the same path on two hosts has independent drafts, revisions and selection", async () => {
-    const { s, api } = await fixture();
-    await s().openFile("alpha", "app.ts");
-    s().typeFile("alpha", "app.ts", "desk edit");
-    s().selectHost("b");
-    await s().openFile("beta", "app.ts");
-    s().typeFile("beta", "app.ts", "laptop edit");
-    await s().saveFile("beta", "app.ts", "laptop edit");
-    s().selectHost("a");
-    await s().openFile("alpha", "app.ts");
-    expect(s().documents[documentId("alpha", "app.ts")]?.data?.text).toBe(
-      "desk edit",
-    );
-    expect(
-      s().documents[documentId("beta", "app.ts")]?.data?.current.content,
-    ).toBe("laptop edit");
-    expect(api.save).toHaveBeenCalledExactlyOnceWith(
-      "beta",
-      "app.ts",
-      "base",
-      "laptop edit",
-    );
-    expect(checkoutHasDraft(s().documents, "alpha")).toBe(true);
-    await s().forgetCheckout("alpha");
-    expect(api.forgetCheckout).not.toHaveBeenCalled();
-  });
-
-  test("typing during a write leaves the newer text unsaved instead of dropping it", async () => {
-    const pending = deferred<FileVersion>();
-    const { s, api } = await fixture({ save: vi.fn(() => pending.promise) });
-    await s().openFile("alpha", "app.ts");
-    const writing = s().saveFile("alpha", "app.ts", "first edit");
-    s().typeFile("alpha", "app.ts", "second edit");
-    await s().saveFile("alpha", "app.ts", "second edit");
-    pending.resolve(file("first edit", "after first save"));
-    await writing;
-    const doc = s().documents[documentId("alpha", "app.ts")]?.data;
-    expect(doc?.current.revision).toBe("after first save");
-    expect(doc?.text).toBe("second edit");
-    expect(doc?.saving).toBe(false);
-    expect(api.save).toHaveBeenCalledTimes(1);
-  });
-
-  test("a file conflict keeps the draft and never automatically overwrites the newer remote file", async () => {
-    const save = vi
-      .fn<RemoteApi["save"]>()
-      .mockRejectedValue(new RemoteFileConflict("stale revision"));
-    const read = vi
-      .fn<RemoteApi["read"]>()
-      .mockResolvedValueOnce(file("original"))
-      .mockResolvedValueOnce(file("external edit", "new"));
-    const { s } = await fixture({ save, read });
-    await s().openFile("alpha", "app.ts");
-    await s().saveFile("alpha", "app.ts", "my edit");
-    await s().saveFile("alpha", "app.ts", "my edit");
-    await s().compareFile("alpha", "app.ts");
-    const doc = () => s().documents[documentId("alpha", "app.ts")]?.data;
-    expect(doc()?.text).toBe("my edit");
-    expect(doc()?.conflict).toEqual({
-      phase: "ready",
-      data: file("external edit", "new"),
-    });
-    expect(save).toHaveBeenCalledTimes(1);
-    s().discardDraft("alpha", "app.ts");
-    expect(doc()?.text).toBe("external edit");
-    expect(doc()?.current.revision).toBe("new");
-  });
-
-  test("refreshing a clean file cannot replace a draft typed while the request ran", async () => {
-    const pending = deferred<FileVersion>();
-    const read = vi
-      .fn<RemoteApi["read"]>()
-      .mockResolvedValueOnce(file("original"))
-      .mockImplementationOnce(() => pending.promise);
-    const { s } = await fixture({ read });
-    await s().openFile("alpha", "app.ts");
-    const refresh = s().reloadFile("alpha", "app.ts");
-    s().typeFile("alpha", "app.ts", "do not lose");
-    pending.resolve(file("new remote", "latest"));
-    await refresh;
-    expect(s().documents[documentId("alpha", "app.ts")]?.data?.text).toBe(
-      "do not lose",
-    );
   });
 });
 

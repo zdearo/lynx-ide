@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import selectors
-import shutil
 import signal
 import stat
 import subprocess
@@ -65,7 +64,20 @@ def git_environment():
     return env
 
 
-def git_run(path, args, *, overrides=(), ok=(0,), timeout=12, input_data=None, literal=True):
+def host_git_environment():
+    # Honor this host's own Git identity, hooks, signing, credential helpers and gh login.
+    # Don't allow an SSH environment variable to redirect the repository or enable debug output.
+    stripped = {"GH_REPO", "GH_HOST", "GH_DEBUG", "GH_FORCE_TTY", "GH_PAGER", "PAGER",
+                "SSLKEYLOGFILE", "GCM_TRACE", "GCM_TRACE_SECRETS"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in stripped}
+    env.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+               GIT_EDITOR="true", GIT_SEQUENCE_EDITOR="true", GH_PROMPT_DISABLED="1",
+               GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1", NO_COLOR="1")
+    return env
+
+
+def git_run(path, args, *, overrides=(), ok=(0,), timeout=12, input_data=None, literal=True,
+            host_identity=False):
     command = [
         "git",
         "--no-pager",
@@ -90,7 +102,7 @@ def git_run(path, args, *, overrides=(), ok=(0,), timeout=12, input_data=None, l
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=git_environment(),
+            env=host_git_environment() if host_identity else git_environment(),
             start_new_session=True,
         ))
         selector = resources.enter_context(selectors.DefaultSelector())
@@ -203,32 +215,6 @@ def directory(root, parts):
     finally:
         os.close(parent)
 
-
-def list_directory(root, path):
-    parts = relative(path, allow_root=True)
-    entries = []
-    with directory(root, parts) as folder, os.scandir(folder) as children:
-        for entry in children:
-            if entry.name == ".git" or entry.name.startswith(TEMP_PREFIX):
-                continue
-            name = entry.name
-            try:
-                name.encode("utf-8")
-            except UnicodeError:
-                continue
-            if entry.is_symlink():
-                kind = "symlink"
-            elif entry.is_dir(follow_symlinks=False):
-                kind = "directory"
-            elif entry.is_file(follow_symlinks=False):
-                kind = "file"
-            else:
-                continue
-            if len(entries) >= DIR_LIMIT:
-                reject("This remote folder has too many entries to preview.")
-            entries.append({"name": name, "path": "/".join(parts + [name]), "kind": kind})
-    entries.sort(key=lambda item: (item["kind"] != "directory", item["name"].casefold(), item["name"]))
-    return entries
 
 
 def file_bytes(parent, name):
@@ -358,38 +344,6 @@ def git_status(root):
     return entries
 
 
-def git_diff(root, request):
-    args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"]
-    if request["staged"]:
-        args.append("--cached")
-    args.append("--")
-    path = request.get("path")
-    if path is not None:
-        relative(path)
-        args.append(path)
-    return git_run(root, args, overrides=no_filters(root)).decode("utf-8", "replace")
-
-
-def list_worktrees(root):
-    raw = git_run(root, ["worktree", "list", "--porcelain", "-z"])
-    entries = []
-    for chunk in raw.split(b"\0\0"):
-        if not chunk:
-            continue
-        fields = dict(field.decode("utf-8").partition(" ")[::2] for field in chunk.split(b"\0") if field)
-        path = fields.get("worktree")
-        if path is None:
-            reject("Remote Git returned an invalid worktree entry.")
-        branch = fields.get("branch")
-        entries.append({
-            "path": path,
-            "head": fields.get("HEAD", ""),
-            "branch": branch.removeprefix("refs/heads/") if branch else None,
-            "bare": "bare" in fields,
-            "locked": "locked" in fields,
-            "prunable": "prunable" in fields,
-        })
-    return entries
 
 
 def create_worktree(root, path, branch):
@@ -411,21 +365,6 @@ def create_worktree(root, path, branch):
     )
     return inspect_checkout(target)
 
-
-def terminal(request):
-    path = bound_path(request["checkout"])
-    session = request["session"]
-    if not isinstance(session, str) or not re.fullmatch(r"lynx-[A-Za-z0-9_-]{1,80}", session):
-        reject("Invalid remote session identifier.")
-    tmux = shutil.which("tmux")
-    if not tmux:
-        reject("Install tmux on this host to use the remote terminal.")
-    with directory(path, []) as folder:
-        os.fchdir(folder)
-    # A dedicated server leaves the user's tmux server and config untouched.
-    # In particular, destroy-unattached would defeat SSH reconnects. Without
-    # -c, tmux uses the client's cwd and never interprets the path as a format.
-    os.execv(tmux, [tmux, "-L", "lynx-ide", "-f", os.devnull, "new-session", "-A", "-s", session])
 
 
 def dispatch(request):
@@ -449,29 +388,13 @@ def dispatch(request):
     if extension is not None and operation.startswith("worker"):
         return extension(request)
     root = bound_path(request["checkout"])
-    if operation == "listDirectory":
-        return list_directory(root, request["path"])
-    if operation == "readFile":
-        return read_file(root, request["path"])
-    if operation == "saveFile":
-        return save_file(root, request["path"], request["expectedRevision"], request["content"])
-    if operation == "gitStatus":
-        return git_status(root)
-    if operation == "gitDiff":
-        return git_diff(root, request)
-    if operation == "listWorktrees":
-        return list_worktrees(root)
     if operation == "createWorktree":
         return create_worktree(root, request["path"], request["branch"])
     reject("Unknown remote workspace operation.")
 
 
 def main():
-    interactive = len(sys.argv) == 3 and sys.argv[1] == "--terminal"
     try:
-        if interactive:
-            terminal(json.loads(sys.argv[2]))
-            return
         raw = sys.stdin.buffer.read(WIRE_LIMIT + 1)
         if len(raw) > WIRE_LIMIT:
             reject("The remote workspace request exceeded its size limit.")
@@ -486,9 +409,6 @@ def main():
             message = "This remote path cannot be represented as UTF-8."
         else:
             message = str(error)[:1000]
-        if interactive:
-            print(message, file=sys.stderr)
-            sys.exit(1)
         payload = json.dumps({"error": message}, separators=(",", ":")).encode("ascii")
     sys.stdout.buffer.write(payload)
 

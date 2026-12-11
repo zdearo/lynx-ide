@@ -195,6 +195,52 @@ pub async fn bots_update_profile(
         .await
 }
 
+/// Reads the optional project context; an absent project never implies authority.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_default_project(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<Option<String>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let folder = bot_folder::BotFolder::existing(&root.0, &id)?;
+        Ok::<_, AppError>(
+            folder
+                .settings()
+                .map_err(BotError::from)?
+                .default_project_id,
+        )
+    })
+    .await
+}
+
+/// Sets project context independently of project grants and team membership.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_set_default_project(
+    root: State<'_, Arc<BotsRoot>>,
+    repos: State<'_, Arc<dyn RegisteredRepos>>,
+    id: String,
+    project_id: Option<String>,
+) -> Result<(), IpcError> {
+    let root = Arc::clone(root.inner());
+    let repos = Arc::clone(repos.inner());
+    run_blocking(move || {
+        if project_id
+            .as_ref()
+            .is_some_and(|id| !repos.repos().iter().any(|repo| &repo.id == id))
+        {
+            return Err(BotError::UnknownRepo.into());
+        }
+        bot_folder::edit_settings(&root.0, &id, |settings| {
+            settings.default_project_id = project_id;
+        })?;
+        Ok::<_, AppError>(())
+    })
+    .await
+}
+
 /// Changes a bot's engine, model and team. Its name, colour and instructions stay as they are.
 #[tauri::command]
 #[specta::specta]
@@ -411,6 +457,99 @@ pub async fn bots_skill_add(
     .await
 }
 
+/// Lists installed skills and their activation state. The runtime only loads enabled copies.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skills_inventory(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::inventory(&dir))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_preview(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    path: String,
+) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        bot_folder::folder_of(&root.0, &id)?;
+        let source = checked_skill_source(&root.0, Path::new(&path))?;
+        Ok::<_, AppError>(bot_skills::preview(&source)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_inspect(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+) -> Result<bot_skills::BotSkillPreview, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::inspect(&dir, &name)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_install_reviewed(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    path: String,
+    name: String,
+    digest: String,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        let source = checked_skill_source(&root.0, Path::new(&path))?;
+        bot_skills::install_proposal(&dir, &source, &name, &digest)?;
+        Ok::<_, AppError>(bot_skills::inventory(&dir))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_skill_set_enabled(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+    enabled: bool,
+) -> Result<Vec<bot_skills::ManagedBotSkill>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_skills::set_enabled(&dir, &name, enabled)?)
+    })
+    .await
+}
+
+fn checked_skill_source(root: &Path, chosen: &Path) -> Result<std::path::PathBuf, BotError> {
+    if !chosen.is_absolute() || !std::fs::symlink_metadata(chosen)?.is_dir() {
+        return Err(BotError::InvalidSkill);
+    }
+    let actual = std::fs::canonicalize(chosen)?;
+    let data = std::fs::canonicalize(root.parent().unwrap_or(root))?;
+    if actual.starts_with(&data) || data.starts_with(&actual) {
+        return Err(BotError::InvalidSkill);
+    }
+    Ok(actual)
+}
+
 /// Takes a skill out of the bot. Returns the bot's skills after it.
 #[tauri::command]
 #[specta::specta]
@@ -454,6 +593,66 @@ pub async fn bots_mcp_add(
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
         Ok::<_, AppError>(bot_mcp::add(&dir, &config)?)
+    })
+    .await
+}
+
+/// Reviews the configured endpoint(s) without launching anything or returning authentication data.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_mcp_review(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    config: String,
+) -> Result<bot_mcp::BotMcpReview, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_mcp::review(&dir, &config)?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_mcp_add_reviewed(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    config: String,
+    digest: String,
+) -> Result<Vec<BotMcpServer>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_mcp::add_reviewed(&dir, &config, &digest)?)
+    })
+    .await
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum BotMcpProbe {
+    Connected { tools: Vec<String> },
+    Failed { message: String },
+}
+
+/// Tests a saved server by initialization and tool discovery, not by calling the tools.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_mcp_probe(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+) -> Result<BotMcpProbe, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        let servers = bot_mcp::servers(&dir)?;
+        let server = servers.get(&name).ok_or(BotError::UnknownMcp)?;
+        Ok::<_, AppError>(match super::chatgpt_mcp::probe(&dir, server) {
+            Ok(tools) => BotMcpProbe::Connected { tools },
+            Err(message) => BotMcpProbe::Failed { message },
+        })
     })
     .await
 }
@@ -707,6 +906,16 @@ pub fn ensure_bot_project_team(
         .into_iter()
         .find(|(_, is_main)| *is_main)
         .ok_or_else(|| BotError::ProjectTeam("the project has no main worktree".to_owned()))?;
+    ensure_bot_worktree_team(bots_dir, team, bot, &worktree)
+}
+
+/// Used only for an exact, already-authorized registered checkout.
+pub(crate) fn ensure_bot_worktree_team(
+    bots_dir: &Path,
+    team: &TeamService,
+    bot: &str,
+    worktree: &str,
+) -> Result<(), BotError> {
     if team
         .members()
         .map_err(|error| BotError::ProjectTeam(error.to_string()))?
@@ -719,7 +928,7 @@ pub fn ensure_bot_project_team(
     match team.add_member(NewTeamMember::Bot {
         bot_id: bot.to_owned(),
         role,
-        worktree: worktree.clone(),
+        worktree: worktree.to_owned(),
     }) {
         Ok(_) => Ok(()),
         Err(error)

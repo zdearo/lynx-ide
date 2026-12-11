@@ -70,12 +70,24 @@ pub async fn hibernate_terminal(
 pub async fn restore_terminal(
     manager: State<'_, TerminalManager>,
     config: State<'_, Arc<ConfigStore>>,
+    bots: State<'_, Arc<crate::bots::bot_folder::BotsRoot>>,
     id: String,
 ) -> Result<TerminalInfo, IpcError> {
     let manager = manager.inner().clone();
+    let bots = Arc::clone(bots.inner());
     let agents = config.config().agents;
-    run_blocking(move || Ok(manager.relaunch(&id, agents.launch_mode, &agents.launch_arguments)?))
-        .await
+    run_blocking(move || {
+        let one_task = crate::bots::bot_execution_policy::one_task_sessions(&bots.0)
+            .map_err(crate::error::AppError::TaskFailed)?;
+        if one_task.contains(&id) {
+            return Err(crate::error::AppError::TaskFailed(
+                "This worker had one-task host access. Start a new worker with a fresh grant."
+                    .into(),
+            ));
+        }
+        Ok(manager.relaunch(&id, agents.launch_mode, &agents.launch_arguments)?)
+    })
+    .await
 }
 
 /// Chooses what closing the app does with the daemon's sessions, before the window closes.

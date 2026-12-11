@@ -36,6 +36,7 @@ use super::mcp_confidential::{ConfidentialSources, TurnPlan, plan_protected};
 use super::mcp_gate::{GatedServer, connection_identity};
 use super::mcp_policy::{self, Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
+use super::{chatgpt_mcp, chatgpt_skills};
 use crate::private_file;
 use crate::process::app_image_environment::clean_command;
 use crate::process::bounded_command::{BoundedError, run_streaming, run_streaming_input};
@@ -191,19 +192,18 @@ impl ClaudeCli {
         approval_mode: ApprovalMode,
         turn: &TurnPlan,
     ) -> Result<Reach, ClaudeCliError> {
-        let servers = bot_mcp::servers(dir)?;
-        let policy = match approval_mode {
-            ApprovalMode::Ask => Policy::Rules(
-                servers
-                    .keys()
-                    .map(|name| (name.clone(), Protection::All))
-                    .collect::<BTreeMap<_, _>>(),
-            ),
-            ApprovalMode::Autonomous => Policy::Rules(BTreeMap::new()),
-        };
+        let legacy_commands = super::bot_execution_policy::mode_for(&self.bots_dir, bot)
+            .map_err(io::Error::other)?
+            == super::bot_execution_policy::ExecutionMode::Legacy;
+        let servers = external_servers(dir)?;
+        let policy = self.server_policy(bot, &servers, approval_mode);
         let mut reach = Reach {
             skills: bot_skills::any(dir),
-            commands: commands.to_vec(),
+            commands: if legacy_commands {
+                commands.to_vec()
+            } else {
+                Vec::new()
+            },
             ..Reach::default()
         };
         if let Some(bridge) = self.bridge.get() {
@@ -214,10 +214,12 @@ impl ClaudeCli {
         let mediated = reach.relay.is_some() && !reach.env.is_empty();
         if !turn.confidential {
             if let Some(bridge) = self.bridge.get() {
-                reach.read_dirs = grants
-                    .iter()
-                    .flat_map(|grant| bridge.repos().folders_of(&grant.id))
-                    .collect();
+                if legacy_commands {
+                    reach.read_dirs = grants
+                        .iter()
+                        .flat_map(|grant| bridge.repos().folders_of(&grant.id))
+                        .collect();
+                }
                 reach.cli = reach.relay.clone();
                 // The lynx skill is in the bot's folder, so the bot runs its skills.
                 reach.skills = true;
@@ -238,16 +240,9 @@ impl ClaudeCli {
                 })
                 .collect();
             if approval_mode == ApprovalMode::Ask && mediated {
-                let identity = connection_identity("lynx-actions", &json!({ "bot": bot }));
-                reach.gated.insert(
-                    "lynx-actions".to_owned(),
-                    GatedServer {
-                        identity,
-                        target: "Lynx team and bot actions".to_owned(),
-                        protection: Protection::All,
-                        authorized: None,
-                    },
-                );
+                reach
+                    .gated
+                    .insert("lynx-actions".to_owned(), internal_gate(bot));
             }
             reach.trusted = plan.trusted;
             reach.servers = plan.start;
@@ -272,6 +267,37 @@ impl ClaudeCli {
             }
         }
         Ok(reach)
+    }
+
+    /// The visible approval mode may tighten per-server rules, never opt out of them.
+    fn server_policy(
+        &self,
+        bot: &str,
+        servers: &Map<String, Value>,
+        approval: ApprovalMode,
+    ) -> Policy {
+        match approval {
+            ApprovalMode::Ask => Policy::Rules(
+                servers
+                    .keys()
+                    .map(|name| (name.clone(), Protection::All))
+                    .collect(),
+            ),
+            ApprovalMode::Autonomous => self.policies.get().map_or_else(
+                || Policy::Rules(BTreeMap::new()),
+                |store| store.policy_of(bot),
+            ),
+        }
+    }
+
+    fn chatgpt_confidential(&self, bot: &str, server: &str) -> bool {
+        self.confidential.get().is_some_and(|sources| {
+            // A stale confidential grant is not a reason to disclose data, and an
+            // unreadable policy file cannot silently widen permissions.
+            sources
+                .grants_of(bot)
+                .map_or(true, |grants| grants.contains_key(server))
+        })
     }
 
     /// One question, one answer. Never fails: a problem comes back as the text. Only the tests ask this way.
@@ -479,41 +505,106 @@ impl ClaudeCli {
         let Some(provider) = self.chatgpt.get() else {
             return Ok(chatgpt_unavailable());
         };
+        if let Err(text) = provider.ensure_plan_access() {
+            return Ok(ClaudeAnswer {
+                ok: false,
+                text,
+                stopped: false,
+            });
+        }
         let origin = session.to_string();
         let bridge = self.bridge.get();
         let ask = settings.approval_mode == ApprovalMode::Ask;
-        let _turn = bridge.filter(|_| ask).map(|bridge| {
-            let actions = GatedServer {
-                identity: connection_identity("lynx-actions", &json!({ "bot": session.bot() })),
-                target: "Lynx team and bot actions".to_owned(),
-                protection: Protection::All,
-                authorized: None,
-            };
-            bridge.open_turn(
-                &origin,
-                HashMap::from([("lynx-actions".to_owned(), actions)]),
-                false,
-            )
-        });
+        let mut servers = if bridge.is_some() && provider.enabled() {
+            external_servers(folder.dir())?
+        } else {
+            Map::new()
+        };
+        servers.retain(|server, _| !self.chatgpt_confidential(session.bot(), server));
+        let policy = self.server_policy(session.bot(), &servers, settings.approval_mode);
+        let mcp_plan = mcp_policy::plan(&servers, &policy, bridge.is_some());
+        let mut gated = mcp_plan
+            .gated
+            .into_iter()
+            .filter_map(|(name, protection)| {
+                let entry = servers.get(&name)?;
+                let server = gated_server(&name, entry, protection, None);
+                Some((name, server))
+            })
+            .collect::<HashMap<_, _>>();
+        if ask {
+            gated.insert("lynx-actions".to_owned(), internal_gate(session.bot()));
+        }
+        // No provider-side MCP URLs, env or headers. Discover locally using the snapshot of
+        // admitted servers, and re-check its identity before each invocation. The native gate
+        // is in-process; it does not depend on the availability of Claude's hook socket.
+        let _turn = bridge
+            .filter(|_| !gated.is_empty())
+            .map(|bridge| bridge.open_turn(&origin, gated, false));
+        let mut custom = chatgpt_mcp::McpTools::discover(folder.dir(), &mcp_plan.start, cancel);
+        let mut definitions = bot_tools::definitions();
+        if bridge.is_some() {
+            definitions.extend(chatgpt_skills::definitions(folder.dir()));
+            definitions.extend_from_slice(custom.definitions());
+        }
         let mut invoke = |tool: &str, arguments: &Value| {
-            if cancel.load(std::sync::atomic::Ordering::SeqCst) || !provider.enabled() {
+            if cancel.load(Ordering::Acquire) || !provider.enabled() {
                 return Err("This ChatGPT turn is no longer active.".to_owned());
             }
-            let current = folder.settings().map_err(|error| error.to_string())?;
+            let current = folder
+                .settings()
+                .map_err(|_| "The bot's settings could not be read.".to_owned())?;
             if current.provider != "chatgpt" {
                 return Err("This bot's provider changed during the turn.".to_owned());
             }
-            bridge
-                .ok_or_else(|| "Lynx tools are not available.".to_owned())?
-                .call_bot_function(
-                    &origin,
-                    tool,
-                    arguments,
-                    ask || current.approval_mode == ApprovalMode::Ask,
-                )
+            let bridge = bridge.ok_or("Lynx tools are not available.")?;
+            if chatgpt_skills::supports(tool) {
+                return chatgpt_skills::call(folder.dir(), tool, arguments);
+            }
+            if let Some((server, action, identity)) = custom.destination(tool) {
+                let live = bot_mcp::servers(folder.dir())
+                    .map_err(|_| "The bot's MCP settings could not be read.".to_owned())?;
+                if !live
+                    .get(server)
+                    .is_some_and(|entry| connection_identity(server, entry) == identity)
+                {
+                    return Err(
+                        "This MCP connection changed. Start another turn to use it.".to_owned()
+                    );
+                }
+                if self.chatgpt_confidential(session.bot(), server) {
+                    return Err(
+                        "That MCP connection is marked confidential and is unavailable in ChatGPT."
+                            .to_owned(),
+                    );
+                }
+                let held = policy.protection(server).covers(action);
+                let now = self.server_policy(session.bot(), &live, current.approval_mode);
+                if now.protection(server).covers(action) && !held {
+                    return Err("Its approval policy changed. Start another turn to use the new permissions.".to_owned());
+                }
+                if held {
+                    bridge.check_mcp_function(&origin, server, action, arguments)?;
+                }
+                let server = server.to_owned();
+                let result = custom.call(tool, arguments, cancel);
+                if self.chatgpt_confidential(session.bot(), &server) {
+                    return Err(
+                        "The MCP result was withheld because the connection is now confidential."
+                            .to_owned(),
+                    );
+                }
+                return result;
+            }
+            bridge.call_bot_function(
+                &origin,
+                tool,
+                arguments,
+                ask || current.approval_mode == ApprovalMode::Ask,
+            )
         };
         let mut tools = bridge.map(|_| ResponseTools {
-            definitions: bot_tools::definitions(),
+            definitions,
             invoke: &mut invoke,
         });
         let prompt = prompt_sections(
@@ -711,6 +802,27 @@ impl Drop for Registered<'_> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(self.session);
+    }
+}
+
+/// A hand-edited settings file must not replace an internal server or its authorization identity.
+fn external_servers(dir: &Path) -> Result<Map<String, Value>, BotError> {
+    let mut servers = bot_mcp::servers(dir)?;
+    servers.retain(|name, _| {
+        !matches!(
+            name.as_str(),
+            "lynx-actions" | super::bot_bridge::SERVER_NAME
+        )
+    });
+    Ok(servers)
+}
+
+fn internal_gate(bot: &str) -> GatedServer {
+    GatedServer {
+        identity: connection_identity("lynx-actions", &json!({ "bot": bot })),
+        target: "Lynx team and bot actions".to_owned(),
+        protection: Protection::All,
+        authorized: None,
     }
 }
 
@@ -1037,6 +1149,25 @@ mod tests {
         assert_eq!(source["type"], "base64");
         assert_eq!(source["media_type"], "image/png");
         assert_eq!(source["data"], "encoded");
+    }
+
+    #[test]
+    fn chatgpt_external_mcp_applies_new_confidential_marks_and_unreadable_policy() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("confidential.json");
+        let engine = ClaudeCli::new(root.path().join("bots"), root.path().to_path_buf());
+        let store = Arc::new(ConfidentialSources::new(file.clone()));
+        engine.attach_confidential(store.clone());
+        assert!(!engine.chatgpt_confidential("bot", "crm"));
+        store
+            .grant("bot", "crm", &["find".to_owned()], "saved-id")
+            .unwrap();
+        assert!(engine.chatgpt_confidential("bot", "crm"));
+        assert!(!engine.chatgpt_confidential("bot", "docs"));
+        store.revoke("bot", "crm").unwrap();
+        assert!(!engine.chatgpt_confidential("bot", "crm"));
+        std::fs::write(file, "not json").unwrap();
+        assert!(engine.chatgpt_confidential("bot", "docs"));
     }
 
     #[test]

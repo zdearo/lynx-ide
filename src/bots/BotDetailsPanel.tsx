@@ -15,6 +15,7 @@ import { BotMcpSection } from "@/bots/BotMcpSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
 import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
+import { BotDefaultProject } from "@/bots/BotDefaultProject";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
@@ -509,6 +510,7 @@ function BotDetails({
 
       <BotMemorySection botId={detail.id} />
       <BotSkillsSection botId={detail.id} />
+      <BotDefaultProject key={detail.id} botId={detail.id} />
       <BotAccess botId={detail.id} />
       <BotCommandsSection botId={detail.id} />
       <BotMcpSection botId={detail.id} />

@@ -207,7 +207,13 @@ pub fn run() {
             // Every bot has its own folder under Lynx's data. Each bot's Claude runs from there, and
             // the user's home is kept out of its memory.
             let bots_dir = lynx_home(app.path().home_dir()?).join("bots");
-            app.manage(Arc::new(bots::bot_folder::BotsRoot(bots_dir.clone())));
+            let bots_root = Arc::new(bots::bot_folder::BotsRoot(bots_dir.clone()));
+            app.manage(Arc::clone(&bots_root));
+            let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
+                bots_dir.with_file_name("bot-connections.json"),
+            ));
+            bot_connections.start(bots_root);
+            app.manage(bot_connections);
             let claude_cli = Arc::new(bots::claude_cli::ClaudeCli::new(
                 bots_dir.clone(),
                 app.path().home_dir()?,
@@ -473,6 +479,7 @@ pub fn run() {
             app.manage(Arc::clone(&wakes));
             // Restore after both are managed: a restored session's status event reaches them from its own thread.
             terminals.restore();
+            orchestration::host::close_expired_one_task_workers(app.handle());
             wakes.resume_reports();
             Ok(())
         })
@@ -481,6 +488,7 @@ pub fn run() {
         .run(|app, event| {
             // Local shells end with the app. The daemon's sessions end too, unless the user kept them.
             if let RunEvent::Exit = event {
+                orchestration::host::close_expired_one_task_workers(app);
                 app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<browser::BrowserService>>().shutdown();

@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -9,13 +10,17 @@ import {
 } from "react";
 import {
   ActivityIcon,
+  FolderSimpleIcon,
+  PlugsConnectedIcon,
   SidebarSimpleIcon,
+  ToolboxIcon,
   SlidersHorizontalIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
-import type { BotSummary, ChannelSummary } from "@/bindings";
+import { commands, type BotSummary, type ChannelSummary } from "@/bindings";
 import { BotInspectorDock } from "@/bots/BotInspectorDock";
+import { BotCommandsSection } from "@/bots/BotCommandsSection";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { useWorkAttention } from "@/bots/activity/bot-work-store";
@@ -49,10 +54,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 const BotChat = lazy(() =>
   import("@/bots/BotChat").then(({ BotChat }) => ({ default: BotChat })),
@@ -73,30 +81,64 @@ const BotDetails = lazy(() =>
   })),
 );
 
+const BotHome = lazy(() =>
+  import("@/bots/home/BotHomePanel").then(({ BotHomePanel }) => ({
+    default: BotHomePanel,
+  })),
+);
+const BotTools = lazy(() =>
+  import("@/bots/tools/BotToolsPanel").then(({ BotToolsPanel }) => ({
+    default: BotToolsPanel,
+  })),
+);
+const BotExecution = lazy(() =>
+  import("@/bots/tools/BotExecutionPanel").then(({ BotExecutionPanel }) => ({
+    default: BotExecutionPanel,
+  })),
+);
+const BotConnections = lazy(() =>
+  import("@/bots/connections/BotConnectionsPanel").then(
+    ({ BotConnectionsPanel }) => ({
+      default: BotConnectionsPanel,
+    }),
+  ),
+);
+
 const text = copy.bots.activity;
+const sections = [
+  { id: "activity", label: text.tab, Icon: ActivityIcon },
+  { id: "files", label: text.files, Icon: FolderSimpleIcon },
+  { id: "tools", label: text.tools, Icon: ToolboxIcon },
+  { id: "connections", label: text.connections, Icon: PlugsConnectedIcon },
+] as const;
+type Section = (typeof sections)[number]["id"];
 
 export function BotTopBar({
   bot,
   channel,
   threadTitle,
+  projectContext,
   panelId,
   open,
   needs,
   onToggleSidebar,
   onToggleInspector,
   onSettings,
+  onInspect,
   followRef,
   menuRef,
 }: {
   bot: BotSummary | null;
   channel: ChannelSummary | null;
   threadTitle?: string;
+  projectContext?: string;
   panelId: string;
   open: boolean;
   needs: number;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onSettings: () => void;
+  onInspect?: (section: Section) => void;
   followRef?: React.Ref<HTMLButtonElement>;
   menuRef?: React.Ref<HTMLButtonElement>;
 }) {
@@ -134,6 +176,15 @@ export function BotTopBar({
             </div>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {bot && projectContext && (
+              <span
+                data-bot-project-context
+                className="hidden max-w-36 truncate rounded-md bg-sidebar-accent px-2 py-1 text-meta text-muted-foreground min-[760px]:inline"
+                title={text.projectContext(projectContext)}
+              >
+                {text.projectContext(projectContext)}
+              </span>
+            )}
             <Button
               ref={followRef}
               variant="ghost"
@@ -171,6 +222,14 @@ export function BotTopBar({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {bot &&
+                  onInspect &&
+                  sections.slice(1).map(({ id, label, Icon }) => (
+                    <DropdownMenuItem key={id} onSelect={() => onInspect(id)}>
+                      <Icon aria-hidden="true" />
+                      {label}
+                    </DropdownMenuItem>
+                  ))}
                 <DropdownMenuItem onSelect={onSettings}>
                   <SlidersHorizontalIcon aria-hidden="true" />
                   {text.configuration}
@@ -236,11 +295,51 @@ export function BotWorkspace({
   const available = Boolean(bot || channel);
   const open = available && (geometry.docked ? pinned : drawer);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
+  const botId = bot?.id;
+  const [boundProject, setBoundProject] = useState<{
+    botId: string;
+    projectId: string | null;
+  } | null>(null);
+  const projectContext = useWorkspaceStore((state) => {
+    if (!botId || boundProject?.botId !== botId) return undefined;
+    return state.repos.find(
+      (repo) => !repo.missing && repo.id === boundProject.projectId,
+    )?.name;
+  });
+
+  useEffect(() => {
+    if (!botId || settingsFor) return;
+    let active = true;
+    void unwrap(commands.botsDefaultProject(botId)).then(
+      (projectId) => {
+        if (active) setBoundProject({ botId, projectId });
+      },
+      () => {
+        if (active) setBoundProject({ botId, projectId: null });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [botId, settingsFor]);
+  const [selection, setSelection] = useState<{
+    bot: string;
+    section: Section;
+  } | null>(null);
   const subject = bot
     ? `bot:${bot.id}`
     : channel
       ? `channel:${channel.id}`
       : null;
+  const section =
+    bot && selection?.bot === bot.id ? selection.section : "activity";
+  const currentSection =
+    sections.find(({ id }) => id === section) ?? sections[0];
+
+  function chooseSection(value: Section, reveal = false) {
+    if (bot) setSelection({ bot: bot.id, section: value });
+    if (reveal && !open) useBotInspector.getState().toggle();
+  }
 
   useLayoutEffect(() => {
     const element = scope.current;
@@ -269,11 +368,31 @@ export function BotWorkspace({
     }
   }
 
+  const activity = (
+    <ActivityPanel
+      thread={thread}
+      decisions={decisions}
+      toolApprovals={mcp.waiting}
+      onReveal={() => {
+        if (!geometry.docked) {
+          closeFocus.current = false;
+          useBotInspector.getState().closeDrawer();
+        }
+      }}
+      onToolApproval={(id) => {
+        if (geometry.docked) focusToolApproval(id);
+        else {
+          closeFocus.current = id;
+          useBotInspector.getState().closeDrawer();
+        }
+      }}
+    />
+  );
   const panel = (
     <>
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3">
         <div className="flex min-w-0 items-center gap-2">
-          <ActivityIcon
+          <currentSection.Icon
             aria-hidden="true"
             className="size-4 shrink-0 text-muted-foreground"
           />
@@ -282,7 +401,7 @@ export function BotWorkspace({
             tabIndex={geometry.docked ? undefined : -1}
             className="truncate text-ui font-semibold outline-none"
           >
-            {text.tab}
+            {currentSection.label}
           </h2>
         </div>
         <TooltipIconButton
@@ -295,28 +414,81 @@ export function BotWorkspace({
           <XIcon />
         </TooltipIconButton>
       </div>
-      <div className="min-h-0 flex-1">
-        <Suspense fallback={null}>
-          <ActivityPanel
-            thread={thread}
-            decisions={decisions}
-            toolApprovals={mcp.waiting}
-            onReveal={() => {
-              if (!geometry.docked) {
-                closeFocus.current = false;
-                useBotInspector.getState().closeDrawer();
-              }
-            }}
-            onToolApproval={(id) => {
-              if (geometry.docked) focusToolApproval(id);
-              else {
-                closeFocus.current = id;
-                useBotInspector.getState().closeDrawer();
-              }
-            }}
-          />
-        </Suspense>
-      </div>
+      {bot ? (
+        <Tabs
+          key={bot.id}
+          value={section}
+          activationMode="manual"
+          onValueChange={(value) => {
+            const next = sections.find(({ id }) => id === value);
+            if (next) chooseSection(next.id);
+          }}
+          className="@container/bot-inspector min-h-0 flex-1 gap-0"
+        >
+          <TabsList
+            aria-label={text.sections}
+            variant="line"
+            className="w-full shrink-0 justify-between gap-0 border-b border-sidebar-border px-2"
+          >
+            {sections.map(({ id, label, Icon }) => (
+              <TabsTrigger
+                key={id}
+                value={id}
+                className="gap-1 px-1 text-meta after:bottom-[-2px]"
+              >
+                <Icon
+                  aria-hidden="true"
+                  className="hidden size-3 @min-[342px]/bot-inspector:inline"
+                />
+                {label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <Suspense
+            fallback={
+              <p
+                role="status"
+                className="px-3 py-4 text-meta text-muted-foreground"
+              >
+                {text.loadingSection}
+              </p>
+            }
+          >
+            <TabsContent value="activity" className="min-h-0">
+              {activity}
+            </TabsContent>
+            <TabsContent value="files" className="min-h-0 overflow-y-auto">
+              <BotHome botId={bot.id} />
+            </TabsContent>
+            <TabsContent value="tools" className="min-h-0 overflow-y-auto">
+              <div className="border-b border-sidebar-border px-3 py-3">
+                <BotExecution botId={bot.id} />
+              </div>
+              <BotTools botId={bot.id} />
+              <div className="px-3 pb-4">
+                <details className="rounded-lg border border-sidebar-border bg-card/50 px-3 py-2.5">
+                  <summary className="cursor-pointer text-nested font-medium focus-visible:outline-ring">
+                    {text.advancedPermissions}
+                  </summary>
+                  <div className="mt-2">
+                    <BotCommandsSection botId={bot.id} />
+                  </div>
+                </details>
+              </div>
+            </TabsContent>
+            <TabsContent
+              value="connections"
+              className="min-h-0 overflow-y-auto"
+            >
+              <BotConnections botId={bot.id} />
+            </TabsContent>
+          </Suspense>
+        </Tabs>
+      ) : (
+        <div className="min-h-0 flex-1">
+          <Suspense fallback={null}>{activity}</Suspense>
+        </div>
+      )}
     </>
   );
 
@@ -327,11 +499,16 @@ export function BotWorkspace({
           bot={bot}
           channel={channel}
           threadTitle={threadTitle}
+          projectContext={projectContext}
           panelId={panelId}
           open={open}
           needs={needs}
           onToggleSidebar={onToggleSidebar}
-          onToggleInspector={() => useBotInspector.getState().toggle()}
+          onToggleInspector={() => {
+            if (section !== "activity") chooseSection("activity", true);
+            else useBotInspector.getState().toggle();
+          }}
+          onInspect={(next) => chooseSection(next, true)}
           onSettings={() => setSettingsFor(subject)}
           followRef={followRef}
           menuRef={menuRef}
@@ -372,6 +549,7 @@ export function BotWorkspace({
       {geometry.docked && available && (
         <BotInspectorDock
           id={panelId}
+          label={bot ? text.sections : text.tab}
           open={open}
           width={geometry.width}
           max={geometry.max}
@@ -410,7 +588,9 @@ export function BotWorkspace({
               followRef.current?.focus();
           }}
         >
-          <SheetTitle className="sr-only">{text.tab}</SheetTitle>
+          <SheetTitle className="sr-only">
+            {bot ? text.sections : text.tab}
+          </SheetTitle>
           {panel}
         </SheetContent>
       </Sheet>

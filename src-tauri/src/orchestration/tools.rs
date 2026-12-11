@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agents::harness::{HarnessId, harness_name, harness_named};
+use crate::bots::bot_access::ProjectTarget;
 use crate::bots::bot_bridge::bot_of_session;
 use crate::config::app_config::AgentEffort;
 use crate::team::team_model::{DispatchState, TaskState, TeamMember, TeamMessage};
@@ -63,6 +64,20 @@ pub fn definitions() -> Vec<Value> {
             json!({ "type": "object", "properties": {} }),
         ),
         definition(
+            "lynx_task_command",
+            "Runs a local, offline command inside the exact worktree of a current assignment, when the bot has Worktree only enabled. Use the exact member id and worktree from the team. Supply the executable and arguments as an array, for example make with one argument: test. No implicit shell or host access.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "memberId": { "type": "string" },
+                    "worktree": { "type": "string" },
+                    "argv": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 40 }
+                },
+                "required": ["memberId", "worktree", "argv"],
+                "additionalProperties": false,
+            }),
+        ),
+        definition(
             "lynx_worker_start",
             "Starts an agent for one of your members whose task is pending and whose waits are done, with the agent and model the user chose. The worker's worktree is new for work that stands apart, or current to share the team's files.",
             json!({
@@ -72,8 +87,8 @@ pub fn definitions() -> Vec<Value> {
                     "agent": { "type": "string", "enum": AGENTS },
                     "worktree": {
                         "type": "string",
-                        "enum": ["new", "current"],
-                        "description": "new: a worktree of its own. current: the worktree of the team the member is in."
+                        "enum": ["new", "current", "previous"],
+                        "description": "new: a worktree of its own. current: the team’s worktree. previous: the exact registered checkout of this member’s earlier worker, with no fallback."
                     },
                     "model": { "type": "string", "description": "A model name the agent accepts, if the user named one. Not for OpenCode." },
                     "effort": effort_schema()
@@ -266,6 +281,17 @@ pub fn definitions() -> Vec<Value> {
 fn member_add_properties() -> Value {
     let mut properties = member_fields();
     properties["parentId"] = json!({ "type": "string", "description": "Only when you orchestrate in several worktrees: the id of the orchestrator to add it under." });
+    properties["target"] = json!({
+        "type": "object",
+        "description": "For bots: override the default with a registered project. Use exact IDs and checkout key from bot_list_workspaces. For a host-specific checkout specify both hostId and worktree. Do not combine with parentId. A saved default never grants access.",
+        "properties": {
+            "projectId": { "type": "string" },
+            "worktree": { "type": "string" },
+            "hostId": { "type": "string" },
+        },
+        "required": ["projectId"],
+        "additionalProperties": false,
+    });
     properties["members"] = json!({
         "type": "array",
         "description": "Several members at once, instead of the single member's fields. Each takes the same fields; role and task are needed.",
@@ -324,10 +350,17 @@ fn run(
     let answer = match tool {
         "lynx_member_add" => {
             let (members, several) = new_members(arguments)?;
+            let target = arguments
+                .get("target")
+                .filter(|value| !value.is_null())
+                .map(|value| serde_json::from_value::<ProjectTarget>(value.clone()))
+                .transpose()
+                .map_err(|_| "target needs projectId and optional worktree/hostId")?;
             let added = orchestration
-                .add_members(
+                .add_members_at(
                     caller,
                     optional_text(arguments, "parentId")?.as_deref(),
+                    target.as_ref(),
                     members,
                 )
                 .map_err(message)?;
@@ -346,6 +379,25 @@ fn run(
         "lynx_team_read" => {
             let members = orchestration.team_view(caller).map_err(message)?;
             json!({ "members": members.iter().map(member_json).collect::<Vec<Value>>() })
+        }
+        "lynx_task_command" => {
+            let argv = serde_json::from_value::<Vec<String>>(
+                arguments.get("argv").cloned().unwrap_or(Value::Null),
+            )
+            .map_err(|_| "Supply argv as an array of strings.")?;
+            crate::bots::worktree_command::validate_argv(&argv)?;
+            let output = orchestration
+                .run_task_command(
+                    caller,
+                    &text(arguments, "memberId")?,
+                    &text(arguments, "worktree")?,
+                    &argv,
+                )
+                .map_err(message)?;
+            json!({ "exitCode": output.status.code(),
+                "stdout": String::from_utf8_lossy(&output.stdout),
+                "stderr": String::from_utf8_lossy(&output.stderr)
+            })
         }
         "lynx_worker_start" => {
             let started = orchestration
@@ -982,6 +1034,10 @@ mod tests {
         assert_eq!(
             worktree(&json!({ "worktree": "new" })),
             Ok(WorkerWorktree::New)
+        );
+        assert_eq!(
+            worktree(&json!({ "worktree": "previous" })),
+            Ok(WorkerWorktree::Same)
         );
     }
 

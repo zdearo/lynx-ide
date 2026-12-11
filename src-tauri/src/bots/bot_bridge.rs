@@ -81,6 +81,25 @@ impl BotBridge {
         self.hub.session_env(session)
     }
 
+    /// Applies the same exact-call decision used by Claude's tool hook before an app-side MCP call.
+    pub(super) fn check_mcp_function(
+        &self,
+        session: &str,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Result<(), String> {
+        let verdict = self.gate.decide(
+            session,
+            &json!({"tool_name": format!("mcp__{server}__{tool}"), "tool_input": arguments}),
+        );
+        if verdict.allow {
+            Ok(())
+        } else {
+            Err(verdict.reason)
+        }
+    }
+
     /// Responses API functions use the same registered turn and approval gate as the CLI.
     /// Do not route a model-provided name outside the bot's own tool catalog.
     pub(super) fn call_bot_function(
@@ -208,6 +227,60 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             json!({"content":[{"type":"text","text":"workspaces"}]})
         }
+    }
+
+    #[test]
+    fn custom_api_mcp_tools_cannot_run_outside_their_turn_or_reuse_an_approval() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = HookHub::start(home.path());
+        let gate = Arc::new(McpGate::default());
+        let bridge = BotBridge::new(hub, PathBuf::from("lynx"), Arc::new(Nothing), gate.clone());
+        let session = "bot:ada:t1";
+        let arguments = json!({"note": "demo"});
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        let server = GatedServer {
+            identity: connection_identity("crm", &json!({"command": "test-server"})),
+            target: "demo".to_owned(),
+            protection: Protection::All,
+            authorized: None,
+        };
+        let live = bridge.open_turn(session, HashMap::from([("crm".to_owned(), server)]), false);
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        let held = gate.pending_for(session, Instant::now());
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].server, "crm");
+        assert_eq!(held[0].arguments, arguments);
+        gate.answer(session, &held[0].id, Decision::Approve, Instant::now())
+            .unwrap();
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &json!({"note": "changed"}))
+                .is_err()
+        );
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_ok()
+        );
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
+        drop(live);
+        assert!(
+            bridge
+                .check_mcp_function(session, "crm", "add_note", &arguments)
+                .is_err()
+        );
     }
 
     #[test]

@@ -146,6 +146,7 @@ impl BotTools {
             "instructions": instructions,
             "approvalMode": settings.approval_mode,
             "projects": settings.projects,
+            "defaultProjectId": settings.default_project_id,
             "commands": commands,
             "skills": skills,
             "mcpServers": mcp_servers,
@@ -212,8 +213,28 @@ impl BotTools {
         }
     }
 
-    fn list(&self, bot: &str) -> Result<String, String> {
+    fn list(&self, bot: &str, arguments: &Value) -> Result<String, String> {
+        let folder = BotFolder::existing(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        let settings = folder.settings().map_err(|error| error.to_string())?;
         let grants = self.chat.grants(bot).map_err(|error| error.to_string())?;
+        if let Some(project_id) = arguments.get("projectId").filter(|value| !value.is_null()) {
+            let project_id = project_id
+                .as_str()
+                .ok_or("projectId must be an exact string ID")?;
+            if !grants.iter().any(|grant| grant.id == project_id) {
+                return Err("A pessoa ainda não liberou acesso a esse projeto.".into());
+            }
+            let worktrees = self.repos.project_worktrees(project_id)?;
+            let targets: Vec<Value> = worktrees.into_iter().filter(|tree| !tree.prunable).map(|tree| {
+                let (host, host_id) = tree.destination.map_or(("Local".into(), "local".into()), |dest| {
+                    (dest.label, dest.host_id)
+                });
+                json!({ "worktree": tree.path, "name": tree.name, "branch": tree.branch, "isMain": tree.is_main,
+                    "host": host, "hostId": host_id })
+            }).collect();
+            return Ok(json!({ "projectId": project_id, "worktrees": targets }).to_string());
+        }
+
         let repos = self.repos.repos();
         if repos.is_empty() {
             return Ok("Nenhum projeto está registrado no Lynx.".to_owned());
@@ -226,10 +247,27 @@ impl BotTools {
                 } else {
                     ""
                 };
-                format!("- {} (id: {}){granted}", repo.name, repo.id)
+                let default = if settings.default_project_id.as_deref() == Some(&repo.id) {
+                    " — contexto padrão (não concede acesso)"
+                } else {
+                    ""
+                };
+                format!("- {} (id: {}){granted}{default}", repo.name, repo.id)
             })
             .collect();
-        Ok(format!("Projetos registrados:\n{}", lines.join("\n")))
+        let missing = settings
+            .default_project_id
+            .as_ref()
+            .is_some_and(|id| !repos.iter().any(|repo| repo.id == *id));
+        let warning = if missing {
+            "\nO projeto padrão não está mais registrado. Peça à pessoa que escolha outro."
+        } else {
+            ""
+        };
+        Ok(format!(
+            "Projetos registrados:\n{}{warning}",
+            lines.join("\n")
+        ))
     }
 
     fn request(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
@@ -391,6 +429,11 @@ impl BotTools {
     }
 
     fn start_command(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        if super::bot_execution_policy::mode_for(&self.bots_dir, session.bot())?
+            != super::bot_execution_policy::ExecutionMode::Legacy
+        {
+            return Err("Worktree only does not run legacy background commands. Use lynx_task_command for isolated commands in a current task.".into());
+        }
         let command = arguments
             .get("command")
             .and_then(Value::as_str)
@@ -493,7 +536,19 @@ impl BotTools {
         };
         let repos = self.repos.repos();
         let repo = find_repo(&repos, query).ok_or_else(|| {
-            format!("Não há projeto registrado com o nome ou id \"{query}\". Use {LIST} para ver a lista.")
+            if repos
+                .iter()
+                .filter(|repo| repo.name == query.trim())
+                .count()
+                > 1
+            {
+                return format!(
+                    "Há mais de um projeto com o nome {query:?}. Use {LIST} e informe o id exato."
+                );
+            }
+            format!(
+                "Não há projeto registrado com o nome ou id {query:?}. Use {LIST} para ver a lista."
+            )
         })?;
         let grants = self.chat.grants(bot).map_err(|error| error.to_string())?;
         if grants.iter().any(|grant| grant.id == repo.id) {
@@ -553,7 +608,7 @@ impl ToolHandler for BotTools {
         };
         let bot = session.bot();
         let outcome = match tool {
-            LIST => self.list(bot),
+            LIST => self.list(bot, &arguments),
             READ_SELF => self.read_self(&session),
             ADJUST_SELF => self.adjust_self(&session, &arguments),
             ATTACH_IMAGE => self.attach_image(&session, &arguments),
@@ -618,7 +673,7 @@ fn worker_start() -> Value {
             "properties": {
                 "memberId": { "type": "string" },
                 "agent": { "type": "string", "enum": crate::orchestration::tools::AGENTS },
-                "worktree": { "type": "string", "enum": ["new", "current"] },
+                "worktree": { "type": "string", "enum": ["new", "current", "previous"], "description": "Use previous to restart a stopped member in its last checkout, without cloning another." },
                 "model": { "type": "string", "description": "A model name the agent accepts, if the user named one. Not for OpenCode." },
             },
             "required": ["memberId", "agent", "worktree"],
@@ -722,8 +777,8 @@ fn own_definitions() -> Vec<Value> {
         }),
         json!({
             "name": LIST,
-            "description": "Lista os projetos registrados no Lynx, com o id de cada um e se você já pode acessá-los para ler e coordenar workers.",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "Lista os projetos registrados, o contexto padrão e o que você pode acessar. Passe projectId para listar worktrees e hosts exatos de um projeto já aprovado. Não use nomes aproximados para delegar.",
+            "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } } },
         }),
         json!({
             "name": MEMORY,
@@ -992,7 +1047,10 @@ mod tests {
             json!({ "kind": "project", "items": ["lynx"], "reason": "preciso ler o código" }),
         );
         assert!(!failed, "{asked}");
-        assert!(asked.contains("Pedi à pessoa: ler lynx"), "{asked}");
+        assert!(
+            asked.contains("Pedi à pessoa: acessar lynx e coordenar workers"),
+            "{asked}"
+        );
         let announced = announced.lock().expect("lock");
         assert_eq!(announced.len(), 1);
         assert!(
@@ -1042,7 +1100,10 @@ mod tests {
             json!({ "kind": "project", "items": ["lynx"], "reason": "preciso" }),
         );
         assert!(!failed);
-        assert!(answer.contains("já pode ler"), "{answer}");
+        assert!(
+            answer.contains("já pode acessar lynx") && answer.contains("coordenar workers"),
+            "{answer}"
+        );
     }
 
     #[test]
@@ -1203,6 +1264,12 @@ mod tests {
     #[test]
     fn a_bot_leaves_an_allowed_command_running_and_looks_at_it_and_stops_it() {
         let (root, tools, bot, _announced) = setup(Vec::new());
+        crate::bots::bot_execution_policy::set_mode(
+            &root.path().join("bots"),
+            &bot,
+            crate::bots::bot_execution_policy::ExecutionMode::Legacy,
+        )
+        .expect("using legacy command rules explicitly");
         command_permissions::allow(&root.path().join("bots"), &bot, &["minha-cli *".to_owned()])
             .expect("allowed");
 
@@ -1231,6 +1298,12 @@ mod tests {
     #[test]
     fn a_command_the_person_did_not_allow_does_not_start_and_says_how_to_ask() {
         let (root, tools, bot, _announced) = setup(Vec::new());
+        crate::bots::bot_execution_policy::set_mode(
+            &root.path().join("bots"),
+            &bot,
+            crate::bots::bot_execution_policy::ExecutionMode::Legacy,
+        )
+        .expect("using legacy command rules explicitly");
         command_permissions::allow(&root.path().join("bots"), &bot, &["minha-cli *".to_owned()])
             .expect("allowed");
 
@@ -1246,6 +1319,23 @@ mod tests {
             json!({ "command": "rm -rf x" }),
         );
         assert!(answer.contains("bot_request"), "{answer}");
+        let (_, status) = call(&tools, &bot, COMMANDS_STATUS, json!({}));
+        assert!(status.contains("nenhum comando"), "{status}");
+    }
+
+    #[test]
+    fn a_new_bot_does_not_run_legacy_background_commands_even_with_saved_patterns() {
+        let (root, tools, bot, _announced) = setup(Vec::new());
+        command_permissions::allow(&root.path().join("bots"), &bot, &["minha-cli *".to_owned()])
+            .expect("stored legacy rule");
+        let (failed, error) = call(
+            &tools,
+            &bot,
+            START_COMMAND,
+            json!({ "command": "minha-cli serve" }),
+        );
+        assert!(failed);
+        assert!(error.contains("lynx_task_command"));
         let (_, status) = call(&tools, &bot, COMMANDS_STATUS, json!({}));
         assert!(status.contains("nenhum comando"), "{status}");
     }
@@ -1283,47 +1373,81 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_asks_to_start_agents_only_in_a_project_it_reads_and_not_again_once_allowed() {
+    fn the_legacy_worker_request_asks_for_the_same_project_grant_once() {
         let (root, tools, bot, announced) = setup(vec![repo("r1", "lynx")]);
         let bots = root.path().join("bots");
-        let ask = json!({ "kind": "workers", "items": ["lynx"], "reason": "vou revisar o PR" });
+        let ask = json!({ "kind": "workers", "items": ["r1"], "reason": "vou revisar o PR" });
 
         let (failed, answer) = call(&tools, &bot, REQUEST, ask.clone());
-        assert!(failed, "it does not read the project yet");
-        assert!(answer.contains("não lê lynx"), "{answer}");
-
-        bot_folder::grant(
-            &bots,
-            &bot,
-            Grant {
-                id: "r1".to_owned(),
-                name: "lynx".to_owned(),
-            },
-        )
-        .expect("granted");
-        let (failed, asked) = call(&tools, &bot, REQUEST, ask.clone());
-        assert!(!failed, "{asked}");
-        assert!(asked.contains("lançar agentes em lynx"), "{asked}");
-        assert_eq!(announced.lock().expect("lock").len(), 1);
+        assert!(
+            !failed && answer.contains("acessar lynx e coordenar workers"),
+            "{answer}"
+        );
         let kept = thread_conversation(&bots.join(&bot))
             .expect("the conversation")
             .into_iter()
             .find_map(|turn| turn.request)
             .expect("the request is kept");
-        assert_eq!(kept.kind, RequestKind::Workers);
+        assert_eq!(kept.kind, RequestKind::Project);
         assert_eq!(kept.repo_id.as_deref(), Some("r1"));
+        assert_eq!(announced.lock().expect("lock").len(), 1);
 
-        bot_folder::grant_workers(
+        bot_folder::grant(
             &bots,
             &bot,
             Grant {
-                id: "r1".to_owned(),
-                name: "lynx".to_owned(),
+                id: "r1".into(),
+                name: "lynx".into(),
             },
         )
-        .expect("allowed");
+        .unwrap();
         let (failed, answer) = call(&tools, &bot, REQUEST, ask);
-        assert!(!failed && answer.contains("já pode lançar"), "{answer}");
+        assert!(
+            !failed && answer.contains("já pode acessar lynx"),
+            "{answer}"
+        );
+        assert_eq!(announced.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn workspace_listing_exposes_exact_destinations_only_after_a_grant() {
+        let (root, tools, bot, _) = setup(vec![repo("r1", "lynx"), repo("r2", "lynx")]);
+        let bots = root.path().join("bots");
+        bot_folder::edit_settings(&bots, &bot, |settings| {
+            settings.default_project_id = Some("r1".into());
+        })
+        .unwrap();
+        let (failed, listing) = call(&tools, &bot, LIST, json!({}));
+        assert!(
+            !failed && listing.contains("contexto padrão (não concede acesso)"),
+            "{listing}"
+        );
+        assert!(!listing.contains("acesso liberado"));
+        let (failed, _) = call(&tools, &bot, LIST, json!({ "projectId": "r1" }));
+        assert!(failed);
+
+        let (failed, reason) = call(
+            &tools,
+            &bot,
+            REQUEST,
+            json!({ "kind": "project", "items": ["lynx"], "reason": "preciso ler" }),
+        );
+        assert!(failed && reason.contains("mais de um projeto"), "{reason}");
+        bot_folder::grant(
+            &bots,
+            &bot,
+            Grant {
+                id: "r1".into(),
+                name: "lynx".into(),
+            },
+        )
+        .unwrap();
+        let (failed, listing) = call(&tools, &bot, LIST, json!({ "projectId": "r1" }));
+        assert!(!failed);
+        assert_eq!(
+            serde_json::from_str::<Value>(&listing).unwrap()["projectId"],
+            "r1"
+        );
     }
 
     #[test]

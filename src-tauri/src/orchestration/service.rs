@@ -13,6 +13,7 @@ use thiserror::Error;
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
 use crate::agents::launch_line::unattended_settings;
+use crate::bots::bot_access::ProjectTarget;
 use crate::bots::bot_bridge::bot_of_session;
 use crate::bots::conversation_key::SessionKey;
 use crate::config::app_config::{AgentEffort, OrchestrationConfig};
@@ -72,7 +73,7 @@ impl WorkerWorktree {
         match text {
             "new" => Some(Self::New),
             "current" => Some(Self::Current),
-            // `Same` is not something a caller names: only a replacement uses it.
+            "previous" => Some(Self::Same),
             _ => None,
         }
     }
@@ -119,6 +120,49 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn allow_start(&self, _coordinator: &str, _worktree: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Resolves a registered, authorized target for a bot (defaults are context, not permission).
+    fn bot_target(
+        &self,
+        _caller: &str,
+        target: Option<&ProjectTarget>,
+    ) -> Result<Option<String>, String> {
+        if target.is_some() {
+            return Err("Project targeting is unavailable on this host.".into());
+        }
+        Ok(None)
+    }
+    /// App hosts can refuse unrestricted workers, independently of the project grant.
+    fn worker_access(
+        &self,
+        _caller: &str,
+        _member: &str,
+        _worktree: &str,
+        _consume: bool,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn task_command(
+        &self,
+        _caller: &str,
+        _worktree: &str,
+        _argv: &[String],
+    ) -> Result<std::process::Output, String> {
+        Err("Isolated task commands are not available on this host.".into())
+    }
+    fn bind_one_task_session(&self, _session: &str, _caller: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn check_worker_continuation(
+        &self,
+        _caller: &str,
+        _worktree: &str,
+        _session: &str,
+        _retask: bool,
+        _running_task: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    fn close_one_task_session(&self, _session: &str) {}
     /// Whether the agent is on in Lynx's settings: its hooks and tools are in, so a worker can report back.
     fn agent_on(&self, _harness: HarnessId) -> bool {
         true
@@ -464,10 +508,21 @@ impl Orchestration {
     /// Adds members under one of the caller's orchestrators as one change: the whole list is checked before any member
     /// is written. A member may wait for another of the list by its key. A member that asks to start starts now when
     /// what it waits for is done; otherwise its agent is kept and its worker starts once it is released.
+    #[cfg(test)]
     pub fn add_members(
         &self,
         caller: &str,
         parent: Option<&str>,
+        members: Vec<NewMember>,
+    ) -> Result<Vec<AddedMember>, OrchestrationError> {
+        self.add_members_at(caller, parent, None, members)
+    }
+
+    pub fn add_members_at(
+        &self,
+        caller: &str,
+        parent: Option<&str>,
+        target: Option<&ProjectTarget>,
         members: Vec<NewMember>,
     ) -> Result<Vec<AddedMember>, OrchestrationError> {
         if members.is_empty() {
@@ -475,20 +530,54 @@ impl Orchestration {
                 "a member list needs at least one member".to_owned(),
             ));
         }
-        let parent = self.parent_under(caller, parent)?;
+        self.ensure_enabled()?;
+        if parent.is_some() && target.is_some() {
+            return Err(OrchestrationError::InvalidText(
+                "Use either parentId or target, not both.".into(),
+            ));
+        }
         for member in &members {
             if member.task.trim().is_empty() {
                 return Err(OrchestrationError::InvalidText(
                     "a member needs a task: say what it must do".to_owned(),
                 ));
             }
-            if member.start {
-                let agent = member.agent.ok_or_else(|| {
-                    OrchestrationError::InvalidText(format!(
-                        "a member that starts needs its agent: name one of {}",
-                        AGENTS.join(", ")
-                    ))
-                })?;
+            if member.start && member.agent.is_none() {
+                return Err(OrchestrationError::InvalidText(format!(
+                    "a member that starts needs its agent: name one of {}",
+                    AGENTS.join(", ")
+                )));
+            }
+        }
+        let route = if parent.is_none() {
+            self.host
+                .bot_target(caller, target)
+                .map_err(OrchestrationError::Host)?
+        } else {
+            None
+        };
+        let parent = match route {
+            Some(ref tree) => {
+                let parents = self.orchestrators(caller)?;
+                let candidates: Vec<_> = parents
+                    .into_iter()
+                    .filter(|parent| &parent.worktree == tree)
+                    .collect();
+                match candidates.as_slice() {
+                    [only] => only.clone(),
+                    _ => return Err(OrchestrationError::NotAnOrchestrator),
+                }
+            }
+            None => self.parent_under(caller, parent)?,
+        };
+        // The grant is checked again before writing members, including queued members.
+        self.host
+            .allow_start(caller, &parent.worktree)
+            .map_err(OrchestrationError::Host)?;
+        for member in &members {
+            if member.start
+                && let Some(agent) = member.agent
+            {
                 self.check_can_launch(caller, &parent.worktree, agent, None)?;
             }
         }
@@ -587,11 +676,18 @@ impl Orchestration {
                         .any(|other| &other.id == id && other.task_state == Some(TaskState::Done))
                 })
         }) {
-            let caller = member
+            let parent = member
                 .parent_id
                 .as_deref()
-                .and_then(|parent| members.iter().find(|other| other.id == parent))
-                .and_then(|parent| parent.session_id.clone());
+                .and_then(|parent| members.iter().find(|other| other.id == parent));
+            let caller = match parent {
+                Some(parent) if parent.kind == TeamMemberKind::Bot => self
+                    .team
+                    .notify_session_of(&member.id)?
+                    .filter(|origin| bot_of_session(origin).as_ref() == parent.bot_id.as_ref()),
+                Some(parent) => parent.session_id.clone(),
+                None => None,
+            };
             let (Some(caller), Some(harness)) = (caller, member.harness) else {
                 continue;
             };
@@ -665,7 +761,14 @@ impl Orchestration {
         let parents = self.orchestrators(caller)?;
         let member = self.child_of(&parents, member_ref)?;
         self.check_can_start(&member)?;
-        self.launch(caller, &member, harness, worktree, setup, false)
+        self.launch(
+            caller,
+            &member,
+            harness,
+            worktree,
+            setup,
+            worktree == WorkerWorktree::Same,
+        )
     }
 
     /// The member's task is pending, has text, and everything it waits for is done.
@@ -810,6 +913,13 @@ impl Orchestration {
                 .clone()
                 .ok_or(OrchestrationError::NoWorker)?,
             WorkerWorktree::New => {
+                if self
+                    .host
+                    .worker_access(caller, &member.id, &project, false)
+                    .map_err(OrchestrationError::Host)?
+                {
+                    return Err(OrchestrationError::Host("A one-task host grant is bound to its exact worktree. Choose current, or first register the intended worktree.".into()));
+                }
                 let name = format!(
                     "lynx-task-{}",
                     member.id.chars().take(8).collect::<String>()
@@ -830,6 +940,10 @@ impl Orchestration {
         // Check the execution key too. A replacement must not inherit an unregistered target.
         self.host
             .allow_start(caller, &execution)
+            .map_err(OrchestrationError::Host)?;
+        let one_task = self
+            .host
+            .worker_access(caller, &member.id, &execution, true)
             .map_err(OrchestrationError::Host)?;
         let remote = crate::remote::workspace_view::worktree_id_for_key(&execution)
             .map_err(OrchestrationError::Host)?
@@ -866,6 +980,12 @@ impl Orchestration {
             {
                 self.host.stop(&session);
                 return Err(error.into());
+            }
+            if one_task {
+                if let Err(error) = self.host.bind_one_task_session(&session, caller) {
+                    self.host.stop(&session);
+                    return Err(OrchestrationError::Host(error));
+                }
             }
             self.turns
                 .lock()
@@ -912,6 +1032,12 @@ impl Orchestration {
             self.host.stop(&session);
             return Err(error.into());
         }
+        if one_task {
+            if let Err(error) = self.host.bind_one_task_session(&session, caller) {
+                self.host.stop(&session);
+                return Err(OrchestrationError::Host(error));
+            }
+        }
         if harness == HarnessId::Opencode {
             // OpenCode's --prompt only fills its input; Enter is sent once the prompt shows there.
             self.host
@@ -926,6 +1052,34 @@ impl Orchestration {
             session_id: session,
             worktree_path: execution,
         })
+    }
+
+    /// Runs an isolated command for the exact assignment and originating conversation.
+    pub fn run_task_command(
+        &self,
+        caller: &str,
+        member_id: &str,
+        worktree: &str,
+        argv: &[String],
+    ) -> Result<std::process::Output, OrchestrationError> {
+        let bot = bot_of_session(caller).ok_or(OrchestrationError::NotAnOrchestrator)?;
+        let parents = self.orchestrators(caller)?;
+        let member = self.child_of(&parents, member_id)?;
+        if member.id != member_id {
+            return Err(OrchestrationError::InvalidText(
+                "Use the exact member id.".into(),
+            ));
+        }
+        let row = self.team.bot_work(&bot, Some(caller))?.into_iter().find(|row| {
+            !row.archived && !row.waiting && row.member_id == member_id && row.execution_worktree == worktree
+                && matches!(row.task_state, Some(TaskState::Pending | TaskState::Running))
+        }).ok_or_else(|| OrchestrationError::Host("Use a current assignment from this conversation and its exact registered worktree.".into()))?;
+        self.host
+            .allow_start(caller, &row.execution_worktree)
+            .map_err(OrchestrationError::Host)?;
+        self.host
+            .task_command(caller, &row.execution_worktree, argv)
+            .map_err(OrchestrationError::Host)
     }
 
     /// Gives a member a new task. A worker that is still there takes it in its own session, with what it already
@@ -957,6 +1111,13 @@ impl Orchestration {
         };
         // A reused worker starts the task too, so the task's waits hold for it as well.
         self.check_can_start(&new)?;
+        let worktree = member
+            .execution_worktree
+            .as_deref()
+            .unwrap_or(&member.worktree);
+        self.host
+            .allow_start(caller, worktree)
+            .map_err(OrchestrationError::Host)?;
         if !alive {
             self.team
                 .retask(&member.id, &task, acceptance, TaskState::Pending, caller)?;
@@ -974,10 +1135,6 @@ impl Orchestration {
             followed_by(&followed_by(&worker_task(&new, false), &notes), &results)
         );
         let role = self.team.role_prompt(&member.role)?;
-        let worktree = member
-            .execution_worktree
-            .as_deref()
-            .unwrap_or(&member.worktree);
         let remote = crate::remote::workspace_view::worktree_id_for_key(worktree)
             .map_err(OrchestrationError::Host)?
             .is_some();
@@ -992,12 +1149,22 @@ impl Orchestration {
         } else {
             worker_prompt(harness, role.as_deref(), &task_for_worker)
         };
-        if remote {
-            self.host
-                .allow_start(caller, worktree)
-                .map_err(OrchestrationError::Host)?;
+        if self
+            .host
+            .worker_access(caller, &member.id, worktree, false)
+            .map_err(OrchestrationError::Host)?
+        {
+            return Err(OrchestrationError::Host(
+                "A one-task host permission cannot be reused for another assignment.".into(),
+            ));
         }
+        self.host
+            .check_worker_continuation(caller, worktree, session, true, false)
+            .map_err(OrchestrationError::Host)?;
         self.wait_until_ready(session)?;
+        self.host
+            .allow_start(caller, worktree)
+            .map_err(OrchestrationError::Host)?;
         self.host
             .send_pasted(session, &text)
             .map_err(OrchestrationError::Host)?;
@@ -1298,6 +1465,7 @@ impl Orchestration {
         self.team
             .record_report(&worker.id, outcome.task_state(), &message)?;
         self.attach_changes(&message.id, changes);
+        self.host.close_one_task_session(worker_session);
         // A member that waited for this task may start now; a start that fails leaves it pending.
         self.start_released()?;
         // The worker's card shows Done from this report, even while its process still runs.
@@ -1964,6 +2132,7 @@ impl Orchestration {
             .session_id
             .clone()
             .ok_or(OrchestrationError::NoWorker)?;
+        self.check_continuation(caller, &member, &session)?;
         let text = text.trim();
         if text.is_empty() || text.chars().count() > MAX_REPLY || text.chars().any(char::is_control)
         {
@@ -1979,6 +2148,33 @@ impl Orchestration {
         self.host
             .send(&session, text)
             .map_err(OrchestrationError::Host)
+    }
+
+    fn check_continuation(
+        &self,
+        caller: &str,
+        member: &TeamMember,
+        session: &str,
+    ) -> Result<(), OrchestrationError> {
+        if bot_of_session(caller).is_some() {
+            let worktree = member
+                .execution_worktree
+                .as_deref()
+                .unwrap_or(&member.worktree);
+            self.host
+                .allow_start(caller, worktree)
+                .map_err(OrchestrationError::Host)?;
+            self.host
+                .check_worker_continuation(
+                    caller,
+                    worktree,
+                    session,
+                    false,
+                    member.task_state == Some(TaskState::Running),
+                )
+                .map_err(OrchestrationError::Host)?;
+        }
+        Ok(())
     }
 
     /// Types `text` into a running worker and waits for its answer, within `wait` in all. The question waits behind
@@ -1998,6 +2194,7 @@ impl Orchestration {
             .session_id
             .clone()
             .ok_or(OrchestrationError::NoWorker)?;
+        self.check_continuation(caller, &member, &session)?;
         let from = member
             .parent_id
             .clone()

@@ -51,6 +51,11 @@ impl ChatGptBot {
         })
     }
 
+    /// Enables discovery of configured tools only after the account has given plan access.
+    pub(super) fn ensure_plan_access(&self) -> Result<(), String> {
+        self.authorize().map(|_| ()).map_err(|(_, message)| message)
+    }
+
     pub(super) fn models(&self) -> BotModelCatalog {
         match self.authorize() {
             Ok(token) => match chatgpt_engine::list_models(&token) {

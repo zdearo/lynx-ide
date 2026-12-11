@@ -657,6 +657,7 @@ export function installMockTauri(scenario: string): void {
     }
     return list;
   };
+  const mockDefaultProjects = new Map<string, string>();
   const mockGrants = new Map<string, { id: string; name: string }[]>();
   let mockJevKey = false;
   const mockCommands = new Map<string, string[]>();
@@ -664,7 +665,10 @@ export function installMockTauri(scenario: string): void {
   const mockBotWorkers = new Map<string, WorkerRow[]>();
   const mockRunning = new Map<string, RunningCommand[]>();
   const mockActivity = new Map<string, ActivityRun[]>();
-  const mockSkills = new Map<string, { name: string; description: string }[]>();
+  const mockSkills = new Map<
+    string,
+    { name: string; description: string; enabled: boolean }[]
+  >();
   const mockMcp = new Map<
     string,
     { name: string; kind: "command" | "url"; target: string }[]
@@ -2668,6 +2672,38 @@ export function installMockTauri(scenario: string): void {
           };
           return detail;
         }
+        case "bots_home_list":
+          return { topics: [], reports: [] };
+        case "bots_home_read":
+          return {
+            text: mockInstructions.get(String(args.id)) ?? "",
+            revision: "fixture-revision",
+          };
+        case "bots_connections":
+          return { connections: [], signingSecret: null };
+        case "bots_execution_settings":
+          return {
+            mode: "worktree",
+            isolationError: "Isolation is unavailable in the browser fixture.",
+            alwaysHosts: [],
+            tasks: [],
+          };
+        case "bots_default_project":
+          return mockDefaultProjects.get(String(args.id)) ?? null;
+        case "bots_set_default_project": {
+          const id = String(args.id);
+          const project =
+            typeof args.projectId === "string" ? args.projectId : null;
+          if (project && !repos.some((repo) => repo.id === project)) {
+            throw {
+              kind: "unknownRepo",
+              message: "The project is not registered.",
+            };
+          }
+          if (project) mockDefaultProjects.set(id, project);
+          else mockDefaultProjects.delete(id);
+          return null;
+        }
         case "bots_update_setup": {
           const id = String(args.id);
           const setup = args.setup as BotSetup;
@@ -2836,11 +2872,31 @@ export function installMockTauri(scenario: string): void {
           return structuredClone(kept);
         }
         case "bots_skills":
+          return structuredClone(
+            (mockSkills.get(String(args.id)) ?? []).filter(
+              (skill) => skill.enabled,
+            ),
+          );
+        case "bots_skills_inventory":
           return structuredClone(mockSkills.get(String(args.id)) ?? []);
-        case "bots_skill_add": {
+        case "bots_skill_preview":
+        case "bots_skill_inspect": {
+          const name = String(
+            args.name ?? String(args.path).split("/").pop() ?? "skill",
+          );
+          return {
+            name,
+            files: ["SKILL.md", "examples/review.md"],
+            markdown: `---\nname: ${name}\ndescription: Skill ${name}\n---\nReview the change and summarize the checks.`,
+            digest: `review:${name}`,
+          };
+        }
+        case "bots_skill_add":
+        case "bots_skill_install_reviewed": {
           const id = String(args.id);
-          // The mock names the skill after the folder the picker returned.
-          const name = String(args.path).split("/").pop() ?? "skill";
+          const name = String(
+            args.name ?? String(args.path).split("/").pop() ?? "skill",
+          );
           const skills = mockSkills.get(id) ?? [];
           if (skills.some((skill) => skill.name === name)) {
             throw {
@@ -2848,7 +2904,29 @@ export function installMockTauri(scenario: string): void {
               message: "the bot already has a skill with that name",
             };
           }
-          const next = [...skills, { name, description: `Skill ${name}` }];
+          if (
+            command === "bots_skill_install_reviewed" &&
+            args.digest !== `review:${name}`
+          ) {
+            throw {
+              kind: "invalidBot",
+              message: "the skill changed after review",
+            };
+          }
+          const next = [
+            ...skills,
+            { name, description: `Skill ${name}`, enabled: true },
+          ];
+          mockSkills.set(id, next);
+          return structuredClone(next);
+        }
+        case "bots_skill_set_enabled": {
+          const id = String(args.id);
+          const next = (mockSkills.get(id) ?? []).map((skill) =>
+            skill.name === args.name
+              ? { ...skill, enabled: Boolean(args.enabled) }
+              : skill,
+          );
           mockSkills.set(id, next);
           return structuredClone(next);
         }
@@ -2928,6 +3006,19 @@ export function installMockTauri(scenario: string): void {
           return null;
         case "bots_mcp_servers":
           return structuredClone(mockMcp.get(String(args.id)) ?? []);
+        case "bots_mcp_probe": {
+          const found = (mockMcp.get(String(args.id)) ?? []).find(
+            (server) => server.name === args.name,
+          );
+          return found
+            ? { status: "connected", tools: ["read_docs"] }
+            : {
+                status: "failed",
+                message: "The MCP server is not configured.",
+              };
+        }
+        case "bots_mcp_review":
+        case "bots_mcp_add_reviewed":
         case "bots_mcp_add": {
           const id = String(args.id);
           let parsed: {
@@ -2944,13 +3035,34 @@ export function installMockTauri(scenario: string): void {
           const servers = new Map(
             (mockMcp.get(id) ?? []).map((server) => [server.name, server]),
           );
-          for (const [name, entry] of Object.entries(parsed.mcpServers ?? {})) {
-            servers.set(name, {
+          const incoming = Object.entries(parsed.mcpServers ?? {}).map(
+            ([name, entry]) => ({
               name,
-              kind: entry.url ? "url" : "command",
-              target: entry.url ?? entry.command ?? "",
-            });
+              kind: entry.url ? ("url" as const) : ("command" as const),
+              target: entry.url
+                ? new URL(entry.url).origin
+                : (entry.command ?? ""),
+            }),
+          );
+          if (command === "bots_mcp_review") {
+            return {
+              servers: incoming,
+              replacing: incoming
+                .filter((server) => servers.has(server.name))
+                .map((server) => server.name),
+              digest: "mock-reviewed-mcp",
+            };
           }
+          if (
+            command === "bots_mcp_add_reviewed" &&
+            args.digest !== "mock-reviewed-mcp"
+          ) {
+            throw {
+              kind: "invalidBot",
+              message: "the config changed after review",
+            };
+          }
+          for (const entry of incoming) servers.set(entry.name, entry);
           const next = [...servers.values()].sort((a, b) =>
             a.name.localeCompare(b.name),
           );

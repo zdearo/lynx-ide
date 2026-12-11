@@ -10,12 +10,14 @@ const TRANSITION_DURATION = 200;
 /** A full-height flex track. Only its width animates; the chat and header reflow in the same column. */
 export function BotInspectorDock({
   id,
+  label = copy.bots.activity.tab,
   open,
   width,
   max,
   children,
 }: {
   id: string;
+  label?: string;
   open: boolean;
   width: number;
   max: number;
@@ -58,7 +60,7 @@ export function BotInspectorDock({
         <div className="relative h-full overflow-hidden">
           <aside
             id={id}
-            aria-label={copy.bots.activity.tab}
+            aria-label={label}
             inert={!open}
             data-bot-inspector={open ? "docked" : undefined}
             className="absolute inset-y-0 left-0 flex min-h-0 flex-col border-l border-sidebar-border bg-sidebar text-sidebar-foreground"

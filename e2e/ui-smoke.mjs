@@ -6223,52 +6223,103 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .getByRole("button", { name: "Done", exact: true })
     .click();
 
-  // Skills and MCP servers are added from the details tab. The mock's folder picker returns a fixed folder.
+  // Skill import is reviewed and activation can be changed without uninstalling the skill.
   await sidePanel.getByRole("button", { name: /^Skills/ }).click();
   const skillsDialog = p.getByRole("dialog", { name: "Skills", exact: true });
-  await p.getByRole("button", { name: "Add skill", exact: true }).click();
-  const skills = p.getByRole("list", { name: "Skills", exact: true });
-  await skills.getByText("web-app", { exact: true }).waitFor({ timeout: 5000 });
+  await skillsDialog
+    .getByRole("button", { name: "Add skill", exact: true })
+    .click();
+  const skillReview = p.getByRole("dialog", {
+    name: "Review skill",
+    exact: true,
+  });
+  await skillReview.getByText("examples/review.md", { exact: true }).waitFor();
   check(
-    "a skill copied in from a folder is listed under the bot",
-    (await skills.getByText("web-app", { exact: true }).count()) === 1,
+    "review shows skill files and instructions before installing",
+    await skillReview
+      .getByText("Review the change", { exact: false })
+      .isVisible(),
   );
+  await skillReview
+    .getByRole("button", { name: "Install skill", exact: true })
+    .click();
+  const skills = p.getByRole("list", { name: "Skills", exact: true });
+  await skills.getByText("web-app", { exact: true }).waitFor();
+  const skillSwitch = skills.getByRole("switch", {
+    name: "Enable web-app",
+    exact: true,
+  });
+  await skillSwitch.click();
+  await skills.getByText("Disabled · Skill web-app", { exact: true }).waitFor();
+  check(
+    "disabling a skill retains its visible installed copy",
+    (await skillSwitch.getAttribute("aria-checked")) === "false",
+  );
+  await skillSwitch.click();
+  await skills.getByText("Enabled · Skill web-app", { exact: true }).waitFor();
   await skillsDialog.getByRole("button", { name: "Done", exact: true }).click();
+
   await sidePanel.getByRole("button", { name: /^MCP servers/ }).click();
   const serversDialog = p.getByRole("dialog", {
     name: "MCP servers",
     exact: true,
   });
-  await p.getByRole("button", { name: "Add servers", exact: true }).click();
-  const config = p.getByRole("textbox", { name: "Config", exact: true });
-  const addServers = p
-    .getByRole("dialog", { name: "Add MCP servers", exact: true })
-    .getByRole("button", {
-      name: "Add",
-      exact: true,
-    });
+  await serversDialog
+    .getByRole("button", { name: "Add server", exact: true })
+    .click();
+  const addDialog = p.getByRole("dialog", {
+    name: "Add MCP server",
+    exact: true,
+  });
+  const reviewButton = addDialog.getByRole("button", {
+    name: "Review connection",
+    exact: true,
+  });
+  await addDialog
+    .getByRole("tab", { name: "Import JSON", exact: true })
+    .click();
+  const config = addDialog.getByRole("textbox", { name: /^Config/ });
   await config.fill("não é json");
-  await addServers.click();
-  await p.getByRole("alert").waitFor({ timeout: 5000 });
+  await reviewButton.click();
+  await addDialog.getByRole("alert").waitFor();
   check(
-    "a config Lynx cannot read is refused in the dialog, which stays open",
-    (await addServers.isVisible()) &&
-      (await p.getByRole("alert").innerText()).includes("not valid JSON"),
+    "invalid imported JSON is refused without leaving the dialog",
+    (await reviewButton.isVisible()) &&
+      (await addDialog.getByRole("alert").innerText()).includes(
+        "not valid JSON",
+      ),
   );
-  await config.fill(
-    JSON.stringify({
-      mcpServers: { docs: { type: "http", url: "https://example.com/mcp" } },
-    }),
+
+  await addDialog.getByRole("tab", { name: "By URL", exact: true }).click();
+  await addDialog.getByRole("textbox", { name: /^Name/ }).fill("docs");
+  await addDialog
+    .getByRole("textbox", { name: "Server URL", exact: true })
+    .fill("https://example.com/mcp?token=fixture-not-visible");
+  await reviewButton.click();
+  const connectionReview = p.getByRole("dialog", {
+    name: "Review MCP connection",
+    exact: true,
+  });
+  await connectionReview
+    .getByText("https://example.com", { exact: true })
+    .waitFor();
+  check(
+    "the MCP review hides credentials in the endpoint",
+    !(await connectionReview.innerText()).includes("fixture-not-visible"),
   );
-  await addServers.click();
+  await connectionReview
+    .getByRole("button", { name: "Save server", exact: true })
+    .click();
   const servers = p.getByRole("list", { name: "MCP servers", exact: true });
-  await servers.getByText("docs", { exact: true }).waitFor({ timeout: 5000 });
+  await servers.getByText("Not tested", { exact: true }).waitFor();
+  await servers
+    .getByRole("button", { name: "Test connection: docs", exact: true })
+    .click();
+  await servers.getByText("Connected · 1 tool", { exact: true }).waitFor();
+  await servers.getByText("Available tools", { exact: true }).click();
   check(
-    "an MCP server added from a config is listed with the address it is called at",
-    (await serversDialog.isVisible()) &&
-      (await servers
-        .getByText("Calls https://example.com/mcp", { exact: true })
-        .count()) === 1,
+    "the MCP connection test lists discovered tool names",
+    await servers.getByText("read_docs", { exact: true }).isVisible(),
   );
   await p.getByRole("button", { name: "Remove docs", exact: true }).click();
   await p
@@ -6755,7 +6806,7 @@ await session("?mock=full", 1440, 840, async (p) => {
   });
   const area = p.locator("[data-bot-chat-area]");
   const dock = p.locator('[data-bot-inspector="docked"]');
-  const drawer = p.getByRole("dialog", { name: "Activity", exact: true });
+  const drawer = p.getByRole("dialog", { name: "Bot workspace", exact: true });
   await composer.fill("Draft kept across layouts");
   const measureDuringNextClick = async () =>
     p.evaluate(() => {
@@ -6810,6 +6861,49 @@ await session("?mock=full", 1440, 840, async (p) => {
         chat > final.chat + 8 && chat < initial.chat - 8 && track > 1,
     ) && opening.every(({ chat, header }) => Math.abs(chat - header) < 1),
     JSON.stringify(opening),
+  );
+
+  const activityTab = dock.getByRole("tab", { name: "Activity", exact: true });
+  const filesTab = dock.getByRole("tab", { name: "Files", exact: true });
+  await activityTab.focus();
+  await activityTab.press("ArrowRight");
+  // The shared Radix tabs hand off focus on the next tick.
+  await p.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("role") === "tab" &&
+      document.activeElement.textContent.trim() === "Files",
+  );
+  check(
+    "arrow keys focus the next bot panel without changing it",
+    (await activityTab.getAttribute("aria-selected")) === "true",
+  );
+  await filesTab.press("Enter");
+  await p.waitForFunction(
+    () =>
+      document.activeElement?.getAttribute("role") === "tab" &&
+      document.activeElement.getAttribute("aria-selected") === "true",
+  );
+  check(
+    "keyboard opens bot files without disturbing the chat",
+    (await filesTab.getAttribute("aria-selected")) === "true" &&
+      (await composer.inputValue()) === "Draft kept across layouts",
+  );
+  await dock.getByRole("tab", { name: "Tools", exact: true }).click();
+  await dock.getByRole("tab", { name: "Connections", exact: true }).click();
+  check(
+    "tools and connections are available without a settings dialog",
+    (await dock
+      .getByRole("tab", { name: "Connections", exact: true })
+      .getAttribute("aria-selected")) === "true" &&
+      (await p
+        .getByRole("dialog", { name: "Configuration", exact: true })
+        .count()) === 0,
+  );
+  await followWork(p).click();
+  check(
+    "Follow work returns directly to Activity from another inspector tab",
+    (await activityTab.getAttribute("aria-selected")) === "true" &&
+      (await dock.isVisible()),
   );
 
   await measureDuringNextClick();
@@ -7038,7 +7132,7 @@ await session("?mock=full", 1360, 600, async (p) => {
 
   await followWork(p).click();
   const workerList = p
-    .getByRole("complementary", { name: "Activity" })
+    .getByRole("complementary", { name: "Bot workspace", exact: true })
     .locator('[data-activity-group="working"]');
   await workerList.getByText(tasks[0], { exact: true }).waitFor();
   check(
@@ -9158,6 +9252,48 @@ await session("?mock=restore", 1200, 760, async (p) => {
       JSON.stringify(await sessionIds()) ===
         JSON.stringify(["ended-login-tests"]),
     JSON.stringify(await sessionIds()),
+  );
+});
+
+session("?mock=full", 1440, 840, async (p) => {
+  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const currentGrants = () =>
+    p.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("bots_grants", { id: "lead" }),
+    );
+  const before = await currentGrants();
+  await openBotConfig(p);
+  const row = botConfig(p).getByRole("button", { name: /^Default project/ });
+  await row.click();
+  const dialog = p.getByRole("dialog", {
+    name: "Default project",
+    exact: true,
+  });
+  await dialog.getByRole("combobox").click();
+  await p.getByRole("option", { name: "api-server", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  check(
+    "a bot default project is saved without granting the bot project access",
+    (await row.innerText()).includes("api-server") &&
+      JSON.stringify(await currentGrants()) === JSON.stringify(before),
+  );
+  await row.click();
+  const selected = dialog.getByRole("combobox");
+  await selected.getByText("api-server").waitFor();
+  await selected.click();
+  await p
+    .getByRole("option", { name: "No default project", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  check(
+    "the bot can return to no default project",
+    (await row.innerText()).includes("No default project"),
   );
 });
 

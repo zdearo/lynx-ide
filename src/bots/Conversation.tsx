@@ -31,6 +31,7 @@ import {
 import { BotAvatar } from "@/bots/BotAvatar";
 import { BotComposer } from "@/bots/BotComposer";
 import { BotMessageImage } from "@/bots/BotMessageImage";
+import { SaveBotReport } from "@/bots/home/SaveBotReport";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import {
   aroundMessage,
@@ -896,6 +897,19 @@ const Message = memo(function Message({
               className="ml-auto"
             />
           )}
+          {generative &&
+            !mine &&
+            !message.request &&
+            !message.stopped &&
+            !interrupted &&
+            drainKey === undefined &&
+            message.text.trim() && (
+              <SaveBotReport
+                botId={bot.id}
+                thread={thread}
+                message={message.id}
+              />
+            )}
         </div>
         {!mine && !message.request && (
           <BotRunActivity thread={thread} replyId={message.id} />

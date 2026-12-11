@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeftIcon,
@@ -20,6 +20,10 @@ import {
   originThread,
 } from "@/bots/activity/team-bot-threads";
 import { useBotWork } from "@/bots/activity/bot-work-store";
+import {
+  describeWorkLocation,
+  workLocationIndex,
+} from "@/bots/activity/work-location";
 import { Button } from "@/components/ui/button";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
@@ -47,6 +51,12 @@ export function BotWorkList({
   inspector?: "bot" | "channel";
 }) {
   const source = useBotWork(bot.id, origin);
+  const repos = useWorkspaceStore((state) => state.repos);
+  const worktrees = useWorkspaceStore((state) => state.worktrees);
+  const locations = useMemo(
+    () => workLocationIndex(repos, worktrees),
+    [repos, worktrees],
+  );
   const rows = worktree
     ? source.rows.filter((item) => item.teamWorktree === worktree)
     : source.rows;
@@ -66,6 +76,14 @@ export function BotWorkList({
           bot={bot.id}
           origin={origin}
           unavailable={source.unavailable}
+          executionLocation={describeWorkLocation(
+            locations.get(item.executionWorktree),
+          )}
+          teamLocation={
+            item.executionWorktree === item.teamWorktree
+              ? null
+              : describeWorkLocation(locations.get(item.teamWorktree))
+          }
           onBack={() => setSelected(null)}
         />
       ) : (
@@ -120,7 +138,10 @@ export function BotWorkList({
                           {row.task || row.role}
                         </span>
                         <span className="block truncate text-meta text-muted-foreground">
-                          {text.workerStatus[row.status]}
+                          {text.workerStatus[row.status]} ·{" "}
+                          {describeWorkLocation(
+                            locations.get(row.executionWorktree),
+                          )}
                         </span>
                       </span>
                       <CaretRightIcon
@@ -189,6 +210,8 @@ function BotWorkDetail({
   bot,
   origin,
   unavailable,
+  executionLocation,
+  teamLocation,
   onBack,
 }: {
   id: string;
@@ -196,6 +219,8 @@ function BotWorkDetail({
   bot: string;
   origin: string | null;
   unavailable: boolean;
+  executionLocation: string;
+  teamLocation: string | null;
   onBack: () => void;
 }) {
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
@@ -272,6 +297,22 @@ function BotWorkDetail({
           {text.workerStatus[item.status]} · {item.role}
         </span>
       </div>
+      <dl className="grid gap-1 text-meta text-muted-foreground">
+        <div>
+          <dt className="font-medium text-foreground">
+            {copy.bots.projectContext.execution}
+          </dt>
+          <dd className="break-words">{executionLocation}</dd>
+        </div>
+        {teamLocation && (
+          <div>
+            <dt className="font-medium text-foreground">
+              {copy.bots.projectContext.team}
+            </dt>
+            <dd className="break-words">{teamLocation}</dd>
+          </div>
+        )}
+      </dl>
       {unavailable && (
         <p className="text-meta text-muted-foreground">{text.unavailable}</p>
       )}

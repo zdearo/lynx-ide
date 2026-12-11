@@ -1,0 +1,892 @@
+//! Inbound connector rules owned by the person. The desktop only initiates outbound calls.
+//! External payloads never become bot instructions or commands: the first action is a receipt in
+//! the bot's inbox. No tokens are passed to an agent or included in the bot's home.
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use specta::Type;
+use tauri::{State, WebviewWindow};
+use url::Url;
+
+use super::bot_folder::{BotFolder, BotsRoot};
+use crate::error::{AppError, IpcError};
+use crate::process::blocking_task::run_blocking;
+
+const MAX_CONNECTIONS: usize = 24;
+const MAX_RECENT: usize = 50;
+const MAX_STORE: u64 = 512 * 1024;
+const RESPONSE_LIMIT: u64 = 128 * 1024;
+const INCARNATION_FILE: &str = ".connections-owner";
+const INCARNATION_LEN: usize = 32;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionKind {
+    Generic,
+    Github,
+}
+
+#[derive(Clone, Deserialize, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDelivery {
+    pub id: u32,
+    pub at: u32,
+    pub kind: DeliveryKind,
+    pub run_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, Type, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DeliveryKind {
+    Test,
+    Received,
+}
+
+#[derive(Clone, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionView {
+    pub id: String,
+    pub relay: String,
+    pub url: String,
+    pub kind: ConnectionKind,
+    pub repo: String,
+    pub enabled: bool,
+    pub tested: bool,
+    pub recent: Vec<ConnectionDelivery>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Connection {
+    bot: String,
+    // Slugs are reusable. Older draft entries without a marker must never transfer on reuse.
+    #[serde(default)]
+    incarnation: String,
+    token: String,
+    #[serde(default)]
+    generation: u64,
+    view: ConnectionView,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    id: String,
+    control_token: String,
+    signing_secret: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rotated {
+    signing_secret: String,
+}
+
+#[derive(Deserialize)]
+struct Readback {
+    enabled: bool,
+    tested: bool,
+    deliveries: Vec<WireDelivery>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireDelivery {
+    id: u32,
+    at: u32,
+    kind: DeliveryKind,
+    run_id: Option<u64>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ConnectionAction {
+    List,
+    Create {
+        relay: String,
+        token: String,
+        kind: ConnectionKind,
+        repo: String,
+    },
+    Test {
+        id: String,
+    },
+    SetEnabled {
+        id: String,
+        enabled: bool,
+    },
+    Rotate {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+    Refresh {
+        id: String,
+    },
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionUpdate {
+    pub connections: Vec<ConnectionView>,
+    pub signing_secret: Option<String>,
+}
+
+pub struct BotConnections {
+    path: PathBuf,
+    access: Mutex<()>,
+    agent: ureq::Agent,
+}
+
+impl BotConnections {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            access: Mutex::new(()),
+            agent: ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .build()
+                .new_agent(),
+        }
+    }
+
+    pub fn start(self: &Arc<Self>, bots: Arc<BotsRoot>) {
+        let service = Arc::clone(self);
+        let started = std::thread::Builder::new()
+            .name("lynx-bot-relay".into())
+            .spawn(move || {
+                // No connection means no HTTP work. Round-robin across enabled rules so a slow
+                // host doesn't hold up UI operations or create concurrent requests.
+                let mut cursor = 0usize;
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    let active = service.active();
+                    if let Ok(active) = active
+                        && !active.is_empty()
+                    {
+                        let selected = &active[cursor % active.len()];
+                        cursor = cursor.wrapping_add(1);
+                        if let Ok(folder) = BotFolder::existing(&bots.0, &selected.bot)
+                            && read_incarnation(folder.dir()).ok().flatten().as_deref()
+                                == Some(selected.incarnation.as_str())
+                        {
+                            let _ = service.refresh(selected);
+                        }
+                    }
+                }
+            });
+        if started.is_err() {
+            log::warn!("could not start bot connector polling");
+        }
+    }
+
+    fn active(&self) -> Result<Vec<Connection>, AppError> {
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|row| row.view.enabled)
+            .collect())
+    }
+
+    fn load(&self) -> Result<Vec<Connection>, AppError> {
+        let file = match fs::File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(STORE),
+        };
+        let mut bytes = Vec::new();
+        file.take(MAX_STORE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| STORE)?;
+        if bytes.len() as u64 > MAX_STORE {
+            return Err(STORE);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| STORE)
+    }
+
+    fn save(&self, rows: &[Connection]) -> Result<(), AppError> {
+        let bytes = serde_json::to_vec(rows).map_err(|_| STORE)?;
+        crate::private_file::write(&self.path, &bytes).map_err(|_| STORE)
+    }
+
+    fn call<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<T, AppError> {
+        let auth = format!("Bearer {token}");
+        let mut response = match body {
+            Some(body) => self
+                .agent
+                .post(url)
+                .header("authorization", &auth)
+                .header("content-type", "application/json")
+                .send(body.to_string()),
+            None => self.agent.get(url).header("authorization", &auth).call(),
+        }
+        .map_err(|_| AppError::ChangeRefused("Relay unavailable. Check its address and TLS."))?;
+        match response.status().as_u16() {
+            200..=299 => {}
+            401 | 403 => {
+                return Err(AppError::ChangeRefused(
+                    "Relay rejected the supplied credential.",
+                ));
+            }
+            404 => {
+                return Err(AppError::ChangeRefused(
+                    "The connection does not exist on this relay.",
+                ));
+            }
+            409 => {
+                return Err(AppError::ChangeRefused(
+                    "The relay cannot apply this change. Test the connection first and check its limits.",
+                ));
+            }
+            _ => {
+                return Err(AppError::ChangeRefused(
+                    "The relay returned an unexpected response.",
+                ));
+            }
+        }
+        let mut bytes = Vec::new();
+        response
+            .body_mut()
+            .as_reader()
+            .take(RESPONSE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| FORMAT)?;
+        if bytes.len() as u64 > RESPONSE_LIMIT {
+            return Err(FORMAT);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| FORMAT)
+    }
+
+    fn get(&self, bot: &str, incarnation: &str, id: &str) -> Result<Connection, AppError> {
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        self.load()?
+            .into_iter()
+            .find(|row| row.matches_bot(bot, incarnation) && row.view.id == id)
+            .ok_or(AppError::ChangeRefused("Connection not found."))
+    }
+
+    fn refresh(&self, selected: &Connection) -> Result<(), AppError> {
+        let readback: Readback = self.call(&endpoint(selected, ""), &selected.token, None)?;
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        let mut rows = self.load()?;
+        let Some(row) = rows.iter_mut().find(|row| {
+            row.matches_bot(&selected.bot, &selected.incarnation) && row.view.id == selected.view.id
+        }) else {
+            return Ok(());
+        };
+        // A pull started before a local control change must not overwrite it.
+        if row.generation != selected.generation {
+            return Ok(());
+        }
+        if apply_readback(&mut row.view, readback) {
+            row.generation = row.generation.wrapping_add(1);
+            self.save(&rows)?;
+        }
+        Ok(())
+    }
+
+    fn create(
+        &self,
+        bot: &str,
+        incarnation: &str,
+        relay: &str,
+        admin: &str,
+        kind: ConnectionKind,
+        repo: &str,
+    ) -> Result<String, AppError> {
+        let relay = relay_origin(relay)?;
+        if !valid_hex(admin, 64) {
+            return Err(AppError::ChangeRefused(
+                "Enter the relay's 64-character administrator key.",
+            ));
+        }
+        let repo = match kind {
+            ConnectionKind::Generic => String::new(),
+            ConnectionKind::Github => repo_name(repo)?,
+        };
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        let mut rows = self.load()?;
+        // Do not connect to or reconfigure a retired bot's relay while creating a new owner's
+        // rule. Dropping stale same-slug metadata is local only.
+        rows.retain(|row| row.bot != bot || row.incarnation == incarnation);
+        if rows.len() >= MAX_CONNECTIONS {
+            return Err(AppError::ChangeRefused(
+                "Remove an existing connection before adding another.",
+            ));
+        }
+        let created: Created = self.call(
+            &format!("{relay}/v1/hooks"),
+            admin,
+            Some(json!({"kind":kind, "repo":repo})),
+        )?;
+        if !valid_hex(&created.id, 32)
+            || !valid_hex(&created.control_token, 64)
+            || !valid_hex(&created.signing_secret, 64)
+        {
+            return Err(FORMAT);
+        }
+        if rows.iter().any(|row| row.view.id == created.id) {
+            return Err(FORMAT);
+        }
+        let connection = Connection {
+            bot: bot.to_owned(),
+            incarnation: incarnation.to_owned(),
+            token: created.control_token,
+            generation: 0,
+            view: ConnectionView {
+                url: format!("{relay}/hooks/{}", created.id),
+                id: created.id,
+                relay,
+                kind,
+                repo,
+                enabled: false,
+                tested: false,
+                recent: Vec::new(),
+            },
+        };
+        rows.push(connection);
+        self.save(&rows)?;
+        Ok(created.signing_secret)
+    }
+
+    fn mutate(
+        &self,
+        bot: &str,
+        incarnation: &str,
+        action: ConnectionAction,
+    ) -> Result<ConnectionUpdate, AppError> {
+        let mut signing_secret = None;
+        match action {
+            ConnectionAction::List => {}
+            ConnectionAction::Create {
+                relay,
+                token,
+                kind,
+                repo,
+            } => {
+                signing_secret =
+                    Some(self.create(bot, incarnation, &relay, &token, kind, &repo)?);
+            }
+            ConnectionAction::Refresh { id } => {
+                self.refresh(&self.get(bot, incarnation, &id)?)?
+            }
+            action => {
+                let (id, suffix, body) = match &action {
+                    ConnectionAction::Test { id } => (id, "test", json!({})),
+                    ConnectionAction::SetEnabled { id, enabled } => {
+                        (id, "state", json!({"enabled":enabled}))
+                    }
+                    ConnectionAction::Rotate { id } => (id, "rotate", json!({})),
+                    ConnectionAction::Remove { id } => (id, "remove", json!({})),
+                    _ => return Err(FORMAT),
+                };
+                let _lock = self.access.lock().map_err(|_| BUSY)?;
+                let mut rows = self.load()?;
+                let Some(index) = rows
+                    .iter()
+                    .position(|row| row.matches_bot(bot, incarnation) && row.view.id == *id)
+                else {
+                    return Err(AppError::ChangeRefused("Connection not found."));
+                };
+                let row = &mut rows[index];
+                let uri = endpoint(row, suffix);
+                let reply = self.call::<Value>(&uri, &row.token, Some(body))?;
+                row.generation = row.generation.wrapping_add(1);
+                match action {
+                    ConnectionAction::Remove { .. } => {
+                        rows.remove(index);
+                    }
+                    ConnectionAction::Rotate { .. } => {
+                        let rotated: Rotated = serde_json::from_value(reply).map_err(|_| FORMAT)?;
+                        if !valid_hex(&rotated.signing_secret, 64) {
+                            return Err(FORMAT);
+                        }
+                        row.view.enabled = false;
+                        row.view.tested = false;
+                        signing_secret = Some(rotated.signing_secret);
+                    }
+                    ConnectionAction::SetEnabled { enabled, .. } => {
+                        if reply["enabled"].as_bool() != Some(enabled) {
+                            return Err(FORMAT);
+                        }
+                        row.view.enabled = enabled;
+                    }
+                    ConnectionAction::Test { .. } => {
+                        row.view.tested = true;
+                        // A failed read-back is not a failed test; the next refresh may retry it.
+                        if let Ok(readback) = self.call(&endpoint(row, ""), &row.token, None) {
+                            apply_readback(&mut row.view, readback);
+                        }
+                    }
+                    _ => return Err(FORMAT),
+                }
+                self.save(&rows)?;
+            }
+        }
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        Ok(ConnectionUpdate {
+            connections: self
+                .load()?
+                .into_iter()
+                .filter(|row| row.matches_bot(bot, incarnation))
+                .map(|row| row.view)
+                .collect(),
+            signing_secret,
+        })
+    }
+}
+
+impl Connection {
+    fn matches_bot(&self, bot: &str, incarnation: &str) -> bool {
+        !incarnation.is_empty() && self.bot == bot && self.incarnation == incarnation
+    }
+}
+
+/// A non-secret ownership marker, deleted with the bot directory. The connection credential stays
+/// outside this directory; merely knowing the marker does not authorize a remote request.
+fn read_incarnation(folder: &Path) -> Result<Option<String>, AppError> {
+    if !fs::symlink_metadata(folder).map_err(|_| STORE)?.is_dir() {
+        return Err(STORE);
+    }
+    let marker = folder.join(INCARNATION_FILE);
+    match fs::symlink_metadata(&marker) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Ok(meta) if meta.is_file() && meta.len() == INCARNATION_LEN as u64 => {}
+        _ => return Err(STORE),
+    }
+    let mut value = String::new();
+    fs::File::open(marker)
+        .map_err(|_| STORE)?
+        .take((INCARNATION_LEN + 1) as u64)
+        .read_to_string(&mut value)
+        .map_err(|_| STORE)?;
+    if !valid_hex(&value, INCARNATION_LEN) {
+        return Err(STORE);
+    }
+    Ok(Some(value))
+}
+
+fn create_incarnation(folder: &Path) -> Result<String, AppError> {
+    if let Some(incarnation) = read_incarnation(folder)? {
+        return Ok(incarnation);
+    }
+    let value = uuid::Uuid::new_v4().simple().to_string();
+    let mut staging = tempfile::NamedTempFile::new_in(folder).map_err(|_| STORE)?;
+    staging.write_all(value.as_bytes()).map_err(|_| STORE)?;
+    staging.as_file().sync_all().map_err(|_| STORE)?;
+    match staging.persist_noclobber(folder.join(INCARNATION_FILE)) {
+        Ok(_) => Ok(value),
+        Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+            read_incarnation(folder)?.ok_or(STORE)
+        }
+        Err(_) => Err(STORE),
+    }
+}
+
+fn apply_readback(view: &mut ConnectionView, readback: Readback) -> bool {
+    let changed_state = view.enabled != readback.enabled || view.tested != readback.tested;
+    view.enabled = readback.enabled;
+    view.tested = readback.tested;
+    let mut recent = readback.deliveries;
+    recent.sort_unstable_by_key(|item| std::cmp::Reverse(item.id));
+    recent.dedup_by_key(|item| item.id);
+    recent.truncate(MAX_RECENT);
+    let recent: Vec<_> = recent
+        .into_iter()
+        .map(|item| ConnectionDelivery {
+            id: item.id,
+            at: item.at,
+            kind: item.kind,
+            run_id: item.run_id.map(|id| id.to_string()),
+        })
+        .collect();
+    if view.recent == recent {
+        changed_state
+    } else {
+        view.recent = recent;
+        true
+    }
+}
+
+const BUSY: AppError = AppError::ChangeRefused("Could not lock bot connections.");
+const STORE: AppError = AppError::ChangeRefused("Could not read or save bot connections.");
+const FORMAT: AppError = AppError::ChangeRefused("Invalid response from the bot relay.");
+
+fn valid_hex(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn endpoint(row: &Connection, suffix: &str) -> String {
+    let uri = format!("{}/v1/hooks/{}", row.view.relay, row.view.id);
+    if suffix.is_empty() {
+        uri
+    } else {
+        format!("{uri}/{suffix}")
+    }
+}
+
+fn relay_origin(value: &str) -> Result<String, AppError> {
+    let refused = AppError::ChangeRefused(
+        "Enter an HTTPS relay origin, or an HTTP loopback address for local testing.",
+    );
+    let url =
+        Url::parse(value.trim()).map_err(|_| AppError::ChangeRefused("Invalid relay address."))?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    if url.host().is_none()
+        || !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused);
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+fn repo_name(value: &str) -> Result<String, AppError> {
+    let Some((owner, repo)) = value.trim().split_once('/') else {
+        return Err(AppError::ChangeRefused(
+            "Enter the GitHub repository as owner/repository.",
+        ));
+    };
+    if owner.is_empty()
+        || owner.len() > 39
+        || !owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        || repo.is_empty()
+        || repo.len() > 100
+        || matches!(repo, "." | "..")
+        || !repo
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(AppError::ChangeRefused(
+            "Enter the GitHub repository as owner/repository.",
+        ));
+    }
+    Ok(format!("{owner}/{repo}").to_ascii_lowercase())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_connections(
+    window: WebviewWindow,
+    service: State<'_, Arc<BotConnections>>,
+    root: State<'_, Arc<BotsRoot>>,
+    bot_id: String,
+    request: ConnectionAction,
+) -> Result<ConnectionUpdate, IpcError> {
+    if window.label() != "main" {
+        return Err(
+            AppError::ChangeRefused("Open the bot in Lynx to manage its connections.").into(),
+        );
+    }
+    let root = Arc::clone(root.inner());
+    let service = Arc::clone(service.inner());
+    run_blocking(move || {
+        let folder = BotFolder::existing(&root.0, &bot_id)?;
+        let marker = if matches!(request, ConnectionAction::Create { .. }) {
+            create_incarnation(folder.dir())?
+        } else {
+            read_incarnation(folder.dir())?.unwrap_or_default()
+        };
+        service.mutate(&bot_id, &marker, request)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const TEST_MARKER: &str = "11111111111111111111111111111111";
+
+    #[test]
+    fn addresses_are_origins_without_credentials_or_remote_plaintext() {
+        assert!(relay_origin("https://relay.example.com").is_ok());
+        assert!(relay_origin("http://127.0.0.1:8921/").is_ok());
+        for address in [
+            "http://relay.example.com",
+            "https://user@relay.example.com",
+            "https://relay.example.com/path",
+            "https://relay.example.com?q=x",
+            "file://localhost/etc",
+            "https://relay.example.com/#hidden",
+        ] {
+            assert!(relay_origin(address).is_err(), "{address}");
+        }
+    }
+
+    #[test]
+    fn repository_scope_is_a_single_canonical_name() {
+        assert_eq!(repo_name(" Owner/Repo ").unwrap(), "owner/repo");
+        for name in ["repo", "owner/..", "../repo", "owner/x/y", "owner/*"] {
+            assert!(repo_name(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn missing_store_is_empty_and_never_overwrites_corrupt_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let service = BotConnections::new(path.clone());
+        assert!(
+            service
+                .mutate("ada", TEST_MARKER, ConnectionAction::List)
+                .unwrap()
+                .connections
+                .is_empty()
+        );
+        fs::write(&path, "not-json").unwrap();
+        assert!(
+            service
+                .mutate("ada", TEST_MARKER, ConnectionAction::List)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not-json");
+    }
+    #[test]
+    fn recreated_bot_cannot_pull_or_control_the_previous_incarnations_connection() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("ada");
+        fs::create_dir(&directory).unwrap();
+        let old = create_incarnation(&directory).unwrap();
+        assert_eq!(
+            read_incarnation(&directory).unwrap().as_deref(),
+            Some(old.as_str())
+        );
+        assert_eq!(
+            create_incarnation(&directory).unwrap(),
+            old,
+            "reload uses same marker"
+        );
+        let service = BotConnections::new(temp.path().join("private-connections.json"));
+        let retired = Connection {
+            bot: "ada".into(),
+            incarnation: old.clone(),
+            token: "fixture-secret".into(),
+            generation: 0,
+            view: ConnectionView {
+                id: "old-hook".into(),
+                relay: "https://relay.example.com".into(),
+                url: "https://relay.example.com/hooks/old".into(),
+                kind: ConnectionKind::Generic,
+                repo: String::new(),
+                enabled: true,
+                tested: true,
+                recent: Vec::new(),
+            },
+        };
+        service.save(&[retired]).unwrap();
+        assert_eq!(
+            service
+                .mutate("ada", &old, ConnectionAction::List)
+                .unwrap()
+                .connections
+                .len(),
+            1
+        );
+
+        fs::remove_dir_all(&directory).unwrap();
+        fs::create_dir(&directory).unwrap();
+        assert_eq!(read_incarnation(&directory).unwrap(), None);
+        let new = create_incarnation(&directory).unwrap();
+        assert_ne!(old, new);
+        assert!(
+            service
+                .mutate("ada", &new, ConnectionAction::List)
+                .unwrap()
+                .connections
+                .is_empty()
+        );
+        assert!(
+            service
+                .mutate(
+                    "ada",
+                    &new,
+                    ConnectionAction::Remove {
+                        id: "old-hook".into()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(
+            service.load().unwrap().len(),
+            1,
+            "control did not alter old connection metadata"
+        );
+    }
+
+    #[test]
+    #[ignore = "runs the separate Python relay over loopback"]
+    fn connects_to_real_relay_and_mirrors_failed_github_run() {
+        use ring::hmac;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+
+        struct RelayChild(Child);
+        impl Drop for RelayChild {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let admin = "a".repeat(64);
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../services/bot-relay/relay.py");
+        let process = Command::new("python3")
+            .arg(script)
+            .args(["--port", "0", "--database"])
+            .arg(tmp.path().join("relay.sqlite"))
+            .env("LYNX_RELAY_ADMIN_TOKEN", &admin)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut process = RelayChild(process);
+        let stdout = process.0.stdout.take().unwrap();
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        let port: u16 = line.split_whitespace().last().unwrap().parse().unwrap();
+        let relay = format!("http://127.0.0.1:{port}");
+        let statefile = tmp.path().join("local.json");
+        let service = BotConnections::new(statefile.clone());
+        let created = service
+            .mutate(
+                "ada",
+                TEST_MARKER,
+                ConnectionAction::Create {
+                    relay,
+                    token: admin.clone(),
+                    kind: ConnectionKind::Github,
+                    repo: "lynx/example".into(),
+                },
+            )
+            .unwrap();
+        let first = &created.connections[0];
+        let id = first.id.clone();
+        let secret = created.signing_secret.unwrap();
+        assert!(!first.enabled);
+        assert!(!first.tested);
+        assert!(
+            service
+                .mutate(
+                    "other",
+                    TEST_MARKER,
+                    ConnectionAction::Refresh { id: id.clone() }
+                )
+                .is_err()
+        );
+        assert!(
+            service
+                .mutate(
+                    "ada",
+                    TEST_MARKER,
+                    ConnectionAction::SetEnabled {
+                        id: id.clone(),
+                        enabled: true
+                    }
+                )
+                .is_err()
+        );
+        let tested = service
+            .mutate(
+                "ada",
+                TEST_MARKER,
+                ConnectionAction::Test { id: id.clone() },
+            )
+            .unwrap();
+        assert!(tested.connections[0].tested);
+        assert!(tested.connections[0].recent[0].kind == DeliveryKind::Test);
+        let enabled = service
+            .mutate(
+                "ada",
+                TEST_MARKER,
+                ConnectionAction::SetEnabled {
+                    id: id.clone(),
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        assert!(enabled.connections[0].enabled);
+
+        let send = |run: u32| {
+            let body = json!({
+                "action": "completed", "repository": {"full_name": "Lynx/Example"},
+                "workflow_run": {"id": run, "conclusion": "failure", "name": "NOT TO BE SHOWN"},
+            })
+            .to_string();
+            let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+            let sig: String = hmac::sign(&key, body.as_bytes())
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            service
+                .agent
+                .post(&first.url)
+                .header("X-GitHub-Event", "workflow_run")
+                .header("X-Hub-Signature-256", format!("sha256={sig}"))
+                .send(body)
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        assert_eq!(send(1234), 202);
+        assert_eq!(send(1234), 200); // Same signed bytes: deduplicated.
+        let observed = service
+            .mutate(
+                "ada",
+                TEST_MARKER,
+                ConnectionAction::Refresh { id: id.clone() },
+            )
+            .unwrap();
+        assert_eq!(observed.connections[0].recent.len(), 2);
+        assert_eq!(
+            observed.connections[0].recent[0].run_id.as_deref(),
+            Some("1234")
+        );
+        assert!(observed.connections[0].recent[0].kind == DeliveryKind::Received);
+        let persisted = fs::read_to_string(&statefile).unwrap();
+        assert!(!persisted.contains(&admin));
+        assert!(!persisted.contains(&secret));
+        assert!(!persisted.contains("NOT TO BE SHOWN"));
+
+        let paused = service
+            .mutate(
+                "ada",
+                TEST_MARKER,
+                ConnectionAction::SetEnabled {
+                    id: id.clone(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        assert!(!paused.connections[0].enabled);
+        assert_eq!(send(2345), 200);
+        let observed = service
+            .mutate("ada", TEST_MARKER, ConnectionAction::Refresh { id })
+            .unwrap();
+        assert_eq!(observed.connections[0].recent.len(), 2);
+    }
+}

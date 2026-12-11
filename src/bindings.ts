@@ -76,6 +76,7 @@ export const commands = {
 	botsConversationPage: (conversation: string, before: string | null, around: string | null, after: string | null, limit: number) => typedError<ConversationPage_Serialize, IpcError>(__TAURI_INVOKE("bots_conversation_page", { conversation, before, around, after, limit })),
 	/**  The recent executions and the traces for messages in the visible page. */
 	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
+	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -107,6 +108,10 @@ export const commands = {
 	botsWork: (bot: string, origin: string | null) => typedError<BotWorkItem[], IpcError>(__TAURI_INVOKE("bots_work", { bot, origin })),
 	/**  Changes a bot's engine, model and team. Its name, colour and instructions stay as they are. */
 	botsUpdateSetup: (id: string, setup: BotSetup) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_setup", { id, setup })),
+	/**  Reads the optional project context; an absent project never implies authority. */
+	botsDefaultProject: (id: string) => typedError<string | null, IpcError>(__TAURI_INVOKE("bots_default_project", { id })),
+	/**  Sets project context independently of project grants and team membership. */
+	botsSetDefaultProject: (id: string, projectId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("bots_set_default_project", { id, projectId })),
 	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
 	botsSetApprovalMode: (id: string, mode: ApprovalMode) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_set_approval_mode", { id, mode })),
 	/**  Whether a Jev key is saved. */
@@ -119,6 +124,9 @@ export const commands = {
 	botsJevTest: () => typedError<JevTest, IpcError>(__TAURI_INVOKE("bots_jev_test")),
 	/**  The command patterns a bot may run, for the details tab. */
 	botsAllowedCommands: (id: string) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_allowed_commands", { id })),
+	botsExecutionSettings: (bot: string) => typedError<ExecutionSettings, string>(__TAURI_INVOKE("bots_execution_settings", { bot })),
+	botsExecutionSetMode: (bot: string, mode: ExecutionMode) => typedError<null, string>(__TAURI_INVOKE("bots_execution_set_mode", { bot, mode })),
+	botsExecutionHostGrant: (bot: string, hostId: string, change: HostGrantChange, taskId: string | null) => typedError<null, string>(__TAURI_INVOKE("bots_execution_host_grant", { bot, hostId, change, taskId })),
 	/**  Lets a bot run the command patterns, one per entry. Returns the patterns after it. */
 	botsAllowCommands: (id: string, patterns: string[]) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_allow_commands", { id, patterns })),
 	/**  Takes a command pattern back from a bot. Returns the patterns after it. */
@@ -131,6 +139,14 @@ export const commands = {
 	botsMemory: (id: string) => typedError<MemoryView, IpcError>(__TAURI_INVOKE("bots_memory", { id })),
 	/**  Replaces the bot's memory with what the person wrote. */
 	botsMemorySave: (id: string, text: string) => typedError<MemoryView, IpcError>(__TAURI_INVOKE("bots_memory_save", { id, text })),
+	botsHomeList: (id: string) => typedError<BotHomeIndex, BotHomeFailure>(__TAURI_INVOKE("bots_home_list", { id })),
+	botsHomeRead: (id: string, file: BotHomeFile) => typedError<BotHomeDocument, BotHomeFailure>(__TAURI_INVOKE("bots_home_read", { id, file })),
+	botsHomeSave: (id: string, file: BotHomeFile, expected: string, text: string) => typedError<BotHomeDocument, BotHomeFailure>(__TAURI_INVOKE("bots_home_save", { id, file, expected, text })),
+	/**
+	 *  Saves one finished, non-confidential reply as a new published Markdown report. Never accepts
+	 *  frontend-supplied Markdown: the chosen message has to exist in the exact direct thread.
+	 */
+	botsHomeSaveReply: (id: string, thread: string, message: string, name: string) => typedError<null, BotHomeFailure>(__TAURI_INVOKE("bots_home_save_reply", { id, thread, message, name })),
 	/**  The threads of a bot, the most recently active first. A bot with none gets its first. */
 	botsThreads: (id: string) => typedError<ThreadSummary[], IpcError>(__TAURI_INVOKE("bots_threads", { id })),
 	/**  Starts a new thread with a bot. */
@@ -174,12 +190,23 @@ export const commands = {
 	channelsStop: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("channels_stop", { id })),
 	/**  The skills a bot has, for the details tab. */
 	botsSkills: (id: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skills", { id })),
+	/**  Lists installed skills and their activation state. The runtime only loads enabled copies. */
+	botsSkillsInventory: (id: string) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skills_inventory", { id })),
+	botsSkillPreview: (id: string, path: string) => typedError<BotSkillPreview, IpcError>(__TAURI_INVOKE("bots_skill_preview", { id, path })),
+	botsSkillInspect: (id: string, name: string) => typedError<BotSkillPreview, IpcError>(__TAURI_INVOKE("bots_skill_inspect", { id, name })),
+	botsSkillInstallReviewed: (id: string, path: string, name: string, digest: string) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_install_reviewed", { id, path, name, digest })),
+	botsSkillSetEnabled: (id: string, name: string, enabled: boolean) => typedError<ManagedBotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_set_enabled", { id, name, enabled })),
 	/**  Copies a skill folder the person picked into the bot. Returns the bot's skills after it. */
 	botsSkillAdd: (id: string, path: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_add", { id, path })),
 	/**  Takes a skill out of the bot. Returns the bot's skills after it. */
 	botsSkillRemove: (id: string, name: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_remove", { id, name })),
 	/**  The MCP servers a bot has, by name and where each runs. Their secrets are not listed. */
 	botsMcpServers: (id: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_servers", { id })),
+	/**  Reviews the configured endpoint(s) without launching anything or returning authentication data. */
+	botsMcpReview: (id: string, config: string) => typedError<BotMcpReview, IpcError>(__TAURI_INVOKE("bots_mcp_review", { id, config })),
+	botsMcpAddReviewed: (id: string, config: string, digest: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add_reviewed", { id, config, digest })),
+	/**  Tests a saved server by initialization and tool discovery, not by calling the tools. */
+	botsMcpProbe: (id: string, name: string) => typedError<BotMcpProbe, IpcError>(__TAURI_INVOKE("bots_mcp_probe", { id, name })),
 	/**  Adds the MCP servers in a `{"mcpServers": {...}}` config to a bot. Returns the bot's servers after it. */
 	botsMcpAdd: (id: string, config: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add", { id, config })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
@@ -754,6 +781,42 @@ export type BotDetail = {
 	team: string | null,
 };
 
+export type BotHomeDocument = {
+	text: string,
+	revision: string,
+};
+
+export type BotHomeFailure = {
+	kind: BotHomeFailureKind,
+};
+
+export type BotHomeFailureKind = "unknownBot" | "conflict" | "notFound" | "tooLarge" | "invalidName" | "invalidRequest" | "confidential" | "stopped" | "other";
+
+export type BotHomeFile = { kind: "instructions" } | { kind: "memory" } | { kind: "topic"; name: string } | { kind: "report"; name: string; version: number };
+
+export type BotHomeIndex = {
+	topics: BotHomeTopic[],
+	reports: BotHomeReport[],
+};
+
+export type BotHomeReport = {
+	name: string,
+	versions: number[],
+};
+
+export type BotHomeTopic = {
+	name: string,
+	title: string,
+};
+
+export type BotMcpProbe = { status: "connected"; tools: string[] } | { status: "failed"; message: string };
+
+export type BotMcpReview = {
+	servers: BotMcpServer[],
+	replacing: string[],
+	digest: string,
+};
+
 /**  A server as the details tab lists it. Its environment and headers stay out of it. */
 export type BotMcpServer = {
 	name: string,
@@ -810,6 +873,14 @@ export type BotSetup = {
 export type BotSkill = {
 	name: string,
 	description: string,
+};
+
+export type BotSkillPreview = {
+	name: string,
+	markdown: string,
+	files: string[],
+	/**  Pins the reviewed contents to what install will write. */
+	digest: string,
 };
 
 /**  A bot as the bots screen lists it. */
@@ -1168,6 +1239,33 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
+export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
+
+export type ConnectionDelivery = {
+	id: number,
+	at: number,
+	kind: DeliveryKind,
+	runId: string | null,
+};
+
+export type ConnectionKind = "generic" | "github";
+
+export type ConnectionUpdate = {
+	connections: ConnectionView[],
+	signingSecret: string | null,
+};
+
+export type ConnectionView = {
+	id: string,
+	relay: string,
+	url: string,
+	kind: ConnectionKind,
+	repo: string,
+	enabled: boolean,
+	tested: boolean,
+	recent: ConnectionDelivery[],
+};
+
 export type ConversationKind = "thread" | "channel";
 
 /**  A bounded, chronological window. Its cursor is the oldest displayed message, exclusive on the next read. */
@@ -1246,6 +1344,8 @@ export type DeleteImpact = {
 	runningWorkers: number,
 };
 
+export type DeliveryKind = "test" | "received";
+
 /**  What a file's diff compares. Every source gives the two texts the interface shows side by side. */
 export type DiffSource = 
 /**  HEAD against the working tree: everything the file changed since the last commit. */
@@ -1322,6 +1422,23 @@ export type EngineStatus = {
 	version: string | null,
 	/**  Where the host program is, or would be. */
 	path: string,
+};
+
+export type ExecutionMode = "legacy" | "worktree";
+
+export type ExecutionSettings = {
+	mode: ExecutionMode,
+	isolationError: string | null,
+	alwaysHosts: string[],
+	tasks: ExecutionTask[],
+};
+
+export type ExecutionTask = {
+	id: string,
+	title: string,
+	hostId: string,
+	worktree: string,
+	accessGranted: boolean,
 };
 
 /**  A side that is `None` does not exist there: a new file has no original, a deleted one no modified. */
@@ -1418,6 +1535,8 @@ export type HookInstallStatus = {
 	events: string[],
 	detail: string | null,
 };
+
+export type HostGrantChange = "allow" | "allowTask" | "revoke" | "revokeTask";
 
 export type HostSetupManager = "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk";
 
@@ -1516,6 +1635,12 @@ export type LinkedFolderPreview = {
 export type LiveCredentials = {
 	url: string,
 	token: string,
+};
+
+export type ManagedBotSkill = {
+	name: string,
+	description: string,
+	enabled: boolean,
 };
 
 /**  A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again. */

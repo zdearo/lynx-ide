@@ -5,6 +5,7 @@ use tauri_specta::{Builder, collect_commands, collect_events};
 
 use crate::agents::agent_commands as agents;
 use crate::app_info;
+use crate::bots::bot_home;
 use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
@@ -97,6 +98,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_conversation,
             bots::bots_conversation_page,
             bots::bots_activity,
+            crate::bots::bot_connections::bots_connections,
             bots::bots_chat,
             bots::bots_update_instructions,
             bots::bots_update_profile,
@@ -111,6 +113,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_workers,
             bots::bots_work,
             bots::bots_update_setup,
+            bots::bots_default_project,
+            bots::bots_set_default_project,
             bots::bots_approval_mode,
             bots::bots_set_approval_mode,
             bots::bots_jev_status,
@@ -118,12 +122,19 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_jev_clear_key,
             bots::bots_jev_test,
             bots::bots_allowed_commands,
+            crate::bots::bot_execution_commands::bots_execution_settings,
+            crate::bots::bot_execution_commands::bots_execution_set_mode,
+            crate::bots::bot_execution_commands::bots_execution_host_grant,
             bots::bots_allow_commands,
             bots::bots_disallow_command,
             bots::bots_running_commands,
             bots::bots_stop_command,
             bots::bots_memory,
             bots::bots_memory_save,
+            bot_home::bots_home_list,
+            bot_home::bots_home_read,
+            bot_home::bots_home_save,
+            bot_home::bots_home_save_reply,
             bots::bots_threads,
             bots::bots_thread_create,
             bots::bots_thread_rename,
@@ -141,9 +152,17 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_queue_run,
             bots::channels_stop,
             bots::bots_skills,
+            bots::bots_skills_inventory,
+            bots::bots_skill_preview,
+            bots::bots_skill_inspect,
+            bots::bots_skill_install_reviewed,
+            bots::bots_skill_set_enabled,
             bots::bots_skill_add,
             bots::bots_skill_remove,
             bots::bots_mcp_servers,
+            bots::bots_mcp_review,
+            bots::bots_mcp_add_reviewed,
+            bots::bots_mcp_probe,
             bots::bots_mcp_add,
             bots::bots_mcp_remove,
             mcp::bots_mcp_rules,

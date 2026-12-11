@@ -48,7 +48,11 @@ pub fn servers(bot_dir: &Path) -> Result<Map<String, Value>, BotError> {
 
 /// The bot's servers by name, for the details tab.
 pub fn list(bot_dir: &Path) -> Result<Vec<BotMcpServer>, BotError> {
-    let mut listed: Vec<BotMcpServer> = read(bot_dir)?
+    Ok(list_entries(&read(bot_dir)?))
+}
+
+fn list_entries(entries: &Map<String, Value>) -> Vec<BotMcpServer> {
+    let mut listed: Vec<BotMcpServer> = entries
         .iter()
         .map(|(name, entry)| {
             let (kind, target) = entry
@@ -58,17 +62,97 @@ pub fn list(bot_dir: &Path) -> Result<Vec<BotMcpServer>, BotError> {
             BotMcpServer {
                 name: name.clone(),
                 kind,
-                target,
+                target: public_target(kind, &target),
             }
         })
         .collect();
     listed.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(listed)
+    listed
 }
 
 /// Adds the servers in `text`, a `{"mcpServers": {...}}` config. A server with a name the bot has
 /// already is replaced. Returns the bot's servers after the change.
 pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
+    let incoming = parse(text)?;
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    write_reviewed(bot_dir, &incoming, None)
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BotMcpReview {
+    pub servers: Vec<BotMcpServer>,
+    pub replacing: Vec<String>,
+    pub digest: String,
+}
+
+/// Review an import without ever exposing its arguments, headers or credentials.
+pub fn review(bot_dir: &Path, text: &str) -> Result<BotMcpReview, BotError> {
+    let incoming = parse(text)?;
+    let current = read(bot_dir)?;
+    review_entries(&current, &incoming)
+}
+
+pub fn add_reviewed(
+    bot_dir: &Path,
+    text: &str,
+    expected: &str,
+) -> Result<Vec<BotMcpServer>, BotError> {
+    let incoming = parse(text)?;
+    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    write_reviewed(bot_dir, &incoming, Some(expected))
+}
+
+fn write_reviewed(
+    bot_dir: &Path,
+    incoming: &Map<String, Value>,
+    expected: Option<&str>,
+) -> Result<Vec<BotMcpServer>, BotError> {
+    let mut current = read(bot_dir)?;
+    let reviewed = review_entries(&current, incoming)?;
+    if expected.is_some_and(|expected| reviewed.digest != expected) {
+        return Err(BotError::InvalidMcp(
+            "this config changed after review; review it again before saving".into(),
+        ));
+    }
+    current.extend(incoming.clone());
+    write(bot_dir, &current)?;
+    Ok(list_entries(&current))
+}
+
+fn review_entries(
+    current: &Map<String, Value>,
+    incoming: &Map<String, Value>,
+) -> Result<BotMcpReview, BotError> {
+    use sha2::{Digest, Sha256};
+
+    let added = incoming
+        .keys()
+        .filter(|name| !current.contains_key(*name))
+        .count();
+    if current.len() + added > MAX_SERVERS {
+        return Err(BotError::InvalidMcp(format!(
+            "a bot can have up to {MAX_SERVERS} servers"
+        )));
+    }
+    let originals: Map<String, Value> = incoming
+        .keys()
+        .filter_map(|name| current.get(name).map(|value| (name.clone(), value.clone())))
+        .collect();
+    let fingerprint = serde_json::to_vec(&(incoming, &originals)).map_err(std::io::Error::other)?;
+    let replacing = originals
+        .iter()
+        .filter(|(name, entry)| incoming.get(*name) != Some(*entry))
+        .map(|(name, _)| name.clone())
+        .collect();
+    Ok(BotMcpReview {
+        servers: list_entries(incoming),
+        replacing,
+        digest: format!("{:x}", Sha256::digest(fingerprint)),
+    })
+}
+
+fn parse(text: &str) -> Result<Map<String, Value>, BotError> {
     if text.len() > MAX_TEXT {
         return Err(BotError::InvalidMcp(
             "the config is longer than 16 KB".to_owned(),
@@ -83,19 +167,27 @@ pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
     if incoming.is_empty() {
         return Err(BotError::InvalidMcp("it has no server in it".to_owned()));
     }
-    let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut all = read(bot_dir)?;
     for (name, entry) in incoming {
         check(name, entry)?;
-        all.insert(name.clone(), entry.clone());
     }
-    if all.len() > MAX_SERVERS {
-        return Err(BotError::InvalidMcp(format!(
-            "a bot can have up to {MAX_SERVERS} servers"
-        )));
+    Ok(incoming.clone())
+}
+
+fn public_target(kind: McpKind, target: &str) -> String {
+    if kind != McpKind::Url {
+        return target.to_owned();
     }
-    write(bot_dir, &all)?;
-    list(bot_dir)
+    let Ok(mut address) = url::Url::parse(target) else {
+        return String::new();
+    };
+    // Credentials may be embedded in a URL's user info, query, path or fragment. Show the
+    // endpoint's origin, and retain the real address only in the private MCP configuration.
+    let _ = address.set_username("");
+    let _ = address.set_password(None);
+    address.set_path("");
+    address.set_query(None);
+    address.set_fragment(None);
+    address.as_str().trim_end_matches('/').to_owned()
 }
 
 /// Checks an addition that cannot silently replace a connection the person set up.
@@ -162,7 +254,7 @@ fn write(bot_dir: &Path, servers: &Map<String, Value>) -> Result<(), BotError> {
 /// Where a server is reached, for a screen: the command it starts, or its address. Its arguments,
 /// headers and environment stay out, so a connection can be shown without its secrets.
 pub fn target_of(entry: &Value) -> Option<String> {
-    transport(entry.as_object()?).map(|(_, target)| target)
+    transport(entry.as_object()?).map(|(kind, target)| public_target(kind, &target))
 }
 
 /// A server's kind and where it is reached, from the fields it has. `type` defaults to `http` when
@@ -184,7 +276,7 @@ fn transport(entry: &Map<String, Value>) -> Option<(McpKind, String)> {
 /// not lowercase letters, digits and dashes, or a shape Claude Code would not read.
 fn check(name: &str, entry: &Value) -> Result<(), BotError> {
     let refused = |why: &str| BotError::InvalidMcp(format!("{name}: {why}"));
-    if name == SERVER_NAME {
+    if name == SERVER_NAME || name == "lynx-actions" {
         return Err(refused("that name is Lynx's own server"));
     }
     if !valid_name(name) {
@@ -262,7 +354,7 @@ mod tests {
                 BotMcpServer {
                     name: "docs".to_owned(),
                     kind: McpKind::Url,
-                    target: "https://docs.example.com/mcp".to_owned(),
+                    target: "https://docs.example.com".to_owned(),
                 },
                 BotMcpServer {
                     name: "github".to_owned(),
@@ -278,6 +370,47 @@ mod tests {
         );
         let run = servers(dir.path()).expect("read");
         assert_eq!(run["github"]["env"]["GITHUB_TOKEN"], "segredo");
+    }
+
+    #[test]
+    fn review_never_writes_or_displays_secret_url_parts_and_the_digest_pins_the_install() {
+        let dir = bot_folder();
+        let config = r#"{"mcpServers":{"api":{"url":"https://u:pw@example.net/secret-path?k=secret-key#hidden","headers":{"x-key":"secret-header"}}}}"#;
+        let reviewed = review(dir.path(), config).expect("review");
+        assert_eq!(reviewed.servers[0].target, "https://example.net");
+        assert!(!dir.path().join(FILE).exists());
+        let serialized = serde_json::to_string(&reviewed).expect("json");
+        for sensitive in [
+            "secret-path",
+            "secret-key",
+            "secret-header",
+            "u:pw",
+            "#hidden",
+        ] {
+            assert!(!serialized.contains(sensitive));
+        }
+        let changed = config.replace("secret-key", "new-key");
+        assert!(add_reviewed(dir.path(), &changed, &reviewed.digest).is_err());
+        assert!(!dir.path().join(FILE).exists());
+        add_reviewed(dir.path(), config, &reviewed.digest).expect("install");
+        assert_eq!(
+            target_of(&servers(dir.path()).expect("servers")["api"]).as_deref(),
+            Some("https://example.net")
+        );
+    }
+
+    #[test]
+    fn an_overlapping_edit_invalidates_a_review_that_would_replace_it() {
+        let dir = bot_folder();
+        let first = r#"{"mcpServers":{"api":{"command":"first"}}}"#;
+        let second = r#"{"mcpServers":{"api":{"command":"second"}}}"#;
+        let requested = r#"{"mcpServers":{"api":{"command":"requested"}}}"#;
+        add(dir.path(), first).expect("initial");
+        let reviewed = review(dir.path(), requested).expect("review");
+        assert_eq!(reviewed.replacing, ["api"]);
+        add(dir.path(), second).expect("other update");
+        assert!(add_reviewed(dir.path(), requested, &reviewed.digest).is_err());
+        assert_eq!(list(dir.path()).expect("list")[0].target, "second");
     }
 
     #[cfg(unix)]
@@ -298,7 +431,7 @@ mod tests {
     #[test]
     fn a_name_that_is_lynxs_own_or_not_a_plain_name_is_refused() {
         let dir = bot_folder();
-        for name in ["lynx-bot", "GitHub", "dois nomes", ""] {
+        for name in ["lynx-bot", "lynx-actions", "GitHub", "dois nomes", ""] {
             let config = format!(r#"{{"mcpServers": {{"{name}": {{"command": "x"}}}}}}"#);
             assert!(
                 matches!(add(dir.path(), &config), Err(BotError::InvalidMcp(_))),

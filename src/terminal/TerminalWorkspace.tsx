@@ -121,12 +121,13 @@ export function TerminalWorkspace({
       )}
       <div
         data-workspace-view={editorVisible && !botsView ? "editor" : undefined}
-        // Invisible, not hidden: display:none would measure 0x0 and could send
-        // a 0-size resize to the PTYs. Inert keeps it out of tab order and a11y.
+        // Park the Team canvas behind Bots without taking part in its layout.
+        // Keep measurable PTYs instead of display:none (which measures 0x0).
+        // Inert keeps the parked canvas out of tab order and a11y.
         inert={botsView}
         className={cn(
-          "relative min-h-0 flex-1 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]",
-          botsView && "invisible",
+          "min-h-0 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]",
+          botsView ? "invisible absolute inset-0" : "relative flex-1",
         )}
       >
         {paths.map((teamPath) => {

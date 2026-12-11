@@ -6812,6 +6812,90 @@ await session("?mock=full", 1440, 900, async (p) => {
   );
 });
 
+// The parked Team canvas must keep its geometry without sharing the Bots layout.
+await session("?mock=full", 2048, 840, async (p) => {
+  const terminal = p.locator("main [data-terminal-worktree]:visible").first();
+  await terminal.waitFor();
+  const originalTerminal = await terminal.elementHandle();
+  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await p
+    .getByRole("complementary", { name: "Bots", exact: true })
+    .getByRole("button", { name: "Lead", exact: true })
+    .click();
+  const composer = p.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  const dock = p.locator('[data-bot-inspector="docked"]');
+  await composer.fill("Full-height draft");
+
+  const checkHeight = async (name, docked) => {
+    const layout = await p.evaluate(() => {
+      const bots = document.querySelector("[data-bot-workspace]");
+      const parked = bots.nextElementSibling;
+      return {
+        botsBottom: bots.getBoundingClientRect().bottom,
+        composerBottom: bots.querySelector("textarea").getBoundingClientRect()
+          .bottom,
+        footerTop: document
+          .querySelector('footer[aria-label="Status bar"]')
+          .getBoundingClientRect().top,
+        dockBottom: bots
+          .querySelector('[data-bot-inspector="docked"]')
+          ?.getBoundingClientRect().bottom,
+        parkedHeight: parked.getBoundingClientRect().height,
+        parkedWidth: parked.getBoundingClientRect().width,
+        parkedInert: parked.inert,
+        parkedVisibility: getComputedStyle(parked).visibility,
+      };
+    });
+    const gap = layout.footerTop - layout.composerBottom;
+    check(
+      name,
+      Math.abs(layout.botsBottom - layout.footerTop) < 2 &&
+        gap >= -1 &&
+        gap < 40 &&
+        (!docked || Math.abs(layout.dockBottom - layout.footerTop) < 2) &&
+        layout.parkedHeight > 0 &&
+        layout.parkedWidth > 0 &&
+        layout.parkedInert &&
+        layout.parkedVisibility === "hidden",
+      JSON.stringify(layout),
+    );
+  };
+
+  await checkHeight("Bots fills a tall desktop with Activity closed", false);
+  await followWork(p).click();
+  await dock.waitFor();
+  await checkHeight("Bots and docked Activity both reach the status bar", true);
+
+  await p.setViewportSize({ width: 760, height: 740 });
+  await dock.waitFor({ state: "detached" });
+  await followWork(p).click();
+  await p.getByRole("dialog", { name: "Bot workspace", exact: true }).waitFor();
+  await checkHeight("Narrow Activity overlay leaves Bots full-height", false);
+  await p.keyboard.press("Escape");
+  check(
+    "Resizing the full-height Bots layout preserves the draft",
+    (await composer.inputValue()) === "Full-height draft",
+  );
+  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await terminal.waitFor();
+  const restored = await terminal.evaluate(
+    (el, original) => ({
+      same: el === original,
+      width: el.clientWidth,
+      height: el.clientHeight,
+    }),
+    originalTerminal,
+  );
+  check(
+    "Returning to Projects restores the same mounted terminal at a nonzero size",
+    restored.same && restored.width > 0 && restored.height > 0,
+    JSON.stringify(restored),
+  );
+});
+
 // The same chat stays mounted across dock/overlay transitions. No width is reserved for a drawer.
 await session("?mock=full", 1440, 840, async (p) => {
   const bots = p.getByRole("button", { name: "Bots", exact: true });

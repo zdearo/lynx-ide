@@ -1260,11 +1260,23 @@ fn unique_id() -> String {
 
 fn configured_github() -> Option<String> {
     // The environment wins, so a dev run or an installed build can set it without a rebuild.
-    std::env::var("LYNX_GITHUB_APP_CLIENT_ID")
-        .ok()
-        .or_else(|| option_env!("LYNX_GITHUB_APP_CLIENT_ID").map(str::to_owned))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    select_github_device_client_id(
+        std::env::var("LYNX_GITHUB_APP_CLIENT_ID").ok().as_deref(),
+        option_env!("LYNX_GITHUB_APP_CLIENT_ID"),
+    )
+    .map(str::to_owned)
+}
+
+fn select_github_device_client_id<'a>(
+    runtime: Option<&'a str>,
+    embedded: Option<&'a str>,
+) -> Option<&'a str> {
+    // An invalid override must never silently sign the user into the embedded app.
+    // Treat a malformed built-in ID as unconfigured so the Client ID field stays visible.
+    runtime
+        .or(embedded)
+        .map(str::trim)
+        .filter(|value| GitHubClient::is_device_flow_client_id(value))
 }
 
 fn github_secret(client_id: String, credentials: GitHubCredentials) -> Secret {
@@ -1354,6 +1366,33 @@ pub async fn bots_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_valid_device_client_ids_hide_the_manual_entry_field() {
+        let embedded = "Iv1.1234567890";
+        let runtime = "IvAnotherPublicIdentifier";
+        assert_eq!(
+            select_github_device_client_id(None, Some(embedded)),
+            Some(embedded)
+        );
+        assert_eq!(
+            select_github_device_client_id(Some("  IvAnotherPublicIdentifier  "), Some(embedded)),
+            Some(runtime),
+        );
+        for invalid in [
+            "",
+            "   ",
+            "1234567",
+            "ghp_not_a_client_id",
+            "Iv1.123456789!",
+        ] {
+            assert_eq!(select_github_device_client_id(None, Some(invalid)), None);
+            assert_eq!(
+                select_github_device_client_id(Some(invalid), Some(embedded)),
+                None
+            );
+        }
+    }
 
     fn showcase() -> (tempfile::TempDir, BotCatalog) {
         let root = tempfile::tempdir().unwrap();

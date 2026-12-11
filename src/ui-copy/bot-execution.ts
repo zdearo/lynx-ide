@@ -1,41 +1,57 @@
 export const botExecutionCopy = {
   title: "Execution access",
-  hint: "Control where this bot can run commands and launch Team workers.",
+  mode: "Execution mode",
   load: "Loading execution access…",
   retry: "Try again",
   legacy: "Existing permissions",
-  legacyHint:
-    "Commands use your existing rules. Delegated workers still use Lynx’s existing agent launch behavior and are not isolated to a worktree.",
+  legacyHint: "Uses your Commands rules. Team workers are not isolated.",
+  legacyConfirmTitle: "Use existing permissions?",
+  legacyConfirm:
+    "Team workers can run outside the worktree. This also clears all host exceptions for this bot.",
+  legacyApply: "Use existing permissions",
   worktree: "Worktree only",
-  worktreeHint:
-    "Run local, offline task commands inside their exact worktree. Isolated commands do not inherit your home, credentials or network.",
-  isolationReady: "Local Linux command isolation is available.",
-  isolationHelp: "This is not a sandbox for the full interactive agent.",
-  unsupported:
-    "Interactive agents and SSH commands do not run in this sandbox. Interactive workers require a host exception; Lynx never switches automatically.",
+  worktreeHint: "Local task commands stay inside the assigned worktree.",
+  isolationReady: "Isolated local commands available",
+  isolationUnavailable: "Isolated local commands unavailable",
+  isolationHelp:
+    "Runs offline without your home or credentials. Interactive Team workers need an explicit host exception; Lynx never switches modes automatically.",
+  details: "Details",
   refresh: "Check again",
-  exceptions: "Host access exceptions",
-  exceptionsHint:
-    "A Team worker can read and change anything its operating-system account can access. Lynx does not grant administrator privileges.",
+  checking: "Checking…",
+  exceptions: "Host exceptions",
+  noGrants: "No host exceptions.",
+  add: "Add exception",
+  scope: "Exception duration",
+  oneTask: "One task",
+  oneTaskStatus: "One task · Pending launch",
+  always: "Always for a host",
+  alwaysStatus: "Always",
   host: "Host",
   local: "This computer",
-  always: "Allow on this host…",
-  once: "Allow for this task…",
+  hostChoice: "Choose a host",
+  hostLoadError: "Could not load remote hosts.",
+  noHosts: "All listed hosts already have access.",
+  task: "Pending task",
+  taskChoice: "Choose a task",
+  noTasks: "No eligible tasks. Create a pending task in a direct chat first.",
+  review: "Review access",
   revoke: "Revoke",
-  noGrants: "No host access exceptions.",
-  tasks: "Pending direct-chat tasks",
-  noTasks:
-    "Task-specific access appears after this bot creates a pending task.",
-  allowedOnce: "Revoke one-task access",
-  confirmation: "Confirm execution access",
-  compatibilityConfirm:
-    "Existing permissions can launch agents outside a worktree sandbox. Returning to this mode clears host exceptions.",
+  revokeTaskLabel: (name: string, host: string) =>
+    `Revoke one-task access for ${name} on ${host}`,
+  revokeHostLabel: (name: string) => `Revoke host access on ${name}`,
+  confirmation: "Allow host access?",
   hostConfirm:
-    "On this host the selected worker can use the files and credentials available to its operating-system account. Grant access only to a host you trust.",
+    "Team workers from this bot’s direct chats can use files and credentials that the system account running them can access.",
   oneTaskConfirm:
-    "This applies to the pending task and its exact worktree. You must select that worktree when launching the worker.",
-  revokeHint:
-    "Revoking blocks new launches and assignments. Stop a running terminal separately if needed. A one-task terminal cannot be restored after restart.",
+    "Only this task can use the exception. Launch it in the assigned worktree; its terminal cannot be restored after restart.",
+  alwaysConfirm: "Applies to future tasks on this host until revoked.",
+  hostIdentity: (host: string, alias?: string) =>
+    alias && alias !== host ? `${host} (${alias})` : host,
+  revokeHint: "Revoking blocks future use; stop running terminals separately.",
+  revokeAllOnHostHint:
+    "Revoking a host also removes its pending one-task exceptions.",
+  granted: "Host exception added.",
+  revoked: "Host exception revoked.",
   cancel: "Cancel",
-  confirm: "Confirm",
+  confirm: "Allow access",
 };

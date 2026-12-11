@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { GlobeSimpleIcon, TerminalWindowIcon } from "@phosphor-icons/react";
+import {
+  CaretRightIcon,
+  GlobeSimpleIcon,
+  TerminalWindowIcon,
+} from "@phosphor-icons/react";
 import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import { commands, type BotMcpServer } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
+import { McpRulesSection } from "@/bots/mcp-approval/McpRulesSection";
 import { McpServerDialog } from "@/bots/McpServerDialog";
 import { botToolsIpc, type McpProbe } from "@/bots/tools/bot-tools-ipc";
 import { ToolShelf, ToolShelfRow } from "@/bots/tools/ToolShelf";
@@ -31,6 +36,10 @@ export function BotMcpSection({
 }) {
   // A different bot never inherits connection results from this one.
   return <Connections key={botId} botId={botId} inline={inline} />;
+}
+
+function serverTools(probe: McpProbe | undefined) {
+  return probe?.status === "connected" ? probe.tools : undefined;
 }
 
 function Connections({ botId, inline }: { botId: string; inline: boolean }) {
@@ -136,8 +145,12 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
           </span>
         </div>
         {result?.status === "connected" && result.tools.length > 0 && (
-          <details className="border-t border-border/60 pt-2 text-meta text-muted-foreground">
-            <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+          <details className="group/tool-list border-t border-border/60 pt-2 text-meta text-muted-foreground">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-sm focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+              <CaretRightIcon
+                aria-hidden="true"
+                className="size-3 group-open/tool-list:rotate-90"
+              />
               {text.tools}
             </summary>
             <ul className="mt-1.5 grid gap-0.5 font-mono">
@@ -289,6 +302,12 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
               {selected.target}
             </p>
             {testActions(selected)}
+            <McpRulesSection
+              key={`${botId}:${selected.name}`}
+              botId={botId}
+              server={selected.name}
+              discoveredTools={serverTools(results[selected.name])}
+            />
             <DialogFooter>
               {confirmRemove ? (
                 <>

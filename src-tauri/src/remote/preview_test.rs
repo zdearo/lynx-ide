@@ -245,11 +245,13 @@ fn body(preview: &RemotePreview) -> String {
     String::from_utf8(body).unwrap()
 }
 
+#[cfg(unix)]
 fn fixture_host(metadata: &serde_json::Value) -> RemoteHost {
     let alias = metadata["alias"].as_str().expect("fixture SSH alias");
     host(&Uuid::new_v4().to_string(), alias)
 }
 
+#[cfg(unix)]
 #[track_caller]
 fn wait_for_fixture_preview(previews: &RemotePreviews, preview: &RemotePreview) {
     // The first connection may need to install the server before opening stdio.

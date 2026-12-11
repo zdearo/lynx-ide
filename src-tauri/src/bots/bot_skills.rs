@@ -571,13 +571,7 @@ mod tests {
         let bot = bot_folder(root.path());
         let before = preview(&source).expect("preview");
         assert!(before.markdown.contains("Review first."));
-        assert_eq!(
-            before.files,
-            [
-                "SKILL.md",
-                &Path::new("reference").join("guia.md").to_string_lossy()
-            ]
-        );
+        assert_eq!(before.files, ["SKILL.md", "reference/guia.md"]);
         assert!(inventory(&bot).is_empty());
 
         fs::write(source.join("reference").join("guia.md"), "new").expect("change");

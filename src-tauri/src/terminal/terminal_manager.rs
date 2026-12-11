@@ -492,7 +492,7 @@ impl TerminalManager {
     /// Brings back what the last run of the app left: sessions the daemon still runs are joined,
     /// the ones it lost are recorded as ended, and the daemon's sessions the app does not know are
     /// ended. Called once, before the screen opens.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn restore(&self) {
         self.restore_excluding(&BTreeSet::new());
     }

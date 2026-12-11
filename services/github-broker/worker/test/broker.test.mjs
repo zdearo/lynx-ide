@@ -264,8 +264,20 @@ test("desktop protocol works against a real Durable Object SQLite and synthetic 
   assert.equal(authorization.origin, "https://github.com");
   assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
   const state = authorization.searchParams.get("state");
-  const callback =
+  const legacyCallback =
     origin + "/v1/oauth/callback?code=synthetic_oauth_code&state=" + state;
+  const issuer = encodeURIComponent("https://github.com/login/oauth");
+  // Validate the issuer before consuming this one-time state.
+  for (const query of [
+    "&iss=",
+    "&iss=" + encodeURIComponent("https://example.test/login/oauth"),
+    "&iss=" + issuer + "&iss=" + issuer,
+    "&iss=" + issuer + "&state=" + state,
+    "&iss=" + issuer + "&unknown=1",
+  ]) {
+    await expectStatus(mf.dispatchFetch(legacyCallback + query), 422);
+  }
+  const callback = legacyCallback + "&iss=" + issuer;
   const page = await (
     await expectStatus(mf.dispatchFetch(callback), 200)
   ).text();
@@ -278,6 +290,16 @@ test("desktop protocol works against a real Durable Object SQLite and synthetic 
   assert.deepEqual(Object.keys(account).sort(), ["identity", "token"]);
   assert.deepEqual(account.identity, { id: 19, login: "alice" });
   await expectStatus(call("connect", proof, { attemptId, code }), 401);
+
+  // A callback without the optional issuer still follows the existing flow.
+  const legacyLogin = await (await expectStatus(call("login"), 200)).json();
+  const legacyAuthorization = new URL(legacyLogin.authorizationUrl);
+  challenge = legacyAuthorization.searchParams.get("code_challenge");
+  const legacyState = legacyAuthorization.searchParams.get("state");
+  await expectStatus(
+    mf.dispatchFetch(legacyCallback.replace(state, legacyState)),
+    200,
+  );
 
   const repos = await (
     await expectStatus(call("repositories", account.token), 200)

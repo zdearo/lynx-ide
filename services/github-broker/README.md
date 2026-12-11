@@ -38,6 +38,12 @@ cf deploy --secrets-file /caminho/privado/github-broker-secrets.json
 
 Para checar o início do OAuth, envie `POST /v1/login` com corpo `{}` e verifique o status HTTP. `200` indica que o Worker criou uma tentativa e devolveu o endereço de autorização. `503` é a resposta esperada enquanto houver bindings de configuração ausentes. Antes de distribuir o desktop com a URL, valide o OAuth e um comentário de revisão em um repositório de teste.
 
+### Deploy pelo GitHub Actions
+
+O workflow [GitHub broker](../../.github/workflows/github-broker.yml) valida PRs que alteram o Worker e publica depois de mudanças na `main`. Ele não publica uma nova versão do desktop. Para rodar o primeiro deploy após configurar o acesso, use **Actions → GitHub broker → Run workflow**, sempre a partir de `main`.
+
+Configure o ambiente `github-broker-production` no GitHub, restrito à branch `main`. Use a variável pública `CLOUDFLARE_ACCOUNT_ID` e o secret `CLOUDFLARE_GITHUB_BROKER_TOKEN`, com um token Cloudflare **Individual Workers → Editor** restrito ao Worker existente `lynx-github-broker`. Não use a chave global da Cloudflare nem os segredos do GitHub App no Actions. A publicação preserva os bindings existentes, confirma que os quatro segredos foram herdados antes de promover a versão e não reaplica o domínio.
+
 As contas OAuth, concessões e reservas de publicação ficam no SQLite do Durable Object. Perfis ligados a outro broker precisam conectar a conta e conceder o repositório novamente. Para desenvolvimento local, use `bun run test`, que cobre o protocolo com Miniflare e um GitHub simulado.
 
 ## Rodar o serviço em Linux

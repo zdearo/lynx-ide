@@ -16,8 +16,17 @@ pub enum LandError {
 
 /// Merges the worker branch into the team's worktree. Both worktrees must be clean.
 pub fn land_branch(from: &Path, into: &Path) -> Result<String, LandError> {
-    let ensure_clean = |path: &Path, worktree: &'static str| -> Result<(), LandError> {
-        let status = git(path).args(["status", "--porcelain"]).run()?;
+    land_branch_with(from, into, |path, args| git(path).args(args).run())
+}
+
+/// Uses the same merge procedure with the Git configuration chosen by the caller.
+pub fn land_branch_with(
+    from: &Path,
+    into: &Path,
+    run: impl Fn(&Path, &[&str]) -> Result<String, GitError>,
+) -> Result<String, LandError> {
+    let ensure_clean = |path: &Path, worktree: &'static str| {
+        let status = run(path, &["status", "--porcelain"])?;
         if status.trim().is_empty() {
             Ok(())
         } else {
@@ -26,20 +35,16 @@ pub fn land_branch(from: &Path, into: &Path) -> Result<String, LandError> {
     };
     ensure_clean(from, "the worker's worktree")?;
     ensure_clean(into, "the team's worktree")?;
-    let branch = git(from)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .run()?;
+    let branch = run(from, &["rev-parse", "--abbrev-ref", "HEAD"])?;
     let branch = branch.trim();
     if branch == "HEAD" {
         return Err(LandError::Detached);
     }
-    match git(into)
-        .args(["merge", "--no-ff", "--no-edit", branch])
-        .run()
-    {
+    let head = run(from, &["rev-parse", "--verify", "HEAD"])?;
+    match run(into, &["merge", "--no-ff", "--no-edit", "--", head.trim()]) {
         Ok(_) => Ok(format!("merged {branch}")),
         Err(source) => {
-            let _ = git(into).args(["merge", "--abort"]).run();
+            let _ = run(into, &["merge", "--abort"]);
             Err(LandError::Merge {
                 branch: branch.to_owned(),
                 source,

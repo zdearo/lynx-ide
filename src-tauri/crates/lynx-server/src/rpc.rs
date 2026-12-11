@@ -1,3 +1,5 @@
+use lynx_core::agents::harness::HarnessId;
+use lynx_core::changes::turn_changes::{TurnSnapshot, TurnWindow};
 use lynx_core::changes::{branch_sync::PullKind, file_diff::DiffSource};
 use lynx_core::pull_request::{
     pull_request_actions::PullRequestAction, pull_request_create::CreatePullRequestRequest,
@@ -51,6 +53,12 @@ pub enum Request {
         session: String,
     },
     TerminalList,
+    EnsureAgent {
+        harness: HarnessId,
+    },
+    PreparePrompt {
+        text: String,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -60,6 +68,14 @@ pub enum Request {
     rename_all_fields = "camelCase"
 )]
 pub enum Operation {
+    Land {
+        from: RemoteCheckout,
+    },
+    BeginTurn,
+    EndTurn {
+        begin: TurnSnapshot,
+        window: TurnWindow,
+    },
     CreateWorktree {
         path: String,
         branch: String,
@@ -172,10 +188,14 @@ impl Request {
         match self {
             Self::Inspect { .. } | Self::TerminalList => false,
             Self::Clone { .. } | Self::Bootstrap { .. } => true,
-            Self::TerminalCreate { .. } | Self::TerminalKill { .. } => true,
+            Self::TerminalCreate { .. }
+            | Self::TerminalKill { .. }
+            | Self::EnsureAgent { .. }
+            | Self::PreparePrompt { .. } => true,
             Self::Worktree { operation, .. } => matches!(
                 operation,
-                Operation::CreateWorktree { .. }
+                Operation::Land { .. }
+                    | Operation::CreateWorktree { .. }
                     | Operation::Write { .. }
                     | Operation::Create { .. }
                     | Operation::Rename { .. }
@@ -230,6 +250,8 @@ pub enum FailureKind {
     Internal,
 }
 
+#[cfg(target_os = "linux")]
+mod agent;
 #[cfg(target_os = "linux")]
 pub(crate) mod dispatch;
 

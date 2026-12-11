@@ -14,7 +14,9 @@ use crate::protocol::{self, Frame, Message, ProtocolError, ServerEvent};
 use crate::rpc::{FailureKind, RpcFailure};
 use crate::terminal_daemon;
 
+mod agent_bridge;
 mod journal;
+use agent_bridge::AgentBridge;
 use journal::Journal;
 
 const MAX_IN_FLIGHT: usize = 8;
@@ -54,7 +56,26 @@ impl Output {
     }
 }
 
-pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
+pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the server state directory must be private",
+        ));
+    }
+    Ok(())
+}
+
+pub fn serve(mut input: impl Read, host: Option<&str>) -> Result<(), ProtocolError> {
     let hello = protocol::read(&mut input)?.ok_or(ProtocolError::InvalidFrame)?;
     match hello.check_hello() {
         Ok(None) => {}
@@ -67,10 +88,19 @@ pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
     let journal = Journal::open()?;
     protocol::write(io::stdout().lock(), &Frame::server_hello(Some(journal.id)))?;
     let output = Arc::new(Mutex::new(Output::default()));
-    let streams: Arc<Mutex<BTreeMap<u32, mpsc::Sender<StreamCommand>>>> =
-        Arc::new(Mutex::new(BTreeMap::new()));
+    let hub_home = match host {
+        Some(host) => {
+            let id = uuid::Uuid::parse_str(host).map_err(|_| ProtocolError::InvalidFrame)?;
+            terminal_daemon::state_home().join(format!("h-{}", id.simple()))
+        }
+        None => journal.root.clone(),
+    };
+    private_directory(&hub_home)?;
+    let agents = AgentBridge::new(&hub_home, &output);
     let in_flight = AtomicUsize::new(0);
     thread::scope(|workers| {
+        let streams: Mutex<BTreeMap<u32, mpsc::Sender<StreamCommand>>> =
+            Mutex::new(BTreeMap::new());
         let mut last_ack = 0;
         while let Some(frame) = protocol::read(&mut input)? {
             let mut writer = output.lock().map_err(|_| ProtocolError::InvalidFrame)?;
@@ -109,8 +139,9 @@ pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
                     let journal = &journal;
                     let output = &output;
                     let in_flight = &in_flight;
+                    let hub = &agents.hub;
                     workers.spawn(move || {
-                        let (result, retained) = journal.run(id, *request);
+                        let (result, retained) = journal.run(id, *request, hub);
                         in_flight.fetch_sub(1, Ordering::AcqRel);
                         if let Ok(mut writer) = output.lock()
                             && writer.send(channel, Message::Response(result)).is_ok()
@@ -145,8 +176,17 @@ pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
                         .map_err(|_| ProtocolError::InvalidFrame)?
                         .insert(channel, sender);
                     let output = Arc::clone(&output);
+                    let agents = &agents;
                     workers.spawn(move || {
-                        terminal_proxy(receiver, output, channel, session, after_seq, cols, rows)
+                        terminal_proxy(
+                            receiver,
+                            output,
+                            channel,
+                            session,
+                            after_seq,
+                            (cols, rows),
+                            agents,
+                        )
                     });
                 }
                 (channel, Message::WatchStop) | (channel, Message::TerminalDetach)
@@ -165,6 +205,9 @@ pub fn serve(mut input: impl Read) -> Result<(), ProtocolError> {
                 }
                 (channel, Message::TerminalResize { cols, rows }) if channel != 0 => {
                     stream_command(&streams, channel, StreamCommand::Resize(cols, rows))?;
+                }
+                (channel, Message::AgentToolReply { id, result }) if channel != 0 => {
+                    agents.reply(channel, id, result);
                 }
                 (channel, Message::TerminalKill) if channel != 0 => {
                     stream_command(&streams, channel, StreamCommand::Kill)?;
@@ -191,12 +234,10 @@ fn stream_command(
     command: StreamCommand,
 ) -> Result<(), ProtocolError> {
     let streams = streams.lock().map_err(|_| ProtocolError::InvalidFrame)?;
-    match streams.get(&channel) {
-        Some(sender) => sender
-            .send(command)
-            .map_err(|_| ProtocolError::InvalidFrame),
-        None => Err(ProtocolError::InvalidFrame),
+    if let Some(sender) = streams.get(&channel) {
+        let _ = sender.send(command);
     }
+    Ok(())
 }
 
 fn send_event(output: &Mutex<Output>, channel: u32, event: ServerEvent) -> bool {
@@ -276,8 +317,8 @@ fn terminal_proxy(
     channel: u32,
     session: String,
     after_seq: u32,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    agents: &AgentBridge,
 ) {
     let send_error = |output: &Mutex<Output>, message: String| {
         send_event(
@@ -296,6 +337,8 @@ fn terminal_proxy(
             return;
         }
     };
+    let agent = agents.attach(channel, &session);
+    agent_bridge::replay_hooks(&mut client, &session, &output, channel);
     if cols > 0 && rows > 0 {
         let _ = client.send(&DaemonRequest::Resize {
             id: session.clone(),
@@ -315,6 +358,9 @@ fn terminal_proxy(
     }
     let mut plain_attach_tried = false;
     loop {
+        if !agent.forward_hooks(&output) {
+            return;
+        }
         match input.try_recv() {
             Ok(StreamCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
             Ok(StreamCommand::Write(data)) => {
@@ -372,6 +418,7 @@ fn terminal_proxy(
                 }
             }
             Some(DaemonMessage::Exit { code, .. }) => {
+                let _ = agent.forward_hooks(&output);
                 send_event(
                     &output,
                     channel,

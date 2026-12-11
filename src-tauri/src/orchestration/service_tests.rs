@@ -34,7 +34,6 @@ pub struct FakeHost {
     /// Whether orchestration is off in Lynx's settings.
     pub off: bool,
     remote_available: bool,
-    remote_starts: Mutex<Vec<(String, String, bool)>>,
     running: Mutex<Vec<String>>,
     statuses: Mutex<HashMap<String, AgentStatus>>,
     drafts: Mutex<Vec<String>>,
@@ -201,42 +200,15 @@ impl FakeHost {
 }
 
 impl WorkerHost for FakeHost {
-    fn remote_agent_available(
-        &self,
-        worktree: &str,
-        _harness: HarnessId,
-    ) -> Result<Option<()>, String> {
+    fn ensure_agent(&self, worktree: &str, harness: HarnessId) -> Result<bool, String> {
         if !worktree.starts_with("lynx-ssh:") {
-            return Ok(None);
+            return Ok(self.agent_on(harness));
         }
         if self.remote_available {
-            Ok(Some(()))
+            Ok(true)
         } else {
             Err("The CLI is not installed on the selected SSH host.".to_owned())
         }
-    }
-
-    fn start_remote(
-        &self,
-        _id: &str,
-        worktree: &str,
-        launch: crate::remote::worker::WorkerLaunch<'_>,
-    ) -> Result<Option<String>, String> {
-        assert!(self.remote_available && worktree.starts_with("lynx-ssh://"));
-        assert_eq!(
-            self.turn_begins.lock().unwrap().last().unwrap(),
-            worktree,
-            "first change snapshot is captured before dispatch"
-        );
-        let mut started = self.remote_starts.lock().unwrap();
-        started.push((
-            worktree.to_owned(),
-            launch.prompt.to_owned(),
-            launch.unattended,
-        ));
-        let session = format!("remote-session-{}", started.len());
-        self.running.lock().unwrap().push(session.clone());
-        Ok(Some(session))
     }
 
     fn begin_turn(&self, worktree: &str) -> Result<TurnSnapshot, String> {
@@ -294,6 +266,7 @@ impl WorkerHost for FakeHost {
 
     fn launch_line(
         &self,
+        _worktree: &str,
         harness: HarnessId,
         _unattended: bool,
         effort: Option<AgentEffort>,
@@ -316,6 +289,9 @@ impl WorkerHost for FakeHost {
     }
 
     fn start(&self, _member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
+        if worktree.starts_with("lynx-ssh:") {
+            assert_eq!(self.turn_begins.lock().unwrap().last().unwrap(), worktree);
+        }
         let mut started = self
             .started
             .lock()
@@ -397,6 +373,7 @@ impl WorkerHost for FakeHost {
             argument: format!("\"$(cat {path})\""),
             shown: text.to_owned(),
             echoed: false,
+            windows: cfg!(windows),
         }
     }
 
@@ -1055,6 +1032,7 @@ fn nothing_works_while_orchestration_is_off() {
         }
         fn launch_line(
             &self,
+            _worktree: &str,
             _harness: HarnessId,
             _unattended: bool,
             _effort: Option<AgentEffort>,
@@ -3798,7 +3776,7 @@ fn a_reused_worker_does_not_take_a_task_whose_wait_is_not_done() {
 }
 
 #[test]
-fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_result() {
+fn a_bot_launches_remote_workers_through_the_common_path_and_receives_their_reports() {
     const SSH_WORKTREE: &str = "lynx-ssh://9cfe0e70-5133-444d-ada3-faf3231361f5";
     for available in [false, true] {
         let fixture = fixture_with(FakeHost {
@@ -3825,9 +3803,9 @@ fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_re
             WorkerWorktree::Current,
             LaunchSetup::default(),
         );
-        assert!(fixture.host.started().is_empty());
-        assert!(fixture.host.prompts().is_empty());
         if !available {
+            assert!(fixture.host.started().is_empty());
+            assert!(fixture.host.prompts().is_empty());
             assert!(
                 matches!(started, Err(OrchestrationError::Host(msg)) if msg.contains("not installed"))
             );
@@ -3839,10 +3817,11 @@ fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_re
         }
         let started = started.unwrap();
         assert_eq!(started.worktree_path, SSH_WORKTREE);
-        assert_eq!(
-            *fixture.host.remote_starts.lock().unwrap(),
-            vec![(SSH_WORKTREE.to_owned(), "Edit the guide".to_owned(), true)]
-        );
+        let launches = fixture.host.started();
+        assert_eq!(launches[0].0, SSH_WORKTREE);
+        assert!(launches[0].1.contains("codex"));
+        assert!(fixture.host.prompts()[0].contains("Edit the guide"));
+        assert!(fixture.host.prompts()[0].contains("lynx_report"));
         fixture
             .host
             .set_status(&started.session_id, AgentStatus::NeedsYou);
@@ -3854,12 +3833,7 @@ fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_re
         assert_eq!(waiting.messages[0].kind, MessageKind::NeedsYou);
         fixture
             .orchestration
-            .report_ssh_worker(
-                &started.session_id,
-                Outcome::Done,
-                "Guide updated on host",
-                33,
-            )
+            .report(&started.session_id, Outcome::Done, "Guide updated on host")
             .unwrap();
         let done = fixture.orchestration.take(bot).unwrap();
         assert_eq!(done.messages[0].kind, MessageKind::Done);
@@ -3872,23 +3846,10 @@ fn a_bot_runs_remote_team_workers_without_local_fallback_and_gets_exactly_one_re
             .orchestration
             .assign(bot, &worker.id, "Check spelling", "")
             .unwrap();
+        fixture.host.end(&started.session_id);
         fixture
             .orchestration
-            .report_ssh_worker(
-                &started.session_id,
-                Outcome::Done,
-                "Guide updated on host",
-                33,
-            )
-            .unwrap();
-        assert_eq!(
-            fixture.member(&worker.id).task_state,
-            Some(TaskState::Running)
-        );
-        assert!(fixture.orchestration.take(bot).is_none());
-        fixture
-            .orchestration
-            .remote_worker_exited(&started.session_id, 3)
+            .worker_status_changed(&started.session_id)
             .unwrap();
         let ended = fixture.orchestration.take(bot).unwrap();
         assert_eq!(ended.messages[0].kind, MessageKind::NoReport);

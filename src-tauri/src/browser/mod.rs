@@ -7,7 +7,7 @@ mod agent_browser_bridge;
 mod agent_icon;
 mod agent_permissions;
 mod agent_pointer;
-pub mod agent_tool_definitions;
+use lynx_core::agents::agent_tool_definitions;
 pub mod browser_commands;
 mod browser_error;
 mod browser_service;

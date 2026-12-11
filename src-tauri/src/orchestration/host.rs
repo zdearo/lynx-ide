@@ -1,8 +1,7 @@
 //! The app's side of the orchestration: its terminals, worktrees, prompt files and settings, read
 //! from the managed services when a call needs them.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
@@ -20,22 +19,19 @@ use crate::bots::conversation_key::SessionKey;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
-use crate::remote::worker_stream::{Update, WorkerStreams};
+use crate::remote::RemoteState;
 use crate::remote::workspace_view::info as remote_worktree;
-use crate::remote::{RemoteState, worker};
 use crate::team::team_events::TeamChanged;
-use crate::team::team_model::Outcome;
 use crate::terminal::Shell;
 use crate::terminal::pasted_text::as_paste;
 use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
-use crate::terminal::terminal_session::TerminalInfo;
 use crate::workspace::workspace_events::WorktreeCreated;
 use crate::workspace::workspace_service::WorkspaceService;
 use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
-use super::service::{FirstPrompt, Orchestration, WorkerHost, quote_for_shell};
+use super::service::{FirstPrompt, WorkerHost, quote_for_shell};
 
 /// How often, and how many times, a worker's screen is looked at for its prompt before giving up (30 s).
 const SUBMIT_POLL: Duration = Duration::from_millis(500);
@@ -45,148 +41,15 @@ const SUBMIT_TRIES: u32 = 60;
 pub struct AppWorkers {
     app: AppHandle,
     config: Arc<ConfigStore>,
-    remote_workers: Arc<Mutex<HashMap<String, ConnectedWorker>>>,
-    worker_streams: Arc<WorkerStreams>,
-}
-
-#[derive(Clone)]
-struct ConnectedWorker {
-    alias: String,
-    host_id: String,
-    worktree: String,
-    run: String,
-    harness: HarnessId,
-    relaying: bool,
-    latest_hook: Arc<Mutex<Option<serde_json::Value>>>,
 }
 
 impl AppWorkers {
     pub fn new(app: AppHandle, config: Arc<ConfigStore>) -> Self {
-        Self {
-            app,
-            config,
-            remote_workers: Default::default(),
-            worker_streams: Default::default(),
-        }
+        Self { app, config }
     }
 
     fn terminals(&self) -> tauri::State<'_, TerminalManager> {
         self.app.state::<TerminalManager>()
-    }
-}
-
-fn relay_worker(
-    app: &AppHandle,
-    sessions: &Mutex<HashMap<String, ConnectedWorker>>,
-    streams: &WorkerStreams,
-    connection: &ConnectedWorker,
-    session: &str,
-) {
-    use super::service::OrchestrationError;
-
-    let Ok(WorktreeTarget::Remote(host, workspace, _)) =
-        WorktreeTarget::for_app(app, &connection.worktree)
-    else {
-        return;
-    };
-    if host.id != connection.host_id || host.alias != connection.alias {
-        return;
-    }
-    let subscription =
-        match streams.subscribe(&host.id, &host.alias, &connection.run, workspace.checkout) {
-            Ok(subscription) => subscription,
-            Err(error) => {
-                log::warn!("could not subscribe to SSH worker events: {error}");
-                return;
-            }
-        };
-    let mut cleanup = false;
-    'relay: while let Some(terminals) = app.try_state::<TerminalManager>() {
-        let Some(orchestration) = app.try_state::<Arc<Orchestration>>() else {
-            break;
-        };
-        let active = || {
-            sessions
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains_key(session)
-                && terminals
-                    .info(session)
-                    .is_ok_and(|info| info.worktree_path == connection.worktree)
-                && orchestration.owns_worker_session(session, &connection.worktree)
-                && matches!(
-                    WorktreeTarget::for_app(app, &connection.worktree),
-                    Ok(WorktreeTarget::Remote(host, _, _))
-                        if host.id == connection.host_id && host.alias == connection.alias
-                )
-        };
-        if !active() {
-            break;
-        }
-        let mut batch = match subscription.recv_timeout(Duration::from_secs(4)) {
-            Ok(Update::Batch(batch)) => batch,
-            Ok(Update::Rejected) => {
-                log::warn!("the SSH host rejected the worker event subscription");
-                break;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        if !active() {
-            break;
-        }
-        let deliver = |payload: serde_json::Value| {
-            let mut latest = connection
-                .latest_hook
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *latest = Some(payload.clone());
-            let _ = terminals.remote_agent_event(session, connection.harness, payload);
-        };
-        if let Some(payload) = batch.latest_hook.take() {
-            deliver(payload);
-        }
-        for frame in std::mem::take(&mut batch.events) {
-            if !active() {
-                break 'relay;
-            }
-            match frame.event {
-                worker::WorkerEvent::Hook { payload } => deliver(payload),
-                worker::WorkerEvent::Report { outcome, summary } => {
-                    if let Some(outcome) = Outcome::parse(&outcome)
-                        && let Err(error) =
-                            orchestration.report_ssh_worker(session, outcome, &summary, frame.id)
-                    {
-                        match error {
-                            OrchestrationError::Disabled
-                            | OrchestrationError::Database(_)
-                            | OrchestrationError::Team(_) => {
-                                // Dropping the batch returns only the cursor
-                                // we durably applied, so this event can retry.
-                                std::thread::sleep(Duration::from_secs(2));
-                                continue 'relay;
-                            }
-                            _ => log::warn!("an SSH worker report was refused: {error}"),
-                        }
-                    }
-                }
-                worker::WorkerEvent::Exit { code } => {
-                    if let Err(error) = orchestration.remote_worker_exited(session, code) {
-                        log::warn!("could not record an SSH worker exit: {error}");
-                        std::thread::sleep(Duration::from_secs(2));
-                        continue 'relay;
-                    }
-                    deliver(worker::exit_hook(connection.harness));
-                    cleanup = true;
-                    break 'relay;
-                }
-            }
-            batch.acknowledge(frame.id);
-        }
-    }
-    drop(subscription);
-    if cleanup {
-        worker::remove(&connection.alias, &connection.run);
     }
 }
 
@@ -279,11 +142,16 @@ impl WorkerHost for AppWorkers {
 
     fn launch_line(
         &self,
+        worktree: &str,
         harness: HarnessId,
         unattended: bool,
         effort: Option<AgentEffort>,
     ) -> String {
-        let config = self.config.config();
+        let mut config = self.config.config();
+        // Free-form desktop arguments can contain credentials or paths.
+        if WorktreeTarget::is_ssh_key(worktree) {
+            config.agents.launch_arguments.clear();
+        }
         let mode = if unattended {
             LaunchMode::Yolo
         } else {
@@ -353,9 +221,6 @@ impl WorkerHost for AppWorkers {
     }
 
     fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
-        if let WorktreeTarget::Remote(..) = WorktreeTarget::for_app(&self.app, worktree)? {
-            return Err("An SSH worker must have a registered host-side launch bundle.".to_owned());
-        }
         self.terminals()
             .create(
                 worktree,
@@ -368,131 +233,35 @@ impl WorkerHost for AppWorkers {
             .map_err(|error| error.to_string())
     }
 
-    fn remote_agent_available(
-        &self,
-        worktree: &str,
-        harness: HarnessId,
-    ) -> Result<Option<()>, String> {
-        WorktreeTarget::for_app(&self.app, worktree)?.remote_agent_available(harness)
-    }
-
-    fn start_remote(
-        &self,
-        member_id: &str,
-        worktree: &str,
-        launch: worker::WorkerLaunch<'_>,
-    ) -> Result<Option<String>, String> {
-        let WorktreeTarget::Remote(host, workspace, _) =
-            WorktreeTarget::for_app(&self.app, worktree)?
-        else {
-            return Ok(None);
-        };
-        let harness = launch.harness;
-        let mode = if launch.unattended {
-            LaunchMode::Yolo
-        } else {
-            self.config.config().agents.launch_mode
-        };
-        let bundle = worker::prepare(&host.alias, &workspace.checkout, launch, mode)?;
-        let command = quote_for_shell(&bundle.command, false);
-        match self.terminals().create(
-            worktree,
-            Some(&command),
-            120,
-            32,
-            Owner::Member(member_id.to_owned()),
-        ) {
-            Ok(info) => {
-                self.remote_workers
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(
-                        info.id.clone(),
-                        ConnectedWorker {
-                            alias: host.alias,
-                            host_id: host.id,
-                            worktree: worktree.to_owned(),
-                            run: bundle.run,
-                            harness,
-                            relaying: false,
-                            latest_hook: Default::default(),
-                        },
-                    );
-                Ok(Some(info.id))
-            }
-            Err(error) => {
-                worker::remove(&host.alias, &bundle.run);
-                Err(error.to_string())
+    fn ensure_agent(&self, worktree: &str, harness: HarnessId) -> Result<bool, String> {
+        match WorktreeTarget::for_app(&self.app, worktree)? {
+            WorktreeTarget::Local(_) => Ok(self.agent_on(harness)),
+            WorktreeTarget::Remote(_, _, endpoint) => {
+                endpoint
+                    .call::<()>(lynx_server::rpc::Request::EnsureAgent { harness })
+                    .map_err(|error| error.to_string())?;
+                Ok(true)
             }
         }
     }
 
-    fn worker_connected(&self, session: &str) {
-        let workers = Arc::clone(&self.remote_workers);
-        let connection = {
-            let mut pool = workers.lock().unwrap_or_else(PoisonError::into_inner);
-            pool.get_mut(session)
-                .filter(|worker| !worker.relaying)
-                .map(|worker| {
-                    worker.relaying = true;
-                    worker.clone()
-                })
-        };
-        if let Some(connection) = connection {
-            let app = self.app.clone();
-            let session = session.to_owned();
-            let streams = Arc::clone(&self.worker_streams);
-            std::thread::spawn(move || {
-                relay_worker(&app, &workers, &streams, &connection, &session);
-                workers
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&session);
-            });
+    fn prepare_prompt(&self, worktree: &str, text: &str) -> Result<FirstPrompt, String> {
+        #[derive(serde::Deserialize)]
+        struct Prompt {
+            path: String,
+            shell: String,
         }
-    }
-
-    fn restore_remote_worker(&self, info: &TerminalInfo, harness: HarnessId) {
-        let Some(run) = info
-            .command
-            .as_deref()
-            .and_then(|line| worker::recorded_run(line, harness))
-        else {
-            return;
-        };
-        let Ok(WorktreeTarget::Remote(host, _, _)) =
-            WorktreeTarget::for_app(&self.app, &info.worktree_path)
-        else {
-            return;
-        };
-        let latest = self
-            .remote_workers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(info.id.clone())
-            .or_insert_with(|| ConnectedWorker {
-                alias: host.alias,
-                host_id: host.id,
-                worktree: info.worktree_path.clone(),
-                run,
-                harness,
-                relaying: false,
-                latest_hook: Default::default(),
-            })
-            .latest_hook
-            .clone();
-        // A living relay remembers its last hook even after the outbox ACK
-        // removed it. Reattach to the new monitor immediately if possible.
-        if let Some(payload) = latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-        {
-            let _ = self
-                .terminals()
-                .remote_agent_event(&info.id, harness, payload);
+        match WorktreeTarget::for_app(&self.app, worktree)? {
+            WorktreeTarget::Local(_) => Ok(self.first_prompt(&self.prompt_file(text)?, text)),
+            WorktreeTarget::Remote(_, _, endpoint) => {
+                let prompt: Prompt = endpoint
+                    .call(lynx_server::rpc::Request::PreparePrompt {
+                        text: text.to_owned(),
+                    })
+                    .map_err(|error| error.to_string())?;
+                Ok(first_prompt_for(&prompt.shell, &prompt.path, text, false))
+            }
         }
-        self.worker_connected(&info.id);
     }
 
     fn running(&self, session: &str) -> bool {
@@ -546,14 +315,6 @@ impl WorkerHost for AppWorkers {
             } else {
                 Ok(())
             };
-        }
-        let remote = self
-            .remote_workers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(session);
-        if let Some(remote) = remote {
-            std::thread::spawn(move || worker::remove(&remote.alias, &remote.run));
         }
         Ok(())
     }
@@ -627,6 +388,7 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
             argument: format!("\"$(cat {})\"", quote_for_shell(path, false)),
             shown: text.to_owned(),
             echoed: false,
+            windows,
         };
     }
     if windows && POWERSHELLS.contains(&name.as_str()) {
@@ -634,6 +396,7 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
             argument: format!("\"$(Get-Content -Raw '{}')\"", path.replace('\'', "''")),
             shown: text.to_owned(),
             echoed: false,
+            windows,
         };
     }
     let instruction = format!("Read {path} and follow the instructions in it.");
@@ -641,6 +404,7 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
         argument: quote_for_shell(&instruction, windows),
         shown: instruction,
         echoed: true,
+        windows,
     }
 }
 

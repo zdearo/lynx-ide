@@ -8,6 +8,10 @@ license = "AGPL-3.0-only"
 test-support = []
 
 [dependencies]
+log = "0.4"
+lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
+toml_edit = "0.25"
+uuid = { version = "1.28.0", features = ["v4"] }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

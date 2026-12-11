@@ -60,6 +60,20 @@ pub enum AgentInput {
 }
 
 /// The session's end of its monitor: where input goes, and what the session is right now.
+pub fn register_hooks(hub: &super::hook_hub::HookHub, session: &str, input: Sender<AgentInput>) {
+    hub.register_sink(
+        session,
+        Arc::new(move |report| {
+            input
+                .send(AgentInput::Hook {
+                    harness: report.harness,
+                    payload: report.payload,
+                })
+                .is_ok()
+        }),
+    );
+}
+
 pub struct MonitorLink {
     pub input: Sender<AgentInput>,
     pub slot: Arc<Mutex<AgentSlot>>,

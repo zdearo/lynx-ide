@@ -5,7 +5,6 @@ mod bootstrap;
 pub mod host_commands;
 mod host_setup;
 pub mod hosts;
-mod legacy_ssh;
 pub mod preview;
 #[cfg(all(test, unix))]
 mod real_host_tests;
@@ -15,9 +14,8 @@ pub(crate) mod server_connection;
 mod server_fixture;
 mod server_install;
 pub mod ssh;
+mod ssh_io;
 pub mod terminal;
-pub(crate) mod worker;
-pub(crate) mod worker_stream;
 #[cfg(all(test, unix))]
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;

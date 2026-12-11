@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::{
-    legacy_ssh::{self, RemoteTerminalInvocation},
     ssh,
+    ssh_io::{self, RemoteTerminalInvocation},
     terminal::{RemoteTerminalEvent, RemoteTerminals},
 };
 
@@ -207,7 +207,7 @@ fn run(
             approved_tokens(approved)
         ));
     }
-    let output = legacy_ssh::run_capped(&mut command, SCRIPT.as_bytes().to_vec(), timeout)
+    let output = ssh_io::run_capped(&mut command, SCRIPT.as_bytes().to_vec(), timeout)
         .map_err(|_| "Host setup could not finish. Check again before retrying.".to_owned())?;
     if !output.status.success() {
         return Err(ssh::probe_failure(

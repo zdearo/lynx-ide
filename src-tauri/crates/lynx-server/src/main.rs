@@ -1,9 +1,18 @@
 fn main() -> std::process::ExitCode {
-    match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+    let args: Vec<_> = std::env::args().collect();
+    use lynx_core::agents::{hook_relay, tool_cli};
+    if let Some(code) =
+        hook_relay::run_if_requested(&args).or_else(|| tool_cli::run_if_requested(&args))
+    {
+        return std::process::ExitCode::from(code as u8);
+    }
+    match &args[1..] {
         [version] if version == "--version" => println!("lynx-server {}", lynx_server::RELEASE),
         #[cfg(target_os = "linux")]
-        [stdio] if stdio == "--stdio" => {
-            if let Err(error) = lynx_server::stdio::serve(std::io::stdin().lock()) {
+        [stdio, ..] if stdio == "--stdio" && args.len() <= 3 => {
+            if let Err(error) =
+                lynx_server::stdio::serve(std::io::stdin().lock(), args.get(2).map(String::as_str))
+            {
                 eprintln!("{error}");
                 return std::process::ExitCode::FAILURE;
             }
@@ -23,7 +32,9 @@ fn main() -> std::process::ExitCode {
             }
         }
         _ => {
-            eprintln!("usage: lynx-server --version | --stdio | --pty-daemon <dir> (Linux)");
+            eprintln!(
+                "usage: lynx-server --version | --stdio [host-id] | --cli <tool> | --pty-daemon <dir> (Linux)"
+            );
             return std::process::ExitCode::FAILURE;
         }
     }

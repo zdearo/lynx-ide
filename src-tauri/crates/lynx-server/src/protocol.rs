@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::rpc::{Request, RpcFailure};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -72,11 +72,25 @@ pub enum Message {
     },
     TerminalKill,
     TerminalDetach,
+    AgentToolReply {
+        id: uuid::Uuid,
+        result: Value,
+    },
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", tag = "event", content = "data")]
 pub enum ServerEvent {
+    AgentHook {
+        session: String,
+        report: lynx_core::agents::hook_hub::HookReport,
+    },
+    AgentTool {
+        session: String,
+        id: uuid::Uuid,
+        tool: String,
+        arguments: Value,
+    },
     WatchChanged {
         directories: Vec<String>,
         everything: bool,
@@ -109,7 +123,9 @@ pub enum ServerEvent {
 impl ServerEvent {
     pub fn terminal_session(&self) -> Option<&str> {
         match self {
-            Self::TerminalSnapshot { session, .. }
+            Self::AgentHook { session, .. }
+            | Self::AgentTool { session, .. }
+            | Self::TerminalSnapshot { session, .. }
             | Self::TerminalOutput { session, .. }
             | Self::TerminalExit { session, .. }
             | Self::TerminalError { session, .. } => Some(session),

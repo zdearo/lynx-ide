@@ -25,7 +25,7 @@ pub const MAX_COMMITTED_FILES: usize = 2_000;
 pub const MAX_HASH_BYTES: u64 = 256 * 1024;
 
 /// What a file's state is, beyond its status: a digest of its content, or the place it stands in when it has none.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Digest {
     Content(String),
     Metadata(u64, u128),
@@ -35,7 +35,7 @@ enum Digest {
 }
 
 /// One path's state in a snapshot: its index and working-tree change, where it came from, and what is on disk.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathState {
     staged: Option<ChangeKind>,
     unstaged: Option<ChangeKind>,
@@ -44,7 +44,7 @@ pub struct PathState {
 }
 
 /// The state of the worktree at one moment: its HEAD and the paths that differ from HEAD, with what is on disk for them.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TurnSnapshot {
     pub head: Option<String>,
     states: BTreeMap<String, PathState>,
@@ -52,7 +52,7 @@ pub struct TurnSnapshot {
 }
 
 /// When the turn started and ended, and whether its worktree is shared with other people.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnWindow {
     pub started_at: i64,
     pub ended_at: i64,

@@ -40,6 +40,7 @@ pub struct HookTargets {
     executable: Option<PathBuf>,
     /// Codex's home folder, whose `rules` folder holds the permission Lynx's CLI needs.
     codex_home: PathBuf,
+    skill: fn(&Path) -> String,
     /// OpenCode's `opencode.json`, which holds the permission Lynx's CLI needs.
     opencode_config: PathBuf,
 }
@@ -84,6 +85,7 @@ impl HookTargets {
         };
         Self {
             skills,
+            skill: skill_file::agent_skill,
             executable: executable.map(Path::to_path_buf),
             codex_home: folder_or("CODEX_HOME", ".codex"),
             opencode_config: opencode.join("opencode.json"),
@@ -103,6 +105,11 @@ impl HookTargets {
                 executable,
             )),
         }
+    }
+
+    pub fn with_remote_skill(mut self) -> Self {
+        self.skill = skill_file::remote_agent_skill;
+        self
     }
 
     fn target(&self, harness: HarnessId) -> &HookTarget {
@@ -162,11 +169,8 @@ impl HookTargets {
         let Some(executable) = self.executable.as_deref() else {
             return Err("the app's executable could not be found".to_owned());
         };
-        skill_file::write(
-            self.skills.of(harness),
-            &skill_file::agent_skill(executable),
-        )
-        .map_err(|error| error.to_string())
+        skill_file::write(self.skills.of(harness), &(self.skill)(executable))
+            .map_err(|error| error.to_string())
     }
 
     pub fn remove(&self, harness: HarnessId) -> Result<HookInstallStatus, HookInstallError> {

@@ -349,25 +349,6 @@ impl TerminalSession {
         self.shared.ssh_closed.store(true, Ordering::Release);
     }
 
-    pub(super) fn remote_agent_event(
-        &self,
-        harness: HarnessId,
-        payload: serde_json::Value,
-    ) -> Result<(), TerminalError> {
-        if self.ssh.is_none() {
-            return Err(TerminalError::Refused(
-                "The terminal is not an SSH worker".to_owned(),
-            ));
-        }
-        if SessionShared::lock(&self.shared.exit).is_some() {
-            return Err(TerminalError::NotRunning);
-        }
-        self.monitor
-            .input
-            .send(AgentInput::Hook { harness, payload })
-            .map_err(|_| TerminalError::NotRunning)
-    }
-
     /// The user has looked at this session.
     pub fn mark_seen(&self) {
         // The monitor ends with the session, so a failed send means nobody is listening.
@@ -652,7 +633,7 @@ fn spawn_waiter(
             // Publish only after the old transport has drained and after a
             // concurrent Close has either confirmed the remote kill or failed.
             let _lifecycle = lifecycle.as_ref().map(|gate| SessionShared::lock(gate));
-            let disconnected = lifecycle.is_some() && exit_code != Some(0);
+            let disconnected = lifecycle.is_some() && exit_code.is_none();
             shared
                 .ssh_disconnected
                 .store(disconnected, Ordering::Release);

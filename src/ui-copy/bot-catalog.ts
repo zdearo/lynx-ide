@@ -57,42 +57,41 @@ export const botCatalog = {
         "Find and read issues in the organizations and projects this Sentry account can access. This version cannot limit access to one project.",
     },
     officialGitHubGrant:
-      "Read pull requests, checks and workflows in the selected repository. Active GitHub PR triggers can post review comments as Lynx if you have repository write access. No approval, merge or push.",
+      "Read pull requests, checks and workflows. With write access, the bot can post review comments as Lynx after confirmation or through an active PR trigger. No approval, merge or push.",
+    githubIntro:
+      "Connect with the official Lynx app, then choose one repository for this bot.",
+    githubConnect: "Connect with GitHub",
+    githubSteps: ["Authorize", "Connection code", "Repository"],
+    githubSetup: "GitHub connection steps",
+    githubUnavailable: "GitHub sign-in unavailable",
     officialGitHubUnavailable:
-      "The official Lynx GitHub service is not configured. You can still connect a read-only GitHub App here.",
+      "This Lynx build is missing the official GitHub service URL. An updated build is needed to connect.",
     officialConnectionCode: "Connection code",
     officialConnectionCodeHint:
-      "Sign in on GitHub, then paste the connection code shown in your browser.",
+      "After authorizing Lynx on GitHub, copy the code shown in your browser and paste it here.",
+    officialConnectionCodePlaceholder: "Paste the code from your browser",
+    verifyGitHubCode: "Verify code",
+    githubGrantHint: "Choose the one repository this bot can access.",
+    githubGrantedHint: "This bot can use the repository shown below.",
     officialDisconnectHint:
       "Removes this GitHub account and its repository grants for every bot in this Lynx profile.",
     officialDisconnected:
       "The Lynx GitHub service ended this session and removed its repository grants.",
     officialDisconnectUnconfirmed:
       "The local account was removed. If you want to revoke GitHub access now, use GitHub’s application settings.",
-    useOwnGitHubApp: "Use your own read-only GitHub App",
-    useOfficialGitHub: "Use the official Lynx GitHub App",
-    clientId: "GitHub App client ID",
-    clientIdHint:
-      "Use the public client ID of your installed GitHub App with Device Flow enabled. Do not enter a secret or access token.",
-    githubAppGuide: "Set up a GitHub App",
-    githubAppSteps: [
-      "In GitHub Developer settings, register a GitHub App and enable Device Flow.",
-      "Set repository Actions, Checks and Pull requests to read-only. Install the app only on the repositories you need.",
-      "Copy the public Client ID (not the App ID or a secret) into the field above.",
-    ],
-    githubDocs: "Open GitHub’s setup guide",
-    githubAppDocsUrl:
-      "https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app",
     loadRepositories: "Load available repositories",
+    loadingRepositories: "Loading repositories…",
+    refreshRepositories: "Refresh repositories",
     repository: "Repository",
     selectRepository: "Choose a repository",
-    repositoryHint: "This bot gets only the repository you grant.",
+    searchRepositories: "Search repositories",
+    noMatchingRepositories: "No matching repositories.",
+    currentRepository: "Selected",
     onlyChat: "Read-only in direct bot chats.",
     noRepositories:
-      "No repositories were returned. Install your GitHub App on the repository and check again.",
+      "No repositories are available. Install or configure the Lynx app on GitHub, then refresh.",
     otherSignIn: "Finish or cancel the other account sign-in first.",
     retry: "Retry loading accounts",
-    copied: "Copied",
     account: "Account",
     grants: "Granted to this bot",
     disconnect: "Remove account from Lynx",
@@ -115,14 +114,12 @@ export const botCatalog = {
     close: "Done",
     error: "Could not update the account connection.",
     loadError: "Could not read account connections.",
-    copyError: "Could not copy the code. Select and copy it manually.",
     formatError:
       "The browser sign-in address was blocked. Try connecting again.",
     githubWebhook: "Set up GitHub CI webhook",
     githubWebhookHint:
       "Receive failed workflow events without linking an account.",
-    code: "Verification code",
-    copyCode: "Copy verification code",
+    githubWebhookOptions: "GitHub webhooks",
     tls: "Web sign-in uses the provider's secure browser page.",
   },
 } as const;

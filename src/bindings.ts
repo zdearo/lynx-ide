@@ -1076,7 +1076,6 @@ export type CatalogPrompt = {
 	id: string,
 	provider: CatalogProvider,
 	url: string,
-	code: string | null,
 	needsConnectionCode: boolean,
 	retryAfterSecs: number,
 };
@@ -1088,13 +1087,12 @@ export type CatalogRepositoryView = {
 	label: string,
 };
 
-export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider; clientId: string | null } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
+export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
 
 export type CatalogView = {
 	accounts: CatalogAccountView[],
 	prompt: CatalogPrompt | null,
 	repositories: CatalogRepositoryView[],
-	githubConfigured: boolean,
 	officialGithubReady: boolean,
 	remoteRevoked: boolean,
 };

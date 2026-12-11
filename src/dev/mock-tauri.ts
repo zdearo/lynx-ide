@@ -611,10 +611,12 @@ function seedBenchmark(seeded: ReturnType<typeof seedRepos>): void {
 export function installMockTauri(scenario: string): void {
   // `restore` is the full mock plus a session that was open when the app quit.
   const triggerFixture = scenario === "triggers";
+  const githubUnavailable = scenario === "github-unavailable";
   const full =
     scenario === "full" ||
     scenario === "restore" ||
     scenario === "linked" ||
+    githubUnavailable ||
     triggerFixture;
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
@@ -832,25 +834,30 @@ export function installMockTauri(scenario: string): void {
       provider: DemoApp;
       id: string;
       url: string;
-      code: string | null;
       needsConnectionCode: boolean;
       retryAfterSecs: number;
     }
   >();
   const demoRepo = { id: "4:12", label: "demo/checkout" };
+  const demoRepositories = [
+    demoRepo,
+    { id: "4:13", label: "demo/design-system" },
+    { id: "4:14", label: "demo/platform-api" },
+    { id: "4:15", label: "demo/storefront" },
+  ];
+  const demoGitHubCode = "lynx-demo-connection-code".padEnd(43, "0");
   const demoCatalog = (bot: string) => ({
     accounts: Array.from(demoAccounts, ([id, account]) => ({
       ...account,
       id,
       assigned: demoAssignments.get(bot)?.has(id) ?? false,
-      officialGithub: false,
+      officialGithub: account.provider === "github",
       repository: demoAssignments.get(bot)?.get(id) ?? null,
     })),
     prompt:
       Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
     repositories: [] as (typeof demoRepo)[],
-    githubConfigured: false,
-    officialGithubReady: false,
+    officialGithubReady: !githubUnavailable,
     remoteRevoked: false,
   });
   const demoTriggerRows = new Map<string, TriggerView[]>();
@@ -2927,14 +2934,20 @@ export function installMockTauri(scenario: string): void {
             action: string;
             provider?: DemoApp;
             flowId?: string;
+            code?: string;
             accountId?: string;
             repositoryId?: string | null;
           };
           if (action.action === "start" && action.provider) {
             const provider = action.provider;
+            if (provider === "github" && githubUnavailable)
+              throw {
+                kind: "invalidBot",
+                message: "GitHub sign-in unavailable.",
+              };
             const id = `fixture-flow-${provider}`;
             const urls = {
-              github: "https://github.com/login/device",
+              github: "https://github.com/login/oauth/authorize",
               linear: "https://mcp.linear.app/authorize",
               sentry: "https://mcp.sentry.dev/oauth/authorize",
             };
@@ -2943,22 +2956,34 @@ export function installMockTauri(scenario: string): void {
               provider,
               id,
               url: urls[provider],
-              code: provider === "github" ? "QA00-ONLY" : null,
-              needsConnectionCode: false,
+              needsConnectionCode: provider === "github",
               retryAfterSecs: 2,
             });
           }
           if (action.flowId) {
             const flow = demoFlows.get(action.flowId);
-            if (
-              flow?.bot === bot &&
-              ["cancel", "poll"].includes(action.action)
-            ) {
-              demoFlows.delete(flow.id);
-              if (action.action === "poll")
+            if (flow?.bot === bot) {
+              const finish =
+                (action.action === "poll" && !flow.needsConnectionCode) ||
+                (action.action === "finishGitHub" && flow.needsConnectionCode);
+              if (
+                action.action === "finishGitHub" &&
+                action.code !== demoGitHubCode
+              )
+                throw {
+                  kind: "invalidBot",
+                  message:
+                    "The connection code was not accepted. Check it and try again.",
+                };
+              if (finish || action.action === "cancel")
+                demoFlows.delete(flow.id);
+              if (finish)
                 demoAccounts.set(`fixture-account-${flow.provider}`, {
                   provider: flow.provider,
-                  label: `Demo ${flow.provider}`,
+                  label:
+                    flow.provider === "github"
+                      ? "demo-owner"
+                      : `Demo ${flow.provider}`,
                 });
             }
           }
@@ -2968,7 +2993,8 @@ export function installMockTauri(scenario: string): void {
             if (action.action === "assign") {
               assignments.set(
                 action.accountId,
-                action.repositoryId === demoRepo.id ? demoRepo.label : null,
+                demoRepositories.find((row) => row.id === action.repositoryId)
+                  ?.label ?? null,
               );
               demoAssignments.set(bot, assignments);
             } else if (action.action === "revoke")
@@ -2976,7 +3002,7 @@ export function installMockTauri(scenario: string): void {
             else if (action.action === "disconnect") {
               // Exercise both a confirmed provider revocation and a local-only removal.
               remoteRevoked =
-                demoAccounts.get(action.accountId)?.provider === "linear";
+                demoAccounts.get(action.accountId)?.provider !== "sentry";
               demoAccounts.delete(action.accountId);
               for (const rows of demoAssignments.values())
                 rows.delete(action.accountId);
@@ -2985,7 +3011,7 @@ export function installMockTauri(scenario: string): void {
           const result = demoCatalog(bot);
           result.remoteRevoked = remoteRevoked;
           if (action.action === "repositories")
-            result.repositories = [demoRepo];
+            result.repositories = demoRepositories;
           return result;
         }
         case "bots_triggers": {

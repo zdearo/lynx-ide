@@ -581,13 +581,14 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
       )}
       <Dialog
         open={catalogOpen || kind !== null}
-        onOpenChange={(open) => !open && !busy && closeForm()}
+        onOpenChange={(open) => !open && !busy && !catalog.busy && closeForm()}
       >
         <DialogContent
           data-bot-connection-form={kind ? "" : undefined}
           className={cn(
             "max-h-[90dvh] overflow-y-auto",
             !kind && !appProvider && "gap-5 sm:max-w-2xl sm:p-6",
+            !kind && appProvider === "github" && "sm:max-w-lg",
           )}
           onCloseAutoFocus={(event) => {
             event.preventDefault();

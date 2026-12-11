@@ -9,6 +9,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
+import {
+  runGitHubConnection,
+  runGitHubUnavailable,
+} from "./github-connection.mjs";
 
 const PORT = Number(process.env.E2E_PORT ?? 1431);
 const BASE = `http://localhost:${PORT}/`;
@@ -9502,6 +9506,21 @@ await session("?mock=full", 1400, 800, async (p) => {
     "opening from the worktree shows the forwarded page",
     address.startsWith("http://127.0.0.1:"),
     address,
+  );
+});
+
+await session("?mock=full", 1440, 900, async (p) => {
+  await runGitHubConnection(p);
+  check(
+    "GitHub official sign-in and keyboard repository selection require an explicit grant",
+    true,
+  );
+});
+await session("?mock=github-unavailable", 1440, 900, async (p) => {
+  await runGitHubUnavailable(p);
+  check(
+    "a build without the official broker offers no GitHub sign-in fallback",
+    true,
   );
 });
 

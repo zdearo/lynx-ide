@@ -16,6 +16,7 @@ import {
 
 const apiOrigin = "https://api.github.com";
 export const githubOrigin = "https://github.com";
+export const githubOAuthIssuer = githubOrigin + "/login/oauth";
 const pageSize = 50;
 const maxRepositories = 500;
 const maxInstallations = 100;

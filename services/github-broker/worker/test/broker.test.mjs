@@ -264,12 +264,51 @@ test("desktop protocol works against a real Durable Object SQLite and synthetic 
   assert.equal(authorization.origin, "https://github.com");
   assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
   const state = authorization.searchParams.get("state");
-  const callback =
+  const legacyCallback =
     origin + "/v1/oauth/callback?code=synthetic_oauth_code&state=" + state;
-  const page = await (
-    await expectStatus(mf.dispatchFetch(callback), 200)
-  ).text();
-  const code = /<code>([A-Za-z0-9_-]+)<\/code>/.exec(page)[1];
+  const issuer = encodeURIComponent("https://github.com/login/oauth");
+  // Validate the issuer before consuming this one-time state.
+  for (const query of [
+    "&iss=",
+    "&iss=" + encodeURIComponent("https://example.test/login/oauth"),
+    "&iss=" + issuer + "&iss=" + issuer,
+    "&iss=" + issuer + "&state=" + state,
+    "&iss=" + issuer + "&unknown=1",
+  ]) {
+    await expectStatus(mf.dispatchFetch(legacyCallback + query), 422);
+  }
+  const callback = legacyCallback + "&iss=" + issuer;
+  const callbackReply = await expectStatus(mf.dispatchFetch(callback), 200);
+  assert.equal(
+    callbackReply.headers.get("content-type"),
+    "text/html; charset=utf-8",
+  );
+  assert.equal(callbackReply.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(callbackReply.headers.get("x-content-type-options"), "nosniff");
+  const page = await callbackReply.text();
+  const [, nonce] = /<style nonce="([A-Za-z0-9_-]{43})">/.exec(page);
+  assert.match(page, /<h1 id="title">Finish connecting GitHub<\/h1>/);
+  assert.match(page, /id="copy-code" type="button" hidden/);
+  assert.match(page, /role="status"/);
+  assert.ok(page.includes(`<script nonce="${nonce}">`));
+  assert.equal(
+    callbackReply.headers.get("content-security-policy"),
+    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+  );
+  for (const privateValue of [
+    accessToken,
+    refreshToken,
+    secret,
+    proof,
+    state,
+    "synthetic_oauth_code",
+  ]) {
+    assert.ok(
+      !page.includes(privateValue),
+      "callback must not echo credentials",
+    );
+  }
+  const [, code] = /<code[^>]*>([A-Za-z0-9_-]{43})<\/code>/.exec(page);
   await expectStatus(mf.dispatchFetch(callback), 401);
   await expectStatus(call("connect", "b".repeat(43), { attemptId, code }), 401);
   const account = await (
@@ -278,6 +317,19 @@ test("desktop protocol works against a real Durable Object SQLite and synthetic 
   assert.deepEqual(Object.keys(account).sort(), ["identity", "token"]);
   assert.deepEqual(account.identity, { id: 19, login: "alice" });
   await expectStatus(call("connect", proof, { attemptId, code }), 401);
+
+  // A callback without the optional issuer still follows the existing flow.
+  const legacyLogin = await (await expectStatus(call("login"), 200)).json();
+  const legacyAuthorization = new URL(legacyLogin.authorizationUrl);
+  challenge = legacyAuthorization.searchParams.get("code_challenge");
+  const legacyState = legacyAuthorization.searchParams.get("state");
+  const legacyReply = await expectStatus(
+    mf.dispatchFetch(legacyCallback.replace(state, legacyState)),
+    200,
+  );
+  assert.ok(
+    !legacyReply.headers.get("content-security-policy").includes(nonce),
+  );
 
   const repos = await (
     await expectStatus(call("repositories", account.token), 200)

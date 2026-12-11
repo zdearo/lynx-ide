@@ -1,0 +1,107 @@
+name: GitHub broker
+
+on:
+  pull_request:
+    paths:
+      - "services/github-broker/worker/**"
+      - ".github/workflows/github-broker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/github-broker/worker/**"
+      - ".github/workflows/github-broker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: services/github-broker/worker
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+  WRANGLER_HIDE_BANNER: "true"
+
+jobs:
+  verify:
+    name: Test the broker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run cf workers versions create --prebuilt --dry-run
+
+  deploy:
+    name: Publish the broker
+    needs: verify
+    if: github.repository == 'zdearo/lynx-ide' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    environment: github-broker-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: lynx-github-broker-production
+      cancel-in-progress: false
+    env:
+      BROKER_WORKER: lynx-github-broker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run cf build
+      - name: Publish an existing Worker without changing its domain or secrets
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_GITHUB_BROKER_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::error::Set CLOUDFLARE_ACCOUNT_ID and the environment secret CLOUDFLARE_GITHUB_BROKER_TOKEN."
+            exit 1
+          fi
+
+          current_tree=$(git rev-parse HEAD:services/github-broker/worker)
+          git fetch --quiet --no-tags --depth=1 origin main
+          if [[ "$current_tree" != "$(git rev-parse FETCH_HEAD:services/github-broker/worker)" ]]; then
+            echo "::notice::Skipping a superseded broker build."
+            exit 0
+          fi
+
+          # Do not overwrite a manually staged percentage rollout.
+          wrangler=node_modules/.bin/wrangler
+          "$wrangler" deployments status --name "$BROKER_WORKER" --json |
+            jq -e '.versions | length == 1 and .[0].percentage == 100' >/dev/null
+
+          tag="broker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # Upload first, then verify binding names only. Never read secret values.
+          bun run cf workers versions create --prebuilt --tag "$tag" --message "GitHub $GITHUB_SHA"
+          version=$("$wrangler" versions list --name "$BROKER_WORKER" --json |
+            jq -er --arg tag "$tag" '[.[] | select(.annotations["workers/tag"] == $tag)] | if length == 1 then .[0].id else error("Missing or ambiguous upload") end')
+          if ! "$wrangler" versions view "$version" --name "$BROKER_WORKER" --json |
+            jq -e '
+              [.resources.bindings[] | select(.type == "secret_text") | .name] as $secrets |
+              ["GITHUB_APP_ID", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_PRIVATE_KEY"] - $secrets | length == 0
+            ' >/dev/null; then
+            echo "::error::The upload is missing the existing GitHub App secret bindings; nothing was promoted."
+            exit 1
+          fi
+
+          "$wrangler" versions deploy "$version@100%" --name "$BROKER_WORKER" --yes --message "GitHub $GITHUB_SHA"
+          curl --fail --silent --show-error --max-time 20 --retry 2 \
+            -H 'Content-Type: application/json' -d '{}' \
+            https://github-broker.zdearo.dev/v1/login |
+            jq -e '.authorizationUrl | strings | startswith("https://github.com/login/oauth/authorize?")' >/dev/null

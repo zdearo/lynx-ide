@@ -18,7 +18,6 @@ function renderFixture(
             accounts: [],
             prompt: null,
             repositories: [],
-            githubConfigured: false,
             officialGithubReady: false,
             remoteRevoked: false,
           },
@@ -40,13 +39,12 @@ function renderFixture(
 }
 
 describe("account permissions in bot setup", () => {
-  it("distinguishes GitHub App public setup from the separate CI webhook", () => {
+  it("does not offer another GitHub App when the official broker is unavailable", () => {
     const markup = renderFixture({ provider: "github" });
-    expect(markup).toContain(
-      "The official Lynx GitHub service is not configured.",
-    );
-    expect(markup).toContain("GitHub App client ID");
-    expect(markup).toContain("Do not enter a secret or access token.");
+    expect(markup).toContain("GitHub sign-in unavailable");
+    expect(markup).not.toContain("GitHub App client ID");
+    expect(markup).not.toContain("Connect with GitHub");
+    expect(markup).toContain("GitHub webhooks");
     expect(markup).toContain("Set up GitHub CI webhook");
     expect(markup).toContain("Set up GitHub event webhook");
   });
@@ -58,16 +56,14 @@ describe("account permissions in bot setup", () => {
         accounts: [],
         prompt: null,
         repositories: [],
-        githubConfigured: false,
         officialGithubReady: true,
         remoteRevoked: false,
       },
     });
     expect(markup).toContain("review comments as Lynx");
-    expect(markup).not.toContain(
-      "The official Lynx GitHub service is not configured.",
-    );
-    expect(markup).toContain("Use your own read-only GitHub App");
+    expect(markup).toContain("Connect with GitHub");
+    expect(markup).not.toContain("Use your own read-only GitHub App");
+    expect(markup).not.toContain("GitHub sign-in unavailable");
     expect(markup).not.toContain("GitHub App client ID");
   });
 
@@ -80,18 +76,19 @@ describe("account permissions in bot setup", () => {
           id: "flow",
           provider: "github",
           url: "https://github.com/login/oauth/authorize",
-          code: null,
           needsConnectionCode: true,
           retryAfterSecs: 2,
         },
         repositories: [],
-        githubConfigured: false,
         officialGithubReady: true,
         remoteRevoked: false,
       },
     });
     expect(markup).toContain("Connection code");
     expect(markup).toContain("shown in your browser");
+    expect(markup).toContain('aria-current="step"');
+    expect(markup).toContain("Verify code");
+    expect(markup).not.toContain("GitHub webhooks");
     expect(markup).not.toContain("GitHub App client ID");
   });
 
@@ -111,7 +108,6 @@ describe("account permissions in bot setup", () => {
         ],
         prompt: null,
         repositories: [],
-        githubConfigured: false,
         officialGithubReady: false,
         remoteRevoked: false,
       },
@@ -137,7 +133,6 @@ describe("account permissions in bot setup", () => {
         ],
         prompt: null,
         repositories: [],
-        githubConfigured: false,
         officialGithubReady: false,
         remoteRevoked: false,
       },

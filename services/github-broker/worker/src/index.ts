@@ -1,8 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
+import { authorizationPage } from "./authorization-page";
 import {
   GitHub,
   type GitHubConfig,
   GitHubHttpError,
+  githubOAuthIssuer,
   publicOrigin,
 } from "./github";
 import {
@@ -116,11 +118,16 @@ export class GitHubBroker extends DurableObject<Env> {
     const url = new URL(request.url);
     const github = new GitHub(this.env);
     if (url.pathname === callbackPath && request.method === "GET") {
-      const code = url.searchParams.get("code");
-      const state = url.searchParams.get("state");
+      const params = url.searchParams;
+      const code = params.get("code");
+      const state = params.get("state");
+      const issuer = params.get("iss");
+      // GitHub may include its OAuth issuer (RFC 9207). Count only the
+      // expected fields, so duplicates and unknown fields remain invalid.
       requireValue(
         url.search.length <= 1025 &&
-          url.searchParams.size === 2 &&
+          params.size === (issuer === null ? 2 : 3) &&
+          (issuer === null || issuer === githubOAuthIssuer) &&
           isSecret(state) &&
           isSecret(code, 8, 512),
       );
@@ -135,9 +142,7 @@ export class GitHubBroker extends DurableObject<Env> {
         identity,
         credentials,
       );
-      return response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect GitHub to Lynx</title>
-        <h1>Finish connecting GitHub in Lynx</h1><p>Copy this code into your own Lynx window, then close this tab.
-        Do not share it or enter it anywhere else.</p><p><code>${verification}</code></p></html>`);
+      return authorizationPage(verification);
     }
 
     requireValue(request.method === "POST" && !url.search);

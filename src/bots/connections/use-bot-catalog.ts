@@ -26,11 +26,7 @@ export function useBotCatalog(botId: string) {
         setView(next);
         if (request.action === "list") setInitialError(false);
         if (request.action === "start" && next.prompt) {
-          const url = browserSignInUrl(
-            next.prompt.provider,
-            next.prompt.url,
-            next.prompt.needsConnectionCode,
-          );
+          const url = browserSignInUrl(next.prompt.provider, next.prompt.url);
           if (!url) {
             setProblem(text.account.formatError);
             return;
@@ -77,11 +73,7 @@ export function useBotCatalog(botId: string) {
 
   async function reopen() {
     if (running.current || !prompt) return;
-    const url = browserSignInUrl(
-      prompt.provider,
-      prompt.url,
-      prompt.needsConnectionCode,
-    );
+    const url = browserSignInUrl(prompt.provider, prompt.url);
     if (!url) {
       setProblem(text.account.formatError);
       return;

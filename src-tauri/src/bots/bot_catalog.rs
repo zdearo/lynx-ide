@@ -23,8 +23,7 @@ use super::bot_folder::BotFolder;
 use super::catalog_mcp_oauth::{self as oauth, CatalogApp, OAuthGrant};
 use lynx_github::broker_client::{BrokerClient, FilePage, Login, RepoSelection, Review};
 use lynx_github::catalog_github::{
-    GitHubClient, GitHubCredentials, GitHubDevicePoll, GitHubRepository,
-    RefreshError as GitHubRefreshError,
+    GitHubClient, GitHubCredentials, GitHubRepository, RefreshError as GitHubRefreshError,
 };
 use lynx_github::catalog_github_pr::{
     GitHubPublishedReview, GitHubReviewPublishError, check_review_draft,
@@ -59,7 +58,7 @@ impl CatalogProvider {
 
     fn accepts_sign_in(self, input: &str) -> bool {
         let (host, path) = match self {
-            Self::Github => ("github.com", "/login/device"),
+            Self::Github => return lynx_github::broker_client::official_sign_in_url(input),
             Self::Linear => ("mcp.linear.app", "/authorize"),
             Self::Sentry => ("mcp.sentry.dev", "/oauth/authorize"),
         };
@@ -87,13 +86,13 @@ impl CatalogProvider {
 #[serde(
     tag = "action",
     rename_all = "camelCase",
-    rename_all_fields = "camelCase"
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
 )]
 pub enum CatalogRequest {
     List,
     Start {
         provider: CatalogProvider,
-        client_id: Option<String>,
     },
     FinishGitHub {
         flow_id: String,
@@ -126,7 +125,6 @@ pub struct CatalogView {
     accounts: Vec<CatalogAccountView>,
     prompt: Option<CatalogPrompt>,
     repositories: Vec<CatalogRepositoryView>,
-    github_configured: bool,
     official_github_ready: bool,
     // Only the Disconnect answer sets this: whether the provider accepted token revocation.
     remote_revoked: bool,
@@ -149,7 +147,6 @@ struct CatalogPrompt {
     id: String,
     provider: CatalogProvider,
     url: String,
-    code: Option<String>,
     needs_connection_code: bool,
     retry_after_secs: u32,
 }
@@ -393,7 +390,6 @@ impl BotCatalog {
             accounts,
             repositories: Vec::new(),
             prompt: None,
-            github_configured: configured_github().is_some(),
             official_github_ready: official_broker().ok().flatten().is_some(),
             remote_revoked: false,
         })
@@ -417,10 +413,7 @@ impl BotCatalog {
                     .map(|f| f.prompt.clone());
                 Ok(view)
             }
-            CatalogRequest::Start {
-                provider,
-                client_id,
-            } => {
+            CatalogRequest::Start { provider } => {
                 let owner = owner.as_deref().ok_or(CHANGED)?;
                 let mut view = self.view(Some(owner))?;
                 if view
@@ -430,7 +423,7 @@ impl BotCatalog {
                 {
                     return Err("Disconnect the existing account before signing in again.".into());
                 }
-                view.prompt = Some(self.start(owner, provider, client_id).await?);
+                view.prompt = Some(self.start(owner, provider).await?);
                 Ok(view)
             }
             CatalogRequest::FinishGitHub { flow_id, code } => {
@@ -698,12 +691,7 @@ impl BotCatalog {
         self.view(Some(owner))
     }
 
-    async fn start(
-        &self,
-        owner: &str,
-        provider: CatalogProvider,
-        client_id: Option<String>,
-    ) -> Result<CatalogPrompt, String> {
+    async fn start(&self, owner: &str, provider: CatalogProvider) -> Result<CatalogPrompt, String> {
         // Serialize the creation of external login sessions to avoid doubled provider setup.
         let _setup = self.starting.lock().await;
         {
@@ -715,27 +703,7 @@ impl BotCatalog {
         }
         let (send, answer) = oneshot::channel();
         let id = unique_id();
-        let official = if provider == CatalogProvider::Github && client_id.is_none() {
-            official_broker().ok().flatten()
-        } else {
-            None
-        };
-        let (url, code, task, pending) = if let Some(client) = official {
-            let login = client.begin().await?;
-            let url = login.authorization_url.clone();
-            (
-                url,
-                None,
-                None,
-                Some(OfficialLogin {
-                    client,
-                    attempt: Arc::new(login),
-                }),
-            )
-        } else if let Some(app) = provider.oauth_app() {
-            if client_id.is_some() {
-                return Err("Use the provider's standard sign-in.".into());
-            }
+        let (url, task, official) = if let Some(app) = provider.oauth_app() {
             let pending = oauth::start(app).await?;
             let url = pending.authorization_url.clone();
             let task = tokio::spawn(async move {
@@ -747,42 +715,26 @@ impl BotCatalog {
                 });
                 let _ = send.send(result);
             });
-            (url, None, Some(task), None)
+            (url, Some(task), None)
         } else {
-            let client_id = client_id
-                .or_else(configured_github)
-                .ok_or("Set the public client ID of a GitHub App with Device Flow enabled.")?;
-            let client = self.github()?;
-            let (mut device, prompt) = client.begin_device(&client_id).await?;
-            let url = prompt.verification_uri;
-            let code = Some(prompt.user_code);
-            let task = tokio::spawn(async move {
-                let result = async {
-                    let mut delay = u64::from(prompt.interval_secs);
-                    loop {
-                        tokio::time::sleep(Duration::from_secs(delay.max(1))).await;
-                        match client.poll_device(&mut device).await? {
-                            GitHubDevicePoll::Pending { retry_after_secs } => {
-                                delay = u64::from(retry_after_secs);
-                            }
-                            GitHubDevicePoll::Authorized(credentials) => {
-                                let identity = client.identity(&credentials.access_token).await?;
-                                return Ok((identity.login, github_secret(client_id, credentials)));
-                            }
-                        }
-                    }
-                }
-                .await;
-                let _ = send.send(result);
-            });
-            (url, code, Some(task), None)
+            // Keep legacy accounts readable, but never create a new one outside the broker.
+            let client =
+                official_broker()?.ok_or("The official Lynx GitHub service is not configured.")?;
+            let login = client.begin().await?;
+            (
+                login.authorization_url.clone(),
+                None,
+                Some(OfficialLogin {
+                    client,
+                    attempt: Arc::new(login),
+                }),
+            )
         };
         let prompt = CatalogPrompt {
             id: id.clone(),
             provider,
             url,
-            code,
-            needs_connection_code: pending.is_some(),
+            needs_connection_code: official.is_some(),
             retry_after_secs: 2,
         };
         let flow = Flow {
@@ -791,12 +743,9 @@ impl BotCatalog {
             began: Instant::now(),
             answer: task.as_ref().map(|_| answer),
             task,
-            official: pending,
+            official,
         };
-        if !(provider.accepts_sign_in(&prompt.url)
-            || (prompt.needs_connection_code
-                && lynx_github::broker_client::official_sign_in_url(&prompt.url)))
-        {
+        if !provider.accepts_sign_in(&prompt.url) {
             return Err("The browser sign-in address was refused.".into());
         }
         let mut flows = self.flows.lock().map_err(|_| STORE_ERROR)?;
@@ -1258,27 +1207,6 @@ fn unique_id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-fn configured_github() -> Option<String> {
-    // The environment wins, so a dev run or an installed build can set it without a rebuild.
-    select_github_device_client_id(
-        std::env::var("LYNX_GITHUB_APP_CLIENT_ID").ok().as_deref(),
-        option_env!("LYNX_GITHUB_APP_CLIENT_ID"),
-    )
-    .map(str::to_owned)
-}
-
-fn select_github_device_client_id<'a>(
-    runtime: Option<&'a str>,
-    embedded: Option<&'a str>,
-) -> Option<&'a str> {
-    // An invalid override must never silently sign the user into the embedded app.
-    // Treat a malformed built-in ID as unconfigured so the Client ID field stays visible.
-    runtime
-        .or(embedded)
-        .map(str::trim)
-        .filter(|value| GitHubClient::is_device_flow_client_id(value))
-}
-
 fn github_secret(client_id: String, credentials: GitHubCredentials) -> Secret {
     Secret::Github {
         client_id,
@@ -1368,30 +1296,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_valid_device_client_ids_hide_the_manual_entry_field() {
-        let embedded = "Iv1.1234567890";
-        let runtime = "IvAnotherPublicIdentifier";
-        assert_eq!(
-            select_github_device_client_id(None, Some(embedded)),
-            Some(embedded)
+    fn a_new_github_sign_in_cannot_supply_a_device_client_id() {
+        assert!(matches!(
+            serde_json::from_value(json!({"action": "start", "provider": "github"})).unwrap(),
+            CatalogRequest::Start {
+                provider: CatalogProvider::Github
+            }
+        ));
+        assert!(
+            serde_json::from_value::<CatalogRequest>(json!({
+                "action": "start", "provider": "github", "clientId": "Iv1.1234567890"
+            }))
+            .is_err()
         );
-        assert_eq!(
-            select_github_device_client_id(Some("  IvAnotherPublicIdentifier  "), Some(embedded)),
-            Some(runtime),
+        assert!(!CatalogProvider::Github.accepts_sign_in("https://github.com/login/device"));
+        assert!(
+            CatalogProvider::Github.accepts_sign_in("https://github.com/login/oauth/authorize")
         );
-        for invalid in [
-            "",
-            "   ",
-            "1234567",
-            "ghp_not_a_client_id",
-            "Iv1.123456789!",
-        ] {
-            assert_eq!(select_github_device_client_id(None, Some(invalid)), None);
-            assert_eq!(
-                select_github_device_client_id(Some(invalid), Some(embedded)),
-                None
-            );
-        }
+        assert!(CatalogProvider::Linear.accepts_sign_in("https://mcp.linear.app/authorize"));
+        assert!(CatalogProvider::Sentry.accepts_sign_in("https://mcp.sentry.dev/oauth/authorize"));
     }
 
     fn showcase() -> (tempfile::TempDir, BotCatalog) {

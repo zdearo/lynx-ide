@@ -1,7 +1,7 @@
 //! The instruction sent with every drafted commit message. The style is the user's to choose;
 //! the output rules are Lynx's, and they always come after the style so no style can break them.
 
-use crate::config::app_config::CommitMessageStyle;
+use crate::changes::draft_preferences::CommitMessageStyle;
 
 const CONVENTIONAL: &str = "\
 Follow the Conventional Commits specification. The subject is <type>(<scope>): <description>, \

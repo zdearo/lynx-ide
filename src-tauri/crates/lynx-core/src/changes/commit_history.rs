@@ -8,7 +8,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::git::git_command::git;
 
 use super::change_list::ChangeKind;
@@ -94,9 +94,9 @@ fn parse_name_status(output: &str) -> Vec<(ChangeKind, Option<String>, String)> 
 }
 
 /// The files of one commit against its first parent, in the order git lists them.
-pub fn list_files(root: &Path, hash: &str) -> Result<Vec<CommitFile>, AppError> {
+pub fn list_files(root: &Path, hash: &str) -> Result<Vec<CommitFile>, WorktreeError> {
     if !is_commit_hash(hash) {
-        return Err(AppError::ChangeRefused("that is not a commit hash"));
+        return Err(WorktreeError::ChangeRefused("that is not a commit hash"));
     }
     let show = |flag: &str| {
         git(root)
@@ -125,7 +125,7 @@ pub fn list_files(root: &Path, hash: &str) -> Result<Vec<CommitFile>, AppError> 
         .collect())
 }
 
-pub fn list(root: &Path, limit: u32) -> Result<Vec<CommitEntry>, AppError> {
+pub fn list(root: &Path, limit: u32) -> Result<Vec<CommitEntry>, WorktreeError> {
     let limit = limit.clamp(1, MAX_COMMITS);
     let format = format!("--format=%H{SEP}%h{SEP}%an{SEP}%at{SEP}%s");
     // The two reads are independent: git resolves `@{upstream}` itself, so the branch name is not

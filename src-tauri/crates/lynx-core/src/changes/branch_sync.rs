@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::git::git_command::git;
 
 /// Pushing, pulling and fetching wait on the network, so they get a limit.
@@ -57,7 +57,7 @@ fn parse_track(track: &str) -> (u32, u32) {
 /// One `for-each-ref` over the local branches gives the current one (`%(HEAD)`), its upstream and
 /// the distance. A branch with no commit yet has no ref, and a detached HEAD is on none; only then
 /// is a second process asked which of the two it is.
-fn read_position(root: &Path) -> Result<Position, AppError> {
+fn read_position(root: &Path) -> Result<Position, WorktreeError> {
     let refs = git(root)
         .args([
             "for-each-ref",
@@ -115,14 +115,15 @@ fn pick_remote(remotes: &str) -> Option<String> {
         .map(|name| (*name).to_owned())
 }
 
-pub fn read(root: &Path) -> Result<BranchSync, AppError> {
+pub fn read(root: &Path) -> Result<BranchSync, WorktreeError> {
     // Neither needs the other, so both run at once.
     let (header, remotes) = std::thread::scope(|scope| {
         let remotes = scope.spawn(|| git(root).arg("remote").run());
         (read_position(root), remotes.join())
     });
     let header = header?;
-    let remotes = remotes.map_err(|_| AppError::TaskFailed("reading the remotes".to_owned()))??;
+    let remotes =
+        remotes.map_err(|_| WorktreeError::TaskFailed("reading the remotes".to_owned()))??;
     let remote = pick_remote(&remotes);
     let rewritten = header.ahead > 0
         && header.behind > 0
@@ -161,7 +162,7 @@ fn remote_only_has_old_copies(root: &Path, upstream: &str) -> bool {
 }
 
 /// Reads the remote's news. Refs only: the working tree and the branch are not touched.
-pub fn fetch(root: &Path) -> Result<(), AppError> {
+pub fn fetch(root: &Path) -> Result<(), WorktreeError> {
     let Some(remote) = read(root)?.remote else {
         return Ok(());
     };
@@ -184,10 +185,10 @@ pub enum PullKind {
 
 /// Brings the upstream's commits into the branch. A rebase that hits a conflict is aborted, so the
 /// repository is never left in the middle of one: the conflict screen is not part of Lynx yet.
-pub fn pull(root: &Path, kind: PullKind) -> Result<(), AppError> {
+pub fn pull(root: &Path, kind: PullKind) -> Result<(), WorktreeError> {
     let sync = read(root)?;
     if sync.upstream.is_none() {
-        return Err(AppError::PushUnavailable(
+        return Err(WorktreeError::PushUnavailable(
             "the branch has no upstream to pull from",
         ));
     }
@@ -210,13 +211,13 @@ pub fn pull(root: &Path, kind: PullKind) -> Result<(), AppError> {
 
 /// Replaces the remote's copy of the branch with this one, but only if the remote still holds what
 /// was last fetched: someone else's push in between makes git refuse.
-pub fn force_push_with_lease(root: &Path) -> Result<(), AppError> {
+pub fn force_push_with_lease(root: &Path) -> Result<(), WorktreeError> {
     let sync = read(root)?;
     if sync.branch.is_none() {
-        return Err(AppError::PushUnavailable("the branch is detached"));
+        return Err(WorktreeError::PushUnavailable("the branch is detached"));
     }
     if sync.upstream.is_none() {
-        return Err(AppError::PushUnavailable(
+        return Err(WorktreeError::PushUnavailable(
             "the branch has no upstream to replace",
         ));
     }
@@ -229,17 +230,19 @@ pub fn force_push_with_lease(root: &Path) -> Result<(), AppError> {
 
 /// Pushes the current branch. A branch with no upstream is published to the remote and set to
 /// track it. Git's own refusal (a rejected non-fast-forward, a missing login) comes back as is.
-pub fn push(root: &Path) -> Result<(), AppError> {
+pub fn push(root: &Path) -> Result<(), WorktreeError> {
     let sync = read(root)?;
     let Some(branch) = sync.branch else {
-        return Err(AppError::PushUnavailable("the branch is detached"));
+        return Err(WorktreeError::PushUnavailable("the branch is detached"));
     };
     if sync.upstream.is_some() {
         git(root).arg("push").timeout(NETWORK_TIMEOUT).run()?;
         return Ok(());
     }
     let Some(remote) = sync.remote else {
-        return Err(AppError::PushUnavailable("there is no remote to push to"));
+        return Err(WorktreeError::PushUnavailable(
+            "there is no remote to push to",
+        ));
     };
     git(root)
         .args(["push", "--set-upstream", &remote, &branch])
@@ -353,7 +356,7 @@ mod tests {
         assert_eq!(sync.remote, None);
         assert!(matches!(
             push(&repo.path),
-            Err(AppError::PushUnavailable(_))
+            Err(WorktreeError::PushUnavailable(_))
         ));
     }
 

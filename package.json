@@ -15,15 +15,15 @@
     "format:check": "prettier --check . --cache",
     "test": "vitest run",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test",
-    "rust:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml -p lynx-ide -p lynx-browser-protocol -p lynx-pty-daemon --all-targets -- -D warnings",
-    "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml -p lynx-ide -p lynx-browser-protocol -p lynx-pty-daemon",
+    "rust:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml -p lynx-ide -p lynx-browser-protocol -p lynx-pty-daemon -p lynx-core --all-targets -- -D warnings",
+    "rust:test": "cargo test --manifest-path src-tauri/Cargo.toml -p lynx-ide -p lynx-browser-protocol -p lynx-pty-daemon -p lynx-core",
     "browser:engine": "bun scripts/browser-engine.mjs",
     "bindings": "cargo test --manifest-path src-tauri/Cargo.toml write_bindings -- --ignored",
     "e2e": "node e2e/ui-smoke.mjs",
     "e2e:real": "node e2e/real/smoke.mjs",
     "e2e:parity": "node e2e/real/parity.mjs",
     "bench": "node scripts/bench.mjs",
-    "bench:backend": "cargo test --manifest-path src-tauri/Cargo.toml --profile perf -p lynx-ide perf_tests::bench -- --ignored --nocapture --test-threads=1",
+    "bench:backend": "cargo test --manifest-path src-tauri/Cargo.toml --profile perf -p lynx-ide -p lynx-core perf_tests::bench -- --ignored --nocapture --test-threads=1",
     "bench:frontend": "node e2e/perf-bench.mjs"
   },
   "dependencies": {

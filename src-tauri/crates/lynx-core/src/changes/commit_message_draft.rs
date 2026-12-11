@@ -8,11 +8,11 @@ use std::time::Duration;
 use serde::Serialize;
 use specta::Type;
 
-use crate::agents::agent_catalog::on_path;
-use crate::config::app_config::CommitMessageAgent;
+use crate::changes::draft_preferences::CommitMessageAgent;
 use crate::git::git_command::git;
 use crate::process::app_image_environment;
 use crate::process::bounded_command::{BoundedError, run_bounded};
+use crate::process::executable_path::on_path;
 
 use super::commit_message_prompt::build_prompt;
 

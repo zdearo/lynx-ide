@@ -2,12 +2,12 @@
 
 use std::path::Path;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::files::path_inside_worktree::check_shape;
 use crate::git::git_command::git;
 
 /// Stages one changed file. A deleted file stages its deletion.
-pub fn stage(root: &Path, relative: &str) -> Result<(), AppError> {
+pub fn stage(root: &Path, relative: &str) -> Result<(), WorktreeError> {
     check_shape(root, relative)?;
     git(root)
         .literal_paths()
@@ -21,7 +21,7 @@ const STAGE_BATCH: usize = 100;
 
 /// Stages several changed files at once, as a section's "stage all" button does. An empty list
 /// stages nothing: `git add` with no paths would stage the whole worktree.
-pub fn stage_many(root: &Path, relatives: &[String]) -> Result<(), AppError> {
+pub fn stage_many(root: &Path, relatives: &[String]) -> Result<(), WorktreeError> {
     for relative in relatives {
         check_shape(root, relative)?;
     }
@@ -37,7 +37,7 @@ pub fn stage_many(root: &Path, relatives: &[String]) -> Result<(), AppError> {
 
 /// Takes a file out of the index and leaves the working tree alone. `original` is the old
 /// path of a renamed file, which goes back to its HEAD version too. Works before the first commit.
-pub fn unstage(root: &Path, relative: &str, original: Option<&str>) -> Result<(), AppError> {
+pub fn unstage(root: &Path, relative: &str, original: Option<&str>) -> Result<(), WorktreeError> {
     check_shape(root, relative)?;
     let mut paths = vec![relative];
     if let Some(original) = original {

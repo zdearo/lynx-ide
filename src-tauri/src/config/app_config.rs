@@ -134,26 +134,7 @@ pub struct AgentsConfig {
     pub launch_arguments: BTreeMap<HarnessId, String>,
 }
 
-/// Which agent CLI writes a commit message. `Auto` takes the first one installed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum CommitMessageAgent {
-    #[default]
-    Auto,
-    Claude,
-    Codex,
-    Opencode,
-}
-
-/// The style part of a commit message instruction. Lynx's output rules always follow it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum CommitMessageStyle {
-    #[default]
-    Conventional,
-    Plain,
-    Custom,
-}
+pub use lynx_core::changes::draft_preferences::{CommitMessageAgent, CommitMessageStyle};
 
 /// Git settings: which agent writes the commit message, and how it should write it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]

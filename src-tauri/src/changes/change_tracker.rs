@@ -1,22 +1,19 @@
 //! The changed files of the worktree on screen, kept by the backend. Each change makes a new
 //! version, which is sent to the screen; the screen never decides when to read again.
 
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use specta::Type;
 use tauri_specta::Event;
 
 use crate::error::AppError;
-use crate::git::git_command::git;
-use crate::remote::{RemoteState, project};
 
-use super::change_list::{ChangedFile, list_changes, parse_status};
-use super::line_counts::parse_numstat;
+use lynx_core::changes::change_list::ChangedFile;
+use lynx_core::watching::ChangeSnapshot;
 
 /// The changed files of a worktree at one version. Sent only when something changed.
 #[derive(Debug, Clone, Serialize, Type, Event)]
@@ -75,8 +72,7 @@ struct Latest {
 }
 
 /// Reads one worktree's changes, and sends a new version when they differ from the last one.
-type ChangeReader =
-    Box<dyn Fn() -> Result<(Vec<ChangedFile>, Option<String>), AppError> + Send + Sync>;
+type ChangeReader = Box<dyn Fn() -> Result<ChangeSnapshot, AppError> + Send + Sync>;
 
 pub struct ChangeTracker {
     read_change: ChangeReader,
@@ -90,63 +86,6 @@ pub struct ChangeTracker {
 impl ChangeTracker {
     /// `reported` is the path the screen knows the worktree by; versions carry it.
     pub fn new(
-        root: PathBuf,
-        reported: String,
-        sink: ChangesSink,
-        versions: ChangeVersions,
-    ) -> Self {
-        Self::with_reader(
-            reported,
-            sink,
-            versions,
-            Box::new(move || Ok((list_changes(&root)?, read_head(&root)))),
-        )
-    }
-
-    pub fn new_remote(
-        remote: Arc<RemoteState>,
-        reported: String,
-        sink: ChangesSink,
-        versions: ChangeVersions,
-    ) -> Self {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Snapshot {
-            status: String,
-            head: Option<String>,
-            staged_counts: String,
-            unstaged_counts: String,
-        }
-        let key = reported.clone();
-        Self::with_reader(
-            reported,
-            sink,
-            versions,
-            Box::new(move || {
-                // Resolve again on each poll: forgetting a host or checkout revokes the watch.
-                let (host, workspace) = remote
-                    .workspace_for_key(&key)
-                    .map_err(AppError::TaskFailed)?
-                    .ok_or_else(|| AppError::WorktreeNotFound(key.clone()))?;
-                let snapshot: Snapshot = project::ui(
-                    &host.alias,
-                    &workspace.checkout,
-                    "status",
-                    serde_json::Value::Null,
-                )?;
-                let staged = parse_numstat(&snapshot.staged_counts);
-                let unstaged = parse_numstat(&snapshot.unstaged_counts);
-                let mut files = parse_status(&snapshot.status);
-                for file in &mut files {
-                    file.staged_lines = staged.get(&file.path).copied();
-                    file.unstaged_lines = unstaged.get(&file.path).copied();
-                }
-                Ok((files, snapshot.head))
-            }),
-        )
-    }
-
-    fn with_reader(
         reported: String,
         sink: ChangesSink,
         versions: ChangeVersions,
@@ -224,15 +163,6 @@ impl ChangeTracker {
     }
 }
 
-/// The commit HEAD points to; `None` before the first commit.
-fn read_head(root: &Path) -> Option<String> {
-    git(root)
-        .args(["rev-parse", "-q", "--verify", "HEAD"])
-        .run()
-        .ok()
-        .map(|head| head.trim().to_owned())
-}
-
 /// Reads the tracker again every `interval`, until the returned sender is dropped. Without a
 /// native watch (`content_may_differ`), nothing tells the timer that a file's content changed, so
 /// each read is a version; with a watch, the watch reports content and the timer only list changes.
@@ -257,11 +187,18 @@ pub fn keep_reading(
 
 #[cfg(test)]
 mod tests {
+    use lynx_core::watching;
     use std::fs;
+    use std::path::Path;
     use std::sync::Mutex;
 
     use super::*;
     use crate::git::test_repository::TestRepository;
+
+    fn local_reader(root: &Path) -> ChangeReader {
+        let root = root.to_owned();
+        Box::new(move || Ok(watching::read_changes(&root)?))
+    }
 
     type Seen = Arc<Mutex<Vec<WorktreeChangesChanged>>>;
 
@@ -273,10 +210,10 @@ mod tests {
         };
         (
             ChangeTracker::new(
-                root.to_owned(),
                 "/reported".to_owned(),
                 sink,
                 ChangeVersions::default(),
+                local_reader(root),
             ),
             seen,
         )
@@ -382,10 +319,10 @@ mod tests {
         };
         let watch = |root: &Path, reported: &str| {
             ChangeTracker::new(
-                root.to_owned(),
                 reported.to_owned(),
                 Arc::clone(&sink),
                 versions.clone(),
+                local_reader(root),
             )
         };
 

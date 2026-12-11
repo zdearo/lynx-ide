@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use uuid::Uuid;
 
@@ -89,14 +89,7 @@ pub fn canonical_key(path: &Path) -> String {
     path_string(&without_verbatim_prefix(resolved))
 }
 
-/// `fs::canonicalize` on Windows returns `\\?\C:\...`, which git and the dialogs never print.
-pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
-        _ => path,
-    }
-}
+pub use lynx_core::files::native_path::without_verbatim_prefix;
 
 pub fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -113,6 +106,7 @@ fn directory_name(path: &Path) -> String {
 mod tests {
     use super::super::linked_folder_scan::{ScannedDirectory, ScannedRepo};
     use super::*;
+    use std::path::PathBuf;
 
     const ROOT: &str = "/code";
 

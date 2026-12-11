@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::git_command::git;
-use crate::workspace::linked_projection::without_verbatim_prefix;
+use crate::files::native_path::without_verbatim_prefix;
 
 pub struct TestRepository {
     // Held so the directory is removed when the repository goes out of scope.
@@ -54,6 +54,12 @@ impl TestRepository {
         self.git(&["fetch", "--quiet", "origin"]);
         self.git(&["remote", "set-head", "origin", "main"]);
         self
+    }
+}
+
+impl Default for TestRepository {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

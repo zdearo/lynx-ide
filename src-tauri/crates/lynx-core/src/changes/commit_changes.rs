@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::git::git_command::git;
 
 use super::branch_sync;
@@ -13,22 +13,22 @@ const MAX_DESCRIPTION_CHARS: usize = 10_000;
 
 /// Git's message: the summary, a blank line, then the description. Refuses what git would
 /// store badly: a summary that spans lines, or NUL bytes.
-pub fn build_message(summary: &str, description: &str) -> Result<String, AppError> {
+pub fn build_message(summary: &str, description: &str) -> Result<String, WorktreeError> {
     let summary = summary.trim();
     if summary.is_empty() {
-        return Err(AppError::InvalidCommit("the commit needs a summary"));
+        return Err(WorktreeError::InvalidCommit("the commit needs a summary"));
     }
     if summary.contains(['\n', '\r']) {
-        return Err(AppError::InvalidCommit("the summary must be one line"));
+        return Err(WorktreeError::InvalidCommit("the summary must be one line"));
     }
     if summary.chars().count() > MAX_SUMMARY_CHARS {
-        return Err(AppError::InvalidCommit("the summary is too long"));
+        return Err(WorktreeError::InvalidCommit("the summary is too long"));
     }
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
-        return Err(AppError::InvalidCommit("the description is too long"));
+        return Err(WorktreeError::InvalidCommit("the description is too long"));
     }
     if summary.contains('\0') || description.contains('\0') {
-        return Err(AppError::InvalidCommit(
+        return Err(WorktreeError::InvalidCommit(
             "the message contains a NUL character",
         ));
     }
@@ -42,7 +42,7 @@ pub fn build_message(summary: &str, description: &str) -> Result<String, AppErro
 }
 
 /// Whether the last commit is already on the branch's upstream, so rewriting it would diverge.
-fn head_is_pushed(root: &Path) -> Result<bool, AppError> {
+fn head_is_pushed(root: &Path) -> Result<bool, WorktreeError> {
     let sync = branch_sync::read(root)?;
     Ok(sync.upstream.is_some() && sync.ahead == 0)
 }
@@ -64,7 +64,7 @@ pub fn commit(
     summary: &str,
     description: &str,
     mode: CommitMode,
-) -> Result<(), AppError> {
+) -> Result<(), WorktreeError> {
     let message = build_message(summary, description)?;
     let mut args = vec!["commit", "--cleanup=whitespace", "-F", "-"];
     match mode {
@@ -75,7 +75,7 @@ pub fn commit(
                 .run()?
                 .is_empty()
             {
-                return Err(AppError::InvalidCommit("nothing is staged to commit"));
+                return Err(WorktreeError::InvalidCommit("nothing is staged to commit"));
             }
         }
         CommitMode::Amend { allow_pushed } => {
@@ -84,10 +84,12 @@ pub fn commit(
                 .run()
                 .is_err()
             {
-                return Err(AppError::ChangeRefused("there is no commit to amend yet"));
+                return Err(WorktreeError::ChangeRefused(
+                    "there is no commit to amend yet",
+                ));
             }
             if !allow_pushed && head_is_pushed(root)? {
-                return Err(AppError::ChangeRefused(
+                return Err(WorktreeError::ChangeRefused(
                     "the last commit is already on the remote; amending it needs a force push",
                 ));
             }
@@ -100,7 +102,7 @@ pub fn commit(
 }
 
 /// The summary and description of the last commit, to start an amend from.
-pub fn last_message(root: &Path) -> Result<(String, String), AppError> {
+pub fn last_message(root: &Path) -> Result<(String, String), WorktreeError> {
     let text = git(root).args(["log", "-1", "--format=%B"]).run()?;
     let (summary, rest) = text.split_once('\n').unwrap_or((text.as_str(), ""));
     Ok((summary.trim().to_owned(), rest.trim().to_owned()))
@@ -224,7 +226,7 @@ mod tests {
             },
         )
         .expect_err("pushed");
-        assert!(matches!(refused, AppError::ChangeRefused(_)));
+        assert!(matches!(refused, WorktreeError::ChangeRefused(_)));
 
         commit(
             &repo.path,

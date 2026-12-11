@@ -11,8 +11,8 @@ use crate::changes::commit_message_draft::{
     DIFF_LIMIT_BYTES, DraftError, ask_agent, parse_titled, truncate_diff,
 };
 use crate::changes::commit_message_prompt::build_pull_request_prompt;
-use crate::config::app_config::CommitMessageAgent;
-use crate::error::AppError;
+use crate::changes::draft_preferences::CommitMessageAgent;
+use crate::error::WorktreeError;
 use crate::git::git_command::git;
 
 use super::pull_request_create::{CreatePullRequestError, is_valid_base};
@@ -36,13 +36,13 @@ pub fn draft(
     choice: CommitMessageAgent,
     style: &str,
     base: &str,
-) -> Result<DraftedPullRequest, AppError> {
+) -> Result<DraftedPullRequest, WorktreeError> {
     if !is_valid_base(base) {
         return Err(CreatePullRequestError::Invalid("the base branch name is not valid").into());
     }
     let sync = branch_sync::read(root)?;
     let Some(remote) = sync.remote else {
-        return Err(AppError::PushUnavailable(
+        return Err(WorktreeError::PushUnavailable(
             "there is no remote to compare with",
         ));
     };
@@ -95,7 +95,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            AppError::CommitDraft(DraftError::NothingToCompare)
+            WorktreeError::CommitDraft(DraftError::NothingToCompare)
         ));
     }
 

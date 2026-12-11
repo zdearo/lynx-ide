@@ -634,6 +634,8 @@ impl TerminalManager {
             LaunchTarget::Ssh(target) => target,
             LaunchTarget::Local(_) => return Err("the session is not a remote terminal".to_owned()),
         };
+        let gate = self.ssh_lifecycle(&record.id);
+        let _lifecycle = gate.lock().unwrap_or_else(PoisonError::into_inner);
         self.launch_over_ssh(
             &record.id,
             &record.worktree_path,
@@ -642,8 +644,16 @@ impl TerminalManager {
             true,
             (80, 24),
         )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        if let Some(database) = self.inner.database.as_ref()
+            && let Err(error) = database.mark_terminal_reattached(&record.id)
+        {
+            log::error!(
+                "Could not record reattached terminal {}: {error}",
+                record.id
+            );
+        }
+        Ok(())
     }
 
     /// A daemon of another version cannot answer the questions this one asks. It keeps its sessions;

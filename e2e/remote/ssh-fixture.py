@@ -16,14 +16,13 @@ import subprocess
 import asyncssh
 
 LOOPBACK = "127.0.0.1"
-REMOTE_PORT = 4173
+HOST_NAMES = ("alpha", "beta")
+UNIX_SOCKET_PATH_MAX = 107
 
 
 class Host(asyncssh.SSHServer):
-    def __init__(self, http_port, connections, forward_override):
-        self.http_port = http_port
+    def __init__(self, connections):
         self.connections = connections
-        self.forward_override = forward_override
 
     def connection_made(self, connection):
         self.connection = connection
@@ -31,18 +30,6 @@ class Host(asyncssh.SSHServer):
 
     def connection_lost(self, _error):
         self.connections.discard(self.connection)
-
-    def connection_requested(self, host, port, _origin, _origin_port):
-        if host == LOOPBACK and port == REMOTE_PORT:
-            target = self.http_port
-            if self.forward_override:
-                try:
-                    target = int(self.forward_override.read_text(encoding="ascii"))
-                except (OSError, ValueError):
-                    pass
-            if 1 <= target <= 65535:
-                return self.connection.forward_connection(LOOPBACK, target)
-        return False
 
 
 async def http_response(name, reader, writer):
@@ -235,8 +222,16 @@ def create_repo(directory, name):
     home.mkdir(parents=True)
     root = directory / name / "checkout"
     root.mkdir()
+    # A login shell would read /etc/profile even with an isolated HOME.
+    shell = home / "fixture-shell"
+    shell.write_text(
+        '#!/bin/sh\nif [ "$1" = "-l" ]; then shift; fi\nexec /bin/sh "$@"\n',
+        encoding="ascii",
+    )
+    shell.chmod(0o700)
     env = {
         "HOME": str(home),
+        "SHELL": str(shell),
         "PATH": os.environ["PATH"],
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
@@ -262,7 +257,7 @@ def ssh_path(path):
 
 
 class FixtureHost:
-    def __init__(self, directory, name, http_port, root, env, authorized, allow_override, host_pty):
+    def __init__(self, directory, name, root, env, authorized, host_pty):
         self.offline = directory / f"{name}.offline"
         self.state = directory / f"{name}.state"
         self.connections = set()
@@ -273,10 +268,7 @@ class FixtureHost:
         self.env = env
         self.host_pty = host_pty
         self.options = {
-            "server_factory": functools.partial(
-                Host, http_port, self.connections,
-                directory / f"{name}.forward" if allow_override else None,
-            ),
+            "server_factory": functools.partial(Host, self.connections),
             "server_host_keys": [asyncssh.generate_private_key("ssh-ed25519")],
             "authorized_client_keys": str(authorized),
             "process_factory": self.run,
@@ -326,7 +318,7 @@ class FixtureHost:
             await self.start()
 
 
-async def serve(directory, allow_override, allow_git_origin, allow_git_write, host_pty):
+async def serve(directory, allow_dev_servers, allow_git_origin, allow_git_write, host_pty):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     if any(directory.iterdir()):
         raise ValueError("The fixture directory must be new or empty")
@@ -349,7 +341,7 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
         encoding="utf-8",
     )
     launcher.chmod(0o700)
-    metadata = {"path": str(shim), "remotePort": REMOTE_PORT, "hosts": {}}
+    metadata = {"path": str(shim), "allowDevServers": allow_dev_servers, "hosts": {}}
     known_keys = []
     configs = []
     hosts = []
@@ -405,7 +397,7 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
                 f"  IdentitiesOnly yes\n"
             )
 
-        for name in ("alpha", "beta"):
+        for name in HOST_NAMES:
             home, root, env = create_repo(directory, name)
             if allow_git_origin:
                 env["PATH"] = os.pathsep.join((str(shim), env["PATH"]))
@@ -419,10 +411,7 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
                 env["GIT_CONFIG_GLOBAL"] = str(config_path)
             http = await asyncio.start_server(functools.partial(http_response, name), LOOPBACK, 0)
             await stack.enter_async_context(http)
-            host = FixtureHost(
-                directory, name, http.sockets[0].getsockname()[1], root, env, authorized,
-                allow_override, host_pty,
-            )
+            host = FixtureHost(directory, name, root, env, authorized, host_pty)
             hosts.append(host)
             stack.push_async_callback(host.stop)
             await host.start()
@@ -445,6 +434,7 @@ async def serve(directory, allow_override, allow_git_origin, allow_git_write, ho
                 "root": str(root),
                 "home": str(home),
                 "sshPort": host.port,
+                "httpPort": http.sockets[0].getsockname()[1],
             }
 
         known.write_bytes(b"".join(known_keys))
@@ -466,7 +456,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--allow-dev-servers",
         action="store_true",
-        help="Forward the test port to local Vite ports named in per-host .forward files",
+        help="Opt in to the Vite integration test starting additional loopback servers",
     )
     parser.add_argument(
         "--allow-git-origin",
@@ -484,7 +474,15 @@ if __name__ == "__main__":
         help="Allocate an OS PTY on fixture hosts when requested by SSH (Unix-only tests)",
     )
     args = parser.parse_args()
+    directory = args.dir.resolve()
+    for name in HOST_NAMES:
+        socket = directory / name / "home/.lynx-server/daemon/pty-v1/link.sock"
+        if len(os.fsencode(socket)) > UNIX_SOCKET_PATH_MAX:
+            parser.error(
+                f"--dir yields a PTY daemon socket path longer than "
+                f"{UNIX_SOCKET_PATH_MAX} bytes: {socket}. Choose a shorter directory."
+            )
     asyncio.run(serve(
-        args.dir.resolve(), args.allow_dev_servers,
+        directory, args.allow_dev_servers,
         args.allow_git_origin or args.allow_git_write, args.allow_git_write, args.host_pty,
     ))

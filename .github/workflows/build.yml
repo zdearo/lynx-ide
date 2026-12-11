@@ -123,6 +123,8 @@ jobs:
           name: remote-server-${{ matrix.target }}
           path: src-tauri/remote-server-assets/${{ matrix.target }}
           if-no-files-found: error
+          # Only the package job reads it; artifact storage has a quota.
+          retention-days: 1
 
   package:
     name: Package ${{ matrix.name }}

@@ -28,11 +28,7 @@ import { cn } from "@/lib/utils";
 import { unwrapRemote } from "@/remote/remote-result";
 import { RemoteProblem } from "@/remote/RemoteForms";
 import { useRemoteStore } from "@/remote/remote-ipc";
-import {
-  checkoutOf,
-  previewKey,
-  type PreviewSlot,
-} from "@/remote/remote-store";
+import { previewKey, type PreviewSlot } from "@/remote/remote-store";
 import { browserCopy } from "@/ui-copy/browser";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 
@@ -40,18 +36,15 @@ export interface PreviewPage {
   pageId: number;
   tunnelId: string;
   hostId: string;
-  checkoutId: string | null;
   port: number;
 }
 
 export function RemotePreviewPane({
   hostId,
-  checkoutId = null,
   onBeforeOpen,
   onOpenPage,
 }: {
   hostId: string;
-  checkoutId?: string | null;
   onBeforeOpen: () => void;
   onOpenPage: (page: PreviewPage) => void;
 }) {
@@ -149,7 +142,6 @@ export function RemotePreviewPane({
             <PreviewRow
               key={slot.tunnel?.id ?? previewKey(slot.hostId, slot.port)}
               slot={slot}
-              checkoutId={checkoutId}
               onBeforeOpen={onBeforeOpen}
               onOpenPage={onOpenPage}
             />
@@ -162,12 +154,10 @@ export function RemotePreviewPane({
 
 function PreviewRow({
   slot,
-  checkoutId,
   onBeforeOpen,
   onOpenPage,
 }: {
   slot: PreviewSlot;
-  checkoutId: string | null;
   onBeforeOpen: () => void;
   onOpenPage: (page: PreviewPage) => void;
 }) {
@@ -193,9 +183,7 @@ function PreviewRow({
       mounted.current &&
       remote.hostId === slot.hostId &&
       current?.phase === "ready" &&
-      current.tunnel?.id === tunnelId &&
-      (checkoutId === null ||
-        checkoutOf(remote, slot.hostId)?.id === checkoutId)
+      current.tunnel?.id === tunnelId
     );
   };
 
@@ -208,16 +196,12 @@ function PreviewRow({
     try {
       if (destination === "external") {
         await unwrapRemote(
-          checkoutId === null
-            ? commands.remoteHostPreviewOpenExternal(tunnelId, slot.hostId)
-            : commands.remotePreviewOpenExternal(tunnelId, checkoutId),
+          commands.remoteHostPreviewOpenExternal(tunnelId, slot.hostId),
         );
         return;
       }
       const page = await unwrapRemote(
-        checkoutId === null
-          ? commands.remoteHostPreviewOpen(tunnelId, slot.hostId)
-          : commands.remotePreviewOpen(tunnelId, checkoutId),
+        commands.remoteHostPreviewOpen(tunnelId, slot.hostId),
       );
       if (!isCurrent(tunnelId)) return;
       onBeforeOpen();
@@ -228,7 +212,6 @@ function PreviewRow({
         pageId: page.id,
         tunnelId,
         hostId: slot.hostId,
-        checkoutId,
         port: slot.port,
       });
     } catch (failure) {

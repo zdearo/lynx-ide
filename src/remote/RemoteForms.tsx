@@ -25,7 +25,6 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { errorMessage } from "@/lib/error-message";
 import { RemoteHostSetup } from "@/remote/RemoteHostSetup";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { remoteCopy as copy } from "@/ui-copy/remote";
@@ -188,105 +187,6 @@ export interface RemoteDialogControl {
   open: boolean;
   onOpenChange(open: boolean): void;
   onCloseAutoFocus(event: Event): void;
-}
-
-export function CreateRemoteWorktreeDialog({
-  checkoutId,
-}: {
-  checkoutId: string;
-}) {
-  const branchId = useId();
-  const pathId = useId();
-  const [branch, setBranch] = useState("");
-  const [path, setPath] = useState("");
-  const [open, setOpen] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string>();
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(value) => {
-        if (!pending) setOpen(value);
-      }}
-    >
-      <DialogTrigger asChild>
-        <Button size="xs" variant="ghost">
-          <PlusIcon aria-hidden="true" />
-          {copy.newWorktree}
-        </Button>
-      </DialogTrigger>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{copy.newWorktree}</DialogTitle>
-          <DialogDescription>{copy.worktreeHint}</DialogDescription>
-        </DialogHeader>
-        <form
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (pending || !branch.trim() || !path.trim()) return;
-            setError(undefined);
-            setPending(true);
-            void useRemoteStore
-              .getState()
-              .createWorktree(checkoutId, path.trim(), branch.trim())
-              .then(
-                () => {
-                  setOpen(false);
-                  setPath("");
-                  setBranch("");
-                },
-                (failure: unknown) => setError(errorMessage(failure)),
-              )
-              .finally(() => setPending(false));
-          }}
-        >
-          <div className="grid gap-2">
-            <Label htmlFor={branchId}>{copy.newBranch}</Label>
-            <Input
-              id={branchId}
-              required
-              spellCheck={false}
-              autoCapitalize="none"
-              placeholder={copy.branchPlaceholder}
-              value={branch}
-              onChange={(event) => setBranch(event.target.value)}
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor={pathId}>{copy.path}</Label>
-            <Input
-              id={pathId}
-              required
-              spellCheck={false}
-              autoCapitalize="none"
-              placeholder={copy.pathPlaceholder}
-              value={path}
-              onChange={(event) => setPath(event.target.value)}
-            />
-          </div>
-          {error && (
-            <p role="alert" className="text-ui text-destructive">
-              {error}
-            </p>
-          )}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={pending}
-              onClick={() => setOpen(false)}
-            >
-              {copy.cancel}
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {pending ? copy.creatingWorktree : copy.createWorktree}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 export function ConfirmRemoteAction({

@@ -16,6 +16,7 @@ import { errorMessage } from "@/lib/error-message";
 import { IpcRequestError } from "@/lib/ipc-result";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+import { remoteProjectCopy } from "@/ui-copy/remote-project";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
@@ -98,14 +99,14 @@ function RemoveWorktreeBody({
       <AlertDialogHeader>
         <AlertDialogTitle>
           {remote
-            ? `Forget ${label}?`
+            ? remoteProjectCopy.forgetWorktreeTitle(label)
             : needsForce
               ? copy.removeWorktree.changesTitle
               : copy.removeWorktree.title(label)}
         </AlertDialogTitle>
         <AlertDialogDescription>
           {remote
-            ? "The worktree and its branch stay on the SSH host. Close its SSH terminals before removing the shortcut."
+            ? remoteProjectCopy.forgetWorktreeBody
             : needsForce
               ? copy.removeWorktree.changesBody
               : copy.removeWorktree.body}
@@ -125,7 +126,7 @@ function RemoveWorktreeBody({
           }}
         >
           {remote
-            ? "Forget worktree"
+            ? remoteProjectCopy.forgetWorktree
             : needsForce
               ? copy.removeWorktree.confirmForce
               : copy.removeWorktree.confirm}

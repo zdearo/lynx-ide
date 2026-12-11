@@ -284,9 +284,12 @@ def worker_land(request):
         reject("This worktree has a custom merge driver. Land the worker from its SSH terminal.")
     overrides = (*no_filters(target_path), "-c", "merge.autoStash=false")
     try:
-        git_run(target_path, ["merge", "--no-ff", "--no-edit", "--", commit], overrides=overrides)
+        # The merge commit takes this host's own Git identity and signing setup.
+        git_run(target_path, ["merge", "--no-ff", "--no-edit", "--", commit],
+                overrides=overrides, host_identity=True)
     except WorkspaceError:
         # Only undo the merge Git just attempted. Never reset the worktree.
-        git_run(target_path, ["merge", "--abort"], overrides=overrides, ok=(0, 128))
+        git_run(target_path, ["merge", "--abort"], overrides=overrides, ok=(0, 128),
+                host_identity=True)
         raise
     return "merged " + branch

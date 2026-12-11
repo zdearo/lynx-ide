@@ -1,5 +1,4 @@
 export const remoteProjectCopy = {
-  remoteProjects: "Remote projects",
   import: "Open from a remote host",
   importHint:
     "Register a Git checkout that already exists on another computer.",
@@ -17,11 +16,11 @@ export const remoteProjectCopy = {
   baseHint: "Uses a published Git base. Lynx never pushes local changes.",
   preparing: "Preparing…",
   failed: "Could not prepare",
-  forget: "Forget remote checkout",
-  forgetTitle: "Forget this remote checkout?",
-  forgetHint:
-    "Only the shortcut in Projects will be removed. Files on the host will stay.",
+  forgetSshWorktree: "Forget SSH worktree",
+  forgetWorktreeTitle: (label: string) => `Forget ${label}?`,
+  forgetWorktreeBody:
+    "The worktree and its branch stay on the SSH host. Close its SSH terminals before removing the shortcut.",
+  forgetWorktree: "Forget worktree",
   back: "Back",
   remoteLocation: (host: string) => `SSH · ${host}`,
-  attachedTo: (host: string) => `Remote project on ${host}`,
 } as const;

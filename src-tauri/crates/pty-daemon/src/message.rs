@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// An attachment stopped receiving live output and must reattach from its last sequence.
+pub const CLIENT_LAGGED: &str = "terminal daemon client fell behind";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Request {

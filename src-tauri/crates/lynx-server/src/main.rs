@@ -22,7 +22,7 @@ fn main() -> std::process::ExitCode {
             let options = lynx_pty_daemon::server::Options {
                 idle: std::time::Duration::from_secs(60),
                 prepare: prepare_terminal,
-                version: lynx_server::RELEASE,
+                version: lynx_server::terminal_daemon::DAEMON_VERSION,
             };
             if let Err(error) = lynx_pty_daemon::server::serve(std::path::Path::new(dir), &options)
                 && !matches!(error, lynx_pty_daemon::server::DaemonError::AlreadyRunning)

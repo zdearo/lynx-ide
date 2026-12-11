@@ -107,6 +107,17 @@ impl Connection {
         Ok(Self(Arc::new(stream)))
     }
 
+    #[cfg(unix)]
+    pub fn shutdown(&self) -> io::Result<()> {
+        let Stream::UdSocket(stream) = &*self.0;
+        stream.inner().shutdown(std::net::Shutdown::Both)
+    }
+
+    #[cfg(unix)]
+    pub fn set_send_timeout(&self, timeout: Duration) -> io::Result<()> {
+        self.0.set_send_timeout(Some(timeout))
+    }
+
     /// Used for diagnostic attribution, not for authorizing a peer.
     #[cfg(target_os = "linux")]
     pub fn peer_pid(&self) -> Option<u32> {

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import type { TeamPosition } from "@/team/team-layout";
 
-const GLIDE_MS = 280;
+export const TEAM_CARD_MOTION_MS = 180;
+const MAX_GLIDE_FRAME_MS = 50;
 
 /** Where each card is `t` (0 to 1) of the way from `from` to `to`, easing out. A card with no start goes straight to its target. */
 export function glidePositions(
@@ -22,71 +23,69 @@ export function glidePositions(
   return next;
 }
 
-/** Whether every card but `except` (the one held, which the pointer places) is already where `to` has it. */
-function sameSpot(
-  from: ReadonlyMap<string, TeamPosition>,
-  to: ReadonlyMap<string, TeamPosition>,
-  except: string | null,
-): boolean {
-  for (const [id, target] of to) {
-    if (id === except) continue;
-    const start = from.get(id);
-    if (start && (start.x !== target.x || start.y !== target.y)) return false;
-  }
-  return true;
-}
-
-/**
- * The positions to draw: the cards glide to `targets` whenever those change, so a drop, a collapse or a
- * change of plan during a drag never jumps. The lines are drawn from these positions too, so they follow
- * the cards instead of running ahead. A card being held follows the pointer and is left out of the glide;
- * on release it glides from where the pointer left it.
- */
+/** Moves only the cards whose targets changed, keeping the last drawn corners for a drag or a retarget. */
 export function useGlidedPositions(
   targets: ReadonlyMap<string, TeamPosition>,
   held: { id: string; position: TeamPosition } | null,
-): ReadonlyMap<string, TeamPosition> {
-  const [shown, setShown] = useState(targets);
-  // What the last frame drew, for a glide that is cut short to start from there.
-  const latest = useRef(shown);
-  // The card held now, read by the glide's frames so it keeps following the pointer.
-  const heldNow = useRef(held);
+  moveCards: (positions: ReadonlyMap<string, TeamPosition>) => void,
+) {
+  const shown = useRef(new Map(targets));
+  const heldId = useRef<string | null>(null);
 
-  // The held card's spot is kept in `shown` itself, so on release it is already where the pointer left it.
-  let current = shown;
-  if (held) {
-    const at = shown.get(held.id);
-    if (at?.x !== held.position.x || at?.y !== held.position.y) {
-      current = new Map(shown).set(held.id, held.position);
-      setShown(current);
+  useEffect(() => {
+    heldId.current = held?.id ?? null;
+    if (!held) return;
+    const current = shown.current.get(held.id);
+    if (current?.x === held.position.x && current.y === held.position.y) return;
+    shown.current.set(held.id, held.position);
+    moveCards(new Map([[held.id, held.position]]));
+  }, [held, moveCards]);
+
+  useEffect(() => {
+    const from = shown.current;
+    const next = new Map(targets);
+    const moving = new Map<string, TeamPosition>();
+    for (const [id, target] of targets) {
+      const start = from.get(id);
+      if (!start) continue; // New cards appear at their targets.
+      if (id === heldId.current) {
+        next.set(id, start);
+      } else if (start.x !== target.x || start.y !== target.y) {
+        moving.set(id, target);
+        next.set(id, start);
+      }
     }
-  }
+    shown.current = next;
+    if (moving.size === 0) return;
 
-  useEffect(() => {
-    latest.current = shown;
-    heldNow.current = held;
-  });
+    const draw = (positions: ReadonlyMap<string, TeamPosition>) => {
+      for (const [id, position] of positions) shown.current.set(id, position);
+      moveCards(positions);
+    };
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      draw(moving);
+      return;
+    }
 
-  useEffect(() => {
-    if (sameSpot(latest.current, targets, heldNow.current?.id ?? null)) return;
-    const from = latest.current;
-    const duration = window.matchMedia("(prefers-reduced-motion: reduce)")
-      .matches
-      ? 0
-      : GLIDE_MS;
     const startedAt = performance.now();
+    let lastFrameAt = startedAt;
     let frame = 0;
     const step = (now: number) => {
-      const t = duration === 0 ? 1 : Math.min(1, (now - startedAt) / duration);
-      const next = glidePositions(from, targets, t);
-      const holding = heldNow.current;
-      if (holding) next.set(holding.id, holding.position);
-      setShown(next);
+      // A grab during a glide hands that card over to the pointer.
+      if (heldId.current !== null) moving.delete(heldId.current);
+      if (moving.size === 0) return;
+      // When the map misses several frames, settle instead of extending the interruption.
+      const t =
+        now - lastFrameAt >= MAX_GLIDE_FRAME_MS
+          ? 1
+          : Math.min(1, (now - startedAt) / TEAM_CARD_MOTION_MS);
+      lastFrameAt = now;
+      draw(t === 1 ? moving : glidePositions(from, moving, t));
       if (t < 1) frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [targets]);
+  }, [targets, moveCards]);
 
-  return current;
+  return shown;
 }

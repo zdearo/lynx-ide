@@ -7,7 +7,7 @@ import {
   useRef,
 } from "react";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { commands, type TerminalConfig } from "@/bindings";
 import {
@@ -40,6 +40,7 @@ import {
   queueTerminalFrame,
   wakeTerminalFrames,
 } from "@/terminal/terminal-frame-queue";
+import { holdTerminalResizeFrame } from "@/terminal/terminal-resize-frame";
 import { TerminalViewport } from "@/terminal/terminal-viewport";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
 import { terminalReveal } from "@/terminal/terminal-reveal";
@@ -56,21 +57,20 @@ interface TerminalViewProps {
   focused?: boolean;
   /** Whether the terminal is on the team's screen now. Coming back asks for its GPU renderer again, so it counts as seen. */
   inView?: boolean;
-  /** A node is being dragged to a new size: the screen follows it, and the process gets the size a few times meanwhile. */
+  /** A node is being dragged to a new size. */
   resizeLive?: boolean;
   onExit?: (exitCode: number | null) => void;
   className?: string;
 }
 
-/** While a node is being resized, the process gets the size at most this often: each size makes the agent redraw. */
 const LIVE_RESIZE_MS = 120;
 
 interface Mounted {
   terminal: Terminal;
   /** Fits the screen to its box and tells the process the size, even when it did not change. */
   refit: () => void;
-  /** While a node is dragged, the screen follows every frame and the process gets the size at most every LIVE_RESIZE_MS. */
-  setLiveResize: (live: boolean) => void;
+  /** Marks an interactive resize and commits the last size when it ends. */
+  setResizing: (resizing: boolean) => void;
   /** WebGL is attached only while this terminal is the visible one. */
   webgl: WebglRendererSlot;
   canUseGpu: () => boolean;
@@ -139,7 +139,9 @@ function mountTerminal(
   // Shown on the screen now: only a shown terminal follows the window, and the others fit when they are shown again.
   let shown = false;
   // The screen's cell is measured differently by each renderer: a renderer change refits, so the columns match it.
+  let resizeFrame: ReturnType<typeof holdTerminalResizeFrame>;
   const webgl = webglBudget.slotFor(terminal, terminalId, () => {
+    resizeFrame?.dispose();
     lastSize = null;
     if (!disposed && shown) requestFit(true);
   });
@@ -156,18 +158,57 @@ function mountTerminal(
     return changed && !hidden;
   };
   syncSurface();
-  // While a node is dragged the process gets the size at most every LIVE_RESIZE_MS, and the last one when the drag ends.
-  let live = false;
-  let liveTimer: ReturnType<typeof setTimeout> | null = null;
-  const sendScreenSize = () => {
-    if (!live) {
-      sendSize({ cols: terminal.cols, rows: terminal.rows });
+  let resizing = false;
+  let resizeTop: IMarker | undefined;
+  let followAfterResize = false;
+  let viewportFrame: number | undefined;
+  const cancelViewportScroll = () => {
+    if (viewportFrame === undefined) return;
+    cancelAnimationFrame(viewportFrame);
+    viewportFrame = undefined;
+  };
+  const scrollResizeViewport = (target: () => number) => {
+    const buffer = terminal.buffer.active;
+    const line = Math.min(target(), buffer.baseY);
+    if (buffer.type !== "normal" || line < 0 || buffer.viewportY === line)
       return;
-    }
-    liveTimer ??= setTimeout(() => {
-      liveTimer = null;
-      sendSize({ cols: terminal.cols, rows: terminal.rows });
-    }, LIVE_RESIZE_MS);
+    terminal.scrollToLine(line);
+    // The first scroll can still use the scrollbar position from before the resize.
+    if (buffer.viewportY !== line) terminal.scrollToLine(line);
+    if (buffer.viewportY === line) return;
+    // xterm updates the scrollbar's range with its next render.
+    viewportFrame = requestAnimationFrame(() => {
+      viewportFrame = undefined;
+      if (terminal.buffer.active.type === "normal" && target() >= 0)
+        terminal.scrollToLine(target());
+      terminal.refresh(0, terminal.rows - 1);
+    });
+  };
+  const releaseResizeTop = (preserveTop = false) => {
+    cancelViewportScroll();
+    const top = resizeTop?.line;
+    resizeTop?.dispose();
+    resizeTop = undefined;
+    if (followAfterResize)
+      scrollResizeViewport(() => terminal.buffer.active.baseY);
+    else if (preserveTop && top !== undefined) scrollResizeViewport(() => top);
+    followAfterResize = false;
+  };
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  const sendScreenSize = () => {
+    const send = () => sendSize({ cols: terminal.cols, rows: terminal.rows });
+    if (!resizing) send();
+    else
+      resizeTimer ??= setTimeout(() => {
+        resizeTimer = null;
+        send();
+      }, LIVE_RESIZE_MS);
+  };
+
+  const cancelResizeSend = () => {
+    if (resizeTimer === null) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = null;
   };
 
   // `attaching` is the first fit of a session: the session gets the screen's size even when it is the size it has.
@@ -193,25 +234,74 @@ function mountTerminal(
       lastSize = { width, height };
       if (firstFit && !sentToProcess) sendSize.forget();
       firstFit = false;
-      fit.fit();
+      if (resizing) {
+        const size = fit.proposeDimensions();
+        if (size) {
+          const buffer = terminal.buffer.active;
+          const heightOnly = size.cols === terminal.cols;
+          const hasHistory =
+            buffer.type === "normal" && terminal.options.scrollback;
+          if (!heightOnly || !hasHistory) {
+            releaseResizeTop();
+            // Without history, shrinking would drop the top rows. The card
+            // clips the bottom until the application gets its final size.
+            if (heightOnly && size.rows < terminal.rows) return;
+          } else if (size.rows < terminal.rows && !resizeTop) {
+            // Track the first visible line even if xterm trims older history.
+            resizeTop = terminal.registerMarker(
+              buffer.viewportY - buffer.baseY - buffer.cursorY,
+            );
+            followAfterResize = buffer.viewportY === buffer.baseY;
+          }
+          // Keep the old paint available while xterm adopts the new dimensions.
+          terminal.resize(size.cols, size.rows);
+          if (resizeTop) {
+            cancelViewportScroll();
+            const marker = resizeTop;
+            scrollResizeViewport(() => marker.line);
+          }
+        }
+      } else {
+        fit.fit();
+        releaseResizeTop(true);
+        resizeFrame?.finish();
+      }
       sendScreenSize();
     }
   };
 
+  const queueFitTask = () => {
+    // Resizing clears the canvas. Run between frames so xterm can redraw it before the next paint.
+    const task = setTimeout(() => {
+      pendingFit = null;
+      const force = forceFit;
+      forceFit = false;
+      fitIfVisible(force);
+    }, 0);
+    pendingFit = () => clearTimeout(task);
+  };
+
   const requestFit = (force = false) => {
     if (!shown || !sized || disposed) return;
-    if (live) {
-      fitIfVisible(force);
+    if (resizing && webgl.attached && !resizeFrame?.ready) {
+      resizeFrame ??= holdTerminalResizeFrame(
+        terminal,
+        () => requestFit(),
+        () => {
+          resizeFrame = undefined;
+        },
+        () => viewportFrame === undefined,
+      );
       return;
     }
     forceFit ||= force;
-    pendingFit ??= queueTerminalFrame(
-      () => {
-        pendingFit = null;
-        const force = forceFit;
-        forceFit = false;
-        fitIfVisible(force);
-      },
+    if (pendingFit) return;
+    if (resizing) {
+      queueFitTask();
+      return;
+    }
+    pendingFit = queueTerminalFrame(
+      queueFitTask,
       () =>
         handlers.hasInputPriority()
           ? "input"
@@ -342,13 +432,18 @@ function mountTerminal(
       lastSize = null;
       requestFit(true);
     },
-    setLiveResize: (next) => {
-      if (next === live) return;
-      live = next;
-      if (next) return;
-      if (liveTimer !== null) clearTimeout(liveTimer);
-      liveTimer = null;
-      requestFit(true);
+    setResizing: (next) => {
+      if (next === resizing) return;
+      resizing = next;
+      cancelFit();
+      if (resizing) {
+        cancelViewportScroll();
+        resizeFrame?.resume();
+        requestFit();
+      } else {
+        cancelResizeSend();
+        requestFit(true);
+      }
     },
     webgl,
     canUseGpu: () => handlers.canUseGpu(),
@@ -356,16 +451,27 @@ function mountTerminal(
     setShown: (next) => {
       if (shown === next) return;
       shown = next;
-      if (shown) requestFit();
-      else cancelFit();
+      if (!shown) {
+        cancelFit();
+        resizeFrame?.dispose();
+        cancelResizeSend();
+        releaseResizeTop();
+        return;
+      }
+      requestFit();
+      // A fit at the same size can leave the newly visible surface unpainted.
+      if (sized) terminal.refresh(0, terminal.rows - 1);
     },
     replayed: false,
     dispose() {
       disposed = true;
       cancelAttach?.();
       cancelFit();
+      cancelViewportScroll();
+      resizeTop?.dispose();
       output.clear();
-      if (liveTimer !== null) clearTimeout(liveTimer);
+      resizeFrame?.dispose();
+      cancelResizeSend();
       observer.disconnect();
       releaseInputGuard();
       input.dispose();
@@ -422,7 +528,7 @@ function TerminalViewBase({
   const focusedRef = useRef(focused);
   const settings = useTerminalConfig();
   const focusRequest = useTerminalStore((state) => state.focusRequest);
-  const liveRef = useRef(resizeLive);
+  const resizingRef = useRef(resizeLive);
   // The view as the holder of its session's element: a view that unmounts lets go of it under this name.
   const holderRef = useRef<object>({});
   // The GPU request still waiting for its frame, if any.
@@ -526,7 +632,7 @@ function TerminalViewBase({
       mounted.webgl.setVisible(visibleRef.current);
       mounted.setShown(shownRef.current);
       mounted.syncSurface();
-      mounted.setLiveResize(liveRef.current);
+      mounted.setResizing(resizingRef.current);
       if (mounted.replayed) requestGpu(mounted);
       if (focusedRef.current) focusIfVisible();
     };
@@ -573,9 +679,9 @@ function TerminalViewBase({
     if (mounted) requestGpu(mounted);
   }, [active, focused, inView, requestGpu]);
 
-  useEffect(() => {
-    liveRef.current = resizeLive;
-    mountedRef.current?.setLiveResize(resizeLive);
+  useLayoutEffect(() => {
+    resizingRef.current = resizeLive;
+    mountedRef.current?.setResizing(resizeLive);
   }, [resizeLive]);
 
   // Settings changed while terminals are open: restyle them in place.

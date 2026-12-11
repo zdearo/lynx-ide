@@ -69,7 +69,20 @@ pub fn run_action(
     number: u32,
     action: &PullRequestAction,
 ) -> Result<(), GitHubRemoteError> {
-    run_gh(&action_args(number, action), Some(root), ACTION_TIMEOUT)?;
+    run_action_at_head(root, number, action, None)
+}
+
+pub fn run_action_at_head(
+    root: &Path,
+    number: u32,
+    action: &PullRequestAction,
+    expected_head: Option<&str>,
+) -> Result<(), GitHubRemoteError> {
+    let mut args = action_args(number, action);
+    if let Some(head) = expected_head {
+        args.push(format!("--match-head-commit={head}"));
+    }
+    run_gh(&args, Some(root), ACTION_TIMEOUT)?;
     Ok(())
 }
 

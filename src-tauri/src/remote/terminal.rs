@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::process::app_image_environment;
 use crate::terminal::ssh_workspace;
 
-use super::project::RemoteTerminalInvocation;
+use super::legacy_ssh::RemoteTerminalInvocation;
 
 const MAX_ATTACHMENTS: usize = 16;
 const MAX_DIMENSION: u16 = 4096;

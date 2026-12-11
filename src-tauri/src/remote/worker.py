@@ -1,11 +1,12 @@
 """Host-side worker launch bundles and bounded event outbox, called only over SSH."""
 
+import hashlib
 import shlex
+import shutil
 import re
 import sqlite3
 
 WORKER_RUN = re.compile(r"lynx-worker-[A-Za-z0-9_-]{8,64}")
-WORKER_BRANCH = re.compile(r"lynx-task-[a-f0-9]{8}")
 HARNESS_EXECUTABLES = ("claude", "codex", "opencode", "omp")
 WORKER_EVENTS = {
     "SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit",
@@ -163,12 +164,6 @@ def worker_dispatch(request):
         return worker_prepare(request)
     if operation == "workerRemove":
         return worker_remove(request)
-    if operation == "workerNewWorktree":
-        root = bound_path(request["checkout"])
-        name = request["name"]
-        if not isinstance(name, str) or not WORKER_BRANCH.fullmatch(name):
-            reject("Invalid worker branch.")
-        return create_worktree(root, os.path.join(os.path.dirname(root), name), name)
     if operation == "workerSnapshot":
         return worker_snapshot(request)
     if operation == "workerLand":

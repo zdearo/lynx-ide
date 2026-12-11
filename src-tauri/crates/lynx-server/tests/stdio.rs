@@ -1,0 +1,233 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::io::Cursor;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use lynx_core::changes::change_list::ChangedFile;
+use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
+use lynx_server::protocol::{self, Frame, Message, ProtocolError, VERSION};
+use lynx_server::rpc::{Operation, RemoteCheckout, Request};
+use serde::de::DeserializeOwned;
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    seq: u64,
+    ack: u64,
+}
+
+impl Server {
+    fn start(journal: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lynx-server"))
+            .arg("--stdio")
+            .env("LYNX_SERVER_STATE_DIR", journal)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = child.stdout.take().unwrap();
+        Self {
+            child,
+            input,
+            output,
+            seq: 0,
+            ack: 0,
+        }
+    }
+
+    fn reply(&mut self) -> Frame {
+        protocol::read(&mut self.output).unwrap().unwrap()
+    }
+
+    fn hello(&mut self) {
+        protocol::write(&mut self.input, &Frame::hello()).unwrap();
+        self.reply().check_hello().unwrap();
+    }
+
+    fn send(&mut self, channel: u32, body: Message) {
+        self.seq += 1;
+        protocol::write(
+            &mut self.input,
+            &Frame {
+                channel,
+                seq: self.seq,
+                ack: self.ack,
+                body,
+            },
+        )
+        .unwrap();
+    }
+
+    fn request<T: DeserializeOwned>(&mut self, id: uuid::Uuid, request: Request) -> T {
+        let channel = self.seq as u32 + 1;
+        self.send(
+            channel,
+            Message::Request {
+                id,
+                request: Box::new(request),
+            },
+        );
+        let response = self.reply();
+        assert_eq!(response.seq, self.ack + 1);
+        assert_eq!(response.ack, self.seq);
+        assert_eq!(response.channel, channel);
+        self.ack = response.seq;
+        let Message::Response(response) = response.body else {
+            panic!("expected response")
+        };
+        serde_json::from_value(response.unwrap()).unwrap()
+    }
+
+    fn rpc<T: DeserializeOwned>(&mut self, request: Request) -> T {
+        self.request(uuid::Uuid::new_v4(), request)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn frames_round_trip_and_reject_truncation_and_unbounded_lengths() {
+    let raw = protocol::encode(&Frame::hello()).unwrap();
+    let mut two = Cursor::new([raw.clone(), raw.clone()].concat());
+    protocol::read(&mut two)
+        .unwrap()
+        .unwrap()
+        .check_hello()
+        .unwrap();
+    protocol::read(&mut two)
+        .unwrap()
+        .unwrap()
+        .check_hello()
+        .unwrap();
+    assert!(protocol::read(&mut two).unwrap().is_none());
+    assert!(matches!(
+        protocol::read(&raw[..raw.len() - 1]),
+        Err(ProtocolError::Io(_))
+    ));
+    assert!(matches!(
+        protocol::read(&u32::MAX.to_be_bytes()[..]),
+        Err(ProtocolError::Size)
+    ));
+}
+
+#[test]
+fn incompatible_handshake_closes_the_server() {
+    let journal = tempfile::tempdir().unwrap();
+    let mut server = Server::start(journal.path());
+    protocol::write(
+        &mut server.input,
+        &Frame {
+            body: Message::Hello {
+                version: VERSION + 1,
+                journal: None,
+            },
+            ..Frame::hello()
+        },
+    )
+    .unwrap();
+    server.reply().check_hello().unwrap();
+    assert!(protocol::read(&mut server.output).unwrap().is_none());
+    assert!(!server.child.wait().unwrap().success());
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn stdio_lists_reads_saves_stages_and_commits() {
+    let repo = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Server Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgSign", "false"]);
+    fs::write(root.join("readme.txt"), "before\n").unwrap();
+    git(&root, &["add", "readme.txt"]);
+    git(&root, &["commit", "-qm", "Initial"]);
+
+    let mut server = Server::start(journal.path());
+    server.hello();
+    server.send(0, Message::Ping);
+    let heartbeat = server.reply();
+    assert!(matches!(heartbeat.body, Message::Pong));
+    assert_eq!((heartbeat.channel, heartbeat.seq, heartbeat.ack), (0, 1, 1));
+    server.ack = heartbeat.seq;
+
+    let checkout: RemoteCheckout = server.rpc(Request::Inspect {
+        path: root.to_str().unwrap().into(),
+    });
+    let work = |operation| Request::Worktree {
+        checkout: checkout.clone(),
+        operation,
+    };
+    let directory: DirectoryListing = server.rpc(work(Operation::Directory {
+        path: String::new(),
+    }));
+    assert!(
+        serde_json::to_string(&directory)
+            .unwrap()
+            .contains("readme.txt")
+    );
+
+    let path = String::from("readme.txt");
+    let document: FileText = server.rpc(work(Operation::Read { path: path.clone() }));
+    assert_eq!(document.content, "before\n");
+    let updated: FileText = server.rpc(work(Operation::Write {
+        path: path.clone(),
+        content: "after\n".into(),
+        expected_hash: Some(document.hash),
+    }));
+    assert_ne!(updated.content, document.content);
+
+    let (changes, head): (Vec<ChangedFile>, Option<String>) = server.rpc(work(Operation::Status));
+    assert_eq!(changes[0].path, path);
+    let _: () = server.rpc(work(Operation::Stage { paths: vec![path] }));
+    assert_eq!(
+        git(&root, &["diff", "--cached", "--name-only"]),
+        "readme.txt"
+    );
+    let commit = || {
+        work(Operation::Commit {
+            summary: "Update README".into(),
+            description: String::new(),
+            amend: false,
+            allow_pushed: false,
+        })
+    };
+    let id = uuid::Uuid::new_v4();
+    let _: () = server.request(id, commit());
+    let first_commit = git(&root, &["rev-parse", "HEAD"]);
+    drop(server);
+
+    // Reconnect after losing the commit response before acknowledging it.
+    let mut server = Server::start(journal.path());
+    server.hello();
+    let _: () = server.request(id, commit());
+    let (changes, new_head): (Vec<ChangedFile>, Option<String>) =
+        server.rpc(work(Operation::Status));
+    assert!(changes.is_empty());
+    assert_ne!(new_head, head);
+    assert_eq!(new_head.as_deref(), Some(first_commit.as_str()));
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Update README");
+}

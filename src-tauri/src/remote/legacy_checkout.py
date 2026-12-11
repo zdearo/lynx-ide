@@ -1,13 +1,9 @@
-"""Fixed, one-shot remote workspace protocol. stdin is data, never shell input."""
+"""Shared checkout binding for the existing terminal and worker transports."""
 
 import contextlib
 import errno
-import fcntl
-import hashlib
 import json
 import os
-import re
-import secrets
 import selectors
 import signal
 import stat
@@ -16,13 +12,10 @@ import sys
 import tempfile
 import time
 
-TEXT_LIMIT = 2 * 1024 * 1024
 WIRE_LIMIT = 16 * 1024 * 1024
 GIT_LIMIT = 2 * 1024 * 1024
-DIR_LIMIT = 5000
 OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 TEMP_PREFIX = ".lynx-remote-save-"
-CONFLICT = "File changed on the remote host. Reload it before saving."
 
 
 class WorkspaceError(Exception):
@@ -166,25 +159,6 @@ def git_identity(common):
     return f"{metadata.st_dev}:{metadata.st_ino}"
 
 
-def inspect_checkout(path):
-    chosen = os.path.realpath(absolute(path))
-    if not os.path.isdir(chosen):
-        reject("That checkout directory does not exist on this host.")
-    top = git_line(chosen, ["rev-parse", "--show-toplevel"])
-    if top != chosen:
-        reject("Choose the root of a Git checkout, not a subdirectory.")
-    common = os.path.realpath(absolute(git_line(
-        chosen, ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )))
-    return {
-        "path": chosen,
-        "gitCommonDir": common,
-        "gitIdentity": git_identity(common),
-        "branch": git_line(chosen, ["symbolic-ref", "--quiet", "--short", "HEAD"], ok=(0, 1)) or None,
-        "head": git_line(chosen, ["rev-parse", "--verify", "--quiet", "HEAD"], ok=(0, 1)),
-    }
-
-
 def bound_path(checkout):
     # Validate every request on the host. A checkout removed/replaced by another
     # project must not silently inherit the old remote binding.
@@ -217,103 +191,11 @@ def directory(root, parts):
 
 
 
-def file_bytes(parent, name):
-    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    with os.fdopen(descriptor, "rb") as file:
-        before = os.fstat(file.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-            reject("Only regular files without additional links can be edited remotely.")
-        if before.st_size > TEXT_LIMIT:
-            reject("This remote file exceeds the 2 MiB text limit.")
-        data = file.read(TEXT_LIMIT + 1)
-        if len(data) > TEXT_LIMIT:
-            reject("This remote file exceeds the 2 MiB text limit.")
-        after = os.fstat(file.fileno())
-        if identity(before) != identity(after):
-            reject(CONFLICT)
-        if b"\0" in data:
-            reject("This remote file is not UTF-8 text.")
-        return data, after
-
-
 def identity(metadata):
     return (
         metadata.st_dev, metadata.st_ino, metadata.st_mode,
         metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns,
     )
-
-
-def document(path, data):
-    try:
-        content = data.decode("utf-8")
-    except UnicodeError:
-        reject("This remote file is not UTF-8 text.")
-    return {"path": path, "content": content, "revision": hashlib.sha256(data).hexdigest()}
-
-
-def read_file(root, path):
-    parts = relative(path)
-    with directory(root, parts[:-1]) as folder:
-        data, _ = file_bytes(folder, parts[-1])
-    return document(path, data)
-
-
-def save_file(root, path, expected_revision, content):
-    parts = relative(path)
-    if not isinstance(content, str):
-        reject("Invalid remote file content.")
-    data = content.encode("utf-8")
-    if len(data) > TEXT_LIMIT:
-        reject("This remote file exceeds the 2 MiB text limit.")
-    if b"\0" in data:
-        reject("Remote text files cannot contain NUL bytes.")
-    if not isinstance(expected_revision, str) or not re.fullmatch("[0-9a-f]{64}", expected_revision):
-        reject("Read this remote file before saving it.")
-    name = parts[-1]
-    with directory(root, parts[:-1]) as folder:
-        # Coordinate concurrent Lynx writes without locking an inode that is
-        # about to be replaced. Non-Lynx writers are checked before replacement.
-        try:
-            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            reject("Another remote save is in progress here. Try again.")
-        original, original_stat = file_bytes(folder, name)
-        if document(path, original)["revision"] != expected_revision:
-            reject(CONFLICT)
-        if data == original:
-            return document(path, data)
-        temporary = TEMP_PREFIX + secrets.token_hex(16)
-        descriptor = os.open(
-            temporary,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-            0o600,
-            dir_fd=folder,
-        )
-        try:
-            with os.fdopen(descriptor, "wb") as file:
-                os.fchmod(file.fileno(), original_stat.st_mode & 0o777)
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            # Verify both contents and identity as close to replacement as possible.
-            latest, latest_stat = file_bytes(folder, name)
-            if (latest != original or identity(latest_stat) != identity(original_stat)
-                    or identity(os.stat(name, dir_fd=folder, follow_symlinks=False)) != identity(original_stat)):
-                reject(CONFLICT)
-            with directory(root, parts[:-1]) as current_folder:
-                opened = os.fstat(folder)
-                current = os.fstat(current_folder)
-                if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
-                    reject(CONFLICT)
-            os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
-            # The operation has committed at this point. Ambiguous post-rename
-            # fsync failures must not report a failed save and invite a retry.
-            with contextlib.suppress(OSError):
-                os.fsync(folder)
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temporary, dir_fd=folder)
-    return document(path, data)
 
 
 def git_status(root):
@@ -346,51 +228,13 @@ def git_status(root):
 
 
 
-def create_worktree(root, path, branch):
-    path = os.path.normpath(absolute(path))
-    if not isinstance(branch, str) or not branch or branch.startswith(("-", "@{")) or len(branch.encode("utf-8")) > 256:
-        reject("Choose a valid new Git branch name.")
-    if git_line(root, ["check-ref-format", "--branch", branch]) != branch:
-        reject("Choose a valid new Git branch name.")
-    parent, name = os.path.split(path)
-    parent = os.path.realpath(parent)
-    target = os.path.join(parent, name)
-    if not name or not os.path.isdir(parent) or os.path.lexists(target):
-        reject("Choose a new directory inside an existing remote folder.")
-    if ".git" in target.split("/") or os.path.commonpath((root, target)) == root:
-        reject("Create remote worktrees outside the currently selected worktree.")
-    git_run(
-        root, ["worktree", "add", "-b", branch, "--", target, "HEAD"],
-        overrides=no_filters(root), timeout=30,
-    )
-    return inspect_checkout(target)
-
-
-
 def dispatch(request):
     operation = request["operation"]
-    extension = globals().get("persistent_terminal_wire")
-    if extension is not None and operation == "persistentTerminal":
-        return extension(request)
-    if operation == "inspectCheckout":
-        return inspect_checkout(request["path"])
-    # The transport supplies this extension only for the bootstrap commands.
-    extension = globals().get("bootstrap_dispatch")
-    if extension is not None and operation in ("bootstrapWorktree", "cloneProject"):
-        return extension(request)
-    extension = globals().get("ui_dispatch")
-    if extension is not None and operation == "worktreeUi":
-        return extension(request)
-    extension = globals().get("git_actions_dispatch")
-    if extension is not None and operation == "worktreeGit":
-        return extension(request)
-    extension = globals().get("worker_dispatch")
-    if extension is not None and operation.startswith("worker"):
-        return extension(request)
-    root = bound_path(request["checkout"])
-    if operation == "createWorktree":
-        return create_worktree(root, request["path"], request["branch"])
-    reject("Unknown remote workspace operation.")
+    if operation == "persistentTerminal":
+        return persistent_terminal_wire(request)
+    if operation.startswith("worker"):
+        return worker_dispatch(request)
+    reject("Unknown remote operation.")
 
 
 def main():

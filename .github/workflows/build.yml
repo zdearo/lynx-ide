@@ -104,9 +104,29 @@ jobs:
         if: always()
         run: bun run rust:test
 
+  remote-server:
+    name: Lynx Server ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: server-${{ matrix.target }}
+      - run: scripts/build-lynx-server.sh ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-server-${{ matrix.target }}
+          path: src-tauri/remote-server-assets/${{ matrix.target }}
+          if-no-files-found: error
+
   package:
     name: Package ${{ matrix.name }}
-    needs: changes
+    needs: [changes, remote-server]
     # Only main and v* tags can use this environment, which holds the signing and upload secrets.
     environment: release
     if: needs.changes.outputs.release == 'true'
@@ -152,6 +172,12 @@ jobs:
             ~/AppData/Local/tauri/WixTools314
             ~/AppData/Local/tauri/NSIS
           key: installer-tools-v1
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: remote-server-*
+          path: src-tauri/remote-server-assets
+          merge-multiple: true
 
       - name: Build the installers
         env:

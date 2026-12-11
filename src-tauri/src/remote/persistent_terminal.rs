@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::{RemoteWorkspace, hosts::RemoteHost, project, ssh};
+use super::{RemoteWorkspace, hosts::RemoteHost, legacy_ssh, ssh};
 
 const SCRIPT: &str = include_str!("persistent_terminal.py");
 const CONTROL: &str = concat!(
     include_str!("persistent_terminal.py"),
     "\n",
-    include_str!("project.py")
+    include_str!("legacy_checkout.py")
 );
 
 /// The helper found no such tmux pane after trying to attach. SSH failures
@@ -24,7 +24,7 @@ pub(crate) const NO_SESSION: i32 = 43;
 pub(crate) struct PersistentTerminal {
     alias: String,
     socket: String,
-    checkout: project::RemoteCheckout,
+    checkout: legacy_ssh::RemoteCheckout,
     name: String,
 }
 
@@ -54,7 +54,7 @@ impl CreateFailure {
 struct Request<'a> {
     operation: &'static str,
     action: &'static str,
-    checkout: &'a project::RemoteCheckout,
+    checkout: &'a legacy_ssh::RemoteCheckout,
     socket: &'a str,
     name: &'a str,
     cols: u16,
@@ -119,7 +119,7 @@ impl PersistentTerminal {
         let mut ssh = ssh::command(&self.alias).map_err(CreateFailure::Refused)?;
         ssh.args(["-o", "ClearAllForwardings=yes"]);
         crate::terminal::ssh_workspace::configure_process(&mut ssh);
-        match project::request_on(ssh, &self.alias, CONTROL, &request, Duration::from_secs(15))
+        match legacy_ssh::request_on(ssh, &self.alias, CONTROL, &request, Duration::from_secs(15))
             .map_err(CreateFailure::Uncertain)?
         {
             ControlReply::Ok(value) => Ok(value),
@@ -128,7 +128,7 @@ impl PersistentTerminal {
         }
     }
 
-    pub fn attach(&self) -> Result<project::RemoteTerminalInvocation, String> {
+    pub fn attach(&self) -> Result<legacy_ssh::RemoteTerminalInvocation, String> {
         // No login command or checkout path is carried by Attach. The exact
         // tmux identity was already bound on creation and was never reused.
         let mut command = ssh::command(&self.alias)?;
@@ -148,7 +148,7 @@ impl PersistentTerminal {
             &self.alias,
             &remote,
         ]);
-        Ok(project::RemoteTerminalInvocation {
+        Ok(legacy_ssh::RemoteTerminalInvocation {
             executable: command
                 .get_program()
                 .to_str()

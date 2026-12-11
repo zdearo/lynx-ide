@@ -3,7 +3,7 @@
 //! changed on disk since it was read, unless the caller says to.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -49,7 +49,7 @@ pub fn read_text(root: &Path, relative: &str) -> Result<FileText, FilesError> {
             limit: MAX_TEXT_BYTES,
         });
     }
-    let bytes = fs::read(&target).map_err(|source| io_error(relative, source))?;
+    let bytes = bounded_read(&target, relative)?;
     let sniffed = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
     if sniffed.contains(&0) {
         return Err(FilesError::Binary(relative.to_owned()));
@@ -77,33 +77,54 @@ pub fn write_text(
             limit: MAX_TEXT_BYTES,
         });
     }
+    let parent = target
+        .parent()
+        .ok_or_else(|| FilesError::InvalidPath(relative.to_owned()))?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| io_error(relative, source))?;
+    temporary
+        .write_all(content.as_bytes())
+        .map_err(|source| io_error(relative, source))?;
+    temporary
+        .as_file()
+        .set_permissions(metadata.permissions())
+        .map_err(|source| io_error(relative, source))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|source| io_error(relative, source))?;
+
+    // Re-resolve immediately before replacing the file if its parent was moved during the write.
+    if resolve_inside(root, relative)? != target {
+        return Err(FilesError::Changed(relative.to_owned()));
+    }
     if let Some(expected) = expected_hash {
-        let current = fs::read(&target).map_err(|source| io_error(relative, source))?;
+        let current = bounded_read(&target, relative)?;
         if hash_of(&current) != expected {
             return Err(FilesError::Changed(relative.to_owned()));
         }
     }
-
-    // A temp file beside the target and a rename, so an interrupted write never leaves half a file.
-    let name = target
-        .file_name()
-        .map_or_else(|| "file".into(), |name| name.to_string_lossy().into_owned());
-    let temporary = target.with_file_name(format!(".{name}.lynx-tmp"));
-    let result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        fs::set_permissions(&temporary, metadata.permissions())?;
-        fs::rename(&temporary, &target)
-    })();
-    if let Err(source) = result {
-        let _ = fs::remove_file(&temporary);
-        return Err(io_error(relative, source));
-    }
+    temporary
+        .persist(&target)
+        .map_err(|error| io_error(relative, error.error))?;
     Ok(FileText {
         content: content.to_owned(),
         hash: hash_of(content.as_bytes()),
     })
+}
+
+fn bounded_read(target: &Path, relative: &str) -> Result<Vec<u8>, FilesError> {
+    let mut bytes = Vec::new();
+    fs::File::open(target)
+        .and_then(|file| file.take(MAX_TEXT_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|source| io_error(relative, source))?;
+    if bytes.len() as u64 > MAX_TEXT_BYTES {
+        return Err(FilesError::TooLarge {
+            path: relative.to_owned(),
+            limit: MAX_TEXT_BYTES,
+        });
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -186,7 +207,7 @@ mod tests {
             "fn main() { 1 }\n"
         );
         assert_eq!(written.hash, hash_of(b"fn main() { 1 }\n"));
-        assert!(!dir.path().join("src/.main.rs.lynx-tmp").exists());
+        assert_eq!(fs::read_dir(dir.path().join("src")).unwrap().count(), 1);
     }
 
     #[test]

@@ -1,31 +1,24 @@
-use serde_json::{Value, json};
+use lynx_server::rpc::Operation;
 
 use super::WorkspaceService;
-use super::{WorktreeTarget, ssh_git};
+use super::{WorktreeTarget, rpc};
 use crate::error::AppError;
 use crate::workspace::workspace_models::RemoveWorktreeResult;
 
 use lynx_core::pull_request::github_remote::{CreateRemoteRequest, create_remote};
 use lynx_core::pull_request::pull_request_actions::{
-    MergeMethod, PullRequestAction, merge_methods, parse_methods, run_action,
+    MergeMethod, PullRequestAction, merge_methods, run_action,
 };
 use lynx_core::pull_request::pull_request_create::{
-    CreatePullRequestRequest, CreatedPullRequest, PullRequestForm, create, form, validate,
+    CreatePullRequestRequest, CreatedPullRequest, PullRequestForm, create, form,
 };
 use lynx_core::pull_request::pull_request_discussion::{
-    Discussion, add_comment, parse_threads, parse_view, read as read_discussion, reply_to_thread,
-    set_thread_resolved,
+    Discussion, add_comment, read as read_discussion, reply_to_thread, set_thread_resolved,
 };
 use lynx_core::pull_request::pull_request_draft::{DraftedPullRequest, draft};
-use lynx_core::pull_request::pull_request_files::{
-    PullRequestFilePage, parse_page, read as read_files,
-};
-use lynx_core::pull_request::pull_request_logs::{
-    CheckLog, format_log, read as read_check_log, tail,
-};
-use lynx_core::pull_request::pull_request_lookup::{
-    PullRequest, PullRequestState, lookup, parse_pull_request,
-};
+use lynx_core::pull_request::pull_request_files::{PullRequestFilePage, read as read_files};
+use lynx_core::pull_request::pull_request_logs::{CheckLog, read as read_check_log};
+use lynx_core::pull_request::pull_request_lookup::{PullRequest, PullRequestState, lookup};
 
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 
@@ -33,11 +26,7 @@ impl WorktreeTarget {
     pub(crate) fn get_pull_request(&self) -> Result<Option<PullRequest>, AppError> {
         match self {
             Self::Local(root) => lookup(root).map_err(AppError::from),
-            Self::Remote(host, entry) => {
-                let raw: Option<Value> = ssh_git(host, entry, "pr", json!({}))?;
-                raw.map(|value| parse_pull_request(&value.to_string()).map_err(AppError::from))
-                    .transpose()
-            }
+            Self::Remote(_, entry, endpoint) => rpc(endpoint, entry, Operation::Pr),
         }
     }
 
@@ -76,7 +65,7 @@ impl WorktreeTarget {
     pub(crate) fn get_pull_request_form(&self) -> Result<PullRequestForm, AppError> {
         match self {
             Self::Local(root) => form(root).map_err(AppError::from),
-            Self::Remote(host, entry) => ssh_git(host, entry, "prForm", json!({})),
+            Self::Remote(_, entry, endpoint) => rpc(endpoint, entry, Operation::PrForm),
         }
     }
 
@@ -100,14 +89,8 @@ impl WorktreeTarget {
     ) -> Result<CreatedPullRequest, AppError> {
         match self {
             Self::Local(root) => create(root, &request).map_err(AppError::from),
-            Self::Remote(host, entry) => {
-                validate(&request)?;
-                ssh_git(
-                    host,
-                    entry,
-                    "createPr",
-                    json!({ "base": request.base, "title": request.title.trim(), "body": request.body, "draft": request.draft }),
-                )
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::CreatePr { request })
             }
         }
     }
@@ -115,10 +98,7 @@ impl WorktreeTarget {
     pub(crate) fn get_merge_methods(&self) -> Result<Vec<MergeMethod>, AppError> {
         match self {
             Self::Local(root) => merge_methods(root).map_err(AppError::from),
-            Self::Remote(host, entry) => {
-                let raw: Value = ssh_git(host, entry, "mergeMethods", json!({}))?;
-                parse_methods(&raw.to_string()).map_err(AppError::from)
-            }
+            Self::Remote(_, entry, endpoint) => rpc(endpoint, entry, Operation::MergeMethods),
         }
     }
 
@@ -130,11 +110,14 @@ impl WorktreeTarget {
     ) -> Result<(), AppError> {
         match self {
             Self::Local(root) => run_action(root, number, &action).map_err(AppError::from),
-            Self::Remote(host, entry) => ssh_git(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "prAction",
-                json!({ "number": number, "action": action, "head": expected_head }),
+                Operation::PrAction {
+                    number,
+                    action,
+                    head: expected_head,
+                },
             ),
         }
     }
@@ -147,14 +130,8 @@ impl WorktreeTarget {
     ) -> Result<PullRequestFilePage, AppError> {
         match self {
             Self::Local(root) => read_files(root, number, &head, page).map_err(AppError::from),
-            Self::Remote(host, entry) => {
-                let raw: String = ssh_git(
-                    host,
-                    entry,
-                    "prFiles",
-                    json!({ "number": number, "head": head, "page": page }),
-                )?;
-                parse_page(&raw, page).map_err(AppError::from)
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::PrFiles { number, head, page })
             }
         }
     }
@@ -162,21 +139,8 @@ impl WorktreeTarget {
     pub(crate) fn get_pull_request_discussion(&self, number: u32) -> Result<Discussion, AppError> {
         match self {
             Self::Local(root) => read_discussion(root, number).map_err(AppError::from),
-            Self::Remote(host, entry) => {
-                #[derive(serde::Deserialize)]
-                struct RawDiscussion {
-                    view: String,
-                    threads: String,
-                }
-                let raw: RawDiscussion =
-                    ssh_git(host, entry, "prDiscussion", json!({ "number": number }))?;
-                let (comments, reviews) = parse_view(&raw.view)?;
-                let threads = parse_threads(&raw.threads).unwrap_or_default();
-                Ok(Discussion {
-                    comments,
-                    reviews,
-                    threads,
-                })
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::PrDiscussion { number })
             }
         }
     }
@@ -188,12 +152,9 @@ impl WorktreeTarget {
     ) -> Result<(), AppError> {
         match self {
             Self::Local(root) => add_comment(root, number, &body).map_err(AppError::from),
-            Self::Remote(host, entry) => ssh_git(
-                host,
-                entry,
-                "prComment",
-                json!({ "number": number, "body": body }),
-            ),
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::PrComment { number, body })
+            }
         }
     }
 
@@ -204,11 +165,13 @@ impl WorktreeTarget {
     ) -> Result<(), AppError> {
         match self {
             Self::Local(root) => reply_to_thread(root, &thread_id, &body).map_err(AppError::from),
-            Self::Remote(host, entry) => ssh_git(
-                host,
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
                 entry,
-                "reply",
-                json!({ "thread": thread_id, "body": body }),
+                Operation::Reply {
+                    thread: thread_id,
+                    body,
+                },
             ),
         }
     }
@@ -222,10 +185,14 @@ impl WorktreeTarget {
             Self::Local(root) => {
                 set_thread_resolved(root, &thread_id, resolved).map_err(AppError::from)
             }
-            Self::Remote(host, entry) => {
-                let action = if resolved { "resolve" } else { "unresolve" };
-                ssh_git(host, entry, action, json!({ "thread": thread_id }))
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Resolve {
+                    thread: thread_id,
+                    resolved,
+                },
+            ),
         }
     }
 
@@ -238,19 +205,14 @@ impl WorktreeTarget {
             Self::Local(root) => {
                 read_check_log(root, &details_url, failed_only).map_err(AppError::from)
             }
-            Self::Remote(host, entry) => {
-                let raw: CheckLog = ssh_git(
-                    host,
-                    entry,
-                    "checkLog",
-                    json!({ "detailsUrl": details_url, "failedOnly": failed_only }),
-                )?;
-                let (text, cut) = tail(&format_log(&raw.text));
-                Ok(CheckLog {
-                    text,
-                    truncated: raw.truncated || cut,
-                })
-            }
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::CheckLog {
+                    details_url,
+                    failed_only,
+                },
+            ),
         }
     }
 }

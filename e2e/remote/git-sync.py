@@ -5,11 +5,12 @@ Start e2e/remote/ssh-fixture.py --allow-git-write --dir <fresh directory>,
 then pass its fixture.json. Only local fixture repositories are changed.
 """
 import json
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
+from contextlib import ExitStack
+
+from stdio_fixture import Server
 
 
 def command(argv, **kwargs):
@@ -23,46 +24,40 @@ def run(metadata_path):
     beta = data["hosts"]["beta"]["alias"]
     if not origin.get("writable") or not origin["url"].startswith("fixture@lynx-fixture-origin:"):
         raise ValueError("Start the disposable loopback fixture with --allow-git-write first.")
-    base = Path(__file__).resolve().parents[2] / "src-tauri" / "src" / "remote"
-    shell = "exec python3 -I -u -c "
-    env = {**os.environ, "PATH": os.pathsep.join((str(metadata_path.parent / "bin"), os.environ["PATH"]))}
-    # Same source/data loader and concatenated helper source as project::request_with.
-    loader = "import io,json,sys; code,data=json.loads(sys.stdin.buffer.read(16777217)); sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode('ascii'))); exec(compile(code,'<lynx-remote>','exec'))"
+    with ExitStack() as cleanup:
+        servers = {}
+        for host in (alpha, beta):
+            servers[host] = Server(data, host)
+            cleanup.callback(servers[host].close)
+        exercise(origin, alpha, beta, servers)
 
-    def request(host, helper_names, request, *, error=None):
-        helper = "\n".join((base / f"{name}.py").read_text() for name in helper_names)
-        raw = command(
-            ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes",
-             "-o", "ForwardAgent=no", "--", host, shell + shlex.quote(loader)],
-            input=json.dumps([helper, request]), env=env, timeout=30,
-        )
-        body = json.loads(raw)
-        if not error:
-            assert "result" in body, body
-            payload = body["result"]
-            if request["operation"] == "worktreeGit":
-                assert "data" in payload, payload
-                return payload["data"]
-            return payload
-        assert body.get("result", {}).get("error", {}).get("kind") == error, body
+
+def exercise(origin, alpha, beta, servers):
+    def request(host, request, *, error=None):
+        result = servers[host].call(request)
+        if error:
+            assert result.get("Err", {}).get("kind") == error, result
+            return None
+        assert "Ok" in result, result
+        return result["Ok"]
 
     def git_action(host, checkout, name, *, error=None, **args):
-        return request(host, ["git_actions", "bootstrap", "project"], {
-            "operation": "worktreeGit", "checkout": checkout,
-            "action": name, "args": args,
+        if name == "commit":
+            summary, _, description = args.pop("message").rstrip().partition("\n\n")
+            args.update(summary=summary, description=description)
+        return request(host, {
+            "request": "worktree", "checkout": checkout,
+            "operation": {"method": name, **args},
         }, error=error)
 
     def ui(host, checkout, name, **args):
-        return request(host, ["ui", "project"], {
-            "operation": "worktreeUi", "checkout": checkout,
-            "action": name, "args": args,
-        })["data"]
+        return git_action(host, checkout, name, **args)
 
     def bootstrap(host, name, branch=None, source=None):
-        return request(host, ["bootstrap", "project"], {
-            "operation": name, "origin": origin["url"], "publishedBase": source,
-            "branch": branch, "expectedBase": None,
-        })
+        if name == "cloneProject":
+            return request(host, {"request": "clone", "origin": origin["url"]})
+        return request(host, {"request": "bootstrap", "origin": origin["url"],
+                              "publishedBase": source, "branch": branch, "expectedBase": None})
 
     def action(name, **args):
         return git_action(alpha, checkout, name, **args)
@@ -152,9 +147,9 @@ def run(metadata_path):
     assert origin_ref("refs/heads/main") == baseline
 
     # A fallback isn't allowed, even for the same path or another local repository.
-    git_action(beta, {**peer, "path": checkout["path"]}, "push", error="git")
+    git_action(beta, {**peer, "path": checkout["path"]}, "push", error="changeRefused")
     bad = {**checkout, "gitIdentity": "0:0"}
-    git_action(alpha, bad, "commit", message="Wrong checkout", amend=False, allowPushed=False, error="git")
+    git_action(alpha, bad, "commit", message="Wrong checkout", amend=False, allowPushed=False, error="changeRefused")
     print("PASS: authenticated SSH Git hook/identity, commit/amend, explicit push, lease, "
           "fetch, dirty fast-forward refusal, clean pull, conflict rollback, host isolation")
 

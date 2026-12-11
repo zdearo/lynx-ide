@@ -5,9 +5,14 @@ mod bootstrap;
 pub mod host_commands;
 mod host_setup;
 pub mod hosts;
+mod legacy_ssh;
 pub(crate) mod persistent_terminal;
 pub mod preview;
-pub mod project;
+mod registry;
+pub(crate) mod server_connection;
+#[cfg(all(test, unix))]
+mod server_fixture;
+mod server_install;
 pub mod ssh;
 pub mod terminal;
 pub(crate) mod worker;
@@ -16,9 +21,7 @@ pub(crate) mod worker_stream;
 mod workspace_terminal_tests;
 pub(crate) mod workspace_view;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::{self, Read, Write};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -30,13 +33,13 @@ use uuid::Uuid;
 use crate::browser::BrowserService;
 use crate::workspace::workspace_service::WorkspaceService;
 
+use crate::persistence::AppDatabase;
 use hosts::{HostRegistry, RemoteHost};
+use lynx_server::rpc::{RemoteCheckout, Request, validate_origin};
 use preview::{RemotePreview, RemotePreviews};
-use project::RemoteCheckout;
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
 const MAX_CHECKOUTS: usize = 128;
-const MAX_CHECKOUT_FILE: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -69,15 +72,9 @@ impl ProjectPlacement {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct CheckoutDocument {
-    version: u8,
-    workspaces: Vec<RemoteWorkspace>,
-}
-
 pub struct RemoteState {
     hosts: HostRegistry,
-    checkout_file: PathBuf,
+    servers: server_connection::Servers,
     registry: Mutex<()>,
     terminal_starts: Mutex<BTreeMap<String, usize>>,
     previews: RemotePreviews,
@@ -86,11 +83,13 @@ pub struct RemoteState {
 }
 
 impl RemoteState {
-    pub fn new(profile: PathBuf) -> Self {
-        let directory = profile.join("remote");
+    pub fn new(profile: PathBuf, database: Arc<AppDatabase>, resources: PathBuf) -> Self {
         Self {
-            hosts: HostRegistry::new(directory.join("hosts.json")),
-            checkout_file: directory.join("checkouts.json"),
+            hosts: HostRegistry(Arc::new(registry::Registry::new(
+                database,
+                profile.join("remote"),
+            ))),
+            servers: server_connection::Servers::new(resources),
             registry: Mutex::new(()),
             terminal_starts: Mutex::new(BTreeMap::new()),
             previews: RemotePreviews::default(),
@@ -107,59 +106,26 @@ impl RemoteState {
     }
 
     fn checkouts(&self) -> Result<Vec<RemoteWorkspace>, String> {
-        let file = match fs::File::open(&self.checkout_file) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("Could not read remote checkouts: {error}")),
-            Ok(file) => file,
-        };
-        let mut bytes = Vec::new();
-        file.take((MAX_CHECKOUT_FILE + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("Could not read remote checkouts: {error}"))?;
-        if bytes.len() > MAX_CHECKOUT_FILE {
-            return Err("The remote checkout list is too large; it was not changed".to_owned());
-        }
-        let document: CheckoutDocument = serde_json::from_slice(&bytes)
-            .map_err(|_| "The remote checkout list is invalid; it was not changed".to_owned())?;
-        let mut ids = BTreeSet::new();
-        if document.version != 1
-            || document.workspaces.len() > MAX_CHECKOUTS
-            || document.workspaces.iter().any(|workspace| {
-                Uuid::parse_str(&workspace.id).is_err()
-                    || Uuid::parse_str(&workspace.host_id).is_err()
-                    || !ids.insert(&workspace.id)
-            })
-        {
-            return Err("The remote checkout list is invalid; it was not changed".to_owned());
-        }
-        Ok(document.workspaces)
+        self.hosts.0.checkouts().map_err(|error| error.to_string())
     }
 
     fn store_checkouts(&self, workspaces: Vec<RemoteWorkspace>) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&CheckoutDocument {
-            version: 1,
-            workspaces,
-        })
-        .map_err(|_| "Could not encode remote checkouts".to_owned())?;
-        if bytes.len() > MAX_CHECKOUT_FILE {
-            return Err("The remote checkout list is too large".to_owned());
-        }
-        let directory = self
-            .checkout_file
-            .parent()
-            .expect("checkout file has a directory");
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Could not create remote settings: {error}"))?;
-        let mut pending = tempfile::NamedTempFile::new_in(directory)
-            .map_err(|error| format!("Could not save remote checkouts: {error}"))?;
-        pending
-            .write_all(&bytes)
-            .and_then(|_| pending.as_file().sync_all())
-            .map_err(|error| format!("Could not save remote checkouts: {error}"))?;
-        pending
-            .persist(&self.checkout_file)
-            .map_err(|error| format!("Could not save remote checkouts: {}", error.error))?;
-        Ok(())
+        self.hosts
+            .0
+            .store_checkouts(&workspaces)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn endpoint(
+        &self,
+        host: &RemoteHost,
+    ) -> Result<Arc<server_connection::Endpoint>, String> {
+        let _gate = self
+            .registry
+            .lock()
+            .map_err(|_| "Remote registry is unavailable")?;
+        let current = self.hosts.get(&host.id)?;
+        self.servers.endpoint(&current)
     }
 
     fn remember(
@@ -260,6 +226,7 @@ impl RemoteState {
     }
 
     pub fn shutdown(&self) {
+        self.servers.close();
         self.previews.shutdown();
         self.terminals.close_all();
     }
@@ -277,7 +244,16 @@ async fn work<T: Send + 'static>(
 #[specta::specta]
 pub async fn remote_hosts(state: State<'_, Arc<RemoteState>>) -> Result<Vec<RemoteHost>, String> {
     let state = Arc::clone(state.inner());
-    work(move || state.hosts.list()).await
+    work(move || {
+        let mut hosts = state.hosts.list()?;
+        for host in &mut hosts {
+            let status = state.servers.status(&host.id);
+            host.status = status.state;
+            host.connection_detail = status.detail;
+        }
+        Ok(hosts)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -287,6 +263,7 @@ pub async fn remote_host_save(
     id: Option<String>,
     label: String,
     alias: String,
+    server_directory: Option<String>,
 ) -> Result<RemoteHost, String> {
     let state = Arc::clone(state.inner());
     work(move || {
@@ -294,7 +271,18 @@ pub async fn remote_host_save(
             .registry
             .lock()
             .map_err(|_| "Remote registry is unavailable")?;
-        state.hosts.save(id.as_deref(), &label, &alias)
+        let previous = id.as_deref().map(|id| state.hosts.get(id)).transpose()?;
+        let mut host =
+            state
+                .hosts
+                .save(id.as_deref(), &label, &alias, server_directory.as_deref())?;
+        if previous.is_some_and(|previous| previous.server_directory != host.server_directory) {
+            state.servers.remove(&host.id);
+        }
+        let status = state.servers.status(&host.id);
+        host.status = status.state;
+        host.connection_detail = status.detail;
+        Ok(host)
     })
     .await
 }
@@ -324,6 +312,7 @@ pub async fn remote_host_remove(
         }
         let removed = state.hosts.remove(&id)?;
         if removed {
+            state.servers.remove(&id);
             use crate::workspace::sidebar_icons::{self, SidebarIconKind};
             sidebar_icons::forget(&service, SidebarIconKind::Host, &id);
             state
@@ -344,7 +333,14 @@ pub async fn remote_host_probe(
     id: String,
 ) -> Result<(), String> {
     let state = Arc::clone(state.inner());
-    work(move || ssh::probe(&state.hosts.get(&id)?.alias)).await
+    work(move || {
+        let host = state.hosts.get(&id)?;
+        state
+            .endpoint(&host)?
+            .connect()
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -414,7 +410,10 @@ pub async fn remote_project_import(
     let state = Arc::clone(state.inner());
     work(move || {
         let host = state.hosts.get(&host_id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Inspect { path })
+            .map_err(|error| error.to_string())?;
         state.remember(
             &host,
             checkout,
@@ -442,7 +441,11 @@ pub async fn remote_project_clone(
         if state.checkouts()?.len() >= MAX_CHECKOUTS {
             return Err("Remove a saved checkout before adding another".to_owned());
         }
-        let checkout = bootstrap::clone_project(&host.alias, &url)?;
+        let origin = validate_origin(&url)?.to_owned();
+        let checkout = state
+            .endpoint(&host)?
+            .call(Request::Clone { origin })
+            .map_err(|error| error.to_string())?;
         // The validated origin path is a clearer name than its internal cache directory.
         let leaf = url
             .trim_end_matches('/')
@@ -489,8 +492,9 @@ pub async fn remote_create_project_worktree(
         if state.checkouts()?.len() >= MAX_CHECKOUTS {
             return Err("Remove a saved checkout before adding another".to_owned());
         }
+        let endpoint = state.endpoint(&host)?;
         let checkout =
-            bootstrap::create_worktree(&host.alias, Path::new(&repo.path), &base, &branch)?;
+            bootstrap::create_worktree(&endpoint, Path::new(&repo.path), &base, &branch)?;
         state.remember(
             &host,
             checkout,

@@ -264,24 +264,34 @@ fn stdio_watch_reports_a_new_file_on_its_channel() {
             path: root.to_str().unwrap().into(),
         },
     );
-    fs::write(root.join("new.txt"), "new\n").unwrap();
-    loop {
-        let frame = server.reply();
-        server.ack = frame.seq;
-        assert_eq!(frame.channel, 7, "watch events stay on their own channel");
-        match frame.body {
-            Message::Event(ServerEvent::WatchChanged {
-                directories,
-                everything,
-                git,
-            }) => {
-                assert!(!everything && !git);
-                assert!(directories.contains(&String::new()), "{directories:?}");
-                break;
+    // Subscribing has no answer: keep writing until the watcher, started meanwhile, sees one.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (root, done) = (root.clone(), std::sync::Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut n = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                fs::write(root.join(format!("new-{n}.txt")), "new\n").unwrap();
+                n += 1;
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            _ => panic!("expected a watch event, got another channel body"),
-        }
-    }
+        })
+    };
+    let frame = server.reply();
+    server.ack = frame.seq;
+    assert_eq!(frame.channel, 7, "watch events stay on their own channel");
+    let Message::Event(ServerEvent::WatchChanged {
+        directories,
+        everything,
+        git,
+    }) = frame.body
+    else {
+        panic!("expected a watch event, got another channel body");
+    };
+    assert!(!everything && !git);
+    assert!(directories.contains(&String::new()), "{directories:?}");
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    writer.join().unwrap();
     server.send(7, Message::WatchStop);
 }
 

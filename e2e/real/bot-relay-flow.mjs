@@ -17,7 +17,16 @@ const createForm = "[data-bot-connection-form]";
  * disposable Tauri session with the fixture bot selected and its inspector open to Connections.
  * Never capture the test signing secret, administrative key, or any real access information.
  */
-export async function verifyBotConnections(session, botId, capture = null) {
+export async function verifyBotConnections(
+  session,
+  botId,
+  capture = null,
+  kind = "github",
+) {
+  assert.ok(kind === "github" || kind === "generic");
+  const github = kind === "github";
+  const row = github ? /^lynx-fixture\/checkout/ : /^Signed webhook/;
+  const receipt = github ? "Run #4192" : "Webhook received";
   const profile = await mkdtemp(join(tmpdir(), "lynx-relay-e2e-"));
   const admin = randomBytes(32).toString("hex");
   const relay = spawn(
@@ -65,15 +74,36 @@ export async function verifyBotConnections(session, botId, capture = null) {
     await button(/^Add connection$/);
     await session.click(
       await session.waitFor(
-        () => session.find("[role=menuitem]", /^GitHub$/),
+        () =>
+          session.find(
+            "[data-bot-connector-catalog] button",
+            github ? /^GitHub/ : /^Signed custom webhook/,
+          ),
         6000,
-        "GitHub connector option",
+        "webhook source in the connector catalog",
       ),
     );
+    if (github) {
+      await session.click(
+        await session.waitFor(
+          () =>
+            session.find("[role=dialog] button", /^Set up GitHub CI webhook$/),
+          6000,
+          "GitHub CI webhook option",
+        ),
+      );
+    } else if (capture) {
+      // Capture the setup before filling either the administrative key or the signing secret.
+      await capture("03-webhook-personalizado");
+    }
     await session.waitFor(
-      () => session.find(`${createForm} input[name=repo]`, /.*/),
+      () =>
+        session.find(
+          `${createForm} input[name=${github ? "repo" : "relay"}]`,
+          /.*/,
+        ),
       6000,
-      "focused GitHub setup",
+      "focused webhook setup",
     );
     await session.run(
       `for (const [name, value] of Object.entries(arguments[0])) {
@@ -82,7 +112,11 @@ export async function verifyBotConnections(session, botId, capture = null) {
         field.value = value;
         field.dispatchEvent(new Event('input', { bubbles: true }));
       }`,
-      { relay: origin, token: admin, repo: "lynx-fixture/checkout" },
+      {
+        relay: origin,
+        token: admin,
+        ...(github ? { repo: "lynx-fixture/checkout" } : {}),
+      },
     );
     await session.click(
       await session.find(`${createForm} button`, /^Create paused$/),
@@ -124,12 +158,17 @@ export async function verifyBotConnections(session, botId, capture = null) {
     );
 
     async function send(run, repo = "lynx-fixture/checkout", valid = true) {
-      const raw = JSON.stringify({
-        action: "completed",
-        repository: { full_name: repo },
-        workflow_run: { id: run, conclusion: "failure" },
-        irrelevant: "External event text must not enter Activity",
-      });
+      const irrelevant = "External event text must not enter Activity";
+      const raw = JSON.stringify(
+        github
+          ? {
+              action: "completed",
+              repository: { full_name: repo },
+              workflow_run: { id: run, conclusion: "failure" },
+              irrelevant,
+            }
+          : { event_id: run, irrelevant },
+      );
       const signature = createHmac("sha256", valid ? secret : "bad-key")
         .update(raw)
         .digest("hex");
@@ -137,7 +176,7 @@ export async function verifyBotConnections(session, botId, capture = null) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-GitHub-Event": "workflow_run",
+          ...(github ? { "X-GitHub-Event": "workflow_run" } : {}),
           "X-Hub-Signature-256": `sha256=${signature}`,
         },
         body: raw,
@@ -145,13 +184,14 @@ export async function verifyBotConnections(session, botId, capture = null) {
       });
       return [result.status, (await result.json()).status];
     }
-    assert.equal((await send(1200, "different/repository"))[1], "ignored");
+    if (github)
+      assert.equal((await send(1200, "different/repository"))[1], "ignored");
     assert.equal((await send(1200, "lynx-fixture/checkout", false))[0], 401);
     assert.deepEqual(await send(4192), [202, "received"]);
     assert.deepEqual(await send(4192), [200, "duplicate"]);
     // Do not click Refresh here. The desktop service must read the verified receipt itself.
     await session.waitFor(
-      () => seen(setup, "Run #4192"),
+      () => seen(setup, receipt),
       17000,
       "new receipt reaches Connections via the desktop poller",
     );
@@ -159,32 +199,35 @@ export async function verifyBotConnections(session, botId, capture = null) {
     await button(/^Webhook setup$/);
     assert.equal(await session.count('input[name="webhook-url"]'), 0);
     assert.equal(await session.count('input[name="webhook-secret"]'), 0);
-    if (capture) await capture("lynx-bots-github-conexao");
+    if (capture && github) await capture("lynx-bots-github-conexao");
     await button(/^Back to connections$/);
     assert.equal(await session.count(setup), 0);
     assert.equal(
       await session.count(
         `${connections} button`,
-        /^lynx-fixture\/checkout.*Active/,
+        new RegExp(row.source + ".*Active"),
       ),
       1,
     );
-    if (capture) await capture("lynx-bots-conexoes-lista");
+    if (capture && github) await capture("lynx-bots-conexoes-lista");
     await tab(/^Activity$/);
     const activity = "[data-bot-connection-activity]";
     await session.waitFor(
-      () => seen(activity, "Run #4192"),
+      () => seen(activity, receipt),
       7000,
-      "bot Activity reflects GitHub receipt",
+      "bot Activity reflects signed receipt",
     );
     assert.equal(await seen(activity, "Test received"), false);
     assert.equal(await seen(activity, "External event text"), false);
-    if (capture) await capture("lynx-bots-github-atividade");
+    if (capture)
+      await capture(
+        github ? "lynx-bots-github-atividade" : "04-webhook-na-atividade",
+      );
 
     await tab(/^Connections$/);
     // Content can be mounted lazily after switching tabs and the selected row is then closed.
     if (!(await session.find(`${connections} button`, /^Pause$/))) {
-      await button(/^lynx-fixture\/checkout/);
+      await button(row);
     }
     await button(/^Pause$/);
     await session.waitFor(

@@ -20,6 +20,14 @@ import {
   type ConnectionKind,
   type ConnectionView,
 } from "@/bindings";
+import { BotAccountSetup } from "@/bots/connections/BotAccountSetup";
+import { BotConnectorCatalog } from "@/bots/connections/BotConnectorCatalog";
+import { catalogIcons } from "@/bots/connections/bot-catalog-icons";
+import type {
+  AppProvider,
+  CatalogEntry,
+} from "@/bots/connections/bot-catalog-model";
+import { useBotCatalog } from "@/bots/connections/use-bot-catalog";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +48,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
+import { botCatalog } from "@/ui-copy/bot-catalog";
 
 const text = copy.bots.connections;
 const hint = "text-meta leading-relaxed text-muted-foreground";
@@ -82,12 +91,22 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<ConnectionKind | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [appProvider, setAppProvider] = useState<AppProvider | null>(null);
+  const catalog = useBotCatalog(botId);
+  const assigned = catalog.view?.accounts.filter((item) => item.assigned) ?? [];
+  const total = (connections?.length ?? 0) + assigned.length;
   const [secret, setSecret] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"remove" | "rotate">();
   const [selected, setSelected] = useState<string>();
   const [setupOpen, setSetupOpen] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  const catalogOpener = useRef<HTMLButtonElement>(null);
+  const relayHeader = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (kind) relayHeader.current?.focus();
+  }, [kind]);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const inFlight = useRef(false);
   const refreshEpoch = useRef(0);
@@ -159,6 +178,8 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
           (item) => !connections?.some((old) => old.id === item.id),
         );
         setKind(null);
+        setCatalogOpen(false);
+        setAppProvider(null);
         if (created.length !== 1) {
           // A concurrent change can make the row ambiguous. Never show a key beside another URL.
           setProblem(text.newConnectionAmbiguous);
@@ -200,7 +221,17 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
 
   function closeForm() {
     setKind(null);
+    setCatalogOpen(false);
+    setAppProvider(null);
     setProblem("");
+  }
+
+  function chooseCatalogEntry(value: CatalogEntry) {
+    setCatalogOpen(true);
+    setProblem("");
+    catalog.clearProblem();
+    setAppProvider(value === "webhook" ? null : value);
+    setKind(value === "webhook" ? "generic" : null);
   }
 
   return (
@@ -214,37 +245,94 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
           <div className="flex min-w-0 items-center justify-between gap-2">
             <h3 className="truncate text-ui font-medium">
               {text.list}
-              {!!connections?.length && (
+              {!!total && (
                 <span className="ml-2 text-meta tabular-nums text-muted-foreground">
-                  {connections.length}
+                  {total}
                 </span>
               )}
             </h3>
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  ref={addButton}
-                  size="xs"
-                  variant="outline"
-                  disabled={busy || !connections}
-                >
-                  <PlusIcon /> {text.create}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-auto min-w-40">
-                <DropdownMenuItem onSelect={() => openForm("github")}>
-                  <GithubLogoIcon /> {text.github}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => openForm("generic")}>
-                  <WebhooksLogoIcon /> {text.generic}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <Button
+              ref={addButton}
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={(event) => {
+                catalogOpener.current = event.currentTarget;
+                setCatalogOpen(true);
+                setAppProvider(null);
+                setKind(null);
+                setProblem("");
+                catalog.clearProblem();
+              }}
+            >
+              <PlusIcon /> {text.create}
+            </Button>
           </div>
           {(loadProblem || (!kind && problem)) && (
             <p role="alert" className="text-meta text-destructive">
               {(!kind && problem) || text.listError}
             </p>
+          )}
+          {catalog.initialError && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <p role="alert" className="text-meta text-destructive">
+                {botCatalog.account.loadError}
+              </p>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={catalog.busy}
+                onClick={() => void catalog.run({ action: "list" })}
+              >
+                {botCatalog.account.retry}
+              </Button>
+            </div>
+          )}
+          {assigned.length > 0 && (
+            <div className="grid min-w-0 gap-1.5">
+              <h4 className={hint}>{botCatalog.current}</h4>
+              <ul
+                aria-label={botCatalog.current}
+                className="min-w-0 divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+              >
+                {assigned.map((account) => {
+                  const label = botCatalog.providers[account.provider].label;
+                  const Icon = catalogIcons[account.provider];
+                  return (
+                    <li key={account.id}>
+                      <button
+                        type="button"
+                        className="flex w-full min-w-0 items-center gap-2 rounded-md p-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+                        onClick={(event) => {
+                          catalogOpener.current = event.currentTarget;
+                          chooseCatalogEntry(account.provider);
+                        }}
+                      >
+                        <Icon
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <span className="grid min-w-0 flex-1 gap-0.5">
+                          <span className="truncate text-nested font-medium">
+                            {label}
+                          </span>
+                          <span className="truncate text-meta text-muted-foreground">
+                            {account.repository || account.label}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-meta text-muted-foreground">
+                          {botCatalog.account.connected}
+                        </span>
+                        <CaretRightIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
           {!connections ? (
             !loadProblem && (
@@ -253,14 +341,16 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </p>
             )
           ) : connections.length === 0 ? (
-            <div className="grid justify-items-center gap-1.5 rounded-lg border border-dashed border-sidebar-border px-3 py-7 text-center">
-              <PlugsConnectedIcon
-                aria-hidden="true"
-                className="mb-1 size-5 text-muted-foreground"
-              />
-              <p className="text-ui font-medium">{text.empty}</p>
-              <p className={hint}>{text.emptyHint}</p>
-            </div>
+            assigned.length === 0 && (
+              <div className="grid justify-items-center gap-1.5 rounded-lg border border-dashed border-sidebar-border px-3 py-7 text-center">
+                <PlugsConnectedIcon
+                  aria-hidden="true"
+                  className="mb-1 size-5 text-muted-foreground"
+                />
+                <p className="text-ui font-medium">{text.empty}</p>
+                <p className={hint}>{botCatalog.mixed}</p>
+              </div>
+            )
           ) : (
             <ul
               aria-label={text.list}
@@ -471,80 +561,104 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
         </div>
       )}
       <Dialog
-        open={kind !== null}
+        open={catalogOpen || kind !== null}
         onOpenChange={(open) => !open && !busy && closeForm()}
       >
         <DialogContent
-          data-bot-connection-form
+          data-bot-connection-form={kind ? "" : undefined}
           className="max-h-[90dvh] overflow-y-auto"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (!selected) addButton.current?.focus();
-            else title.current?.focus();
+            if (selected) title.current?.focus();
+            else if (catalogOpener.current?.isConnected)
+              catalogOpener.current.focus();
+            else addButton.current?.focus();
           }}
         >
-          <DialogHeader>
-            <DialogTitle>
-              {kind === "github" ? text.addGitHub : text.addWebhook}
-            </DialogTitle>
-            <DialogDescription>
-              {kind === "github" ? text.githubHint : text.genericHint}
-            </DialogDescription>
-          </DialogHeader>
-          <form className="grid min-w-0 gap-3" onSubmit={create}>
-            {kind === "github" && (
-              <label className="grid gap-1 text-nested">
-                {text.repo}
-                <Input
-                  name="repo"
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder={text.repoPlaceholder}
-                  required
-                />
-              </label>
-            )}
-            <label className="grid gap-1 text-nested">
-              {text.relay}
-              <Input
-                name="relay"
-                type="url"
-                autoComplete="off"
-                placeholder={text.relayPlaceholder}
-                required
-              />
-            </label>
-            <label className="grid gap-1 text-nested">
-              {text.token}
-              <Input
-                name="token"
-                type="password"
-                autoComplete="off"
-                required
-                minLength={64}
-                maxLength={64}
-              />
-              <span className={hint}>{text.tokenHint}</span>
-            </label>
-            {problem && (
-              <p role="alert" className="text-meta text-destructive">
-                {problem}
-              </p>
-            )}
-            <DialogFooter className="mt-1">
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={closeForm}
-              >
-                {text.cancel}
-              </Button>
-              <Button type="submit" disabled={busy}>
-                {text.createPaused}
-              </Button>
-            </DialogFooter>
-          </form>
+          {kind ? (
+            <>
+              <DialogHeader>
+                <DialogTitle
+                  ref={relayHeader}
+                  tabIndex={-1}
+                  className="outline-none"
+                >
+                  {kind === "github" ? text.addGitHub : text.addWebhook}
+                </DialogTitle>
+                <DialogDescription>
+                  {kind === "github" ? text.githubHint : text.genericHint}
+                </DialogDescription>
+              </DialogHeader>
+              <form className="grid min-w-0 gap-3" onSubmit={create}>
+                {kind === "github" && (
+                  <label className="grid gap-1 text-nested">
+                    {text.repo}
+                    <Input
+                      name="repo"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={text.repoPlaceholder}
+                      required
+                    />
+                  </label>
+                )}
+                <label className="grid gap-1 text-nested">
+                  {text.relay}
+                  <Input
+                    name="relay"
+                    type="url"
+                    autoComplete="off"
+                    placeholder={text.relayPlaceholder}
+                    required
+                  />
+                </label>
+                <label className="grid gap-1 text-nested">
+                  {text.token}
+                  <Input
+                    name="token"
+                    type="password"
+                    autoComplete="off"
+                    required
+                    minLength={64}
+                    maxLength={64}
+                  />
+                  <span className={hint}>{text.tokenHint}</span>
+                </label>
+                {problem && (
+                  <p role="alert" className="text-meta text-destructive">
+                    {problem}
+                  </p>
+                )}
+                <DialogFooter className="mt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={closeForm}
+                  >
+                    {text.cancel}
+                  </Button>
+                  <Button type="submit" disabled={busy}>
+                    {text.createPaused}
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          ) : appProvider ? (
+            <BotAccountSetup
+              key={appProvider}
+              provider={appProvider}
+              catalog={catalog}
+              onBack={() => {
+                setAppProvider(null);
+                catalog.clearProblem();
+              }}
+              onClose={closeForm}
+              onGithubRelay={() => openForm("github")}
+            />
+          ) : (
+            <BotConnectorCatalog onSelect={chooseCatalogEntry} />
+          )}
         </DialogContent>
       </Dialog>
       {current && confirm && (

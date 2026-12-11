@@ -66,3 +66,7 @@ pub mod worktree_command;
 
 #[cfg(test)]
 mod mediation_tests;
+
+pub mod bot_catalog;
+mod catalog_github;
+mod catalog_mcp_oauth;

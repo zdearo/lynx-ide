@@ -200,6 +200,7 @@ export const commands = {
 	botsSkillAdd: (id: string, path: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_add", { id, path })),
 	/**  Takes a skill out of the bot. Returns the bot's skills after it. */
 	botsSkillRemove: (id: string, name: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_remove", { id, name })),
+	botsCatalog: (botId: string, request: CatalogRequest) => typedError<CatalogView, IpcError>(__TAURI_INVOKE("bots_catalog", { botId, request })),
 	/**  The MCP servers a bot has, by name and where each runs. Their secrets are not listed. */
 	botsMcpServers: (id: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_servers", { id })),
 	/**  Reviews the configured endpoint(s) without launching anything or returning authentication data. */
@@ -1044,6 +1045,38 @@ export type BrowserThumbnail = {
 export type BrowserThumbnailChanged = {
 	page: number,
 	png: string,
+};
+
+export type CatalogAccountView = {
+	id: string,
+	provider: CatalogProvider,
+	label: string,
+	assigned: boolean,
+	repository: string | null,
+};
+
+export type CatalogPrompt = {
+	id: string,
+	provider: CatalogProvider,
+	url: string,
+	code: string | null,
+	retryAfterSecs: number,
+};
+
+export type CatalogProvider = "github" | "linear" | "sentry";
+
+export type CatalogRepositoryView = {
+	id: string,
+	label: string,
+};
+
+export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider; clientId: string | null } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
+
+export type CatalogView = {
+	accounts: CatalogAccountView[],
+	prompt: CatalogPrompt | null,
+	repositories: CatalogRepositoryView[],
+	githubConfigured: boolean,
 };
 
 export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";

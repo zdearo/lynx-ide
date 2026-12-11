@@ -159,6 +159,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_skill_set_enabled,
             bots::bots_skill_add,
             bots::bots_skill_remove,
+            crate::bots::bot_catalog::bots_catalog,
             bots::bots_mcp_servers,
             bots::bots_mcp_review,
             bots::bots_mcp_add_reviewed,

@@ -157,39 +157,101 @@ impl McpTools {
     ) -> McpResult<String> {
         let tool = self.tools.get(id).ok_or(PROTOCOL_ERROR)?;
         let client = self.clients.get_mut(&tool.server).ok_or(PROTOCOL_ERROR)?;
-        let mut result = client.request(
+        let result = client.request(
             "tools/call",
             json!({ "name": tool.name, "arguments": arguments }),
             cancel,
             Instant::now() + INVOCATION,
         )?;
-        redact_values(&mut result, &tool.secret_text);
-        let mut text: Vec<&str> = result["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["type"] == "text")
-            .filter_map(|item| item["text"].as_str())
-            .collect();
-        // Do not forward transport metadata, credentials, binary attachments, or server messages
-        // outside the result's declared content. Preserve structured tool output if there is no text.
-        if text.is_empty()
-            && let Some(content) = result.get("structuredContent")
-        {
-            if result["isError"] == true {
-                return Err("The MCP tool returned an error.".to_owned());
-            }
-            return Ok(content.to_string());
-        }
-        if text.is_empty() {
-            text.push("The MCP tool returned no text.");
-        }
-        let text = text.join("\n");
-        if result["isError"] == true {
-            return Err(text.chars().take(6000).collect());
-        }
-        Ok(text)
+        tool_content(result, &tool.secret_text)
     }
+}
+
+pub(super) fn catalog_read(
+    dir: &Path,
+    endpoint: &'static str,
+    access_token: &str,
+    operation: &str,
+    arguments: &Value,
+) -> McpResult<String> {
+    if !matches!(
+        endpoint,
+        "https://mcp.linear.app/mcp" | "https://mcp.sentry.dev/mcp"
+    ) {
+        return Err(PROTOCOL_ERROR.into());
+    }
+    let cancel = AtomicBool::new(false);
+    let deadline = Instant::now() + HELLO;
+    let entry = json!({
+        "type": "http", "url": endpoint,
+        "headers": { "Authorization": format!("Bearer {access_token}") }
+    });
+    let mut client = Client::connect(dir, &entry, &cancel, deadline)?;
+    let catalog = client.list(&cancel, deadline)?;
+    let definition = catalog
+        .iter()
+        .find(|tool| tool["name"].as_str() == Some(operation))
+        .ok_or("This read operation is not available for this account.")?;
+    if definition["annotations"]["readOnlyHint"].as_bool() == Some(false) {
+        return Err("The service does not declare this operation read-only.".into());
+    }
+    let mut input = arguments.clone();
+    // Sentry renamed the issue-search query field. Follow the actual schema, not an assumed version.
+    if operation == "search_issues"
+        && let Some(args) = input.as_object_mut()
+    {
+        let properties = &definition["inputSchema"]["properties"];
+        if properties.get("query").is_some()
+            && properties.get("naturalLanguageQuery").is_none()
+            && let Some(query) = args.remove("naturalLanguageQuery")
+        {
+            args.entry("query".to_owned()).or_insert(query);
+        } else if properties.get("naturalLanguageQuery").is_some()
+            && properties.get("query").is_none()
+            && let Some(query) = args.remove("query")
+        {
+            args.entry("naturalLanguageQuery".to_owned())
+                .or_insert(query);
+        }
+    }
+    let result = client
+        .request(
+            "tools/call",
+            json!({"name": operation, "arguments": input}),
+            &cancel,
+            Instant::now() + INVOCATION,
+        )
+        .map_err(|_| "The connector could not read this data. Check the account connection.")?;
+    tool_content(result, &sensitive_values(&entry))
+}
+
+fn tool_content(mut result: Value, secret_text: &[String]) -> McpResult<String> {
+    redact_values(&mut result, secret_text);
+    let mut text: Vec<&str> = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "text")
+        .filter_map(|item| item["text"].as_str())
+        .collect();
+    // Do not forward transport metadata, credentials, binary attachments, or messages
+    // outside the result's declared content.
+    if text.is_empty()
+        && let Some(content) = result.get("structuredContent")
+    {
+        if result["isError"] == true {
+            return Err("The MCP tool returned an error.".to_owned());
+        }
+        return Ok(content.to_string());
+    }
+    if text.is_empty() {
+        text.push("The MCP tool returned no text.");
+    }
+    let text = text.join("\n");
+    if result["isError"] == true {
+        return Err(text.chars().take(6000).collect());
+    }
+    Ok(text)
 }
 
 /// Keep connection metadata out of the request even when a misconfigured server reflects it

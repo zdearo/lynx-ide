@@ -389,13 +389,18 @@ pub fn run() {
                     bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
                 },
             ));
-            let bot_tools = Arc::new(bots::bot_tools::BotTools::new(
-                bot_chat,
-                Arc::clone(&registered),
-                announce,
-                bot_processes,
-                bots_dir.clone(),
-            ));
+            let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
+            app.manage(Arc::clone(&bot_catalog));
+            let bot_tools = Arc::new(
+                bots::bot_tools::BotTools::new(
+                    bot_chat,
+                    Arc::clone(&registered),
+                    announce,
+                    bot_processes,
+                    bots_dir.clone(),
+                )
+                .with_catalog(bot_catalog),
+            );
             app.manage(Arc::clone(&bot_tools));
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(

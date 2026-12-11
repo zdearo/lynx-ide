@@ -461,7 +461,7 @@ impl Connection {
 
 /// A non-secret ownership marker, deleted with the bot directory. The connection credential stays
 /// outside this directory; merely knowing the marker does not authorize a remote request.
-fn read_incarnation(folder: &Path) -> Result<Option<String>, AppError> {
+pub(super) fn read_incarnation(folder: &Path) -> Result<Option<String>, AppError> {
     if !fs::symlink_metadata(folder).map_err(|_| STORE)?.is_dir() {
         return Err(STORE);
     }
@@ -483,7 +483,7 @@ fn read_incarnation(folder: &Path) -> Result<Option<String>, AppError> {
     Ok(Some(value))
 }
 
-fn create_incarnation(folder: &Path) -> Result<String, AppError> {
+pub(super) fn create_incarnation(folder: &Path) -> Result<String, AppError> {
     if let Some(incarnation) = read_incarnation(folder)? {
         return Ok(incarnation);
     }

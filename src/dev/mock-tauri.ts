@@ -687,6 +687,33 @@ export function installMockTauri(scenario: string): void {
         tools: [...(rule?.tools ?? [])],
       };
     });
+  type DemoApp = "github" | "linear" | "sentry";
+  const demoAccounts = new Map<string, { provider: DemoApp; label: string }>();
+  const demoAssignments = new Map<string, Map<string, string | null>>();
+  const demoFlows = new Map<
+    string,
+    {
+      bot: string;
+      provider: DemoApp;
+      id: string;
+      url: string;
+      code: string | null;
+      retryAfterSecs: number;
+    }
+  >();
+  const demoRepo = { id: "4:12", label: "demo/checkout" };
+  const demoCatalog = (bot: string) => ({
+    accounts: Array.from(demoAccounts, ([id, account]) => ({
+      ...account,
+      id,
+      assigned: demoAssignments.get(bot)?.has(id) ?? false,
+      repository: demoAssignments.get(bot)?.get(id) ?? null,
+    })),
+    prompt:
+      Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
+    repositories: [] as (typeof demoRepo)[],
+    githubConfigured: false,
+  });
   let chatGptStatus: ChatGptStatus = {
     phase: "signedOut",
     email: null,
@@ -2675,6 +2702,68 @@ export function installMockTauri(scenario: string): void {
             text: mockInstructions.get(String(args.id)) ?? "",
             revision: "fixture-revision",
           };
+        case "bots_catalog": {
+          const bot = String(args.botId);
+          const action = args.request as {
+            action: string;
+            provider?: DemoApp;
+            flowId?: string;
+            accountId?: string;
+            repositoryId?: string | null;
+          };
+          if (action.action === "start" && action.provider) {
+            const provider = action.provider;
+            const id = `fixture-flow-${provider}`;
+            const urls = {
+              github: "https://github.com/login/device",
+              linear: "https://mcp.linear.app/authorize",
+              sentry: "https://mcp.sentry.dev/oauth/authorize",
+            };
+            demoFlows.set(id, {
+              bot,
+              provider,
+              id,
+              url: urls[provider],
+              code: provider === "github" ? "QA00-ONLY" : null,
+              retryAfterSecs: 2,
+            });
+          }
+          if (action.flowId) {
+            const flow = demoFlows.get(action.flowId);
+            if (
+              flow?.bot === bot &&
+              ["cancel", "poll"].includes(action.action)
+            ) {
+              demoFlows.delete(flow.id);
+              if (action.action === "poll")
+                demoAccounts.set(`fixture-account-${flow.provider}`, {
+                  provider: flow.provider,
+                  label: `Demo ${flow.provider}`,
+                });
+            }
+          }
+          if (action.accountId && demoAccounts.has(action.accountId)) {
+            const assignments =
+              demoAssignments.get(bot) ?? new Map<string, string | null>();
+            if (action.action === "assign") {
+              assignments.set(
+                action.accountId,
+                action.repositoryId === demoRepo.id ? demoRepo.label : null,
+              );
+              demoAssignments.set(bot, assignments);
+            } else if (action.action === "revoke")
+              assignments.delete(action.accountId);
+            else if (action.action === "disconnect") {
+              demoAccounts.delete(action.accountId);
+              for (const rows of demoAssignments.values())
+                rows.delete(action.accountId);
+            }
+          }
+          const result = demoCatalog(bot);
+          if (action.action === "repositories")
+            result.repositories = [demoRepo];
+          return result;
+        }
         case "bots_connections":
           return { connections: [], signingSecret: null };
         case "bots_execution_settings":

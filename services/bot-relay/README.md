@@ -14,7 +14,7 @@ For real deliveries, forward an HTTPS origin to this listener through a reverse 
 
 ## Connect a bot
 
-1. In the bot's **Connections** panel, choose **Connect GitHub** or **Add signed webhook**. Enter the relay's HTTPS origin and its administrator key. For GitHub, specify one repository as `owner/repository`. The connection starts paused.
+1. In the bot's **Connections** panel, choose **Add connection**, then **Signed custom webhook** or **GitHub → Set up GitHub CI webhook**. Enter the relay's HTTPS origin and its administrator key. For GitHub, specify one repository as `owner/repository`. The connection starts paused.
 2. Use **Send test** to exercise the relay's signing, routing, and receipt path. It is a synthetic relay-side test, not a test of your external configuration. Copy the URL and signing secret.
 3. For GitHub, use the selected repository's **Settings → Webhooks → Add webhook**. Choose `application/json` and the **Workflow runs** event. Paste the URL and secret. The only live GitHub events accepted are completed runs with conclusion `failure` for the configured repository. Creating the Lynx connection does not install a GitHub App or use your `gh` credentials.
 4. For a generic sender, send a JSON object and put the hex HMAC-SHA256 of the exact bytes in the header `X-Hub-Signature-256: sha256=<hex>`. Include a unique event identifier in the JSON when two otherwise identical events must count separately.

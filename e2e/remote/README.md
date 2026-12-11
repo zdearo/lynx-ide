@@ -2,7 +2,7 @@
 
 Os casos automatizados de interface usam Chromium com IPC simulado. O worktree SSH usa a linha, o canvas e os controles normais de Projects. Os testes ignorados por
 padrão exercitam o código Rust com OpenSSH real e dois servidores de teste locais,
-identidades próprias, checkouts Git descartáveis e a mesma porta remota. Nenhum deles
+identidades próprias, checkouts Git descartáveis e portas HTTP distintas. Nenhum deles
 usa chaves do usuário, GitHub Actions ou um host fora do computador de teste.
 
 ## Interface
@@ -17,10 +17,12 @@ CHROME_PATH=/caminho/chromium node e2e/remote/preview-open.mjs
 
 Instale `asyncssh` num ambiente virtual Python de teste, as dependências do app e
 Chromium. Execute no diretório do repositório após preparar o binário estático para a arquitetura local com `scripts/build-lynx-server.sh`. Os fixtures entram pelo mesmo canal stdio usado pelo app. O fixture escreve seu próprio
-`ssh_config`, `known_hosts` e um wrapper de teste fora do repositório.
+`ssh_config`, `known_hosts` e um wrapper de teste fora do repositório. Use um
+diretório curto em `/tmp`. O fixture recusa caminhos de socket do daemon PTY
+com mais de 107 bytes, incluindo o nome do arquivo.
 
 ```sh
-fixture="$(mktemp -d)"
+fixture="$(mktemp -d /tmp/lynx-ssh.XXXXXX)"
 python3 e2e/remote/ssh-fixture.py --dir "$fixture/hosts" --allow-dev-servers --allow-git-write --host-pty &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
@@ -29,11 +31,14 @@ export PATH="$fixture/hosts/bin:$PATH"
 export LYNX_REMOTE_FIXTURE="$fixture/hosts/fixture.json"
 export LYNX_REMOTE_SSH_FIXTURE="$LYNX_REMOTE_FIXTURE"
 export CHROME_PATH=/caminho/chromium
-cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib remote:: -- --ignored --test-threads=1 --nocapture
+cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib remote:: \
+  -- --ignored --skip remote::real_host_tests:: --test-threads=1 --nocapture
 ```
 
-Os testes mutam e desconectam os hosts temporários, então devem rodar em série. O origin local aceita leitura por padrão; `--allow-git-write` permite testar commit e push nesse origin descartável.
-O caso Vite navega por dois túneis reais, salva um arquivo via SSH e verifica
+O comando roda os seis casos do fixture em série, pois eles mutam e desconectam os hosts temporários. A opção `--skip` exclui os testes de máquina real, que exigem `LYNX_REMOTE_REAL_HOST`. O origin local aceita leitura por padrão; `--allow-git-write` permite testar commit e push nesse origin descartável.
+Com `--allow-dev-servers`, o teste Vite sobe um servidor em uma porta loopback
+distinta para cada checkout. O `lynx-server` disca essas portas pelo canal do
+protocolo. O teste navega pelos dois túneis, salva um arquivo via SSH e verifica
 que a página certa recebe a atualização via WebSocket sem recarregar. Depois,
 derruba só um SSH e confirma que o túnel retoma no mesmo endereço, preserva
 rota, query, hash e dados locais da página, e volta a receber HMR sem afetar
@@ -50,7 +55,7 @@ descartável e gravável via SSH, inicie um novo fixture com a opção explícit
 o cliente pede PTY. Ambos ficam restritos aos hosts locais autenticados.
 
 ```sh
-git_fixture="$(mktemp -d)"
+git_fixture="$(mktemp -d /tmp/lynx-ssh.XXXXXX)"
 python3 e2e/remote/ssh-fixture.py --dir "$git_fixture/hosts" --allow-git-write --host-pty &
 git_fixture_pid=$!
 # Aguarde a criação de "$git_fixture/hosts/fixture.json".

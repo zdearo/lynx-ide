@@ -56,6 +56,20 @@ fn exchange(client: &mut Client, request: &DaemonRequest) -> Result<Message, Str
 /// Starts the daemon when none runs in `dir`, detached from this connection: it must survive
 /// the SSH session dropping, so it gets its own session and no inherited terminal.
 pub fn ensure(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let socket = dir.join(lynx_pty_daemon::server::SOCKET_FILE);
+        // Match the path encoding used by the daemon's listener.
+        std::os::unix::net::SocketAddr::from_pathname(socket.to_string_lossy().as_ref()).map_err(
+            |error| {
+                format!(
+                    "invalid terminal daemon socket path {}: {error}",
+                    socket.display()
+                )
+            },
+        )?;
+    }
+
     if is_running(dir) {
         if current_version(dir) {
             return Ok(());

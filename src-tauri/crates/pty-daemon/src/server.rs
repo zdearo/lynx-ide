@@ -31,7 +31,7 @@ pub const ADDRESS_FILE: &str = "address";
 /// The secret a client proves it may use the daemon with. Only the owner of the folder can read it.
 pub const TOKEN_FILE: &str = "token";
 pub const VERSION_FILE: &str = "version";
-const SOCKET_FILE: &str = "link.sock";
+pub const SOCKET_FILE: &str = "link.sock";
 const SCROLLBACK_BYTES: usize = 1024 * 1024;
 /// Recent output batches kept so a reattaching client can be replayed only what it missed.
 const RECENT_BATCHES: usize = 512;

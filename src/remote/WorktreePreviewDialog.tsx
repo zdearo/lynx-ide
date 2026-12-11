@@ -14,7 +14,6 @@ import {
 } from "@/components/ui/dialog";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
-import { unwrap } from "@/lib/ipc-result";
 import { unwrapRemote } from "@/remote/remote-result";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -60,8 +59,7 @@ export function WorktreePreviewDialog() {
       const page = await unwrapRemote(
         commands.remoteWorktreePreviewOpen(worktree.path, port),
       );
-      const state = await unwrap(commands.browserPageShow(page.id));
-      useBrowserStore.getState().apply(state);
+      await useBrowserStore.getState().showPage(page.id);
       close();
     } catch (caught) {
       setError(errorMessage(caught));

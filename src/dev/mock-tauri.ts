@@ -3807,7 +3807,7 @@ export function installMockTauri(scenario: string): void {
           return null;
         case "prepare_agent_prompt":
           lastAgentPrompt = String(args.prompt);
-          return "/tmp/lynx-prompts/prompt-on-host.md";
+          return "/tmp/lynx-prompts/prompt-mock.md";
         case "list_repos":
           // Copies, like real IPC: the app must never share memory with the backend.
           return structuredClone(repos);

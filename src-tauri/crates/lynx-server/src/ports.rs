@@ -101,11 +101,7 @@ fn works_inside(pid: u32, table: &BTreeMap<u32, ProcessInfo>, root: &Path) -> bo
         let Some(info) = table.get(&current) else {
             return false;
         };
-        if info
-            .cwd
-            .as_ref()
-            .is_some_and(|cwd| cwd.starts_with(root))
-        {
+        if info.cwd.as_ref().is_some_and(|cwd| cwd.starts_with(root)) {
             return true;
         }
         if info.ppid == 0 || info.ppid == current {

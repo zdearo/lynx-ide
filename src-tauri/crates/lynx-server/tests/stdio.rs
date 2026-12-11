@@ -357,9 +357,13 @@ fn stdio_discards_changes_and_lists_the_worktrees_listening_ports() {
     let _: () = server.rpc(work(Operation::Discard {
         paths: vec!["readme.txt".into(), "new.txt".into()],
     }));
-    assert_eq!(fs::read_to_string(root.join("readme.txt")).unwrap(), "before\n");
+    assert_eq!(
+        fs::read_to_string(root.join("readme.txt")).unwrap(),
+        "before\n"
+    );
     assert!(!root.join("new.txt").exists());
     listener.kill().unwrap();
+    listener.wait().unwrap();
 }
 
 #[test]
@@ -382,12 +386,7 @@ fn stdio_tunnel_carries_bytes_to_a_loopback_server_and_reports_a_dead_port() {
     let journal = tempfile::tempdir().unwrap();
     let mut server = Server::start(journal.path());
     server.hello();
-    server.send(
-        21,
-        Message::TunnelOpen {
-            port,
-        },
-    );
+    server.send(21, Message::TunnelOpen { port });
     server.send(
         21,
         Message::TunnelData {
@@ -404,7 +403,10 @@ fn stdio_tunnel_carries_bytes_to_a_loopback_server_and_reports_a_dead_port() {
     server.send(21, Message::TunnelClose);
     let frame = server.reply();
     server.ack = frame.seq;
-    assert!(matches!(frame.body, Message::Event(ServerEvent::TunnelClosed)));
+    assert!(matches!(
+        frame.body,
+        Message::Event(ServerEvent::TunnelClosed)
+    ));
     echo.join().unwrap();
 
     server.send(

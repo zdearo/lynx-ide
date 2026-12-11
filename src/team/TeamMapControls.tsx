@@ -1,4 +1,8 @@
-import { ArrowsOutIcon, LinkSimpleIcon, UserPlusIcon } from "@phosphor-icons/react";
+import {
+  ArrowsOutIcon,
+  LinkSimpleIcon,
+  UserPlusIcon,
+} from "@phosphor-icons/react";
 
 import {
   MinusIcon,
@@ -19,7 +23,9 @@ const ZOOM_STEP = 1.16;
 
 export function TeamMapActions() {
   const selected = useSelectedWorktree();
-  const remoteWorktree = selected?.worktree.destination ? selected.worktree : null;
+  const remoteWorktree = selected?.worktree.destination
+    ? selected.worktree
+    : null;
   const control = "h-[30px] w-[34px] border border-hairline bg-sidebar px-0";
   return (
     <div

@@ -562,11 +562,9 @@ pub async fn remote_worktree_preview_open(
     let browser = Arc::clone(browser.inner());
     work(move || {
         let (host, _, endpoint) = remote_parts(&state, &worktree_path)?;
-        let preview = state.previews.start(
-            host,
-            Arc::new(EndpointOpener(endpoint)),
-            port,
-        )?;
+        let preview = state
+            .previews
+            .start(host, Arc::new(EndpointOpener(endpoint)), port)?;
         // The page opens only on a ready tunnel, and is rechecked after creation:
         // a tunnel that drops in between must not leave a page behind.
         let ready = |state: &RemoteState| {
@@ -600,7 +598,9 @@ pub async fn remote_worktree_preview_open(
                 .preview_pages
                 .lock()
                 .map_err(|_| "Preview pages are unavailable")?;
-            if let Some(existing) = pages.get(&preview.id).and_then(|page| browser.page_info(*page))
+            if let Some(existing) = pages
+                .get(&preview.id)
+                .and_then(|page| browser.page_info(*page))
                 && existing.owner == owner
                 && ready(&state).is_some()
             {
@@ -639,11 +639,9 @@ pub async fn remote_preview_start(
     work(move || {
         let host = state.hosts.get(&host_id)?;
         let endpoint = state.endpoint(&host)?;
-        state.previews.start(
-            host,
-            Arc::new(EndpointOpener(endpoint)),
-            remote_port,
-        )
+        state
+            .previews
+            .start(host, Arc::new(EndpointOpener(endpoint)), remote_port)
     })
     .await
 }

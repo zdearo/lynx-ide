@@ -183,8 +183,7 @@ export function PullRequestPanel({
             pullRequest={view.pullRequest}
             onCleanUp={
               // The main worktree is the repository itself: there is nothing to clean up.
-              view.pullRequest.state === "merged" &&
-              !selected.worktree.isMain
+              view.pullRequest.state === "merged" && !selected.worktree.isMain
                 ? () =>
                     useDialogStore.getState().askCleanUp({
                       repoId: selected.repo.id,

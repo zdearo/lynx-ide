@@ -198,7 +198,24 @@ fn until<T>(deadline: Instant, mut operation: impl FnMut() -> io::Result<T>) -> 
 
 impl Read for DeadlineIo {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        until(self.deadline, || self.connection.read(bytes))
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        until(self.deadline, || {
+            self.connection
+                .read(bytes)
+                .and_then(|read| nonblocking_read_result(read, cfg!(windows)))
+        })
+    }
+}
+
+fn nonblocking_read_result(read: usize, named_pipe: bool) -> io::Result<usize> {
+    // On PIPE_NOWAIT, interprocess folds ERROR_NO_DATA into a zero-byte read.
+    // An empty or closed pipe is indistinguishable here; the existing deadline bounds both.
+    if named_pipe && read == 0 {
+        Err(io::ErrorKind::WouldBlock.into())
+    } else {
+        Ok(read)
     }
 }
 
@@ -291,6 +308,24 @@ impl Drop for Client {
 #[cfg(test)]
 mod usage_tests {
     use super::*;
+
+    #[test]
+    fn an_empty_nonblocking_named_pipe_retries_within_the_deadline() {
+        let mut reads = [0, 0, 9].into_iter();
+        let result = until(Instant::now() + Duration::from_secs(1), || {
+            nonblocking_read_result(reads.next().expect("a bounded sequence"), true)
+        });
+        assert_eq!(result.unwrap(), 9);
+        assert_eq!(nonblocking_read_result(0, false).unwrap(), 0);
+        assert_eq!(
+            until(Instant::now() + Duration::from_millis(8), || {
+                nonblocking_read_result(0, true)
+            })
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
 
     #[test]
     fn reads_existing_wire_format_without_reporting_ids_and_drops_connection() {

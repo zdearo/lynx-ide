@@ -43,12 +43,13 @@ function toolbar(
 }
 
 describe("BotTopBar", () => {
-  it("keeps navigation, one work control and an overflow instead of Bots tabs", () => {
+  it("keeps navigation, one work toggle and the name as Configuration instead of Bots tabs", () => {
     const markup = toolbar(bot, null);
     expect(markup).toContain(`aria-label="${copy.sidebar.toggle}"`);
     expect(markup).toContain("The active conversation");
     expect(markup).toContain('aria-label="Follow work" aria-expanded="false"');
-    expect(markup).toContain('aria-label="More options"');
+    expect(markup).toContain('aria-label="Configuration: ');
+    expect(markup).not.toContain('aria-label="More options"');
     expect(markup).not.toContain('aria-label="Conversations"');
     expect(markup).not.toContain('aria-label="Configuration"');
     expect(markup).not.toContain('aria-label="Bot browser"');
@@ -65,6 +66,5 @@ describe("BotTopBar", () => {
   it("keeps the same controls for channels and hides them without a subject", () => {
     expect(toolbar(null, channel)).toContain('aria-label="Follow work"');
     expect(toolbar(null, null)).not.toContain('aria-label="Follow work"');
-    expect(toolbar(null, null)).not.toContain('aria-label="More options"');
   });
 });

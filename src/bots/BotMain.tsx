@@ -14,7 +14,6 @@ import {
   PlugsConnectedIcon,
   SidebarSimpleIcon,
   ToolboxIcon,
-  SlidersHorizontalIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
@@ -37,7 +36,7 @@ import {
 } from "@/bots/bots-store";
 import { McpApprovalCards } from "@/bots/mcp-approval/McpApprovalList";
 import { useMcpApprovals } from "@/bots/mcp-approval/use-mcp-approvals";
-import { DotsThreeIcon, XIcon } from "@/components/icons/line-icons";
+import { XIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,12 +45,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { unwrap } from "@/lib/ipc-result";
@@ -127,7 +120,6 @@ export function BotTopBar({
   onToggleSidebar,
   onToggleInspector,
   onSettings,
-  onInspect,
   followRef,
   menuRef,
 }: {
@@ -141,7 +133,6 @@ export function BotTopBar({
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onSettings: () => void;
-  onInspect?: (section: Section) => void;
   followRef?: React.Ref<HTMLButtonElement>;
   menuRef?: React.Ref<HTMLButtonElement>;
 }) {
@@ -159,7 +150,13 @@ export function BotTopBar({
       </TooltipIconButton>
       {bot || channel ? (
         <>
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <button
+            ref={menuRef}
+            type="button"
+            onClick={onSettings}
+            aria-label={`${text.configuration}: ${bot?.name ?? channel?.name}`}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+          >
             {bot ? (
               <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
             ) : (
@@ -177,7 +174,7 @@ export function BotTopBar({
                 </p>
               )}
             </div>
-          </div>
+          </button>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             {bot && projectContext && (
               <span
@@ -191,7 +188,7 @@ export function BotTopBar({
             <Button
               ref={followRef}
               variant="ghost"
-              size="sm"
+              size="icon-sm"
               onClick={onToggleInspector}
               aria-label={
                 needs
@@ -200,44 +197,18 @@ export function BotTopBar({
               }
               aria-expanded={open}
               aria-controls={open ? panelId : undefined}
-              className={cn("gap-1.5", open && "bg-sidebar-accent")}
+              className={cn("relative", open && "bg-sidebar-accent")}
             >
-              <ActivityIcon aria-hidden="true" className="size-4" />
-              <span className="max-[480px]:sr-only">{text.follow}</span>
+              <SidebarSimpleIcon aria-hidden="true" mirrored />
               {needs > 0 && (
                 <span
                   aria-hidden="true"
-                  className="rounded-full bg-warning/10 px-1.5 text-meta text-warning tabular-nums"
+                  className="absolute -top-0.5 -right-0.5 rounded-full bg-warning/10 px-1 text-meta text-warning tabular-nums"
                 >
                   {needs}
                 </span>
               )}
             </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <TooltipIconButton
-                  ref={menuRef}
-                  size="icon-sm"
-                  label={text.menu}
-                >
-                  <DotsThreeIcon aria-hidden="true" />
-                </TooltipIconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {bot &&
-                  onInspect &&
-                  sections.slice(1).map(({ id, label, Icon }) => (
-                    <DropdownMenuItem key={id} onSelect={() => onInspect(id)}>
-                      <Icon aria-hidden="true" />
-                      {label}
-                    </DropdownMenuItem>
-                  ))}
-                <DropdownMenuItem onSelect={onSettings}>
-                  <SlidersHorizontalIcon aria-hidden="true" />
-                  {text.configuration}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
           </div>
         </>
       ) : null}
@@ -516,7 +487,6 @@ export function BotWorkspace({
             if (section !== "activity") chooseSection("activity", true);
             else useBotInspector.getState().toggle();
           }}
-          onInspect={(next) => chooseSection(next, true)}
           onSettings={() => setSettingsFor(subject)}
           followRef={followRef}
           menuRef={menuRef}

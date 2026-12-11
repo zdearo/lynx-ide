@@ -291,7 +291,13 @@ function mountTerminal(
     void commands.writeTerminal(terminalId, data);
     useTerminalStore.getState().woken(terminalId);
   });
+  // An ancestor with display:none (the Remote view over the workspace) stops xterm painting, and
+  // coming back at the same size fits nothing: repaint when the container gets a box again.
+  let hadBox = true;
   const observer = new ResizeObserver(() => {
+    const hasBox = container.clientWidth > 0 && container.clientHeight > 0;
+    if (hasBox && !hadBox && sized) terminal.refresh(0, terminal.rows - 1);
+    hadBox = hasBox;
     requestFit();
   });
   observer.observe(container);

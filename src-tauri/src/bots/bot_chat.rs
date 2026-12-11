@@ -1300,13 +1300,7 @@ impl BotChat {
         command_permissions::allowed(&self.bots_dir, id)
     }
 
-    /// The repositories where a bot may start agents.
-    #[allow(dead_code)]
-    pub fn worker_grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
-        bot_folder::worker_grants(&self.bots_dir, id)
-    }
-
-    /// The repositories a bot may read.
+    /// The projects a bot may read and coordinate workers in.
     pub fn grants(&self, id: &str) -> Result<Vec<Grant>, BotError> {
         bot_folder::grants(&self.bots_dir, id)
     }

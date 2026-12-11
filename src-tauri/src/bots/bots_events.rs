@@ -12,6 +12,13 @@ pub struct BotCommandsChanged {
     pub bot: String,
 }
 
+/// A bot's connection state or deliveries changed. The UI reads the snapshot through IPC.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BotConnectionsChanged {
+    pub bot: String,
+}
+
 /// The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]

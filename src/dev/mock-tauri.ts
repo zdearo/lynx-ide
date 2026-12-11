@@ -674,7 +674,6 @@ export function installMockTauri(scenario: string): void {
   const mockGrants = new Map<string, { id: string; name: string }[]>();
   let mockJevKey = false;
   const mockCommands = new Map<string, string[]>();
-  const mockWorkerGrants = new Map<string, { id: string; name: string }[]>();
   const mockBotWorkers = new Map<string, WorkerRow[]>();
   const mockRunning = new Map<string, RunningCommand[]>();
   const mockActivity = new Map<string, ActivityRun[]>();
@@ -726,6 +725,7 @@ export function installMockTauri(scenario: string): void {
       Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
     repositories: [] as (typeof demoRepo)[],
     githubConfigured: false,
+    remoteRevoked: false,
   });
   const demoTriggerRows = new Map<string, TriggerView[]>();
   const demoTriggerRuns = new Map<string, TriggerRunView[]>();
@@ -2796,6 +2796,7 @@ export function installMockTauri(scenario: string): void {
           };
         case "bots_catalog": {
           const bot = String(args.botId);
+          let remoteRevoked = false;
           const action = args.request as {
             action: string;
             provider?: DemoApp;
@@ -2846,12 +2847,16 @@ export function installMockTauri(scenario: string): void {
             } else if (action.action === "revoke")
               assignments.delete(action.accountId);
             else if (action.action === "disconnect") {
+              // Exercise both a confirmed provider revocation and a local-only removal.
+              remoteRevoked =
+                demoAccounts.get(action.accountId)?.provider === "linear";
               demoAccounts.delete(action.accountId);
               for (const rows of demoAssignments.values())
                 rows.delete(action.accountId);
             }
           }
           const result = demoCatalog(bot);
+          result.remoteRevoked = remoteRevoked;
           if (action.action === "repositories")
             result.repositories = [demoRepo];
           return result;
@@ -2929,9 +2934,15 @@ export function installMockTauri(scenario: string): void {
           const connections = demoRelayRows.get(bot) ?? [];
           let signingSecret: string | null = null;
           if (request.action === "create") {
-            connections.push(
-              demoRelay(crypto.randomUUID(), request.kind, request.repo, false),
-            );
+            connections.push({
+              ...demoRelay(
+                crypto.randomUUID(),
+                request.kind,
+                request.repo,
+                false,
+              ),
+              ...(request.kind === "generic" ? { signingVersion: 2 } : {}),
+            });
             signingSecret = "fixture-signing-secret";
           } else if (request.action === "createDirect") {
             const id = crypto.randomUUID().replaceAll("-", "");
@@ -2941,6 +2952,7 @@ export function installMockTauri(scenario: string): void {
               ...demoRelay(id, "generic", "", false),
               relay: "",
               localUrl,
+              signingVersion: 2,
               url: request.publicOrigin
                 ? `${new URL(request.publicOrigin).origin}${endpoint}`
                 : localUrl,
@@ -2952,10 +2964,18 @@ export function installMockTauri(scenario: string): void {
             if (row && request.action === "test") row.tested = true;
             if (row?.tested && request.action === "setEnabled")
               row.enabled = request.enabled;
+            if (row && request.action === "rotate") {
+              row.enabled = false;
+              row.tested = false;
+              if (row.kind === "generic") row.signingVersion = 2;
+              signingSecret = "fixture-rotated-signing-secret";
+            }
             if (row && request.action === "remove")
               connections.splice(index, 1);
           }
           demoRelayRows.set(bot, connections);
+          if (request.action !== "list")
+            void emit("bot-connections-changed", { bot });
           return structuredClone({ connections, signingSecret });
         }
         case "bots_execution_settings":
@@ -3030,28 +3050,35 @@ export function installMockTauri(scenario: string): void {
                 "there is no access request waiting for an answer with that id",
             };
           }
+          const { kind, repoId, items = [] } = turn.request;
+          const previous = mockGrants.get(id) ?? [];
+          if (
+            kind === "workers" &&
+            !previous.some((grant) => grant.id === repoId)
+          ) {
+            throw {
+              kind: "invalidBot",
+              message:
+                "this old request cannot restore project access; ask for project access again",
+            };
+          }
           turn.request = { ...turn.request, state: "approved" };
-          const items = turn.request.items ?? [];
-          if (turn.request.kind === "workers") {
-            mockWorkerGrants.set(id, [
-              ...(mockWorkerGrants.get(id) ?? []),
-              { id: turn.request.repoId ?? "", name: items[0] ?? "" },
-            ]);
-          } else if (turn.request.kind === "commands") {
+          if (kind === "commands") {
             mockCommands.set(id, [
               ...new Set([...(mockCommands.get(id) ?? []), ...items]),
             ]);
-          } else {
+          } else if (
+            kind === "project" &&
+            repoId &&
+            !previous.some((grant) => grant.id === repoId)
+          ) {
             mockGrants.set(id, [
-              ...(mockGrants.get(id) ?? []),
-              { id: turn.request.repoId ?? "", name: items[0] ?? "" },
+              ...previous,
+              { id: repoId, name: items[0] ?? "" },
             ]);
           }
           // The bot goes on once it is approved, and its answer is kept in the conversation.
-          const answer =
-            turn.request.kind === "workers"
-              ? `Certo! Vou lançar agentes em ${items[0] ?? ""}.`
-              : `Obrigado! Vou usar ${items.join(", ")}.`;
+          const answer = `Obrigado! Vou usar ${items.join(", ")}.`;
           (mockConversations.get(String(args.thread)) ?? []).push({
             id: crypto.randomUUID(),
             author: "bot",
@@ -3095,16 +3122,6 @@ export function installMockTauri(scenario: string): void {
           return mockJevKey
             ? { ok: true, latencyMs: 340, reason: null }
             : { ok: false, latencyMs: 0, reason: "no key saved" };
-        case "bots_worker_grants":
-          return structuredClone(mockWorkerGrants.get(String(args.id)) ?? []);
-        case "bots_revoke_workers": {
-          const id = String(args.id);
-          const kept = (mockWorkerGrants.get(id) ?? []).filter(
-            (grant) => grant.id !== String(args.repoId),
-          );
-          mockWorkerGrants.set(id, kept);
-          return structuredClone(kept);
-        }
         case "bots_running_commands":
           return structuredClone(mockRunning.get(String(args.id)) ?? []);
         case "bots_stop_command": {

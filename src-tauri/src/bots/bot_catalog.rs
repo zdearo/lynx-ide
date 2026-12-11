@@ -119,8 +119,7 @@ pub struct CatalogView {
     prompt: Option<CatalogPrompt>,
     repositories: Vec<CatalogRepositoryView>,
     github_configured: bool,
-    // Only the Disconnect answer sets this: whether the provider accepted a revocation
-    // before the local token was deleted.
+    // Only the Disconnect answer sets this: whether the provider accepted token revocation.
     remote_revoked: bool,
 }
 
@@ -496,18 +495,26 @@ impl BotCatalog {
                 self.view(owner.as_deref())
             }
             CatalogRequest::Disconnect { account_id } => {
-                // Revoke at the provider first, while the token is still ours to present.
-                // A failed revocation never blocks the disconnect: the local token goes
-                // away either way, and the answer says whether the remote one did too.
-                let remote_revoked = match self.account(&account_id) {
-                    Ok(account) => self.revoke_remote(&account).await,
-                    Err(_) => false,
+                // Detach locally before contacting a provider. Serialize with refresh so
+                // we get the latest pair of tokens and none can be saved after removal.
+                let removed = {
+                    let _serial = self.refresh.lock().await;
+                    self.change(|saved| {
+                        let account = saved
+                            .accounts
+                            .iter()
+                            .position(|account| account.id == account_id)
+                            .map(|index| saved.accounts.remove(index));
+                        saved
+                            .assignments
+                            .retain(|grant| grant.account_id != account_id);
+                        Ok(account)
+                    })?
                 };
-                self.change(|s| {
-                    s.accounts.retain(|a| a.id != account_id);
-                    s.assignments.retain(|g| g.account_id != account_id);
-                    Ok(())
-                })?;
+                let remote_revoked = match removed {
+                    Some(account) => Self::revoke_remote(&account).await,
+                    None => false,
+                };
                 let mut view = self.view(owner.as_deref())?;
                 view.remote_revoked = remote_revoked;
                 Ok(view)
@@ -616,25 +623,17 @@ impl BotCatalog {
         }
     }
 
-    /// Best-effort remote revocation before the local token is deleted. The returned
-    /// errors are fixed messages from the provider clients, never token material.
-    async fn revoke_remote(&self, account: &Account) -> bool {
-        let result = match &account.secret {
-            Secret::Github {
-                client_id,
-                access_token,
-                ..
-            } => match self.github() {
-                Ok(client) => client.revoke(client_id, access_token).await.map(|()| true),
-                Err(error) => Err(error),
-            },
-            Secret::OfficialMcp { grant } => oauth::revoke(grant).await,
+    /// Best-effort revocation of the removed local credentials. GitHub requires its App
+    /// client secret for remote revocation; Device Flow only gives this desktop a public ID.
+    async fn revoke_remote(account: &Account) -> bool {
+        let Secret::OfficialMcp { grant } = &account.secret else {
+            return false;
         };
-        match result {
+        match oauth::revoke(grant).await {
             Ok(revoked) => revoked,
-            Err(error) => {
-                log::error!(
-                    "could not revoke the {} token at the provider: {error}",
+            Err(_) => {
+                log::warn!(
+                    "could not confirm revocation of the {} token at its provider",
                     account.provider.account_label()
                 );
                 false
@@ -1037,6 +1036,54 @@ mod tests {
         ] {
             assert!(ScopedRepository::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn bot_revoke_keeps_the_shared_login_but_github_disconnect_is_local_to_the_profile() {
+        let (_root, service) = showcase();
+        let ada = assign_fixture(&service);
+        let ben = service.owner("ben", true).unwrap().unwrap();
+        service
+            .change(|saved| {
+                let mut ben_grant = saved.assignments[0].clone();
+                ben_grant.owner = ben.clone();
+                saved.assignments.push(ben_grant);
+                Ok(())
+            })
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            let view = service
+                .handle(
+                    "ada",
+                    CatalogRequest::Revoke {
+                        account_id: "test-account".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(!view.accounts[0].assigned);
+            assert!(service.account("test-account").is_ok());
+            assert!(service.permissions(&ada, CatalogProvider::Github).is_err());
+            assert!(service.permissions(&ben, CatalogProvider::Github).is_ok());
+            assign_fixture(&service);
+
+            let disconnected = service
+                .handle(
+                    "ada",
+                    CatalogRequest::Disconnect {
+                        account_id: "test-account".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(disconnected.accounts.is_empty());
+            assert!(!disconnected.remote_revoked);
+            assert!(service.github.get().is_none());
+            let after = service.load().unwrap();
+            assert!(after.accounts.is_empty());
+            assert!(after.assignments.is_empty());
+            assert!(service.live_secret("test-account").await.is_err());
+        });
     }
 
     #[test]

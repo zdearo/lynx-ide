@@ -367,6 +367,45 @@ pub(super) struct TriggerJob {
     owner: String,
 }
 
+struct DirectReceipt {
+    digest: String,
+    legacy_digest: Option<String>,
+}
+
+fn direct_receipt(
+    timestamp: Option<&str>,
+    bytes: &[u8],
+    payload: &serde_json::Value,
+) -> Option<DirectReceipt> {
+    let legacy = receiver::hex(&Sha256::digest(bytes));
+    let Some(timestamp) = timestamp else {
+        return Some(DirectReceipt {
+            digest: legacy,
+            legacy_digest: None,
+        });
+    };
+    let mut digest = Sha256::new();
+    if let Some(id) = payload.get("event_id") {
+        let id = id.as_str().filter(|id| {
+            (1..=128).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        })?;
+        digest.update(b"v2:event:");
+        digest.update(id.as_bytes());
+    } else {
+        digest.update(b"v2:signed:");
+        digest.update(timestamp.as_bytes());
+        digest.update(b".");
+        digest.update(bytes);
+    }
+    Some(DirectReceipt {
+        digest: receiver::hex(&digest.finalize()),
+        legacy_digest: Some(legacy),
+    })
+}
+
 struct CollectState {
     next: Instant,
     attempts: u32,
@@ -498,6 +537,7 @@ impl BotTriggers {
         if let Some(existing) = receiver.as_ref().filter(|r| r.running()) {
             return Ok(existing.port());
         }
+        self.connections.warm_direct_cache()?;
         let started = Receiver::start(Arc::downgrade(self), port, admit)?;
         let port = started.port();
         *receiver = Some(started);
@@ -513,7 +553,6 @@ impl BotTriggers {
             .map(Receiver::port)
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn connections(&self) -> &BotConnections {
         &self.connections
     }
@@ -553,12 +592,18 @@ impl BotTriggers {
         &self,
         id: &str,
         signed: &[u8; 32],
+        timestamp: Option<&str>,
         bytes: &[u8],
         probe: bool,
         admission: &super::trigger_webhook_receiver::AdmissionFn,
     ) -> StatusCode {
-        self.connections
-            .with_direct_source(id, signed, bytes, |bot, owner, active| {
+        let mut changed = None;
+        let result = self.connections.with_direct_source(
+            id,
+            signed,
+            timestamp,
+            bytes,
+            |bot, owner, active, verified_timestamp| {
                 if self.owner(bot, false).ok().flatten().as_deref() != Some(owner) {
                     return StatusCode::NOT_FOUND;
                 }
@@ -568,20 +613,27 @@ impl BotTriggers {
                 if !payload.is_object() {
                     return StatusCode::BAD_REQUEST;
                 }
+                let Some(receipt) = direct_receipt(verified_timestamp, bytes, &payload) else {
+                    return StatusCode::BAD_REQUEST;
+                };
                 if probe || !active {
                     return StatusCode::NO_CONTENT;
                 }
-                let digest = receiver::hex(&Sha256::digest(bytes));
-                match self.enqueue_direct(id, bot, owner, &digest, &payload, admission) {
+                match self.enqueue_direct(id, bot, owner, &receipt, &payload, admission) {
                     Ok(true) => {
                         self.notify();
+                        changed = Some(bot.to_owned());
                         StatusCode::ACCEPTED
                     }
-                    // A duplicate is acknowledged so the sender stops retrying it.
                     Ok(false) => StatusCode::OK,
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE,
                 }
-            })
+            },
+        );
+        if let Some(bot) = changed {
+            self.connections.notify_changed(&bot);
+        }
+        result
     }
 
     fn enqueue_direct(
@@ -589,7 +641,7 @@ impl BotTriggers {
         source: &str,
         bot: &str,
         owner: &str,
-        digest: &str,
+        receipt: &DirectReceipt,
         payload: &serde_json::Value,
         admission: &super::trigger_webhook_receiver::AdmissionFn,
     ) -> Result<bool> {
@@ -598,11 +650,22 @@ impl BotTriggers {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| STORE)?;
         let at = now();
+        if let Some(legacy) = &receipt.legacy_digest
+            && tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM direct_receipts WHERE source=?1 AND digest=?2)",
+                    params![source, legacy],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|_| STORE)?
+        {
+            return Ok(false);
+        }
         if tx
             .execute(
                 "INSERT INTO direct_receipts(source,digest,at) VALUES(?1,?2,?3)
              ON CONFLICT(source,digest) DO NOTHING",
-                params![source, digest, at],
+                params![source, receipt.digest, at],
             )
             .map_err(|_| STORE)?
             == 0
@@ -665,12 +728,9 @@ impl BotTriggers {
                         |r| r.get(0),
                     )
                     .map_err(|_| STORE)?;
-                if rule_open >= MAX_OPEN_PER_RULE {
-                    // A saturated rule must not block other rules on the same receipt.
-                    continue;
-                }
-                if open >= MAX_OPEN {
-                    // Reject the whole delivery, including its receipt, so a sender can retry.
+                if open >= MAX_OPEN || rule_open >= MAX_OPEN_PER_RULE {
+                    // Roll back all jobs and the receipt, not only the saturated rule.
+                    // Otherwise a sender's retry cannot deliver to the skipped rule.
                     return Err(AppError::ChangeRefused("The bot trigger queue is full."));
                 }
                 let rule = ActiveRule {
@@ -1760,7 +1820,11 @@ mod tests {
         }
 
         fn request(&self, body: &[u8], secret: &str) -> StatusCode {
-            ureq::Agent::config_builder()
+            self.request_signed(body, secret, Some(&receiver::timestamp_now()))
+        }
+
+        fn request_signed(&self, body: &[u8], secret: &str, timestamp: Option<&str>) -> StatusCode {
+            let mut request = ureq::Agent::config_builder()
                 .proxy(None)
                 .http_status_as_error(false)
                 .timeout_global(Some(Duration::from_secs(3)))
@@ -1768,10 +1832,14 @@ mod tests {
                 .new_agent()
                 .post(&self.url)
                 .header("content-type", "application/json")
-                .header("x-hub-signature-256", receiver::signature(secret, body))
-                .send(body)
-                .unwrap()
-                .status()
+                .header(
+                    "x-hub-signature-256",
+                    receiver::signature(secret, timestamp, body),
+                );
+            if let Some(timestamp) = timestamp {
+                request = request.header(receiver::TIMESTAMP, timestamp);
+            }
+            request.send(body).unwrap().status()
         }
 
         fn enable(&mut self) {
@@ -1820,11 +1888,23 @@ mod tests {
     fn direct_webhook_accepts_signed_http_matches_fields_and_deduplicates_concurrently() {
         use super::super::bot_connections::ConnectionAction;
         let mut f = DirectFixture::setup();
-        let good = br#"{"kind":"deploy","status":"ready","nested":{"a/b":42},"private":"not-a-context-field"}"#;
+        let good = br#"{"kind":"deploy","event_id":"deploy-17","status":"ready","nested":{"a/b":42},"private":"not-a-context-field"}"#;
         assert_eq!(f.request(good, &f.secret), StatusCode::NO_CONTENT);
         assert_eq!(f.request(good, "wrong"), StatusCode::UNAUTHORIZED);
         f.enable();
+        assert_eq!(
+            f.request_signed(good, &f.secret, None),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            f.request_signed(good, &f.secret, Some("100")),
+            StatusCode::UNAUTHORIZED
+        );
         assert_eq!(f.request(b"[]", &f.secret), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            f.request(br#"{"event_id":[]}"#, &f.secret),
+            StatusCode::BAD_REQUEST
+        );
         assert_eq!(
             f.request(&vec![b' '; 256 * 1024 + 1], &f.secret),
             StatusCode::PAYLOAD_TOO_LARGE
@@ -1852,6 +1932,11 @@ mod tests {
             1
         );
         assert_eq!(statuses.iter().filter(|s| **s == StatusCode::OK).count(), 2);
+        let renewed = (receiver::timestamp_now().parse::<u64>().unwrap() + 1).to_string();
+        assert_eq!(
+            f.request_signed(good, &f.secret, Some(&renewed)),
+            StatusCode::OK
+        );
         assert_eq!(
             f.service
                 .direct_recent(&f.rule.cfg.source_id)
@@ -1908,16 +1993,87 @@ mod tests {
     }
 
     #[test]
+    fn direct_source_keeps_legacy_format_until_an_explicit_rotation() {
+        use super::super::bot_connections::ConnectionAction;
+
+        let mut f = DirectFixture::setup();
+        let path = f._dir.path().join("connections.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved[0]["view"]
+            .as_object_mut()
+            .unwrap()
+            .remove("signingVersion");
+        crate::private_file::write(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
+        f.service.connections.warm_direct_cache().unwrap();
+
+        f.enable();
+        let old = br#"{"kind":"deploy","event_id":"legacy-41","status":"ready"}"#;
+        assert_eq!(f.request_signed(old, &f.secret, None), StatusCode::ACCEPTED);
+        let rotated = f
+            .service
+            .connections
+            .mutate_with_receiver(
+                "ada",
+                &f.rule.owner,
+                ConnectionAction::Rotate {
+                    id: f.rule.cfg.source_id.clone(),
+                },
+                Some(f.port),
+            )
+            .unwrap();
+        assert_eq!(
+            rotated.connections[0].signing_version,
+            Some(receiver::TIMESTAMPED)
+        );
+        f.secret = rotated.signing_secret.unwrap();
+        f.enable();
+        assert_eq!(
+            f.request_signed(old, &f.secret, None),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(f.request(old, &f.secret), StatusCode::OK);
+        assert_eq!(
+            f.request(
+                br#"{"kind":"deploy","event_id":"legacy-42","status":"ready"}"#,
+                &f.secret
+            ),
+            StatusCode::ACCEPTED
+        );
+    }
+
+    #[test]
     fn direct_webhook_backpressure_rolls_back_receipt_and_jobs_before_retry() {
         let mut f = DirectFixture::setup();
         f.enable();
-        let body = br#"{"kind":"deploy","status":"retry-me"}"#;
+        let body = br#"{"kind":"deploy","event_id":"retry-me","status":"retry-me"}"#;
         let db = f.service.db().unwrap();
-        for i in 1..=MAX_OPEN {
+        let mut second = f.rule.clone();
+        second.id = "22222222222222222222222222222222".into();
+        db.execute(
+            "INSERT INTO rules(id,bot,owner,config,revision,enabled,cursor)
+                VALUES(?1,?2,?3,?4,?5,1,0)",
+            params![
+                second.id,
+                second.bot,
+                second.owner,
+                encode(&second.cfg).unwrap(),
+                second.revision
+            ],
+        )
+        .unwrap();
+        for i in 1..=MAX_OPEN_PER_RULE {
             db.execute(
                 "INSERT INTO jobs(id,rule,bot,owner,revision,sequence,event,at,status)
-                    VALUES(?1,'other','other','other','other',?2,'{}',1,'queued')",
-                params![format!("other-{i}"), i],
+                    VALUES(?1,?2,?3,?4,?5,?6,'{}',1,'queued')",
+                params![
+                    format!("other-{i}"),
+                    second.id,
+                    second.bot,
+                    second.owner,
+                    second.revision,
+                    i
+                ],
             )
             .unwrap();
         }
@@ -1928,9 +2084,25 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        db.execute("DELETE FROM jobs WHERE rule='other'", [])
+        let first_rule_jobs: u32 = db
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE rule=?1",
+                [&f.rule.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(first_rule_jobs, 0);
+        db.execute("DELETE FROM jobs WHERE rule=?1", [&second.id])
             .unwrap();
         assert_eq!(f.request(body, &f.secret), StatusCode::ACCEPTED);
+        let jobs: u32 = db
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE status='queued'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(jobs, 2);
         // Another SQLite handle (the next executor after a restart) owns the same durable queue.
         let restarted =
             BotTriggers::new(f.service.bots.clone(), Arc::clone(&f.service.connections));

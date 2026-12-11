@@ -1,10 +1,11 @@
 //! Opt-in loopback ingress. Publishing this one route is the owner's responsibility.
+use std::borrow::Cow;
 use std::future::{Future, poll_fn};
 use std::net::{Ipv4Addr, TcpListener};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -22,6 +23,9 @@ pub(super) const DEFAULT_PORT: u16 = 47180;
 const BODY: usize = 256 * 1024;
 const DEADLINE: Duration = Duration::from_secs(12);
 const SIGNATURE: &str = "x-hub-signature-256";
+pub(super) const TIMESTAMP: &str = "x-lynx-timestamp";
+pub(super) const TIMESTAMPED: u8 = 2;
+const MAX_SKEW_SECS: u64 = 300;
 const TEST: &str = "x-lynx-test";
 pub(super) type AdmissionFn = dyn Fn(&str, &str, &TriggerConfig) -> bool + Send + Sync;
 pub(super) type Admission = Arc<AdmissionFn>;
@@ -156,6 +160,14 @@ async fn handle(
         if headers.next().is_some() {
             return StatusCode::UNAUTHORIZED;
         }
+        let mut timestamps = parts.headers.get_all(TIMESTAMP).iter();
+        let timestamp = match timestamps.next() {
+            None => None,
+            Some(value) => match value.to_str().ok().filter(|s| valid_timestamp(s)) {
+                Some(value) if timestamps.next().is_none() => Some(value.to_owned()),
+                _ => return StatusCode::BAD_REQUEST,
+            },
+        };
         let probe = parts.headers.get(TEST).is_some_and(|v| v == "1");
         let body = match Limited::new(body, BODY).collect().await {
             Ok(body) => body,
@@ -164,22 +176,22 @@ async fn handle(
         };
         let bytes = body.to_bytes();
         let id = id.to_owned();
-        // Refuse unknown ids and bad signatures from the connections cache before taking an
-        // admission slot, so unauthenticated requests cannot occupy one. The desktop
-        // receiver's precheck reaches the cache through the Linux accessor; elsewhere the
-        // same check runs inside the connections store after the slot is taken.
-        #[cfg(target_os = "linux")]
-        if let Some(triggers) = triggers.upgrade() {
-            use super::bot_connections::DirectPrecheck;
-            match triggers
-                .connections()
-                .verify_direct_cached(&id, &signature, &bytes)
-            {
-                DirectPrecheck::Unknown => return StatusCode::NOT_FOUND,
-                DirectPrecheck::BadSignature => return StatusCode::UNAUTHORIZED,
-                DirectPrecheck::Ready => {}
-            }
+        // The hot path performs no filesystem read on any desktop target.
+        let Some(service) = triggers.upgrade() else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        use super::bot_connections::DirectPrecheck;
+        match service.connections().verify_direct_cached(
+            &id,
+            &signature,
+            timestamp.as_deref(),
+            &bytes,
+        ) {
+            DirectPrecheck::Unknown => return StatusCode::NOT_FOUND,
+            DirectPrecheck::BadSignature => return StatusCode::UNAUTHORIZED,
+            DirectPrecheck::Ready => {}
         }
+        drop(service);
         let Ok(permit) = admissions.try_acquire_owned() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };
@@ -188,7 +200,14 @@ async fn handle(
             let Some(triggers) = triggers.upgrade() else {
                 return StatusCode::SERVICE_UNAVAILABLE;
             };
-            triggers.receive_direct(&id, &signature, &bytes, probe, &*admit)
+            triggers.receive_direct(
+                &id,
+                &signature,
+                timestamp.as_deref(),
+                &bytes,
+                probe,
+                &*admit,
+            )
         })
         .await
         .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
@@ -218,12 +237,63 @@ pub(super) fn signing_secret() -> Result<String, AppError> {
     Ok(hex(&raw))
 }
 
-pub(super) fn signature(secret: &str, body: &[u8]) -> String {
-    format!("sha256={}", hex(hmac::sign(&key(secret), body).as_ref()))
+fn unix_seconds() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|elapsed| elapsed.as_secs())
 }
 
-pub(super) fn verifies(secret: &str, body: &[u8], signature: &[u8; 32]) -> bool {
-    hmac::verify(&key(secret), body, signature).is_ok()
+pub(super) fn timestamp_now() -> String {
+    unix_seconds().unwrap_or_default().to_string()
+}
+
+fn valid_timestamp(value: &str) -> bool {
+    (1..=12).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn fresh_timestamp(value: &str) -> bool {
+    valid_timestamp(value)
+        && value
+            .parse::<u64>()
+            .is_ok_and(|sent| unix_seconds().is_some_and(|now| now.abs_diff(sent) <= MAX_SKEW_SECS))
+}
+
+fn signing_bytes<'a>(timestamp: Option<&str>, body: &'a [u8]) -> Cow<'a, [u8]> {
+    let Some(timestamp) = timestamp else {
+        return Cow::Borrowed(body);
+    };
+    let mut input = Vec::with_capacity(timestamp.len() + 1 + body.len());
+    input.extend_from_slice(timestamp.as_bytes());
+    input.push(b'.');
+    input.extend_from_slice(body);
+    Cow::Owned(input)
+}
+
+pub(super) fn signature(secret: &str, timestamp: Option<&str>, body: &[u8]) -> String {
+    let input = signing_bytes(timestamp, body);
+    format!("sha256={}", hex(hmac::sign(&key(secret), &input).as_ref()))
+}
+
+pub(super) fn verifies(
+    secret: &str,
+    version: Option<u8>,
+    timestamp: Option<&str>,
+    body: &[u8],
+    signature: &[u8; 32],
+) -> bool {
+    let timestamp = match version {
+        // Existing sources retain their original format until the owner rotates.
+        None | Some(1) => None,
+        Some(TIMESTAMPED) => {
+            let Some(timestamp) = timestamp.filter(|t| fresh_timestamp(t)) else {
+                return false;
+            };
+            Some(timestamp)
+        }
+        Some(_) => return false,
+    };
+    hmac::verify(&key(secret), &signing_bytes(timestamp, body), signature).is_ok()
 }
 
 fn key(secret: &str) -> hmac::Key {

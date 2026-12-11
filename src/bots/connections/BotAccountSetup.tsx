@@ -23,6 +23,53 @@ import { botTriggers } from "@/ui-copy/bot-triggers";
 const text = botCatalog.account;
 const hint = "text-meta leading-relaxed text-muted-foreground";
 
+export function BotAccountDisconnectResult({
+  provider,
+  remoteRevoked,
+}: {
+  provider: AppProvider;
+  remoteRevoked: boolean;
+}) {
+  const [openFailed, setOpenFailed] = useState(false);
+  return (
+    <div className="grid gap-1.5 rounded-md border border-sidebar-border bg-card/50 p-2.5">
+      <div role="status" className="grid gap-0.5">
+        <p className="text-nested font-medium">{text.disconnected}</p>
+        <p className={hint}>
+          {provider === "github"
+            ? text.disconnectGitHub
+            : remoteRevoked
+              ? text.disconnectRevoked
+              : text.disconnectUnconfirmed}
+        </p>
+      </div>
+      {provider === "github" && (
+        <Button
+          size="xs"
+          variant="outline"
+          type="button"
+          className="w-fit"
+          onClick={() =>
+            void unwrap(
+              commands.openLink(text.githubAuthorizationSettingsUrl),
+            ).then(
+              () => setOpenFailed(false),
+              () => setOpenFailed(true),
+            )
+          }
+        >
+          {text.githubAuthorizationSettings} <ArrowUpRightIcon />
+        </Button>
+      )}
+      {openFailed && (
+        <p role="alert" className="text-meta text-destructive">
+          {text.githubAuthorizationSettingsFailed}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function BotAccountSetup({
   provider,
   catalog,
@@ -43,6 +90,10 @@ export function BotAccountSetup({
   const [clientId, setClientId] = useState("");
   const [repository, setRepository] = useState("");
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [disconnectResult, setDisconnectResult] = useState<{
+    provider: AppProvider;
+    remoteRevoked: boolean;
+  }>();
   const [copyFailed, setCopyFailed] = useState(false);
   const [guideFailed, setGuideFailed] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -70,8 +121,10 @@ export function BotAccountSetup({
           {name}
         </DialogTitle>
         <DialogDescription>
-          {confirmDisconnect
-            ? text.disconnectHint
+          {confirmDisconnect && account
+            ? provider === "github"
+              ? text.disconnectGitHubHint
+              : text.disconnectHint
             : account
               ? account.assigned
                 ? text.reviewHint
@@ -88,6 +141,9 @@ export function BotAccountSetup({
         <p role="alert" className="text-meta text-destructive">
           {problem}
         </p>
+      )}
+      {!account && !ownPrompt && disconnectResult?.provider === provider && (
+        <BotAccountDisconnectResult {...disconnectResult} />
       )}
       {confirmDisconnect && account ? (
         <div className="grid gap-2 rounded-md border border-sidebar-border bg-card/50 p-2.5">
@@ -107,7 +163,22 @@ export function BotAccountSetup({
               variant="destructive"
               disabled={busy}
               onClick={async () => {
-                await run({ action: "disconnect", accountId: account.id });
+                const next = await run({
+                  action: "disconnect",
+                  accountId: account.id,
+                });
+                if (
+                  !next ||
+                  next.accounts.some((item) => item.id === account.id)
+                )
+                  return;
+                setDisconnectResult({
+                  provider,
+                  remoteRevoked: next.remoteRevoked,
+                });
+                setClientId("");
+                setRepository("");
+                setRepoSource(undefined);
                 setConfirmDisconnect(false);
               }}
             >
@@ -302,6 +373,7 @@ export function BotAccountSetup({
           className="grid min-w-0 gap-2"
           onSubmit={(event) => {
             event.preventDefault();
+            setDisconnectResult(undefined);
             void run({
               action: "start",
               provider,

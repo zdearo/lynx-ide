@@ -90,11 +90,16 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
     db = root / "bot-triggers.sqlite"
     client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def send(obj, signer=secret):
+    stamp = int(time.time())
+
+    def send(obj, signer=secret, *, timestamp=stamp):
         data = json.dumps(obj).encode()
-        signature = hmac.new(signer.encode(), data, hashlib.sha256).hexdigest()
+        signed = str(timestamp).encode() + b"." + data
+        signature = hmac.new(signer.encode(), signed, hashlib.sha256).hexdigest()
         req = urllib.request.Request(local, data=data, headers={
-            "Content-Type": "application/json", "X-Hub-Signature-256": "sha256=" + signature,
+            "Content-Type": "application/json",
+            "X-Lynx-Timestamp": str(timestamp),
+            "X-Hub-Signature-256": "sha256=" + signature,
         })
         try:
             with client.open(req, timeout=2) as response:
@@ -115,7 +120,10 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
                 time.sleep(0.05)
         raise AssertionError("Host never opened its local receiver")
 
-    delivery = {"kind": "deployment", "status": "ready", "private": "do-not-send"}
+    delivery = {
+        "kind": "deployment", "event_id": "deploy-42", "status": "ready",
+        "private": "do-not-send",
+    }
     for restart in (False, True):
         p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         try:
@@ -124,7 +132,8 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
                 assert send(delivery, "wrong") == 401
                 assert send({"kind": "other", "status": "do-not-send"}) == 202
                 assert send(delivery) == 202
-            assert send(delivery) == 204
+            # Renew the HMAC after a restart without turning the same delivery into new work.
+            assert send(delivery, timestamp=stamp + (2 if restart else 1)) == 200
             done = None
             for _ in range(100):
                 with sqlite3.connect(db) as c:

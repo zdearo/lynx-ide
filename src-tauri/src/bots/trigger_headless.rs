@@ -507,6 +507,9 @@ impl HeadlessBotRuntime {
             if item.local_url.as_deref() != Some(&item.url) {
                 println!("Public URL (configure your proxy separately): {}", item.url);
             }
+            println!(
+                "Signing: X-Lynx-Timestamp (Unix seconds); HMAC-SHA256 over timestamp.rawJSON"
+            );
             println!("Signing secret (shown once): {secret}");
             Ok(())
         })();

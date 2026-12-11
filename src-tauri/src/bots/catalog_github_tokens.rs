@@ -1,4 +1,4 @@
-//! GitHub App user tokens: validation, refresh (single-use rotation) and revocation.
+//! GitHub App user tokens: validation and refresh (single-use rotation).
 
 use std::fmt;
 
@@ -63,42 +63,6 @@ impl GitHubClient {
             })
             .await;
         refreshed.map_err(classify_refresh)
-    }
-
-    /// Revokes one user token at GitHub (`DELETE /oauth/application/token`). The token
-    /// itself is only sent to GitHub; failures carry no token material back.
-    pub async fn revoke(&self, client_id: &str, access_token: &str) -> Result<(), String> {
-        let client_id = validated_client_id(client_id)
-            .map_err(|error| error.to_string())?
-            .to_owned();
-        let access_token = access_token.to_owned();
-        self.blocking(move |this| this.revoke_sync(&client_id, &access_token))
-            .await
-    }
-
-    fn revoke_sync(&self, client_id: &str, access_token: &str) -> ProviderResult<()> {
-        self.check_rate_limit()?;
-        use base64::Engine;
-        // GitHub authenticates this call with the app's public client id (no secret here).
-        let credentials = base64::engine::general_purpose::STANDARD.encode(format!("{client_id}:"));
-        let body = serde_json::json!({ "access_token": access_token }).to_string();
-        let response = self
-            .agent
-            .delete(format!("{}/oauth/application/token", self.web))
-            .header("user-agent", "Lynx-IDE GitHub connector")
-            .header("accept", "application/json")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Basic {credentials}"))
-            .force_send_body()
-            .send(body)
-            .map_err(|_| network_error())?;
-        if response.status().is_success() {
-            Ok(())
-        } else {
-            Err(GitHubFailure::Message(
-                "GitHub did not revoke this token. Check the connection and try again.",
-            ))
-        }
     }
 
     pub(super) fn token_request(&self, form: &[(&str, &str)]) -> ProviderResult<TokenResponse> {

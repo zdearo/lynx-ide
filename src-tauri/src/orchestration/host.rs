@@ -376,21 +376,15 @@ impl WorkerHost for AppWorkers {
             workspace.repo_id_of_worktree(worktree)
         };
         let chat = self.app.state::<Arc<BotChat>>();
-        let has = |grants: Vec<crate::bots::bot_access::Grant>| {
-            repo.as_ref()
-                .is_some_and(|repo| grants.iter().any(|grant| grant.id == *repo))
-        };
-        // Reading and launching workers are separate grants: the read grant alone
-        // never starts a (possibly unattended, YOLO) worker. Worktree mode keeps its
-        // own host checks in `worker_access`, on top of this gate.
-        let reads = chat.grants(&bot).is_ok_and(has);
-        let launches = chat.worker_grants(&bot).is_ok_and(has);
-        if reads && launches {
+        // The project grant is shared by reading and delegation. Exact registered checkout
+        // lookup above and the independent host/worktree execution policy still apply.
+        if repo.as_ref().is_some_and(|repo| {
+            chat.grants(&bot)
+                .is_ok_and(|grants| grants.iter().any(|grant| grant.id == *repo))
+        }) {
             Ok(())
-        } else if reads {
-            Err("Você já pode ler este projeto, mas ainda não pode lançar workers nele. Peça à pessoa com bot_request, kind \"workers\" e o projeto em items; explique que precisa coordenar workers (lançar agentes) nesse projeto.".to_owned())
         } else {
-            Err("Você ainda não tem acesso a este projeto. Peça à pessoa com bot_request, kind \"project\" e o projeto em items; explique que precisa ler esse projeto.".to_owned())
+            Err("Você ainda não tem acesso a este projeto. Peça à pessoa com bot_request, kind \"project\" e o projeto em items; explique que precisa ler o contexto e coordenar workers nele.".to_owned())
         }
     }
 

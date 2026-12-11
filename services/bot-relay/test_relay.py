@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import io
 import json
 import sqlite3
 import tempfile
@@ -11,7 +12,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from relay import Handler, Relay, ThreadingHTTPServer
+from relay import DeadlineReader, Handler, Relay, RelayServer
 
 
 class LoopbackRelayTest(unittest.TestCase):
@@ -19,7 +20,7 @@ class LoopbackRelayTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = str(Path(self.tmp.name) / "relay.sqlite")
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = RelayServer(("127.0.0.1", 0), Handler)
         self.server.relay = Relay(self.db, "a" * 64)
         self.addCleanup(self.server.server_close)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -65,7 +66,7 @@ class LoopbackRelayTest(unittest.TestCase):
         raw = json.dumps(value).encode()
         headers = {}
         signed_body = raw
-        if hook.get("kind") == "generic":
+        if hook.get("signingVersion") == 2:
             stamp = str(int(time.time()) if timestamp is None else timestamp)
             headers["X-Lynx-Timestamp"] = stamp
             signed_body = stamp.encode() + b"." + raw
@@ -435,23 +436,50 @@ class LoopbackRelayTest(unittest.TestCase):
             for table in ("trigger_events", "trigger_replay", "trigger_event_fingerprints"):
                 self.assertEqual(con.execute(f"SELECT COUNT(*) FROM {table} WHERE hook = ?", (hook["id"],)).fetchone()[0], 0)
 
-    def test_upgrade_preserves_legacy_receipts_without_replaying_them(self):
-        hook = self.hook(repo="", kind="generic")
-        self.enable(hook)
-        legacy_ts = int(time.time())
-        self.assertEqual(self.delivery(hook, {"event": "legacy"}, timestamp=legacy_ts)[0], 202)
-        # Model a database on the previous relay schema; leave the old history in place.
-        with sqlite3.connect(self.db) as con:
-            for table in ("trigger_event_fingerprints", "trigger_events", "trigger_replay"):
-                con.execute(f"DROP TABLE {table}")
-        self.server.relay = Relay(self.db, "a" * 64)
+    def test_upgrade_preserves_legacy_signing_and_receipts_then_rotates_explicitly(self):
+        hook = {
+            "id": "1" * 32, "kind": "generic", "controlToken": "b" * 64,
+            "signingSecret": "c" * 64, "signingVersion": 1,
+        }
+        legacy_db = str(Path(self.tmp.name) / "legacy.sqlite")
+        old_data = {"event": "legacy"}
+        fingerprint = hashlib.sha256(json.dumps(old_data).encode()).hexdigest()
+        with sqlite3.connect(legacy_db) as con:
+            con.executescript("""
+                CREATE TABLE hooks (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, repo TEXT NOT NULL,
+                    credential TEXT NOT NULL, secret TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE deliveries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT NOT NULL
+                        REFERENCES hooks ON DELETE CASCADE,
+                    fingerprint TEXT NOT NULL, at INTEGER NOT NULL,
+                    kind TEXT NOT NULL, run_id INTEGER, UNIQUE(hook, fingerprint)
+                );
+            """)
+            con.execute("INSERT INTO hooks VALUES (?, ?, '', ?, ?, 1, 1)",
+                        (hook["id"], hook["kind"], hashlib.sha256(hook["controlToken"].encode()).hexdigest(),
+                         hook["signingSecret"]))
+            con.execute("INSERT INTO deliveries(hook, fingerprint, at, kind) VALUES (?, ?, ?, 'received')",
+                        (hook["id"], fingerprint, int(time.time())))
+        self.server.relay = Relay(legacy_db, "a" * 64)
         self.assertEqual(self.event_feed(hook), {"events": [], "replayFloor": 0, "latestId": 0})
-        self.assertEqual(self.delivery(hook, {"event": "legacy"}, timestamp=legacy_ts)[1]["status"], "duplicate")
+        self.assertEqual(self.control(hook)[1]["signingVersion"], 1)
+        self.assertEqual(self.delivery(hook, old_data)[1]["status"], "duplicate")
         self.assertEqual(self.event_feed(hook)["events"], [])
         self.assertEqual(self.control(hook)[1]["deliveries"][0]["kind"], "received")
-        self.assertEqual(self.delivery(hook, {"event": "new"})[0], 202)
+        self.assertEqual(self.delivery(hook, {"event": "new", "event_id": 17})[0], 202)
         self.assertEqual(len(self.event_feed(hook)["events"]), 1)
-
+        status, rotated = self.control(hook, "/rotate", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(rotated["signingVersion"], 2)
+        hook.update(rotated)
+        self.enable(hook)
+        self.assertEqual(self.delivery({**hook, "signingVersion": 1}, old_data)[0], 400)
+        self.assertEqual(self.delivery(hook, old_data)[1]["status"], "duplicate")
+        self.assertEqual(self.delivery(hook, {"event": "rotated", "event_id": "after-rotation"})[0], 202)
+        self.assertEqual(len(self.event_feed(hook)["events"]), 2)
 
     def test_generic_timestamp_window_and_dedupe(self):
         hook = self.hook(repo="", kind="generic")
@@ -473,6 +501,54 @@ class LoopbackRelayTest(unittest.TestCase):
         # The same body with a fresh timestamp is a new delivery, not a duplicate.
         self.assertEqual(self.delivery(hook, {"kind": "deploy"}, timestamp=now + 1)[0], 202)
 
+    def test_stable_event_id_survives_resigning_and_is_scoped_to_the_hook(self):
+        first = self.hook(repo="", kind="generic")
+        second = self.hook(repo="", kind="generic")
+        for hook in (first, second):
+            self.assertEqual(hook["signingVersion"], 2)
+            self.enable(hook)
+        stamp = int(time.time())
+        payload = {"kind": "deploy", "event_id": "build:123.test"}
+        self.assertEqual(self.delivery(first, payload, timestamp=stamp)[0], 202)
+        self.assertEqual(self.delivery(first, payload, timestamp=stamp + 1)[1]["status"], "duplicate")
+        self.assertEqual(self.delivery(second, payload, timestamp=stamp + 1)[0], 202)
+        self.assertEqual(self.delivery(first, {"kind": "deploy", "event_id": "build:124"})[0], 202)
+        for invalid in (None, 17, "", "contains spaces", "x" * 129):
+            self.assertEqual(self.delivery(first, {**payload, "event_id": invalid})[0], 400)
+        self.server.relay = Relay(self.db, "a" * 64)
+        self.assertEqual(self.delivery(first, payload, timestamp=stamp + 2)[1]["status"], "duplicate")
+        self.assertEqual(len(self.event_feed(first)["events"]), 2)
+        self.assertEqual(len(self.event_feed(second)["events"]), 1)
+        self.assertNotIn(payload["event_id"].encode(), Path(self.db).read_bytes())
+
+    def test_saturated_server_returns_retry_and_recovers(self):
+        occupied = threading.BoundedSemaphore(1)
+        self.assertTrue(occupied.acquire(blocking=False))
+        with patch.object(self.server, "request_slots", occupied):
+            self.assertEqual(self.request("/v1/hooks", {"kind": "generic"}, "a" * 64),
+                             (503, {"error": 503}))
+        self.assertEqual(self.hook(repo="", kind="generic")["signingVersion"], 2)
+
+
+class DeadlineReaderTest(unittest.TestCase):
+    def test_buffered_reads_share_one_absolute_deadline(self):
+        class Connection:
+            timeouts = []
+
+            def settimeout(self, timeout):
+                self.timeouts.append(timeout)
+
+            def recv_into(self, target):
+                target[:1] = b"x"
+                return 1
+
+        connection = Connection()
+        with io.BufferedReader(DeadlineReader(connection, 12), buffer_size=4) as reader, \
+                patch("relay.time.monotonic", side_effect=(2, 7, 12)):
+            self.assertEqual(reader.read(2), b"xx")  # One buffered call, two actual reads.
+            with self.assertRaises(TimeoutError):
+                reader.read(1)
+        self.assertEqual(connection.timeouts, [10, 5])
 
 if __name__ == "__main__":
     unittest.main()

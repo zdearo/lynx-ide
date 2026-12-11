@@ -60,8 +60,12 @@ export const botsCopy = {
       setup: "Webhook setup",
       githubSetup:
         "Add a webhook using the URL and secret below. Choose application/json and Workflow runs.",
-      genericSetup:
+      genericLegacySetup:
         "POST JSON and sign the raw body with HMAC-SHA256 in X-Hub-Signature-256.",
+      genericTimestampSetup:
+        "POST JSON with X-Lynx-Timestamp (Unix seconds). Sign the timestamp, a period, then the raw JSON with HMAC-SHA256 and send it as sha256=… in X-Hub-Signature-256.",
+      genericEventIdHint:
+        "Keep the same event_id in the JSON when retrying a delivery.",
       url: "Webhook URL",
       copyUrl: "Copy webhook URL",
       copyLocalUrl: "Copy local URL",
@@ -79,6 +83,8 @@ export const botsCopy = {
       remove: "Remove connection",
       confirmRotate: "Rotate the signing secret?",
       rotateHint: "The old secret stops working and the connection pauses.",
+      rotateToTimestampHint:
+        "The old secret stops working and the connection pauses. Update your sender to include a signed timestamp before enabling it again.",
       confirmRemove: "Remove this connection?",
       removeHint:
         "The webhook and its delivery history will be removed from the relay.",
@@ -315,9 +321,9 @@ export const botsCopy = {
     access: {
       kinds: {
         configuration: "Wants to change bot configuration",
-        project: "Wants to read this project",
+        project: "Wants to read and coordinate workers in this project",
         commands: "Wants to run these commands",
-        workers: "Wants access to this project's team to coordinate agents",
+        workers: "Wants to coordinate workers in an approved project",
       },
       configuration: {
         updateInstructions: "Replace its instructions",
@@ -774,7 +780,6 @@ export const botsCopy = {
       notInterrupted: "That answer was not interrupted.",
     },
     details: {
-      tab: "Bot details",
       name: "Name",
       title: "Title",
       titlePlaceholder: "Describe what your agent does",
@@ -818,11 +823,6 @@ export const botsCopy = {
             : `${count} running workers will be stopped`,
         failed: "Could not check what else this removes.",
       },
-    },
-    browser: {
-      tab: "Bot browser",
-      title: (name: string) => `${name}'s browser`,
-      body: "The browser the bot will have open shows up here. Letting bots use it is not built yet.",
     },
     // Generated UI: the bot's own interface inside a reply. The reply text is sent into the chat, so it reads as the person's words.
     generatedUi: {

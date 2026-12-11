@@ -61,7 +61,7 @@ pub fn target_worktree<'a>(
     }
 }
 
-/// A repository the person let a bot read. The name is kept from the approval, for the screen.
+/// A project the person let a bot read and coordinate workers in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Grant {
@@ -84,12 +84,12 @@ pub enum AccessState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum RequestKind {
-    /// Read a registered project. Approving this never lets the bot launch workers there.
+    /// Read a registered project and coordinate workers in its team.
     #[default]
     Project,
     /// Run commands that match patterns like `minha-cli *`.
     Commands,
-    /// Launch workers in a project the bot already reads: its own grant, separate from reading.
+    /// Legacy card: acknowledge existing project access, but never restore a revoked grant.
     Workers,
     Configuration,
 }

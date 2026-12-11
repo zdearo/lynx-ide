@@ -757,7 +757,7 @@ pub fn announce_message(app: AppHandle) -> Announce {
     })
 }
 
-/// The repositories a bot may read, as the person granted them.
+/// The projects in which the person let a bot read and coordinate workers.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_grants(
@@ -854,38 +854,47 @@ fn apply_access(
 ) -> Result<String, BotError> {
     Ok(match asked.kind {
         RequestKind::Project | RequestKind::Workers => {
-            let repo_id = asked.repo_id.clone().unwrap_or_default();
-            if !repos.repos().iter().any(|repo| repo.id == repo_id) {
-                return Err(BotError::UnknownRepo);
-            }
-            let name = asked.items.first().cloned().unwrap_or_default();
-            let had_access = bot_folder::grants(root, id)?
-                .iter()
-                .any(|grant| grant.id == repo_id);
-            let entry = Grant {
-                id: repo_id.clone(),
-                name: name.clone(),
-            };
-            if matches!(asked.kind, RequestKind::Workers) {
-                bot_folder::grant_workers(root, id, entry)?;
-            } else {
-                bot_folder::grant(root, id, entry)?;
-            }
-            if let Err(error) = ensure_bot_project_team(root, repos, team, id, &repo_id) {
-                if !had_access {
-                    let _ = bot_folder::revoke(root, id, &repo_id);
+            let repo_id = asked.repo_id.as_deref().ok_or(BotError::UnknownRepo)?;
+            let project = repos
+                .repos()
+                .into_iter()
+                .find(|repo| repo.id == repo_id)
+                .ok_or(BotError::UnknownRepo)?;
+            if asked.kind == RequestKind::Workers {
+                // A legacy card requested only worker coordination on an already-approved project.
+                // It can be settled, but must never create new access if that project was revoked.
+                if !bot_folder::grants(root, id)?
+                    .iter()
+                    .any(|grant| grant.id == repo_id)
+                {
+                    return Err(BotError::ProjectAccessRequired);
                 }
-                return Err(error);
+                return Ok(format!(
+                    "Seu acesso a {} já permite ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
+                    project.name
+                ));
             }
-            if matches!(asked.kind, RequestKind::Workers) {
-                format!(
-                    "A pessoa aprovou que você coordene workers em {name}. Retome a tarefa de onde parou."
-                )
-            } else {
-                format!(
-                    "A pessoa aprovou seu acesso de leitura a {name}. Retome a tarefa de onde parou."
-                )
-            }
+            let worktree = main_team_worktree(repos, repo_id)?;
+            bot_folder::grant_after_preparing(
+                root,
+                id,
+                Grant {
+                    id: project.id,
+                    name: project.name.clone(),
+                },
+                || prepare_bot_worktree_team(root, team, id, &worktree),
+                |created| {
+                    if let Some(member) = created
+                        && let Err(error) = team.dismiss_member(&member)
+                    {
+                        log::error!("could not remove an uncommitted project team member: {error}");
+                    }
+                },
+            )?;
+            format!(
+                "A pessoa aprovou seu acesso a {} para ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
+                project.name
+            )
         }
         RequestKind::Commands => {
             command_permissions::allow(root, id, &asked.items)?;
@@ -910,13 +919,21 @@ pub fn ensure_bot_project_team(
     bot: &str,
     repo_id: &str,
 ) -> Result<(), BotError> {
-    let (worktree, _) = repos
-        .team_worktrees(repo_id)
-        .map_err(|error| BotError::ProjectTeam(error.to_string()))?
-        .into_iter()
-        .find(|(_, is_main)| *is_main)
-        .ok_or_else(|| BotError::ProjectTeam("the project has no main worktree".to_owned()))?;
+    let worktree = main_team_worktree(repos, repo_id)?;
     ensure_bot_worktree_team(bots_dir, team, bot, &worktree)
+}
+
+fn main_team_worktree(repos: &dyn RegisteredRepos, repo_id: &str) -> Result<String, BotError> {
+    let worktrees = repos
+        .team_worktrees(repo_id)
+        .map_err(BotError::ProjectTeam)?;
+    let mut mains = worktrees.into_iter().filter(|(_, is_main)| *is_main);
+    match (mains.next(), mains.next()) {
+        (Some((worktree, _)), None) => Ok(worktree),
+        _ => Err(BotError::ProjectTeam(
+            "the project does not have exactly one registered main worktree".to_owned(),
+        )),
+    }
 }
 
 /// Used only for an exact, already-authorized registered checkout.
@@ -926,13 +943,23 @@ pub(crate) fn ensure_bot_worktree_team(
     bot: &str,
     worktree: &str,
 ) -> Result<(), BotError> {
+    prepare_bot_worktree_team(bots_dir, team, bot, worktree).map(|_| ())
+}
+
+/// Prepare the coordinator in the exact Team, returning its ID only if this call created it.
+fn prepare_bot_worktree_team(
+    bots_dir: &Path,
+    team: &TeamService,
+    bot: &str,
+    worktree: &str,
+) -> Result<Option<String>, BotError> {
     if team
         .members()
         .map_err(|error| BotError::ProjectTeam(error.to_string()))?
         .iter()
         .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree)
     {
-        return Ok(());
+        return Ok(None);
     }
     let role = bot_folder::detail(bots_dir, bot)?.name;
     match team.add_member(NewTeamMember::Bot {
@@ -940,7 +967,7 @@ pub(crate) fn ensure_bot_worktree_team(
         role,
         worktree: worktree.to_owned(),
     }) {
-        Ok(_) => Ok(()),
+        Ok(member) => Ok(Some(member.id)),
         Err(error)
             if team.members().is_ok_and(|members| {
                 members.iter().any(|member| {
@@ -949,7 +976,7 @@ pub(crate) fn ensure_bot_worktree_team(
             }) =>
         {
             let _ = error;
-            Ok(())
+            Ok(None)
         }
         Err(error) => Err(BotError::ProjectTeam(error.to_string())),
     }
@@ -984,7 +1011,7 @@ pub fn reconcile_project_teams(bots_dir: &Path, repos: &dyn RegisteredRepos, tea
     }
 }
 
-/// Refuses a bot's request to read a repository. The bot sees the refusal in the conversation.
+/// Refuses a bot's access request. The bot sees the refusal in the conversation.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_deny_access(
@@ -1009,34 +1036,7 @@ pub async fn bots_deny_access(
     .await
 }
 
-/// The repositories where a bot may start agents.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_worker_grants(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-) -> Result<Vec<Grant>, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || Ok::<_, AppError>(bot_folder::worker_grants(&root.0, &id)?)).await
-}
-
-/// Takes back the right to start agents in a repository. Returns where the bot still may.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_revoke_workers(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-    repo_id: String,
-) -> Result<Vec<Grant>, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || {
-        bot_folder::revoke_workers(&root.0, &id, &repo_id)?;
-        Ok::<_, AppError>(bot_folder::worker_grants(&root.0, &id)?)
-    })
-    .await
-}
-
-/// Takes back a repository a bot could read. Returns what it can still read.
+/// Takes back project access, including worker coordination. Returns the remaining projects.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_revoke_access(
@@ -1657,6 +1657,95 @@ mod tests {
         let processes = BotProcesses::new(Arc::new(NoTerminals), bots);
         let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("open"));
         (chat, processes, database)
+    }
+
+    struct ProjectRepos(Vec<(String, bool)>);
+
+    impl RegisteredRepos for ProjectRepos {
+        fn repos(&self) -> Vec<crate::bots::bot_access::RepoRef> {
+            vec![crate::bots::bot_access::RepoRef {
+                id: "repo".into(),
+                name: "Documentation".into(),
+            }]
+        }
+
+        fn folders_of(&self, _: &str) -> Vec<std::path::PathBuf> {
+            vec![]
+        }
+
+        fn team_worktrees(&self, _: &str) -> Result<Vec<(String, bool)>, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn project_approval_waits_for_the_team_and_legacy_cards_cannot_restore_access() {
+        let dir = TempDir::new().unwrap();
+        let (_, _, database) = parts(&dir);
+        let bots = dir.path().join("bots");
+        let project = dir.path().join("project").to_string_lossy().into_owned();
+        let repos = ProjectRepos(vec![(project.clone(), true)]);
+        let request = AccessRequest {
+            repo_id: Some("repo".into()),
+            ..AccessRequest::default()
+        };
+        let failing = TeamService::new(Arc::clone(&database), Box::new(|_| false));
+        assert!(matches!(
+            apply_access(&bots, "docs", "card", &repos, &failing, &request),
+            Err(BotError::ProjectTeam(_))
+        ));
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
+        assert!(failing.members().unwrap().is_empty());
+
+        let team = team_over(&database, &bots);
+        let legacy = AccessRequest {
+            kind: RequestKind::Workers,
+            ..request.clone()
+        };
+        assert!(matches!(
+            apply_access(&bots, "docs", "old-card", &repos, &team, &legacy),
+            Err(BotError::ProjectAccessRequired)
+        ));
+        let answer = apply_access(&bots, "docs", "card", &repos, &team, &request).unwrap();
+        assert!(answer.contains("ler o contexto e coordenar workers"));
+        assert_eq!(
+            bot_folder::grants(&bots, "docs").unwrap(),
+            [Grant {
+                id: "repo".into(),
+                name: "Documentation".into(),
+            }]
+        );
+        let members = team.members().unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].worktree, project);
+        assert_eq!(members[0].bot_id.as_deref(), Some("docs"));
+        apply_access(&bots, "docs", "old-card", &repos, &team, &legacy).unwrap();
+        assert_eq!(team.members().unwrap().len(), 1);
+        bot_folder::revoke(&bots, "docs", "repo").unwrap();
+        assert!(matches!(
+            apply_access(&bots, "docs", "old-card", &repos, &team, &legacy),
+            Err(BotError::ProjectAccessRequired)
+        ));
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_failure_does_not_leave_a_new_project_team_member_or_grant() {
+        let dir = TempDir::new().unwrap();
+        let (_, _, database) = parts(&dir);
+        let bots = dir.path().join("bots");
+        let worktree = dir.path().join("project").to_string_lossy().into_owned();
+        let repos = ProjectRepos(vec![(worktree, true)]);
+        let team = team_over(&database, &bots);
+        // The destination of the atomic write is unavailable, but the old settings still read.
+        std::fs::create_dir(bots.join("docs").join("bot.json.tmp")).unwrap();
+        let request = AccessRequest {
+            repo_id: Some("repo".into()),
+            ..AccessRequest::default()
+        };
+        assert!(apply_access(&bots, "docs", "card", &repos, &team, &request).is_err());
+        assert!(team.members().unwrap().is_empty());
+        assert!(bot_folder::grants(&bots, "docs").unwrap().is_empty());
     }
 
     #[test]

@@ -9,7 +9,8 @@ use crate::bots::bot_home;
 use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
-    BotCommandsChanged, BotReplyDelta, ChannelStatus, ChatGptAuthChanged, ChatMessageAdded,
+    BotCommandsChanged, BotConnectionsChanged, BotReplyDelta, ChannelStatus, ChatGptAuthChanged,
+    ChatMessageAdded,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
 use crate::browser::recording_commands as recording;
@@ -109,8 +110,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_approve_access,
             bots::bots_deny_access,
             bots::bots_revoke_access,
-            bots::bots_worker_grants,
-            bots::bots_revoke_workers,
             bots::bots_workers,
             bots::bots_work,
             bots::bots_update_setup,
@@ -338,6 +337,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             BotTurnsChanged,
             BotActivityChanged,
             BotCommandsChanged,
+            BotConnectionsChanged,
             ChannelStatus,
             ChatMessageAdded,
             McpApprovalsChanged,

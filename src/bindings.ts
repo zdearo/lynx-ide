@@ -91,18 +91,14 @@ export const commands = {
 	botsDelete: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_delete", { id })),
 	/**  What deleting a bot takes with it, for the confirmation. Changes nothing. */
 	botsDeleteImpact: (id: string) => typedError<DeleteImpact, IpcError>(__TAURI_INVOKE("bots_delete_impact", { id })),
-	/**  The repositories a bot may read, as the person granted them. */
+	/**  The projects in which the person let a bot read and coordinate workers. */
 	botsGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_grants", { id })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
-	/**  Refuses a bot's request to read a repository. The bot sees the refusal in the conversation. */
+	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */
 	botsDenyAccess: (id: string, thread: string, messageId: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_deny_access", { id, thread, messageId })),
-	/**  Takes back a repository a bot could read. Returns what it can still read. */
+	/**  Takes back project access, including worker coordination. Returns the remaining projects. */
 	botsRevokeAccess: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_access", { id, repoId })),
-	/**  The repositories where a bot may start agents. */
-	botsWorkerGrants: (id: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_worker_grants", { id })),
-	/**  Takes back the right to start agents in a repository. Returns where the bot still may. */
-	botsRevokeWorkers: (id: string, repoId: string) => typedError<Grant[], IpcError>(__TAURI_INVOKE("bots_revoke_workers", { id, repoId })),
 	/**  The workers a bot started, and whether each still runs, for the bot's agents tab. */
 	botsWorkers: (id: string) => typedError<WorkerRow[], IpcError>(__TAURI_INVOKE("bots_workers", { id })),
 	/**  The persisted work items and current worker projections for a bot or one exact origin. */
@@ -590,6 +586,7 @@ export const events = {
 	agentStatusChanged: makeEvent<AgentStatusChanged>("agent-status-changed"),
 	botActivityChanged: makeEvent<BotActivityChanged>("bot-activity-changed"),
 	botCommandsChanged: makeEvent<BotCommandsChanged>("bot-commands-changed"),
+	botConnectionsChanged: makeEvent<BotConnectionsChanged>("bot-connections-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
 	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
@@ -761,6 +758,11 @@ export type BotActivityChanged = {
 
 /**  The background commands of one bot changed. */
 export type BotCommandsChanged = {
+	bot: string,
+};
+
+/**  A bot's connection state or deliveries changed. The UI reads the snapshot through IPC. */
+export type BotConnectionsChanged = {
 	bot: string,
 };
 
@@ -1315,6 +1317,7 @@ export type ConnectionView_Deserialize = {
 	url: string,
 	localUrl?: string | null,
 	kind: ConnectionKind,
+	signingVersion?: number | null,
 	repo: string,
 	enabled: boolean,
 	tested: boolean,
@@ -1327,6 +1330,7 @@ export type ConnectionView_Serialize = {
 	url: string,
 	localUrl?: string | null,
 	kind: ConnectionKind,
+	signingVersion?: number | null,
 	repo: string,
 	enabled: boolean,
 	tested: boolean,
@@ -1571,7 +1575,7 @@ export type GitHubAccount = {
 	organizations: string[],
 };
 
-/**  A repository the person let a bot read. The name is kept from the approval, for the screen. */
+/**  A project the person let a bot read and coordinate workers in. */
 export type Grant = {
 	id: string,
 	name: string,
@@ -2083,11 +2087,11 @@ export type RepoVisibility = "private" | "public";
  *  items, and the person approves or refuses. Only what approving does depends on the kind.
  */
 export type RequestKind = 
-/**  Read a registered project. Approving this never lets the bot launch workers there. */
+/**  Read a registered project and coordinate workers in its team. */
 "project" | 
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
-/**  Launch workers in a project the bot already reads: its own grant, separate from reading. */
+/**  Legacy card: acknowledge existing project access, but never restore a revoked grant. */
 "workers" | "configuration";
 
 export type RequirementState = "ready" | "missing" | "outdated" | "unavailable";

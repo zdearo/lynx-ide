@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { BotAccountSetup } from "./BotAccountSetup";
+import { BotAccountDisconnectResult, BotAccountSetup } from "./BotAccountSetup";
 import { Dialog } from "@/components/ui/dialog";
 
 function renderFixture(
@@ -94,5 +94,27 @@ describe("account permissions in bot setup", () => {
     expect(markup).toContain("Read pull requests, checks and workflows");
     expect(markup).toContain("Read-only in direct bot chats.");
     expect(markup).toContain("Revoke from this bot");
+  });
+
+  it("guides the user to revoke GitHub authorization after a local disconnect", () => {
+    const markup = renderToStaticMarkup(
+      <BotAccountDisconnectResult provider="github" remoteRevoked={false} />,
+    );
+    expect(markup).toContain("Account removed from Lynx.");
+    expect(markup).toContain("Authorized GitHub Apps");
+    expect(markup).toContain("Open GitHub application settings");
+    expect(markup).not.toContain("accepted token revocation");
+  });
+
+  it("reports provider revocation only when the provider accepted it", () => {
+    const sentry = renderToStaticMarkup(
+      <BotAccountDisconnectResult provider="sentry" remoteRevoked={true} />,
+    );
+    expect(sentry).toContain("The provider accepted token revocation.");
+    const linear = renderToStaticMarkup(
+      <BotAccountDisconnectResult provider="linear" remoteRevoked={false} />,
+    );
+    expect(linear).toContain("The provider did not confirm revocation.");
+    expect(linear).not.toContain("accepted token revocation");
   });
 });

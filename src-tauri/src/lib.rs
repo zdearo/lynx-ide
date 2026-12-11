@@ -225,6 +225,13 @@ pub fn run() {
             let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
                 bots_dir.with_file_name("bot-connections.json"),
             ));
+            let changed_connections = app.handle().clone();
+            bot_connections.on_changed(Arc::new(move |bot| {
+                let _ = bots::bots_events::BotConnectionsChanged {
+                    bot: bot.to_owned(),
+                }
+                .emit(&changed_connections);
+            }));
             bot_connections.start(bots_root);
             let bot_triggers = Arc::new(bots::bot_triggers::BotTriggers::new(
                 bots_dir.clone(),

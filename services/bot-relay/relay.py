@@ -4,12 +4,13 @@ import argparse
 import contextlib
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
 import secrets
-import socket
 import sqlite3
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -17,7 +18,11 @@ from webhook_projection import project, valid_configuration
 
 MAX_BODY = 256 * 1024
 TIMESTAMP_WINDOW = 300  # Seconds of clock skew allowed on X-Lynx-Timestamp.
-REQUEST_TIMEOUT = 10.0  # Total per-request budget in seconds, not per recv.
+LEGACY_SIGNATURE = 1
+TIMESTAMPED_SIGNATURE = 2
+REQUEST_TIMEOUT = 10.0  # Absolute budget for reading one complete request.
+RESPONSE_TIMEOUT = 2.0
+MAX_REQUESTS = 16
 MAX_HOOKS = 128
 MAX_PROJECTIONS_PER_HOOK = 24
 KEEP_EVENTS = 200
@@ -28,6 +33,8 @@ MAX_EVENT_ID = 2**53 - 1  # Exactly representable by JavaScript clients.
 ID = r"[a-f0-9]{32}"
 REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}")
 SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
+TIMESTAMP = re.compile(r"[0-9]{1,12}")
+EVENT_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 GITHUB_HOOKS = ("github", "github_events")
 PR_ACTIONS = ("opened", "reopened", "synchronize", "ready_for_review")
 
@@ -61,6 +68,24 @@ def json_object(body):
 
 def json_bytes(value):
     return json.dumps(value, separators=(",", ":")).encode()
+
+
+def single_header(headers, name, status):
+    if hasattr(headers, "get_all"):
+        values = headers.get_all(name) or []
+        require(len(values) <= 1, status)
+        return values[0] if values else None
+    return headers.get(name)
+
+
+def signed_message(version, headers, body):
+    if version == LEGACY_SIGNATURE:
+        return body
+    require(version == TIMESTAMPED_SIGNATURE, 400)
+    timestamp = single_header(headers, "X-Lynx-Timestamp", 400)
+    require(isinstance(timestamp, str) and TIMESTAMP.fullmatch(timestamp), 400)
+    require(abs(int(time.time()) - int(timestamp)) <= TIMESTAMP_WINDOW, 401)
+    return timestamp.encode("ascii") + b"." + body
 
 
 def object_or_empty(value):
@@ -178,7 +203,8 @@ class Relay:
                 CREATE TABLE IF NOT EXISTS hooks (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, repo TEXT NOT NULL,
                     credential TEXT NOT NULL, secret TEXT NOT NULL,
-                    enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0
+                    enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0,
+                    signing_version INTEGER NOT NULL DEFAULT 1 CHECK(signing_version IN (1, 2))
                 );
                 CREATE TABLE IF NOT EXISTS deliveries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT NOT NULL REFERENCES hooks
@@ -214,6 +240,15 @@ class Relay:
                 );
                 CREATE INDEX IF NOT EXISTS webhook_contexts_by_event ON webhook_contexts(event_id);
             """)
+            # Do not invalidate working senders on upgrade. Only creating or
+            # explicitly rotating a generic hook opts into the new protocol.
+            with con:
+                con.execute("BEGIN IMMEDIATE")
+                columns = {row["name"] for row in con.execute("PRAGMA table_info(hooks)")}
+                if "signing_version" not in columns:
+                    con.execute(
+                        "ALTER TABLE hooks ADD COLUMN signing_version INTEGER NOT NULL DEFAULT 1 "
+                        "CHECK(signing_version IN (1, 2))")
 
     def db(self):
         con = sqlite3.connect(self.file, timeout=2)
@@ -230,9 +265,11 @@ class Relay:
         require(kind == "generic" and not repo or kind in GITHUB_HOOKS and REPO.fullmatch(repo), 400)
         require(con.execute("SELECT COUNT(*) FROM hooks").fetchone()[0] < MAX_HOOKS, 409)
         key, control, secret = secrets.token_hex(16), secrets.token_hex(32), secrets.token_hex(32)
-        con.execute("INSERT INTO hooks(id,kind,repo,credential,secret) VALUES(?,?,?,?,?)",
-                    (key, kind, repo.lower(), digest(control), secret))
-        return 201, {"id": key, "controlToken": control, "signingSecret": secret}
+        version = TIMESTAMPED_SIGNATURE if kind == "generic" else LEGACY_SIGNATURE
+        con.execute("INSERT INTO hooks(id,kind,repo,credential,secret,signing_version) VALUES(?,?,?,?,?,?)",
+                    (key, kind, repo.lower(), digest(control), secret, version))
+        return 201, {"id": key, "controlToken": control, "signingSecret": secret,
+                     "signingVersion": version}
 
     def inspect(self, con, hook, after=0):
         result = con.execute("""
@@ -242,6 +279,7 @@ class Relay:
         return 200, {
             "enabled": bool(hook["enabled"]),
             "tested": bool(hook["tested"]),
+            "signingVersion": hook["signing_version"],
             "deliveries": [{"id": row["id"], "at": row["at"], "kind": row["kind"], "runId": row["run_id"]} for row in result],
         }
 
@@ -354,16 +392,10 @@ class Relay:
         return True
 
     def accept(self, con, hook, headers, body, *, synthetic=False):
-        # Generic senders prove freshness with a timestamp inside the HMAC;
-        # GitHub cannot send one, so its hooks keep signing the body alone.
-        signed_body = body
-        if hook["kind"] == "generic" and not synthetic:
-            raw_ts = headers.get("X-Lynx-Timestamp", "")
-            require(isinstance(raw_ts, str) and raw_ts.isascii() and raw_ts.isdigit(), 400)
-            require(abs(int(time.time()) - int(raw_ts)) <= TIMESTAMP_WINDOW, 401)
-            signed_body = raw_ts.encode() + b"." + body
+        version = hook["signing_version"]
+        signed_body = signed_message(version, headers, body)
         signed = "sha256=" + hmac.new(hook["secret"].encode(), signed_body, hashlib.sha256).hexdigest()
-        signature = headers.get("X-Hub-Signature-256", "")
+        signature = single_header(headers, "X-Hub-Signature-256", 401)
         require(isinstance(signature, str) and signature.isascii() and len(signature) == 71, 401)
         require(hmac.compare_digest(signed, signature), 401)
         if not hook["enabled"] and not synthetic:
@@ -389,20 +421,29 @@ class Relay:
             run_id = fact["runId"]
         elif hook["kind"] == "generic":
             fact = event_fact("webhook.received")
-        # Never persist the raw body or headers. A generic delivery may retain explicitly
-        # selected scalars in its rule-specific projection. Dedup uses the signed body
-        # (not a mutable delivery ID) or the workflow identity in that body.
+        # Store only a hash, not identifying information supplied by the sender.
+        # In v2, an explicitly signed stable ID takes precedence over changing
+        # signature bytes; in v1 no reserved payload fields are introduced.
         fingerprint = hashlib.sha256(signed_body).hexdigest()
+        if hook["kind"] == "generic" and version == TIMESTAMPED_SIGNATURE and "event_id" in obj:
+            event_id = obj["event_id"]
+            require(isinstance(event_id, str) and EVENT_ID.fullmatch(event_id), 400)
+            fingerprint = digest(f"event_id:{event_id}")
         if fact is not None and not synthetic:
             # Generic histories can predate the typed feed. A retry of one of those receipts
             # must not create a live trigger retroactively.
             if con.execute("SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
                            (hook["id"], fingerprint)).fetchone():
                 return 200, {"status": "duplicate"}
-            if hook["kind"] == "generic" and con.execute(
-                    "SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
-                    (hook["id"], hashlib.sha256(body).hexdigest())).fetchone():
-                return 200, {"status": "duplicate"}  # Legacy body-only receipt.
+            if hook["kind"] == "generic" and version == TIMESTAMPED_SIGNATURE:
+                legacy = hashlib.sha256(body).hexdigest()
+                # Existing receipts (including legacy feeds) are not replayed
+                # just because the sender moved to the timestamped scheme.
+                if (con.execute("SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
+                                (hook["id"], legacy)).fetchone()
+                    or con.execute("SELECT 1 FROM trigger_event_fingerprints WHERE hook = ? AND fingerprint = ?",
+                                   (hook["id"], digest(f"body:{legacy}"))).fetchone()):
+                    return 200, {"status": "duplicate"}
             if not self.insert_event(con, hook, fact_fingerprint or digest(f"body:{fingerprint}"), fact,
                                      obj if hook["kind"] == "generic" else None):
                 return 200, {"status": "duplicate"}
@@ -446,9 +487,14 @@ class Relay:
                     "workflow_run": {"id": 1, "conclusion": "failure"},
                     "nonce": secrets.token_hex(16),
                 }).encode()
-                sig = hmac.new(hook["secret"].encode(), test_body, hashlib.sha256).hexdigest()
-                reply = self.accept(con, hook, {"X-Hub-Signature-256": "sha256=" + sig,
-                                               "X-GitHub-Event": "workflow_run"}, test_body, synthetic=True)
+                headers = {"X-GitHub-Event": "workflow_run"}
+                version = hook["signing_version"]
+                if version == TIMESTAMPED_SIGNATURE:
+                    headers["X-Lynx-Timestamp"] = str(int(time.time()))
+                signed_body = signed_message(version, headers, test_body)
+                sig = hmac.new(hook["secret"].encode(), signed_body, hashlib.sha256).hexdigest()
+                headers["X-Hub-Signature-256"] = "sha256=" + sig
+                reply = self.accept(con, hook, headers, test_body, synthetic=True)
                 con.execute("UPDATE hooks SET tested = 1 WHERE id = ?", (hook["id"],))
                 return reply
             if method == "POST" and match[2] == "state":
@@ -459,67 +505,115 @@ class Relay:
                 return 200, {"enabled": enabled}
             if method == "POST" and match[2] == "rotate":
                 secret = secrets.token_hex(32)
-                con.execute("UPDATE hooks SET secret = ?, tested = 0, enabled = 0 WHERE id = ?",
-                            (secret, hook["id"]))
-                return 200, {"signingSecret": secret}
+                version = TIMESTAMPED_SIGNATURE if hook["kind"] == "generic" else LEGACY_SIGNATURE
+                con.execute("UPDATE hooks SET secret=?, tested=0, enabled=0, signing_version=? WHERE id=?",
+                            (secret, version, hook["id"]))
+                return 200, {"signingSecret": secret, "signingVersion": version}
             if method == "POST" and match[2] == "remove":
                 con.execute("DELETE FROM hooks WHERE id = ?", (hook["id"],))
                 return 200, {"removed": True}
             raise RequestError(404)
 
 
+class DeadlineReader(io.RawIOBase):
+    """Apply the same deadline to every actual socket read, including buffered HTTP parsing."""
+
+    def __init__(self, connection, deadline):
+        super().__init__()
+        self.connection = connection
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("request read deadline expired")
+        self.connection.settimeout(left)
+        return self.connection.recv_into(buffer)
+
+
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
+        self.deadline = time.monotonic() + REQUEST_TIMEOUT
         super().setup()
-        self.connection.settimeout(REQUEST_TIMEOUT)
+        self.rfile.close()
+        self.rfile = io.BufferedReader(DeadlineReader(self.connection, self.deadline))
 
     def log_message(self, *_):
         pass  # Do not record credential-bearing headers, routes or payloads.
 
-    def _read_body(self, length, deadline):
-        chunks, remaining = [], length
-        while remaining:
-            left = deadline - time.monotonic()
-            require(left > 0, 408)
-            self.connection.settimeout(left)
-            chunk = self.rfile.read(min(remaining, 65536))
-            require(chunk, 400)
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        return b"".join(chunks)
-
     def serve(self):
-        deadline = time.monotonic() + REQUEST_TIMEOUT
         try:
             body = b""
             if self.command == "POST":
-                require(not self.headers.get("Transfer-Encoding"), 400)
-                raw_length = self.headers.get("Content-Length")
+                require(not self.headers.get_all("Transfer-Encoding"), 400)
+                raw_length = single_header(self.headers, "Content-Length", 400)
                 if raw_length is None:
                     length = 0
                 else:
                     # int() alone would accept "1_0" and "+5".
                     require(raw_length.isascii() and raw_length.isdigit(), 400)
-                    length = int(raw_length)
-                require(length <= MAX_BODY, 413)
-                body = self._read_body(length, deadline)
-            require(time.monotonic() <= deadline, 408)
+                    digits = raw_length.lstrip("0") or "0"
+                    require(len(digits) <= len(str(MAX_BODY)), 413)
+                    length = int(digits)
+                    require(length <= MAX_BODY, 413)
+                body = self.rfile.read(length)
+                require(len(body) == length, 400)
+            require(time.monotonic() <= self.deadline, 408)
             status, obj = self.server.relay.dispatch(self.command, self.path, self.headers, body)
         except RequestError as error:
             status, obj = error.status, {"error": error.status}
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             status, obj = 408, {"error": 408}
         except (OSError, sqlite3.Error, UnicodeError, ValueError, RecursionError):
             status, obj = 500, {"error": 500}
         reply = json_bytes(obj)
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(reply)))
-        self.end_headers()
-        self.wfile.write(reply)
+        # A peer that has gone away does not get a second exception or traceback.
+        with contextlib.suppress(OSError):
+            self.connection.settimeout(RESPONSE_TIMEOUT)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
 
     do_GET = do_POST = serve
+
+
+class RelayServer(ThreadingHTTPServer):
+    request_queue_size = 32
+
+    def __init__(self, *args, max_requests=MAX_REQUESTS, **kwargs):
+        self.request_slots = threading.BoundedSemaphore(max_requests)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self.request_slots.acquire(blocking=False):
+            reply = b'{"error":503}'
+            with contextlib.suppress(OSError):
+                # Never tie up the accepting thread for a regular response timeout.
+                request.settimeout(0.05)
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n"
+                    b"Retry-After: 3\r\nCache-Control: no-store\r\n"
+                    b"Content-Type: application/json\r\nContent-Length: "
+                    + str(len(reply)).encode("ascii") + b"\r\n\r\n" + reply)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.request_slots.release()
 
 
 def main():
@@ -532,7 +626,7 @@ def main():
     if not re.fullmatch(r"[a-fA-F0-9]{64}", token):
         parser.error("LYNX_RELAY_ADMIN_TOKEN must be a random, 32-byte value encoded as 64 hex characters")
     os.umask(0o077)
-    with ThreadingHTTPServer((args.listen, args.port), Handler) as server:
+    with RelayServer((args.listen, args.port), Handler) as server:
         server.relay = Relay(args.database, token)
         print(f"Lynx bot relay listening on {server.server_port}", flush=True)
         server.serve_forever()

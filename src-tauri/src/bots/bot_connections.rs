@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use hyper::StatusCode;
@@ -103,6 +103,9 @@ pub struct ConnectionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_url: Option<String>,
     pub kind: ConnectionKind,
+    // Older profiles and relay versions omit this field (body-only signing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_version: Option<u8>,
     pub repo: String,
     pub enabled: bool,
     pub tested: bool,
@@ -127,16 +130,20 @@ struct Created {
     id: String,
     control_token: String,
     signing_secret: String,
+    signing_version: Option<u8>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Rotated {
     signing_secret: String,
+    signing_version: Option<u8>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Readback {
+    signing_version: Option<u8>,
     enabled: bool,
     tested: bool,
     deliveries: Vec<WireDelivery>,
@@ -193,12 +200,14 @@ pub struct ConnectionUpdate {
     pub signing_secret: Option<String>,
 }
 
-/// One direct webhook source as cached for signature checks: only its signing secret is
-/// needed to refuse unknown ids and bad signatures before the store is touched.
+/// Minimal cached source identity for verification without filesystem access.
 #[derive(Clone)]
 struct DirectCached {
-    secret: String,
+    secret: Arc<str>,
+    version: Option<u8>,
 }
+
+type ConnectionsChanged = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Outcome of checking a direct webhook signature against the in-memory cache, before any
 /// admission slot or the store lock is taken.
@@ -211,9 +220,9 @@ pub(super) enum DirectPrecheck {
 pub struct BotConnections {
     path: PathBuf,
     access: Mutex<()>,
-    // Direct sources by hook id, loaded from the store once and dropped on every save, so
-    // an unauthenticated request is answered from memory without touching the disk.
-    direct: Mutex<Option<HashMap<String, DirectCached>>>,
+    // Loaded before listening, then replaced only after a successful save under access.
+    direct: Mutex<HashMap<String, DirectCached>>,
+    changed: OnceLock<ConnectionsChanged>,
     agent: ureq::Agent,
     loopback: ureq::Agent,
 }
@@ -223,7 +232,8 @@ impl BotConnections {
         Self {
             path,
             access: Mutex::new(()),
-            direct: Mutex::new(None),
+            direct: Mutex::new(HashMap::new()),
+            changed: OnceLock::new(),
             loopback: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .proxy(None)
@@ -298,50 +308,61 @@ impl BotConnections {
     fn save(&self, rows: &[Connection]) -> Result<(), AppError> {
         let bytes = serde_json::to_vec(rows).map_err(|_| STORE)?;
         crate::private_file::write(&self.path, &bytes).map_err(|_| STORE)?;
-        // Every change (create, rotate, enable, remove, refresh) goes through here, so the
-        // cached direct sources are stale from this moment on and reload on next use.
-        if let Ok(mut cache) = self.direct.lock() {
-            *cache = None;
-        }
+        self.replace_direct_cache(rows);
         Ok(())
     }
 
-    /// The direct sources by hook id. The first caller after a save loads them from the
-    /// store under the access lock; later callers answer from memory only.
-    fn direct_snapshot(&self) -> HashMap<String, DirectCached> {
-        {
-            let cache = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(cached) = cache.as_ref() {
-                return cached.clone();
-            }
-        }
-        let Ok(_lock) = self.access.lock() else {
-            return HashMap::new();
-        };
-        let rows = self.load().unwrap_or_default();
-        let cached: HashMap<String, DirectCached> = rows
-            .into_iter()
-            .filter(|row| row.view.local_url.is_some() && row.view.kind == ConnectionKind::Generic)
-            .map(|row| (row.view.id.clone(), DirectCached { secret: row.token }))
-            .collect();
-        let mut cache = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
-        *cache = Some(cached.clone());
-        cached
+    pub(crate) fn on_changed(&self, callback: ConnectionsChanged) {
+        let _ = self.changed.set(callback);
     }
 
-    /// Checks a direct webhook signature against the cache alone: no disk, no store lock.
-    /// `Ready` is not acceptance; the caller still rechecks under the lock before dispatch.
+    pub(super) fn notify_changed(&self, bot: &str) {
+        if let Some(changed) = self.changed.get() {
+            changed(bot);
+        }
+    }
+
+    pub(super) fn warm_direct_cache(&self) -> Result<(), AppError> {
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        self.replace_direct_cache(&self.load()?);
+        Ok(())
+    }
+
+    fn replace_direct_cache(&self, rows: &[Connection]) {
+        let next = rows
+            .iter()
+            .filter(|row| row.view.local_url.is_some() && row.view.kind == ConnectionKind::Generic)
+            .map(|row| {
+                (
+                    row.view.id.clone(),
+                    DirectCached {
+                        secret: Arc::from(row.token.as_str()),
+                        version: row.view.signing_version,
+                    },
+                )
+            })
+            .collect();
+        *self.direct.lock().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// No disk access or store lock; the final check under access still guards rotation.
     pub(super) fn verify_direct_cached(
         &self,
         id: &str,
         signed: &[u8; 32],
+        timestamp: Option<&str>,
         body: &[u8],
     ) -> DirectPrecheck {
-        let snapshot = self.direct_snapshot();
-        let Some(entry) = snapshot.get(id) else {
+        let entry = self
+            .direct
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        let Some(entry) = entry else {
             return DirectPrecheck::Unknown;
         };
-        if !receiver::verifies(&entry.secret, body, signed) {
+        if !receiver::verifies(&entry.secret, entry.version, timestamp, body, signed) {
             return DirectPrecheck::BadSignature;
         }
         DirectPrecheck::Ready
@@ -422,15 +443,10 @@ impl BotConnections {
         &self,
         id: &str,
         signed: &[u8; 32],
+        timestamp: Option<&str>,
         body: &[u8],
-        dispatch: impl FnOnce(&str, &str, bool) -> StatusCode,
+        dispatch: impl FnOnce(&str, &str, bool, Option<&str>) -> StatusCode,
     ) -> StatusCode {
-        // Unknown ids and bad signatures are refused from the cache, before the store lock.
-        match self.verify_direct_cached(id, signed, body) {
-            DirectPrecheck::Unknown => return StatusCode::NOT_FOUND,
-            DirectPrecheck::BadSignature => return StatusCode::UNAUTHORIZED,
-            DirectPrecheck::Ready => {}
-        }
         // Serialize with disable/rotate/remove until the acceptance transaction has committed.
         let Ok(_lock) = self.access.lock() else {
             return StatusCode::SERVICE_UNAVAILABLE;
@@ -445,13 +461,20 @@ impl BotConnections {
         }) else {
             return StatusCode::NOT_FOUND;
         };
-        if !receiver::verifies(&row.token, body, signed) {
+        if !receiver::verifies(
+            &row.token,
+            row.view.signing_version,
+            timestamp,
+            body,
+            signed,
+        ) {
             return StatusCode::UNAUTHORIZED;
         }
         dispatch(
             &row.bot,
             &row.incarnation,
             row.view.enabled && row.view.tested,
+            timestamp.filter(|_| row.view.signing_version == Some(receiver::TIMESTAMPED)),
         )
     }
 
@@ -625,6 +648,8 @@ impl BotConnections {
         if apply_readback(&mut row.view, readback) {
             row.generation = row.generation.wrapping_add(1);
             self.save(&rows)?;
+            drop(_lock);
+            self.notify_changed(&selected.bot);
         }
         Ok(())
     }
@@ -701,6 +726,7 @@ impl BotConnections {
                         local_url: None,
                         relay: relay.clone(),
                         kind,
+                        signing_version: checked_signing_version(kind, created.signing_version)?,
                         repo,
                         enabled: false,
                         tested: false,
@@ -780,6 +806,7 @@ impl BotConnections {
                 id: id.clone(),
                 relay: String::new(),
                 kind: ConnectionKind::Generic,
+                signing_version: Some(receiver::TIMESTAMPED),
                 repo: String::new(),
                 enabled: false,
                 tested: false,
@@ -794,14 +821,21 @@ impl BotConnections {
         const BLOCKED: AppError =
             AppError::ChangeRefused("The local webhook test did not reach this bot's receiver.");
         let body = b"{}";
-        let response = self
+        let timestamp =
+            (row.view.signing_version == Some(receiver::TIMESTAMPED)).then(receiver::timestamp_now);
+        let mut request = self
             .loopback
             .post(local_url(port, &row.view.id))
             .header("content-type", "application/json")
             .header("x-lynx-test", "1")
-            .header("x-hub-signature-256", receiver::signature(&row.token, body))
-            .send(body.as_slice())
-            .map_err(|_| BLOCKED)?;
+            .header(
+                "x-hub-signature-256",
+                receiver::signature(&row.token, timestamp.as_deref(), body),
+            );
+        if let Some(timestamp) = timestamp {
+            request = request.header(receiver::TIMESTAMP, timestamp);
+        }
+        let response = request.send(body.as_slice()).map_err(|_| BLOCKED)?;
         if response.status() != StatusCode::NO_CONTENT {
             return Err(BLOCKED);
         }
@@ -890,6 +924,7 @@ impl BotConnections {
                         ConnectionAction::Rotate { .. } => {
                             let secret = receiver::signing_secret()?;
                             row.token.clone_from(&secret);
+                            row.view.signing_version = Some(receiver::TIMESTAMPED);
                             row.view.enabled = false;
                             row.view.tested = false;
                             signing_secret = Some(secret);
@@ -932,6 +967,8 @@ impl BotConnections {
                         }
                         row.view.enabled = false;
                         row.view.tested = false;
+                        row.view.signing_version =
+                            checked_signing_version(row.view.kind, rotated.signing_version)?;
                         signing_secret = Some(rotated.signing_secret);
                     }
                     ConnectionAction::SetEnabled { enabled, .. } => {
@@ -1028,8 +1065,26 @@ pub(super) fn create_incarnation(folder: &Path) -> Result<String, AppError> {
     }
 }
 
+fn checked_signing_version(
+    kind: ConnectionKind,
+    version: Option<u8>,
+) -> Result<Option<u8>, AppError> {
+    match (kind, version) {
+        (_, None | Some(1)) => Ok(None),
+        (ConnectionKind::Generic, Some(receiver::TIMESTAMPED)) => Ok(version),
+        _ => Err(FORMAT),
+    }
+}
+
 fn apply_readback(view: &mut ConnectionView, readback: Readback) -> bool {
-    let changed_state = view.enabled != readback.enabled || view.tested != readback.tested;
+    let mut changed_state = view.enabled != readback.enabled || view.tested != readback.tested;
+    if readback.signing_version.is_some()
+        && let Ok(version) = checked_signing_version(view.kind, readback.signing_version)
+        && view.signing_version != version
+    {
+        view.signing_version = version;
+        changed_state = true;
+    }
     view.enabled = readback.enabled;
     view.tested = readback.tested;
     let mut recent = readback.deliveries;
@@ -1155,7 +1210,14 @@ pub async fn bots_connections(
         } else {
             triggers.direct_port()
         };
+        let changed = !matches!(
+            request,
+            ConnectionAction::List | ConnectionAction::Refresh { .. }
+        );
         let mut update = service.mutate_with_receiver(&bot_id, &marker, request, port)?;
+        if changed {
+            service.notify_changed(&bot_id);
+        }
         for view in update
             .connections
             .iter_mut()
@@ -1246,6 +1308,7 @@ mod tests {
                 relay: "https://relay.example.com".into(),
                 url: "https://relay.example.com/hooks/old".into(),
                 kind: ConnectionKind::Generic,
+                signing_version: None,
                 repo: String::new(),
                 enabled: true,
                 tested: true,

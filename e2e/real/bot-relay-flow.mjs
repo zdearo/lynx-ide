@@ -184,16 +184,19 @@ export async function verifyBotConnections(
               workflow_run: { id: run, conclusion: "failure" },
               irrelevant,
             }
-          : { event_id: run, irrelevant },
+          : { event_id: String(run), irrelevant },
       );
+      const timestamp = String(Math.floor(Date.now() / 1000));
       const signature = createHmac("sha256", valid ? secret : "bad-key")
-        .update(raw)
+        .update(github ? raw : `${timestamp}.${raw}`)
         .digest("hex");
       const result = await fetch(uri, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(github ? { "X-GitHub-Event": "workflow_run" } : {}),
+          ...(github
+            ? { "X-GitHub-Event": "workflow_run" }
+            : { "X-Lynx-Timestamp": timestamp }),
           "X-Hub-Signature-256": `sha256=${signature}`,
         },
         body: raw,
@@ -210,7 +213,7 @@ export async function verifyBotConnections(
     await session.waitFor(
       () => seen(setup, receipt),
       17000,
-      "new receipt reaches Connections via the desktop poller",
+      "new receipt reaches the Connections UI automatically",
     );
     assert.equal(await seen(setup, "External event text"), false);
     await button(/^Webhook setup$/);

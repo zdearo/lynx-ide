@@ -83,7 +83,19 @@ export const botCatalog = {
     disconnect: "Remove account from Lynx",
     disconnectTitle: "Disconnect this account?",
     disconnectHint:
-      "Removes the saved account and its grants for all bots on this Lynx installation. It does not revoke the provider’s authorization.",
+      "Removes the account and its grants for all bots in this Lynx profile. Lynx will also try to revoke the saved tokens at the provider.",
+    disconnectGitHubHint:
+      "Removes the account and its grants for all bots in this Lynx profile. To revoke the authorization, use GitHub’s settings.",
+    disconnected: "Account removed from Lynx.",
+    disconnectRevoked: "The provider accepted token revocation.",
+    disconnectUnconfirmed:
+      "The provider did not confirm revocation. You can revoke the connection in its settings.",
+    disconnectGitHub:
+      "To revoke access on GitHub, choose your app under Authorized GitHub Apps and select Revoke.",
+    githubAuthorizationSettings: "Open GitHub application settings",
+    githubAuthorizationSettingsUrl: "https://github.com/settings/applications",
+    githubAuthorizationSettingsFailed:
+      "Could not open GitHub. Go to Settings → Applications → Authorized GitHub Apps.",
     cancelDisconnect: "Keep account",
     close: "Done",
     error: "Could not update the account connection.",

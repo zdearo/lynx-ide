@@ -271,6 +271,9 @@ fn revoke_grant(grant: &OAuthGrant) -> Result<bool, String> {
         ))
         .call(),
     )?;
+    if auth.issuer != provider.issuer {
+        return Err(NETWORK_ERROR.into());
+    }
     let Some(endpoint) = auth.revocation_endpoint else {
         return Ok(false);
     };
@@ -278,6 +281,7 @@ fn revoke_grant(grant: &OAuthGrant) -> Result<bool, String> {
     let issuer = Url::parse(provider.issuer).map_err(|_| NETWORK_ERROR.to_owned())?;
     if url.scheme() != "https"
         || url.host_str() != issuer.host_str()
+        || url.port_or_known_default() != issuer.port_or_known_default()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
@@ -285,20 +289,20 @@ fn revoke_grant(grant: &OAuthGrant) -> Result<bool, String> {
     {
         return Err(NETWORK_ERROR.into());
     }
-    let mut tokens: Vec<&str> = Vec::new();
+    let mut tokens = Vec::new();
     if let Some(refresh) = grant.refresh_token.as_deref() {
-        tokens.push(refresh);
+        tokens.push((refresh, "refresh_token"));
     }
-    if !tokens.contains(&grant.access_token.as_str()) {
-        tokens.push(grant.access_token.as_str());
+    if grant.refresh_token.as_deref() != Some(grant.access_token.as_str()) {
+        tokens.push((grant.access_token.as_str(), "access_token"));
     }
-    for token in tokens {
+    for (token, hint) in tokens {
         let response = http
             .post(url.as_str())
             .header("content-type", "application/x-www-form-urlencoded")
             .send_form([
                 ("token", token),
-                ("token_type_hint", "access_token"),
+                ("token_type_hint", hint),
                 ("client_id", grant.client_id.as_str()),
             ])
             .map_err(|_| NETWORK_ERROR.to_owned())?;

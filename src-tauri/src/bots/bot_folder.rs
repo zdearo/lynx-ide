@@ -53,17 +53,16 @@ pub struct BotSettings {
     /// Optional routing context. This never gives the bot access to a project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_project_id: Option<String>,
-    /// The registered projects the person let this bot read. Launching workers needs `workers` too.
+    /// The registered projects the person let this bot read and coordinate workers in.
     #[serde(default)]
     pub projects: Vec<Grant>,
     /// The command patterns the person let this bot run, like `minha-cli *`.
     pub commands: Vec<String>,
-    /// Old read grants are read once for migration, then omitted from future writes.
+    /// Old profiles had split grants. Only an absent canonical projects list reads these.
     #[serde(default, skip_serializing)]
-    pub repos: Vec<Grant>,
-    /// The projects where the person let this bot launch workers, separate from reading them.
-    #[serde(default)]
-    pub workers: Vec<Grant>,
+    repos: Vec<Grant>,
+    #[serde(default, skip_serializing)]
+    workers: Vec<Grant>,
 }
 
 impl Default for BotSettings {
@@ -194,6 +193,8 @@ pub enum BotError {
     NotQueued,
     #[error("that project is no longer registered in Lynx")]
     UnknownRepo,
+    #[error("this old request cannot restore project access; ask for project access again")]
+    ProjectAccessRequired,
     #[error("could not update the bot's project team: {0}")]
     ProjectTeam(String),
     #[error("the model name is longer than 256 characters")]
@@ -557,42 +558,40 @@ pub fn set_approval_mode(
     approval_mode(bots_dir, id)
 }
 
-/// Lets a bot read a repository. Granting one it already has changes nothing.
+/// Lets a bot read a project and coordinate workers there.
 pub fn grant(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        if !settings.projects.iter().any(|known| known.id == grant.id) {
-            settings.projects.push(grant);
-        }
-    })
+    grant_after_preparing(bots_dir, id, grant, || Ok(()), |_| {})
 }
 
-/// Takes back a repository a bot could read. Its worker grant goes with it: a bot that
-/// cannot read a project cannot launch workers there either.
+/// Prepare the Team before making a new grant visible. If the settings write fails, undo only
+/// the Team membership created for this attempt, not a pre-existing member or grant.
+pub(super) fn grant_after_preparing<T>(
+    bots_dir: &Path,
+    id: &str,
+    grant: Grant,
+    prepare: impl FnOnce() -> Result<T, BotError>,
+    rollback: impl FnOnce(T),
+) -> Result<(), BotError> {
+    let _guard = SETTINGS_WRITE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let folder = BotFolder::existing(bots_dir, id)?;
+    let mut settings = folder.settings()?;
+    let prepared = prepare()?;
+    if !settings.projects.iter().any(|known| known.id == grant.id) {
+        settings.projects.push(grant);
+        if let Err(error) = write_settings(&folder, &settings) {
+            rollback(prepared);
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+/// Takes back all project access, including worker coordination.
 pub fn revoke(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
     edit_settings(bots_dir, id, |settings| {
         settings.projects.retain(|known| known.id != repo_id);
-        settings.workers.retain(|known| known.id != repo_id);
-    })
-}
-
-/// Lets a bot start agents in a repository it already reads. Granting one it already has changes nothing.
-pub fn grant_workers(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        if !settings.workers.iter().any(|known| known.id == grant.id) {
-            settings.workers.push(grant);
-        }
-    })
-}
-
-/// The repositories where a bot may start agents, its own grant list, not the read list.
-pub fn worker_grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
-    Ok(BotFolder::existing(bots_dir, id)?.settings()?.workers)
-}
-
-/// Takes back the right to start agents in a repository. Reading it stays as it was.
-pub fn revoke_workers(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
-    edit_settings(bots_dir, id, |settings| {
-        settings.workers.retain(|known| known.id != repo_id)
     })
 }
 
@@ -608,7 +607,11 @@ pub(super) fn edit_settings(
     let folder = BotFolder::existing(bots_dir, id)?;
     let mut settings = folder.settings()?;
     change(&mut settings);
-    let text = serde_json::to_string_pretty(&settings).map_err(io::Error::other)?;
+    write_settings(&folder, &settings)
+}
+
+fn write_settings(folder: &BotFolder, settings: &BotSettings) -> Result<(), BotError> {
+    let text = serde_json::to_string_pretty(settings).map_err(io::Error::other)?;
     private_file::write(&folder.dir().join(SETTINGS_FILE), text.as_bytes())?;
     Ok(())
 }
@@ -729,19 +732,29 @@ pub fn slug(name: &str) -> String {
 fn read_settings(path: &Path) -> io::Result<BotSettings> {
     let text = fs::read_to_string(path)?;
     let mut settings: BotSettings = serde_json::from_str(&text).map_err(io::Error::other)?;
-    // Only the old read list migrates into `projects`; `workers` keeps its own meaning.
-    for grant in settings.repos.drain(..) {
-        if !settings.projects.iter().any(|known| known.id == grant.id) {
-            settings.projects.push(grant);
+    if !settings.repos.is_empty() || !settings.workers.is_empty() {
+        // A present projects field, even empty, is authoritative. Do not give access back from
+        // obsolete split fields after the user has removed it from the canonical list.
+        #[derive(Deserialize)]
+        struct ProjectMarker {
+            #[serde(default)]
+            projects: Option<serde::de::IgnoredAny>,
+        }
+        let legacy = serde_json::from_str::<ProjectMarker>(&text)
+            .map_err(io::Error::other)?
+            .projects
+            .is_none();
+        let split = settings.repos.drain(..).chain(settings.workers.drain(..));
+        if legacy {
+            for grant in split {
+                if !settings.projects.iter().any(|known| known.id == grant.id) {
+                    settings.projects.push(grant);
+                }
+            }
+        } else {
+            drop(split);
         }
     }
-    let mut workers: Vec<Grant> = Vec::new();
-    for grant in settings.workers.drain(..) {
-        if !workers.iter().any(|known| known.id == grant.id) {
-            workers.push(grant);
-        }
-    }
-    settings.workers = workers;
     Ok(settings)
 }
 
@@ -854,6 +867,36 @@ mod tests {
             DEFAULT_INSTRUCTIONS
         );
         assert_eq!(folder.settings().expect("settings"), BotSettings::default());
+    }
+
+    #[test]
+    fn split_project_lists_migrate_but_never_override_the_canonical_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = BotFolder::open(dir.path(), DEFAULT_BOT).unwrap();
+        let file = bot.dir().join(SETTINGS_FILE);
+        fs::write(
+            &file,
+            r#"{"repos":[{"id":"one","name":"One"}],"workers":[{"id":"one","name":"Alias"},{"id":"two","name":"Two"}]}"#,
+        )
+        .unwrap();
+        let ids = |grants: Vec<Grant>| grants.into_iter().map(|g| g.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(grants(dir.path(), DEFAULT_BOT).unwrap()),
+            ["one", "two"]
+        );
+        revoke(dir.path(), DEFAULT_BOT, "two").unwrap();
+        let written: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(written.get("repos").is_none());
+        assert!(written.get("workers").is_none());
+        assert_eq!(ids(grants(dir.path(), DEFAULT_BOT).unwrap()), ["one"]);
+
+        fs::write(
+            &file,
+            r#"{"projects":[],"repos":[{"id":"old","name":"Old"}],"workers":[{"id":"two","name":"Two"}]}"#,
+        )
+        .unwrap();
+        assert!(grants(dir.path(), DEFAULT_BOT).unwrap().is_empty());
     }
 
     #[test]

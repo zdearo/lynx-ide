@@ -483,15 +483,15 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </button>
               {showSetup && (
                 <div className="grid min-w-0 gap-2.5 border-t border-sidebar-border p-2.5">
-                  <p className={hint}>
-                    {current.kind === "githubEvents"
-                      ? githubEvents.setup
-                      : current.kind === "github"
-                        ? text.githubSetup
-                        : current.localUrl
-                          ? text.directSetup
-                          : text.genericSetup}
-                  </p>
+                  {(current.kind !== "generic" || current.localUrl) && (
+                    <p className={hint}>
+                      {current.kind === "githubEvents"
+                        ? githubEvents.setup
+                        : current.kind === "github"
+                          ? text.githubSetup
+                          : text.directSetup}
+                    </p>
+                  )}
                   <SecretCopy
                     label={current.localUrl ? text.localUrl : text.url}
                     copyLabel={
@@ -506,8 +506,17 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                       value={current.url}
                     />
                   )}
-                  {current.localUrl && (
-                    <p className={hint}>{text.genericSetup}</p>
+                  {current.kind === "generic" && (
+                    <div className="grid gap-1">
+                      <p className={hint}>
+                        {current.signingVersion === 2
+                          ? text.genericTimestampSetup
+                          : text.genericLegacySetup}
+                      </p>
+                      {current.signingVersion === 2 && (
+                        <p className={hint}>{text.genericEventIdHint}</p>
+                      )}
+                    </div>
                   )}
                   {secret && (
                     <div className="grid min-w-0 gap-1.5">
@@ -737,8 +746,10 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </DialogTitle>
               <DialogDescription>
                 {confirm === "rotate"
-                  ? text.rotateHint
-                  : current?.localUrl
+                  ? current.localUrl && current.signingVersion !== 2
+                    ? text.rotateToTimestampHint
+                    : text.rotateHint
+                  : current.localUrl
                     ? text.directRemoveHint
                     : text.removeHint}
               </DialogDescription>

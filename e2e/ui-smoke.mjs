@@ -8020,9 +8020,28 @@ await session("?mock=full", 1280, 800, async (p) => {
   await terminal.evaluate((node) => {
     window.__lynxTerminalBeforeFocus = node;
   });
-  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  check(
+    "only an open node can be resized: a closed card has no resize edges",
+    await p.evaluate(() =>
+      [...document.querySelectorAll("[data-team-id]")]
+        .filter((card) => !card.querySelector(".xterm"))
+        .every((card) => !card.parentElement.querySelector("[data-resize]")),
+    ),
+  );
+  await terminalCard
+    .getByRole("button", { name: "Focus terminal", exact: true })
+    .click();
   const focused = p.locator("[data-terminal-focus]");
   await focused.waitFor();
+  check(
+    "in focus mode the corner has no zoom bar nor a way back: the card's own button leaves focus",
+    (await zoomGroup.count()) === 0 &&
+      (await p.getByRole("button", { name: "Back to team map" }).count()) ===
+        0 &&
+      (await focused
+        .getByRole("button", { name: "Exit focus", exact: true })
+        .count()) === 1,
+  );
   check(
     "focus mode makes the same terminal readable without remounting it",
     await focused
@@ -8034,8 +8053,8 @@ await session("?mock=full", 1280, 800, async (p) => {
             480,
       ),
   );
-  await p
-    .getByRole("button", { name: "Back to team map", exact: true })
+  await focused
+    .getByRole("button", { name: "Exit focus", exact: true })
     .click();
   await focused.waitFor({ state: "detached" });
   await settle(p, 400);
@@ -8074,7 +8093,7 @@ await session("?mock=full", 1280, 800, async (p) => {
     JSON.stringify({ beforeTerminal, afterTerminal }),
   );
 
-  await p.getByRole("button", { name: "Focus terminal", exact: true }).click();
+  await p.keyboard.press("Control+Shift+F");
   await focused.waitFor();
   await focused
     .getByRole("button", { name: "Close terminal", exact: true })
@@ -8753,14 +8772,24 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
-// The map fits again when the window is resized with a card off the screen; a card's link point is on its edge, and
-// the resize strip answers on both sides of it.
+// The map fits again when the window is resized with a card off the screen; an open card's link point is on its edge,
+// and the resize strip answers on both sides of it.
 await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 300);
   await worktreeRow(p, /^feat\/auth/).click();
   await p.locator('[data-team-id="reviewer"]').waitFor({ timeout: 15000 });
   await settle(p, 600);
+  // Only an open node has resize edges: open the reviewer's terminal first.
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Open terminal", exact: true })
+    .click();
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .waitFor();
+  await settle(p, 900);
   const box = await p.locator('[data-team-id="reviewer"]').boundingBox();
   const at = (x, y) =>
     p.evaluate(
@@ -8784,6 +8813,12 @@ await session("?mock=full", 1400, 860, async (p) => {
     picked.up === "resize" && picked.mid === "link" && picked.down === "resize",
     JSON.stringify(picked),
   );
+  // The team that must fit the narrower window is the closed one.
+  await p
+    .locator('[data-team-id="reviewer"]')
+    .getByRole("button", { name: "Close terminal", exact: true })
+    .click();
+  await settle(p, 600);
   await p.setViewportSize({ width: 1000, height: 700 });
   await settle(p, 900);
   const outside = await p.evaluate(() => {

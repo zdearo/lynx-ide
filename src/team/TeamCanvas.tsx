@@ -531,9 +531,7 @@ export function TeamCanvas({
   const [searchFocus, setSearchFocus] = useState<{ id: string } | null>(null);
   const hasFramedMap = useRef(false);
   // Focus mode enlarges the existing card without touching the map's pan or zoom.
-  const [focusedTerminalId, setFocusedTerminalId] = useState<string | null>(
-    null,
-  );
+  const focusedTerminalId = useTeamStore((state) => state.focusedTerminalId);
   const focusedRef = useRef<string | null>(null);
   const closedInFocus = useRef(false);
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
@@ -601,14 +599,19 @@ export function TeamCanvas({
     focusCandidate?.id === focusedTerminalId
       ? focusedTerminalId
       : null;
-  if (focusedTerminalId !== focusedId) setFocusedTerminalId(focusedId);
+  // A focus the map can no longer show is dropped, so the buttons that read it say focus again.
+  useEffect(() => {
+    if (selected && focusedTerminalId !== null && focusedId === null)
+      useTeamStore.getState().focusTerminal(null);
+  }, [selected, focusedTerminalId, focusedId]);
 
   const returnToMap = useCallback(() => {
-    setFocusedTerminalId(null);
+    const id = useTeamStore.getState().focusedTerminalId;
+    useTeamStore.getState().focusTerminal(null);
     requestAnimationFrame(() =>
       root.current
         ?.querySelector<HTMLButtonElement>(
-          '[aria-label="' + copy.team.focusTerminal + '"]',
+          `[data-team-id="${id}"] [data-team-focus-toggle]`,
         )
         ?.focus(),
     );
@@ -623,11 +626,7 @@ export function TeamCanvas({
       return true;
     }
     if (!focusCandidateId || !focusSessionId) return false;
-    // Stop any in-flight camera animation at the position the user is looking at.
-    canvas.current?.stop();
-    useTeamStore.getState().select(focusCandidateId, { revealContext: false });
-    setFocusedTerminalId(focusCandidateId);
-    useTerminalStore.getState().requestFocus(focusSessionId);
+    useTeamStore.getState().focusTerminal(focusCandidateId);
     return true;
   }, [focusCandidateId, focusSessionId, focusedId, returnToMap, selected]);
 
@@ -638,6 +637,8 @@ export function TeamCanvas({
     if (focusedRef.current === focusedId) return;
     focusedRef.current = focusedId;
     if (focusedId) {
+      // Stop any in-flight camera animation at the position the user is looking at.
+      canvas.current?.stop();
       for (const animation of cards.current.get(focusedId)?.getAnimations() ??
         [])
         animation.cancel();
@@ -1732,7 +1733,7 @@ export function TeamCanvas({
                       width: contextOpen
                         ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
                         : "calc(100% - 32px)",
-                      height: "calc(100% - 106px)",
+                      height: "calc(100% - 70px)",
                       transform: "none",
                     }
                   : {
@@ -1760,20 +1761,26 @@ export function TeamCanvas({
                   active={selected && !hiddenInFocus}
                   onScreen={onScreen.has(member.id)}
                   resizeLive={resizing?.id === member.id}
+                  focused={terminalFocused}
                 />
               </TerminalViewport.Provider>
-              <ResizeDot
-                edge="right"
-                onStart={(event) => startResize(member.id, "right", event)}
-              />
-              <ResizeDot
-                edge="bottom"
-                onStart={(event) => startResize(member.id, "bottom", event)}
-              />
-              <ResizeDot
-                edge="corner"
-                onStart={(event) => startResize(member.id, "corner", event)}
-              />
+              {/* Only an open node has a size of its own to change. */}
+              {open && (
+                <>
+                  <ResizeDot
+                    edge="right"
+                    onStart={(event) => startResize(member.id, "right", event)}
+                  />
+                  <ResizeDot
+                    edge="bottom"
+                    onStart={(event) => startResize(member.id, "bottom", event)}
+                  />
+                  <ResizeDot
+                    edge="corner"
+                    onStart={(event) => startResize(member.id, "corner", event)}
+                  />
+                </>
+              )}
               {member.kind === "agent" && (
                 <HandleDot
                   handle="top"
@@ -1889,14 +1896,13 @@ export function TeamCanvas({
           />
         </>
       )}
-      <MemoTeamZoomControls
-        percent={zoomPercent}
-        onZoom={zoomBy}
-        onFit={fitMap}
-        canFocus={focusCandidate !== undefined}
-        focused={focusedId !== null}
-        onFocus={toggleFocus}
-      />
+      {focusedId === null && (
+        <MemoTeamZoomControls
+          percent={zoomPercent}
+          onZoom={zoomBy}
+          onFit={fitMap}
+        />
+      )}
     </div>
   );
 }

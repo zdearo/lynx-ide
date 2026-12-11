@@ -106,6 +106,7 @@ export async function runGitHubConnection(page, capture = () => {}) {
   await capture("05-global-connected");
   await button(dialog, "Done").click();
   await button(settings(page), "Back to workspace").click();
+  await settings(page).waitFor({ state: "hidden" });
 
   await openConnections(page, "Lead");
   await openGitHub(page);
@@ -194,6 +195,7 @@ export async function runGitHubConnection(page, capture = () => {}) {
     .waitFor();
   await button(dialog, "Done").click();
   await button(settings(page), "Back to workspace").click();
+  await settings(page).waitFor({ state: "hidden" });
   await openConnections(page, "Scout");
   await botPanel(page).getByText("Access removed", { exact: true }).waitFor();
   await capture("15-trigger-source-paused");

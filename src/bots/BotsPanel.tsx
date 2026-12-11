@@ -18,9 +18,12 @@ import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
+const rowContent =
+  "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none";
 const row = (selected: boolean) =>
   cn(
-    "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
+    rowContent,
+    "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
     selected && "bg-sidebar-accent",
   );
 
@@ -262,6 +265,7 @@ function BotRow({
 }) {
   const text = copy.bots.sidebar;
   const statusId = useId();
+  const teamId = useId();
   const previewId = useId();
   const answering = useBotChatStore(
     (state) =>
@@ -294,19 +298,20 @@ function BotRow({
   return (
     <div
       className={cn(
-        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md",
+        // Draw one ring around the whole row only when the name button has focus.
+        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md hover:bg-sidebar-accent has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
         selected && "bg-sidebar-accent",
       )}
     >
       <button
         type="button"
         aria-label={bot.name}
-        aria-describedby={
-          answering || bot.team ? `${statusId} ${previewId}` : previewId
-        }
+        aria-describedby={[answering && statusId, bot.team && teamId, previewId]
+          .filter(Boolean)
+          .join(" ")}
         aria-current={selected ? "true" : undefined}
         onClick={onSelect}
-        className={cn(row(selected), "min-h-12")}
+        className={cn(rowContent, "min-h-12")}
       >
         <BotAvatar
           name={bot.name}
@@ -320,26 +325,18 @@ function BotRow({
             <span className="min-w-0 flex-1 truncate text-ui font-medium">
               {bot.name}
             </span>
-            {answering ? (
-              <span
-                id={statusId}
-                className="flex shrink-0 items-center gap-1.5 text-meta text-foreground"
-              >
-                <span
-                  aria-hidden="true"
-                  className="size-1.5 rounded-full bg-current motion-safe:animate-pulse"
-                />
+            {answering && (
+              <span id={statusId} className="sr-only">
                 {text.working}
               </span>
-            ) : (
-              bot.team && (
-                <span
-                  id={statusId}
-                  className="max-w-[40%] truncate text-meta text-muted-foreground"
-                >
-                  {bot.team}
-                </span>
-              )
+            )}
+            {bot.team && (
+              <span
+                id={teamId}
+                className="max-w-[40%] truncate text-meta text-muted-foreground"
+              >
+                {bot.team}
+              </span>
             )}
           </span>
           <span

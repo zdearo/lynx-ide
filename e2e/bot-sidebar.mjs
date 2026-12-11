@@ -61,6 +61,28 @@ export async function runBotSidebar(page, capture = () => {}) {
       .getByRole("button", { name: "Search conversations", exact: true })
       .count(),
   );
+  await lead.focus();
+  await page.keyboard.press("Tab");
+  assert(
+    await magnifier.evaluate(
+      (el) => el === document.activeElement && el.matches(":focus-visible"),
+    ),
+  );
+  assert(
+    await lead.evaluate(
+      (el) => getComputedStyle(el.parentElement).boxShadow === "none",
+    ),
+  );
+  await page.keyboard.press("Shift+Tab");
+  assert(
+    await lead.evaluate(
+      (el) =>
+        el === document.activeElement &&
+        getComputedStyle(el).boxShadow === "none" &&
+        getComputedStyle(el.parentElement).boxShadow !== "none",
+    ),
+    "the focus ring belongs to the whole bot row, not only the label",
+  );
   const first = await magnifier.boundingBox();
   const second = await add.boundingBox();
   assert(first && second && first.x < second.x && first.y === second.y);
@@ -116,4 +138,45 @@ export async function runBotSidebar(page, capture = () => {}) {
   assert(await button(page, "Expand Channels").isVisible());
   await button(page, "Expand Bots").click();
   await threads.getByText("New thread", { exact: true }).waitFor();
+
+  if (await drawer.isVisible()) {
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "hidden" });
+  }
+  const composer = page.getByRole("textbox", {
+    name: "Message Lead",
+    exact: true,
+  });
+  await composer.fill("demora");
+  await composer.press("Enter");
+  const stop = button(page, "Stop");
+  await stop.waitFor();
+  await openBots();
+  const dots = lead.locator("[data-bot-avatar-working]");
+  await dots.waitFor();
+  assert.equal(await dots.locator(":scope > span").count(), 3);
+  const animation = () =>
+    dots.locator(":scope > span").evaluateAll((items) =>
+      items.map((dot) => ({
+        name: getComputedStyle(dot).animationName,
+        delay: getComputedStyle(dot).animationDelay,
+      })),
+    );
+  assert.deepEqual(
+    (await animation()).map((item) => item.delay),
+    ["0s", "0.14s", "0.28s"],
+  );
+  assert((await animation()).every((item) => item.name === "bot-working-dot"));
+  assert((await lead.getAttribute("aria-describedby")).split(" ").length >= 2);
+  await capture("05-working");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert((await animation()).every((item) => item.name === "none"));
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  if (await drawer.isVisible()) {
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "hidden" });
+  }
+  await stop.click();
+  await openBots();
+  await dots.waitFor({ state: "hidden" });
 }

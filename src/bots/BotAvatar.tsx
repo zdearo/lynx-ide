@@ -56,40 +56,41 @@ export function BotAvatar({
   useEffect(() => {
     const element = host.current;
     if (!element) return;
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const mount = () => {
-      const animate = working && !motion.matches;
-      return render(
-        () =>
-          createComponent(BloubBot, {
-            shape: shapeFor(seed),
-            color: COLORS[color] ?? "#617083",
-            state: animate ? "thinking" : "idle",
-            frozenAt: animate ? undefined : 0,
-            fps: 30,
-            ariaLabel: "",
-            class: "block size-full",
-          }),
-        element,
-      );
-    };
-    let dispose = mount();
-    const updateMotion = () => {
-      dispose();
-      dispose = mount();
-    };
-    if (working) motion.addEventListener("change", updateMotion);
-    return () => {
-      if (working) motion.removeEventListener("change", updateMotion);
-      dispose();
-    };
-  }, [seed, color, working]);
+    return render(
+      () =>
+        createComponent(BloubBot, {
+          shape: shapeFor(seed),
+          color: COLORS[color] ?? "#617083",
+          state: "idle",
+          frozenAt: 0,
+          fps: 30,
+          ariaLabel: "",
+          class: "block size-full",
+        }),
+      element,
+    );
+  }, [seed, color]);
 
   return (
     <span
-      ref={host}
       aria-hidden="true"
-      className={cn("inline-block shrink-0", SIZES[size])}
-    />
+      className={cn("relative inline-block shrink-0", SIZES[size])}
+    >
+      <span ref={host} className="block size-full" />
+      {working && (
+        <span
+          data-bot-avatar-working
+          className="pointer-events-none absolute -right-0.5 bottom-0.5 flex items-center gap-0.5 rounded-sm bg-sidebar p-0.5 ring-1 ring-sidebar-border"
+        >
+          {[0, 140, 280].map((delay) => (
+            <span
+              key={delay}
+              className="size-0.75 rounded-full bg-sidebar-foreground motion-safe:animate-bot-working-dot"
+              style={{ animationDelay: `${delay}ms` }}
+            />
+          ))}
+        </span>
+      )}
+    </span>
   );
 }

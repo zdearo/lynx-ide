@@ -50,6 +50,7 @@ lynx-browser-protocol = { version = "0.1.0", path = "crates/browser-protocol" }
 url = "2.5.8"
 ureq = "3"
 tungstenite = "0.30"
+socket2 = "0.6"
 tempfile = "3.27.0"
 flate2 = "1"
 tar = "0.4"

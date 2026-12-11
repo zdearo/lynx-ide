@@ -6,13 +6,13 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Error;
 use lynx_core::agents::hook_hub::HookHub;
-use lynx_server::protocol::{Message, ServerEvent};
+use lynx_server::protocol::{Message, STREAM_WINDOW, ServerEvent};
 use lynx_server::rpc::Request;
 use portable_pty::{ChildKiller, ExitStatus, MasterPty, PtySize};
 use serde::Deserialize;
@@ -97,7 +97,7 @@ fn attach(
             kill_requested: false,
         }),
     });
-    let (output_sender, output) = channel();
+    let (output_sender, output) = sync_channel(STREAM_WINDOW);
     let (exit_sender, exit) = channel();
     let supervisor = Arc::clone(&link);
     std::thread::Builder::new()
@@ -208,13 +208,10 @@ impl Link {
         const MAX_TOOLS: usize = 8;
         if self.tools.fetch_add(1, Ordering::AcqRel) >= MAX_TOOLS {
             self.tools.fetch_sub(1, Ordering::AcqRel);
-            let _ = connection.send_on(
-                channel,
-                Message::AgentToolReply {
-                    id,
-                    result: error("Too many Lynx tools are in progress."),
-                },
-            );
+            let _ = connection.send_on_wait(channel, || Message::AgentToolReply {
+                id,
+                result: error("Too many Lynx tools are in progress."),
+            });
             return;
         }
         let tools = Arc::clone(&self.tools);
@@ -230,12 +227,15 @@ impl Link {
             };
             tools.fetch_sub(1, Ordering::AcqRel);
             if let Some(connection) = connection.upgrade() {
-                let _ = connection.send_on(channel, Message::AgentToolReply { id, result });
+                let _ = connection.send_on_wait(channel, || Message::AgentToolReply {
+                    id,
+                    result: result.clone(),
+                });
             }
         });
     }
 
-    fn run(&self, output: Sender<Vec<u8>>, exit: Sender<Option<i32>>) {
+    fn run(&self, output: SyncSender<Vec<u8>>, exit: Sender<Option<i32>>) {
         'reconnect: loop {
             if self.endpoint.is_closed() {
                 break;
@@ -247,7 +247,7 @@ impl Link {
                     continue;
                 }
             };
-            let (events, incoming) = std::sync::mpsc::sync_channel(1024);
+            let (events, incoming) = sync_channel(STREAM_WINDOW);
             let channel = match connection.register_stream(events) {
                 Ok(channel) => channel,
                 Err(_) => {
@@ -290,65 +290,98 @@ impl Link {
             if lock(&self.shared).kill_requested {
                 let _ = connection.send_on(channel, Message::TerminalKill);
             }
+            let mut return_credit = true;
             loop {
-                match incoming.recv_timeout(POLL) {
-                    Ok(ServerEvent::AgentHook { session, report }) if session == self.id => {
+                let event = match incoming.recv_timeout(POLL) {
+                    Ok(event) => event,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if self.endpoint.is_closed() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                match event {
+                    ServerEvent::AgentHook { session, report } if session == self.id => {
                         self.hub.deliver_hook(&self.id, report);
                     }
-                    Ok(ServerEvent::AgentTool {
+                    ServerEvent::AgentTool {
                         session,
                         id,
                         tool,
                         arguments,
-                    }) if session == self.id => {
+                    } if session == self.id => {
                         self.call_tool(&connection, channel, id, tool, arguments);
                     }
-                    Ok(ServerEvent::TerminalSnapshot { data, last_seq, .. }) => {
-                        let mut shared = lock(&self.shared);
-                        if last_seq > shared.last_seq {
-                            shared.last_seq = last_seq;
-                            if !data.is_empty() {
-                                let _ = output.send(data.into_bytes());
+                    ServerEvent::TerminalSnapshot { data, last_seq, .. } => {
+                        let previous = lock(&self.shared).last_seq;
+                        if last_seq > previous {
+                            let mut bytes = Vec::new();
+                            if previous > 0 {
+                                // The daemon's replay window expired. Repaint from the snapshot.
+                                bytes.extend_from_slice(b"\x1bc");
                             }
+                            bytes.extend(data.into_bytes());
+                            if output.send(bytes).is_err() {
+                                connection.close_stream(channel);
+                                break 'reconnect;
+                            }
+                            lock(&self.shared).last_seq = last_seq;
                         }
                     }
-                    Ok(ServerEvent::TerminalOutput { seq, data, .. }) => {
-                        let mut shared = lock(&self.shared);
-                        if seq > shared.last_seq {
-                            shared.last_seq = seq;
-                            let _ = output.send(data.into_bytes());
+                    ServerEvent::TerminalOutput { seq, data, .. } => {
+                        let previous = lock(&self.shared).last_seq;
+                        if seq > previous.saturating_add(1) {
+                            log::warn!(
+                                "remote terminal output skipped a sequence; requesting replay"
+                            );
+                            break;
+                        }
+                        if seq > previous {
+                            if output.send(data.into_bytes()).is_err() {
+                                connection.close_stream(channel);
+                                break 'reconnect;
+                            }
+                            lock(&self.shared).last_seq = seq;
                         }
                     }
-                    Ok(ServerEvent::TerminalExit { code, .. }) => {
-                        connection.unregister_stream(channel);
+                    ServerEvent::TerminalExit { code, .. } => {
+                        connection.close_stream(channel);
                         self.stopped.store(true, Ordering::Release);
                         let _ = exit.send(code);
                         return;
                     }
-                    Ok(ServerEvent::TerminalError { .. }) => {
+                    ServerEvent::TerminalError { .. } => {
                         // The daemon no longer holds this session. Ending the wait marks the
                         // session disconnected, as a lost transport did before.
-                        connection.unregister_stream(channel);
+                        connection.close_stream(channel);
                         self.stopped.store(true, Ordering::Release);
                         let _ = exit.send(None);
                         return;
                     }
-                    Ok(_) => {}
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        if self.endpoint.is_closed() {
-                            break 'reconnect;
-                        }
-                    }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    _ => {}
+                }
+                if return_credit
+                    && connection
+                        .send_on_wait(channel, || Message::StreamCredit)
+                        .is_err()
+                {
+                    connection.close_stream(channel);
+                    // Events accepted before the failure can still be consumed in order.
+                    return_credit = false;
                 }
             }
-            connection.unregister_stream(channel);
+            if return_credit {
+                connection.close_stream(channel);
+            }
             lock(&self.shared).attached = None;
             if self.endpoint.is_closed() {
                 break;
             }
             std::thread::sleep(RETRY_DELAY);
         }
+        lock(&self.shared).attached = None;
         self.stopped.store(true, Ordering::Release);
         let _ = exit.send(None);
     }

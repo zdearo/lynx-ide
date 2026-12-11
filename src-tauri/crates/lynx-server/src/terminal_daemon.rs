@@ -9,6 +9,8 @@ use lynx_pty_daemon::client::{self, Client};
 use lynx_pty_daemon::message::{Message, Request as DaemonRequest};
 use lynx_pty_daemon::server::{VERSION_FILE, daemon_dir, is_running};
 
+pub const DAEMON_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+stream-backpressure");
+
 const ANSWER_WAIT: Duration = Duration::from_secs(5);
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -55,8 +57,7 @@ fn exchange(client: &mut Client, request: &DaemonRequest) -> Result<Message, Str
 /// the SSH session dropping, so it gets its own session and no inherited terminal.
 pub fn ensure(dir: &Path) -> Result<(), String> {
     if is_running(dir) {
-        let version = std::fs::read_to_string(dir.join(VERSION_FILE)).unwrap_or_default();
-        if version.trim() == crate::RELEASE {
+        if current_version(dir) {
             return Ok(());
         }
         // Another server version's daemon: use it while it holds sessions, replace it when empty.
@@ -188,5 +189,18 @@ pub fn kill(session: &str) -> Result<(), String> {
 /// A client attached to the daemon for streaming one session's output. `None` when no daemon
 /// runs: attaching never starts one, because a session can only exist in a running daemon.
 pub fn attach_client() -> Result<Client, String> {
-    connect(&dir())
+    let dir = dir();
+    if current_version(&dir) {
+        Client::connect_bounded(&dir, crate::protocol::STREAM_WINDOW)
+            .map_err(|error| error.to_string())
+    } else {
+        // Older daemons silently detach overflowing clients. Keep draining their sockets
+        // until the daemon can be upgraded without ending a running session.
+        connect(&dir)
+    }
+}
+
+fn current_version(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(VERSION_FILE))
+        .is_ok_and(|version| version.trim() == DAEMON_VERSION)
 }

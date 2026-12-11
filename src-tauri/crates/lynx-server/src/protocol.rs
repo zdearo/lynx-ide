@@ -7,7 +7,12 @@ use serde_json::Value;
 
 use crate::rpc::{Request, RpcFailure};
 
-pub const VERSION: u32 = 4;
+mod event_credit;
+pub use event_credit::EventCredit;
+
+pub const VERSION: u32 = 5;
+/// Maximum number of unconsumed events on each terminal or tunnel channel.
+pub const STREAM_WINDOW: usize = 32;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -55,6 +60,14 @@ pub enum Message {
         path: String,
     },
     WatchStop,
+    /// Returns one event slot after the desktop consumes a stream event.
+    StreamCredit,
+    /// Returns one upload slot after the server writes tunnel data to its local socket.
+    TunnelCredit,
+    /// Abandons a stream and wakes any producer waiting for credit.
+    StreamAbort,
+    /// Ends a stream whose event delivery could not continue.
+    StreamFailed,
     /// Attaches to a terminal the host's PTY daemon runs; its events follow on this channel.
     /// `after_seq` is the last output batch the client already saw (0 for a fresh attach).
     TerminalAttach {

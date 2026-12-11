@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::rpc::{Request, RpcFailure};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +47,75 @@ pub enum Message {
         request: Box<Request>,
     },
     Response(Result<Value, RpcFailure>),
+    /// Server-push on a stream channel: worktree changes from the host watcher, and a
+    /// terminal's snapshot, output and exit from the host's PTY daemon.
+    Event(ServerEvent),
+    /// Starts watching a worktree on the host; `WorktreeChanged` events follow on this channel.
+    WatchSubscribe {
+        path: String,
+    },
+    WatchStop,
+    /// Attaches to a terminal the host's PTY daemon runs; its events follow on this channel.
+    /// `after_seq` is the last output batch the client already saw (0 for a fresh attach).
+    TerminalAttach {
+        session: String,
+        after_seq: u32,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalWrite {
+        data: String,
+    },
+    TerminalResize {
+        cols: u16,
+        rows: u16,
+    },
+    TerminalKill,
+    TerminalDetach,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+pub enum ServerEvent {
+    WatchChanged {
+        directories: Vec<String>,
+        everything: bool,
+        git: bool,
+    },
+    WatchError {
+        message: String,
+    },
+    TerminalSnapshot {
+        session: String,
+        data: String,
+        last_seq: u32,
+        pid: Option<u32>,
+    },
+    TerminalOutput {
+        session: String,
+        seq: u32,
+        data: String,
+    },
+    TerminalExit {
+        session: String,
+        code: Option<i32>,
+    },
+    TerminalError {
+        session: String,
+        message: String,
+    },
+}
+
+impl ServerEvent {
+    pub fn terminal_session(&self) -> Option<&str> {
+        match self {
+            Self::TerminalSnapshot { session, .. }
+            | Self::TerminalOutput { session, .. }
+            | Self::TerminalExit { session, .. }
+            | Self::TerminalError { session, .. } => Some(session),
+            Self::WatchChanged { .. } | Self::WatchError { .. } => None,
+        }
+    }
 }
 
 impl Frame {

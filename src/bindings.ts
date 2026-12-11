@@ -1297,14 +1297,13 @@ export type HookInstallStatus = {
 
 export type HostSetupManager = "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk";
 
-export type HostSetupPackage = "git" | "python3" | "tmux";
+export type HostSetupPackage = "git" | "gh";
 
 export type HostSetupPrivilege = "root" | "sudo" | "sudoPrompt" | "manual";
 
 export type HostSetupReport = {
 	git: RequirementState,
-	python3: RequirementState,
-	tmux: RequirementState,
+	gh: RequirementState,
 	manager: HostSetupManager | null,
 	privilege: HostSetupPrivilege,
 	result: HostSetupResult,

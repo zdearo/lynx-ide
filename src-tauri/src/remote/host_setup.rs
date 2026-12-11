@@ -1,4 +1,4 @@
-//! Initial host preparation before Python, Git or tmux are available.
+//! Initial host preparation before Git is available: Git is required, the GitHub CLI optional.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -39,16 +39,14 @@ impl Drop for InstallGuard {
 #[serde(rename_all = "camelCase")]
 pub enum HostSetupPackage {
     Git,
-    Python3,
-    Tmux,
+    Gh,
 }
 
 impl HostSetupPackage {
     fn token(self) -> &'static str {
         match self {
             Self::Git => "git",
-            Self::Python3 => "python3",
-            Self::Tmux => "tmux",
+            Self::Gh => "gh",
         }
     }
 }
@@ -95,8 +93,7 @@ enum HostSetupResult {
 #[serde(rename_all = "camelCase")]
 pub struct HostSetupReport {
     git: RequirementState,
-    python3: RequirementState,
-    tmux: RequirementState,
+    gh: RequirementState,
     manager: Option<HostSetupManager>,
     privilege: HostSetupPrivilege,
     result: HostSetupResult,
@@ -117,7 +114,7 @@ pub(super) fn install(
 
 fn validate_approved(approved: &[HostSetupPackage]) -> Result<(), String> {
     if approved.is_empty()
-        || approved.len() > 3
+        || approved.len() > 2
         || approved
             .iter()
             .enumerate()
@@ -142,7 +139,7 @@ fn interactive_invocation(
 ) -> Result<RemoteTerminalInvocation, String> {
     validate_approved(approved)?;
     let mut command = ssh::command(alias)?;
-    // This is a one-shot installer, not a shell and not a tmux session.
+    // This is a one-shot installer, not a shell.
     // Sudo reads its own non-echoed password from the remote PTY.
     command.args([
         "-o",
@@ -228,9 +225,9 @@ fn parse_report(bytes: &[u8]) -> Option<HostSetupReport> {
     // protocol line, and never surface arbitrary remote text as a command.
     let mut records = response
         .lines()
-        .filter_map(|line| line.strip_prefix("LYNX_HOST_SETUP_V2 "));
+        .filter_map(|line| line.strip_prefix("LYNX_HOST_SETUP_V3 "));
     let fields: Vec<_> = records.next()?.split_ascii_whitespace().collect();
-    let [git, python, tmux, manager, privilege, result] = fields.as_slice() else {
+    let [git, gh, manager, privilege, result] = fields.as_slice() else {
         return None;
     };
     if records.next().is_some() {
@@ -247,8 +244,7 @@ fn parse_report(bytes: &[u8]) -> Option<HostSetupReport> {
     }
     Some(HostSetupReport {
         git: requirement(git)?,
-        python3: requirement(python)?,
-        tmux: requirement(tmux)?,
+        gh: requirement(gh)?,
         manager: match *manager {
             "none" => None,
             "apt" => Some(HostSetupManager::Apt),
@@ -282,29 +278,26 @@ mod tests {
 
     #[test]
     fn setup_protocol_ignores_a_banner_and_reads_tool_states() {
-        let report = parse_report(
-            b"Welcome\nLYNX_HOST_SETUP_V2 ready outdated missing apt manual checked\n",
-        )
-        .unwrap();
-        assert_eq!(report.python3, RequirementState::Outdated);
-        assert_eq!(report.tmux, RequirementState::Missing);
+        let report =
+            parse_report(b"Welcome\nLYNX_HOST_SETUP_V3 ready missing apt manual checked\n")
+                .unwrap();
+        assert_eq!(report.git, RequirementState::Ready);
+        assert_eq!(report.gh, RequirementState::Missing);
         assert_eq!(report.manager, Some(HostSetupManager::Apt));
         assert_eq!(report.privilege, HostSetupPrivilege::Manual);
     }
 
     #[test]
     fn setup_protocol_rejects_unexpected_fields_and_duplicate_records() {
-        assert!(
-            parse_report(b"LYNX_HOST_SETUP_V2 ready ready ready apt sudo checked extra").is_none()
-        );
-        let first = "LYNX_HOST_SETUP_V2 ready ready ready apt sudo checked";
+        assert!(parse_report(b"LYNX_HOST_SETUP_V3 ready ready apt sudo checked extra").is_none());
+        let first = "LYNX_HOST_SETUP_V3 ready ready apt sudo checked";
         assert!(parse_report(format!("{first}\n{first}").as_bytes()).is_none());
-        assert!(parse_report(b"LYNX_HOST_SETUP_V2 ready ready ready curl root checked").is_none());
+        assert!(parse_report(b"LYNX_HOST_SETUP_V3 ready ready curl root checked").is_none());
     }
 
     #[test]
     fn interactive_install_requests_a_pty_with_a_fixed_command_not_a_shell() {
-        let launch = interactive_invocation("lynx-box", &[HostSetupPackage::Tmux]).unwrap();
+        let launch = interactive_invocation("lynx-box", &[HostSetupPackage::Gh]).unwrap();
         assert!(launch.args.iter().any(|arg| arg == "-tt"));
         assert!(
             launch
@@ -317,15 +310,15 @@ mod tests {
                 .args
                 .last()
                 .unwrap()
-                .ends_with(" lynx-setup install_interactive tmux")
+                .ends_with(" lynx-setup install_interactive gh")
         );
-        assert!(interactive_invocation("-oBad", &[HostSetupPackage::Tmux]).is_err());
-        assert!(interactive_invocation("lynx-box", &[HostSetupPackage::Tmux; 2]).is_err());
+        assert!(interactive_invocation("-oBad", &[HostSetupPackage::Gh]).is_err());
+        assert!(interactive_invocation("lynx-box", &[HostSetupPackage::Gh; 2]).is_err());
     }
 
     #[test]
-    #[ignore = "requires a disposable authenticated SSH fixture without tmux in PATH"]
-    fn vacant_ssh_host_reports_missing_tmux_before_registering_a_project() {
+    #[ignore = "requires a disposable authenticated SSH fixture"]
+    fn vacant_ssh_host_reports_ready_git_before_registering_a_project() {
         let path = std::env::var("LYNX_REMOTE_SSH_FIXTURE").expect("fixture JSON path");
         let fixture: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -333,8 +326,6 @@ mod tests {
         assert_eq!(alias, "lynx-fixture-alpha", "only test loopback hosts");
         let report = check(alias).expect("SSH setup helper runs before a project is configured");
         assert_eq!(report.git, RequirementState::Ready);
-        assert_eq!(report.python3, RequirementState::Ready);
-        assert_eq!(report.tmux, RequirementState::Missing);
         assert_eq!(report.result, HostSetupResult::Checked);
 
         // Git is already present: this exercises the exact interactive SSH
@@ -349,7 +340,7 @@ mod tests {
             24,
             move |e| tx.send(e).is_ok(),
         )
-        .expect("the installation PTY does not need tmux");
+        .expect("the installation PTY opened");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {

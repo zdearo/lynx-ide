@@ -24,6 +24,12 @@ pub(super) fn state(profile: &Path) -> RemoteState {
     RemoteState::new(profile.to_path_buf(), Arc::new(database), resources())
 }
 
+pub(super) fn endpoint(
+    host: &RemoteHost,
+) -> Result<Arc<crate::remote::server_connection::Endpoint>, String> {
+    servers().endpoint(host)
+}
+
 pub(super) fn inspect(host: &RemoteHost, path: &str) -> Result<RemoteCheckout, String> {
     servers()
         .endpoint(host)?

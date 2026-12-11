@@ -5,20 +5,24 @@ use std::time::Duration;
 use tauri::AppHandle;
 use tauri_specta::Event;
 
+use lynx_server::protocol::ServerEvent;
+
 use crate::changes::change_tracker::{
     ChangeTracker, ChangeVersions, WorktreeChangesChanged, keep_reading,
 };
 use crate::error::AppError;
 use crate::remote::RemoteState;
+use crate::remote::server_connection::WatchHandle;
 use crate::workspace::workspace_service::WorkspaceService;
 use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::worktree_events::WorktreeChanged;
-use super::worktree_watcher::{ChangeSink, WorktreeWatcher};
+use super::{ChangeSink, WorktreeWatcher};
 
 /// How often the changes are read again when no native watch runs: the only way to notice them.
 const UNWATCHED_INTERVAL: Duration = Duration::from_secs(4);
-/// With a native watch, the timer only catches what the watch cannot see: ignored folders, a remote.
+/// With a native watch (here or on the remote host), the timer only catches what the watch
+/// cannot see: ignored folders. The remote worktree's events come over the server channel.
 const WATCHED_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The one worktree being watched: the one on screen.
@@ -34,6 +38,7 @@ struct Watching {
     /// Dropping it stops the timer; the native watch stops with `_watcher`.
     _timer: Sender<()>,
     _watcher: Option<WorktreeWatcher>,
+    _remote_watch: Option<Arc<WatchHandle>>,
 }
 
 impl WatchState {
@@ -67,48 +72,63 @@ impl WatchState {
         {
             return Ok(None);
         }
-        let WorktreeTarget::Local(_) = target else {
+        if let WorktreeTarget::Remote(_, saved, endpoint) = target {
+            // Stop the old watch first: the host keeps only this subscription.
             *active = None;
             let changes_app = app.clone();
-            let file_status = Mutex::new(Vec::new());
             let key = reported.clone();
+            let reader_remote = Arc::clone(&remote);
             let tracker = Arc::new(ChangeTracker::new(
                 reported.clone(),
                 Arc::new(move |change| {
-                    // Refresh normal Files listings only when Git detects changed paths.
-                    // Polling alone does not cause a directory reload every few seconds.
-                    let mut paths = file_status.lock().unwrap_or_else(PoisonError::into_inner);
-                    let current: Vec<_> = change
-                        .files
-                        .iter()
-                        .map(|file| (file.path.clone(), file.staged, file.unstaged))
-                        .collect();
-                    if current != *paths {
-                        *paths = current;
-                        let _ = (WorktreeChanged {
-                            worktree_path: change.worktree_path.clone(),
-                            directories: Vec::new(),
-                            everything: true,
-                            git: change.git,
-                        })
-                        .emit(&changes_app);
-                    }
                     let _ = change.emit(&changes_app);
                 }),
                 self.versions.clone(),
-                Box::new(move || WorktreeTarget::poll_changes(&remote, &key)),
+                Box::new(move || WorktreeTarget::read_changes_for_key(&reader_remote, &key)),
             ));
-            let timer = keep_reading(Arc::clone(&tracker), UNWATCHED_INTERVAL, true);
+
+            let watch_tracker = Arc::clone(&tracker);
+            let watch_app = app.clone();
+            let event_path = reported.clone();
+            let sink: Arc<dyn Fn(ServerEvent) + Send + Sync> = Arc::new(move |event| match event {
+                ServerEvent::WatchChanged {
+                    directories,
+                    everything,
+                    git,
+                } => {
+                    let _ = (WorktreeChanged {
+                        worktree_path: event_path.clone(),
+                        directories,
+                        everything,
+                        git,
+                    })
+                    .emit(&watch_app);
+                    if let Err(error) = watch_tracker.publish_watched_change(git) {
+                        log::error!("could not read the worktree's changes: {error}");
+                    }
+                }
+                ServerEvent::WatchError { message } => {
+                    log::warn!("the remote watcher stopped: {message}");
+                }
+                _ => {}
+            });
+            let remote_watch = endpoint.watch(saved.checkout.path.clone(), sink);
+            let timer = keep_reading(Arc::clone(&tracker), WATCHED_INTERVAL, false);
+
             *active = Some(Watching {
                 reported,
                 tracker: Arc::clone(&tracker),
                 _timer: timer,
                 _watcher: None,
+                _remote_watch: Some(remote_watch),
             });
-            // SSH latency must not hold the selection lock and stall switching to another worktree.
+            // Stored first, then the lock drops: the first read goes over SSH and must not
+            // stall switching to another worktree. It is returned, not sent: the screen
+            // takes it before it listens for events. The slow timer is the safety net for
+            // what the watch cannot see.
             drop(active);
             return tracker.read(false);
-        };
+        }
 
         let root = workspace.resolve_worktree(&reported)?;
         // Stop the old watch first: two native watchers on one worktree would report twice.
@@ -129,7 +149,7 @@ impl WatchState {
         let watch_app = app.clone();
         let sink: ChangeSink = Arc::new(move |change| {
             let git = change.git;
-            let _ = change.emit(&watch_app);
+            let _ = WorktreeChanged::from(&change).emit(&watch_app);
             if let Err(error) = watch_tracker.publish_watched_change(git) {
                 log::error!("could not read the worktree's changes: {error}");
             }
@@ -150,6 +170,7 @@ impl WatchState {
             tracker,
             _timer: timer,
             _watcher: watcher,
+            _remote_watch: None,
         });
         let change = first?;
         Ok(change)

@@ -39,7 +39,7 @@ O caso Vite navega por dois túneis reais, salva um arquivo via SSH e verifica
 que a página certa recebe a atualização via WebSocket sem recarregar. Depois,
 derruba só um SSH e confirma que o túnel retoma no mesmo endereço, preserva
 rota, query, hash e dados locais da página, e volta a receber HMR sem afetar
-o outro host. Isso não substitui a validação do `tmux` e do CEF com um
+o outro host. Isso não substitui a validação do CEF com um
 desktop nativo nem a verificação em hosts físicos diferentes.
 
 O cenário `git-sync.py` clona de um Git origin descartável e autenticado por SSH e cria worktrees independentes nos dois hosts. O teste sem SSH de `lynx-server` exercita o handshake, framing, Files, status, stage, commit e a recuperação de um resultado ainda sem ACK.
@@ -64,14 +64,11 @@ python3 e2e/remote/github-pr.py
 O teste Git faz commit, push, pull e testa proteções num repositório real
 descartável. O teste PR usa servidores SSH reais e um `gh` simulado no host;
 nenhum repositório ou conta do GitHub é acessado. A retomada do terminal tem
-um cenário SSH que verifica identidade e estado da sessão com o substituto
-isolado de `tmux` em `e2e/remote/tmux-fixture.py` quando o espaço de teste não
-permite que um servidor `tmux` real abra seu socket.
+um cenário SSH que verifica identidade e estado da sessão no daemon PTY do host.
 
 ## Reconexão do terminal do canvas
 
-Para validar com uma instalação real de tmux (3.3 ou mais recente), suba o
-fixture com `--host-pty` e execute só o caso de persistência:
+Suba o fixture com `--host-pty` e execute só o caso de persistência:
 
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib \
@@ -79,12 +76,9 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib \
   -- --ignored --test-threads=1 --nocapture
 ```
 
-Em contêineres que não permitem o socket Unix do tmux, inicie o fixture com
-`--host-pty --tmux-fixture`. Continua usando OpenSSH autenticado, PTYs
-reais, shell/processo persistente e Git local nos dois hosts descartáveis.
-O comando tmux nesse caso é um dublê de teste; isso não valida a renderização
-do tmux real. Em produção o host precisa de tmux, e o histórico anterior
-à reconexão fica no histórico do painel remoto (modo de cópia do tmux: `Ctrl+b`, depois `[`).
+O terminal remoto roda no daemon PTY do host (subido pelo `lynx-server`),
+sobrevive à queda da conexão SSH e é reanexado sozinho, com o replay das
+saídas perdidas pelo número de sequência. Em produção não há tmux.
 
 ### Workers do Team
 
@@ -113,6 +107,6 @@ pelo relay, pelo mesmo canal SSH.
 
 ## Preparação inicial de hosts
 
-`python3 e2e/remote/host-setup.py` valida o helper POSIX com executáveis de teste (não usa o APT do sistema). Cobre check sem instalar, falta de permissão, filtro de pacotes de APT/DNF/YUM/Pacman/Zypper/APK, sudo, versões, falha do socket e repetição sem reinstalar as dependências. `node e2e/remote/host-surface.mjs` valida o mesmo onboarding, os estados de falha/rechecagem, o terminal de sudo e o botão Connect em Chromium com IPC simulado; configure `CHROME_PATH` se necessário.
+`python3 e2e/remote/host-setup.py` valida o helper POSIX com executáveis de teste (não usa o APT do sistema). Cobre check sem instalar, falta de permissão, filtro de pacotes de APT/DNF/YUM/Pacman/Zypper/APK, sudo, versões e repetição sem reinstalar as dependências. `node e2e/remote/host-surface.mjs` valida o mesmo onboarding, os estados de falha/rechecagem, o terminal de sudo e o botão Connect em Chromium com IPC simulado; configure `CHROME_PATH` se necessário.
 
-Para testar o diagnóstico pelo OpenSSH, suba o fixture com `--host-pty`, num ambiente sem `tmux` e sem `--tmux-fixture`. Adicione o `bin` do fixture ao PATH, aponte `LYNX_REMOTE_SSH_FIXTURE` para seu `fixture.json` e execute o teste Rust `vacant_ssh_host_reports_missing_tmux_before_registering_a_project` com `--ignored`.
+Para testar o diagnóstico pelo OpenSSH, suba o fixture com `--host-pty`. Adicione o `bin` do fixture ao PATH, aponte `LYNX_REMOTE_SSH_FIXTURE` para seu `fixture.json` e execute o teste Rust `vacant_ssh_host_reports_ready_git_before_registering_a_project` com `--ignored`.

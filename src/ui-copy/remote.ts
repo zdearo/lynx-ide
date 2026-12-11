@@ -53,12 +53,10 @@ export const remoteCopy = {
       "Install the missing tools with the host’s package manager, then check again.",
     copyCommand: "Copy command",
     copyFailed: "Clipboard unavailable. Select and copy the command instead.",
-    tmuxUnavailable:
-      "tmux was found but could not start a private test session. Check its installation and the host’s temporary directory, then check again.",
     toolUnavailable:
       "A tool was found but could not be run. Check it on the host, then check again.",
     done: "Done",
-    tools: { tmux: "tmux 3.3+", git: "Git 2.25+", python3: "Python 3.9+" },
+    tools: { git: "Git 2.25+", gh: "GitHub CLI (optional)" },
     requirement: {
       ready: "Ready",
       missing: "Missing",

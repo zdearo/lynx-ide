@@ -146,7 +146,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
     if (isSshWorktreeKey(session.worktreePath)) {
       // Closing is not just a local UI update: the host must confirm that
-      // tmux stopped. Keep the card and its Reconnect action on SSH failure.
+      // remote session ended. Keep the card and its Reconnect action on SSH failure.
       try {
         await unwrap(commands.closeTerminal(id));
       } catch (error) {

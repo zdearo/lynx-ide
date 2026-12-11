@@ -831,6 +831,18 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Remote worktree keys whose team has a worker with a session in the database.
+    pub fn remote_worker_worktrees(&self) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut query = connection.prepare(
+            "SELECT DISTINCT worktree FROM team_members
+             WHERE session_id IS NOT NULL AND worktree LIKE 'lynx-ssh:%'",
+        )?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     pub fn terminal_input_drafts(&self) -> Result<Vec<String>, DatabaseError> {
         let connection = self.lock();
         let mut query = connection.prepare(

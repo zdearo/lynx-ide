@@ -210,8 +210,9 @@ impl WorktreeTarget {
         }
     }
 
-    /// A poll checks the registration again so forgetting a host or checkout revokes the watch.
-    pub(crate) fn poll_changes(
+    /// Reads through a fresh resolution, so forgetting a host or checkout revokes the read:
+    /// the watcher on the host stopped, and this is only the safety-net re-read.
+    pub(crate) fn read_changes_for_key(
         remote: &RemoteState,
         key: &str,
     ) -> Result<ChangeSnapshot, AppError> {

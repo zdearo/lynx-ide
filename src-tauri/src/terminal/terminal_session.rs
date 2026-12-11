@@ -13,11 +13,11 @@ use portable_pty::{
 use serde::Serialize;
 use specta::Type;
 
+use super::ssh_workspace::RemoteTerminal;
 use crate::agents::activity::AgentStatus;
 use crate::agents::agent_monitor::{AgentInput, Foreground, ForegroundSource, MonitorLink};
 use crate::agents::harness::HarnessId;
 use crate::process::app_image_environment;
-use crate::remote::persistent_terminal::{NO_SESSION, PersistentTerminal};
 
 #[cfg(unix)]
 use super::foreground_job::command_line;
@@ -102,7 +102,7 @@ pub struct TerminalSession {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The daemon runs the process: ending it is a request to the daemon, not signals from here.
     daemon_owned: bool,
-    ssh: Option<PersistentTerminal>,
+    ssh: Option<RemoteTerminal>,
     /// The daemon froze the session; typing into it runs it again.
     hibernated: AtomicBool,
 }
@@ -185,22 +185,22 @@ impl TerminalSession {
         monitor: MonitorLink,
     ) -> Result<Self, TerminalError> {
         check_request(request)?;
-        let process = local_pty(request, false)?;
+        let process = local_pty(request)?;
         Self::start(id, request, sink, monitor, process)
     }
 
-    /// Runs the same session and PTY UI, but with OpenSSH as its only local process.
+    /// Runs the same session and PTY UI around a process the host's PTY daemon runs.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_ssh(
         id: String,
         worktree: &str,
         request: &SpawnRequest<'_>,
         sink: Arc<dyn TerminalEventSink>,
         monitor: MonitorLink,
-        target: PersistentTerminal,
+        process: PtyProcess,
+        target: RemoteTerminal,
         lifecycle: Arc<Mutex<()>>,
     ) -> Result<Self, TerminalError> {
-        check_request(request)?;
-        let process = local_pty(request, true)?;
         Self::start_in(
             id,
             worktree.to_owned(),
@@ -239,7 +239,7 @@ impl TerminalSession {
         sink: Arc<dyn TerminalEventSink>,
         monitor: MonitorLink,
         process: PtyProcess,
-        ssh: Option<(PersistentTerminal, Arc<Mutex<()>>)>,
+        ssh: Option<(RemoteTerminal, Arc<Mutex<()>>)>,
     ) -> Result<Self, TerminalError> {
         let PtyProcess {
             master,
@@ -341,7 +341,7 @@ impl TerminalSession {
         }
     }
 
-    pub(super) fn ssh_target(&self) -> Option<&PersistentTerminal> {
+    pub(super) fn ssh_target(&self) -> Option<&RemoteTerminal> {
         self.ssh.as_ref()
     }
 
@@ -464,7 +464,7 @@ impl TerminalSession {
 }
 
 /// A local PTY running the request's shell, as a session holds it.
-fn local_pty(request: &SpawnRequest<'_>, ssh: bool) -> Result<PtyProcess, TerminalError> {
+fn local_pty(request: &SpawnRequest<'_>) -> Result<PtyProcess, TerminalError> {
     let spawn_error = |error: &dyn std::fmt::Display| TerminalError::Spawn(error.to_string());
 
     let pair = native_pty_system()
@@ -476,26 +476,17 @@ fn local_pty(request: &SpawnRequest<'_>, ssh: bool) -> Result<PtyProcess, Termin
         })
         .map_err(|e| spawn_error(&e))?;
 
-    #[cfg(unix)]
-    if ssh {
-        super::ssh_workspace::prepare_pty(&*pair.master)?;
-    }
-
     let mut command = CommandBuilder::new(&request.shell.program);
     command.args(&request.shell.args);
     command.cwd(request.cwd);
-    if ssh {
-        super::ssh_workspace::configure_client(&mut command);
-    } else {
-        // Before the session's own variables, so an explicit request still wins.
-        app_image_environment::clean_terminal(&mut command);
-        command.env("TERM", "xterm-256color");
-        for (key, value) in SESSION_VARIABLES {
-            command.env(key, value);
-        }
-        for (key, value) in request.env {
-            command.env(key, value);
-        }
+    // Before the session's own variables, so an explicit request still wins.
+    app_image_environment::clean_terminal(&mut command);
+    command.env("TERM", "xterm-256color");
+    for (key, value) in SESSION_VARIABLES {
+        command.env(key, value);
+    }
+    for (key, value) in request.env {
+        command.env(key, value);
     }
 
     let mut child = pair
@@ -661,7 +652,7 @@ fn spawn_waiter(
             // Publish only after the old transport has drained and after a
             // concurrent Close has either confirmed the remote kill or failed.
             let _lifecycle = lifecycle.as_ref().map(|gate| SessionShared::lock(gate));
-            let disconnected = lifecycle.is_some() && !matches!(exit_code, Some(0 | NO_SESSION));
+            let disconnected = lifecycle.is_some() && exit_code != Some(0);
             shared
                 .ssh_disconnected
                 .store(disconnected, Ordering::Release);

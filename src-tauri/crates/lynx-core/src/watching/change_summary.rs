@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use super::worktree_events::WorktreeChanged;
+use super::WorktreeChange;
 
 /// More folders than this and the list stops being useful: the screen reads everything again.
 const MAX_LISTED_DIRECTORIES: usize = 200;
@@ -55,9 +55,9 @@ impl ChangeSummary {
         self.directories.is_empty() && !self.git && !self.ignore_rules
     }
 
-    pub fn into_event(self, worktree_path: &str) -> WorktreeChanged {
+    pub fn into_event(self, worktree_path: &str) -> WorktreeChange {
         let everything = self.ignore_rules || self.directories.len() > MAX_LISTED_DIRECTORIES;
-        WorktreeChanged {
+        WorktreeChange {
             worktree_path: worktree_path.to_owned(),
             directories: if everything {
                 Vec::new()

@@ -2762,6 +2762,8 @@ name = "lynx-core"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "ignore",
+ "notify",
  "rustix",
  "serde",
  "serde_json",
@@ -2843,6 +2845,8 @@ name = "lynx-server"
 version = "0.9.12"
 dependencies = [
  "lynx-core",
+ "lynx-pty-daemon",
+ "portable-pty",
  "rustix",
  "serde",
  "serde_json",

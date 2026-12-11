@@ -100,6 +100,8 @@ function sameRows(
         row.signingVersion === other.signingVersion &&
         row.enabled === other.enabled &&
         row.tested === other.tested &&
+        row.shared === other.shared &&
+        row.needsRepositoryAccess === other.needsRepositoryAccess &&
         row.recent.length === other.recent.length &&
         row.recent.every((receipt, index) => {
           const nextReceipt = other.recent[index];

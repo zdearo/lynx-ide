@@ -612,11 +612,13 @@ export function installMockTauri(scenario: string): void {
   // `restore` is the full mock plus a session that was open when the app quit.
   const triggerFixture = scenario === "triggers";
   const githubUnavailable = scenario === "github-unavailable";
+  const githubAccounts = scenario === "github-accounts";
   const full =
     scenario === "full" ||
     scenario === "restore" ||
     scenario === "linked" ||
     githubUnavailable ||
+    githubAccounts ||
     triggerFixture;
   const seeded =
     scenario === "empty" ? { repos: [], worktrees: {} } : seedRepos();
@@ -742,6 +744,15 @@ export function installMockTauri(scenario: string): void {
         },
       ]
     : [];
+  if (githubAccounts)
+    mockBots.push({
+      id: "scout",
+      name: "Scout",
+      color: "teal",
+      provider: "claude",
+      model: "sonnet",
+      team: null,
+    });
   let mockChannels: ChannelSummary[] = [];
   const mockChannelConversations = new Map<string, ChatMessage[]>();
   // The instructions and the conversation of each mock bot, by id, as the backend keeps them.
@@ -826,7 +837,8 @@ export function installMockTauri(scenario: string): void {
     });
   type DemoApp = "github" | "linear" | "sentry";
   const demoAccounts = new Map<string, { provider: DemoApp; label: string }>();
-  const demoAssignments = new Map<string, Map<string, string | null>>();
+  type DemoGrant = { id: string; label: string; canComment: boolean };
+  const demoAssignments = new Map<string, Map<string, DemoGrant[]>>();
   const demoFlows = new Map<
     string,
     {
@@ -852,7 +864,14 @@ export function installMockTauri(scenario: string): void {
       id,
       assigned: demoAssignments.get(bot)?.has(id) ?? false,
       officialGithub: account.provider === "github",
-      repository: demoAssignments.get(bot)?.get(id) ?? null,
+      repository: demoAssignments.get(bot)?.get(id)?.[0]?.label ?? null,
+      grants: demoAssignments.get(bot)?.get(id) ?? [],
+      usedBy:
+        bot === ""
+          ? mockBots
+              .filter((bot) => demoAssignments.get(bot.id)?.has(id))
+              .map((bot) => bot.name)
+          : [],
     })),
     prompt:
       Array.from(demoFlows.values()).find((flow) => flow.bot === bot) ?? null,
@@ -863,6 +882,28 @@ export function installMockTauri(scenario: string): void {
   const demoTriggerRows = new Map<string, TriggerView[]>();
   const demoTriggerRuns = new Map<string, TriggerRunView[]>();
   const demoRelayRows = new Map<string, ConnectionView[]>();
+  const demoWebhookGrants = new Map<string, string>();
+  const demoConnectionViews = (bot: string) =>
+    (demoRelayRows.get(bot) ?? []).map((row) => {
+      const pinned = demoWebhookGrants.get(row.id);
+      const hasGrant =
+        !pinned ||
+        demoAssignments
+          .get(bot)
+          ?.get("fixture-account-github")
+          ?.some((grant) => grant.id === pinned);
+      const source = !row.shared
+        ? row
+        : [...demoRelayRows.values()]
+            .flat()
+            .find((source) => !source.shared && source.url === row.url);
+      return {
+        ...row,
+        enabled: !!(source?.enabled && hasGrant),
+        tested: !!source?.tested,
+        ...(hasGrant ? {} : { needsRepositoryAccess: true }),
+      };
+    });
 
   const demoRelay = (
     id: string,
@@ -2928,7 +2969,7 @@ export function installMockTauri(scenario: string): void {
             revision: "fixture-revision",
           };
         case "bots_catalog": {
-          const bot = String(args.botId);
+          const bot = args.botId == null ? "" : String(args.botId);
           let remoteRevoked = false;
           const action = args.request as {
             action: string;
@@ -2937,6 +2978,7 @@ export function installMockTauri(scenario: string): void {
             code?: string;
             accountId?: string;
             repositoryId?: string | null;
+            canComment?: boolean;
           };
           if (action.action === "start" && action.provider) {
             const provider = action.provider;
@@ -2989,14 +3031,28 @@ export function installMockTauri(scenario: string): void {
           }
           if (action.accountId && demoAccounts.has(action.accountId)) {
             const assignments =
-              demoAssignments.get(bot) ?? new Map<string, string | null>();
+              demoAssignments.get(bot) ?? new Map<string, DemoGrant[]>();
             if (action.action === "assign") {
+              const chosen = demoRepositories.find(
+                (row) => row.id === action.repositoryId,
+              );
+              const existing = assignments.get(action.accountId) ?? [];
               assignments.set(
                 action.accountId,
-                demoRepositories.find((row) => row.id === action.repositoryId)
-                  ?.label ?? null,
+                chosen
+                  ? [
+                      ...existing.filter((grant) => grant.id !== chosen.id),
+                      { ...chosen, canComment: !!action.canComment },
+                    ]
+                  : [],
               );
               demoAssignments.set(bot, assignments);
+            } else if (action.action === "revokeRepository") {
+              const left = (assignments.get(action.accountId) ?? []).filter(
+                (grant) => grant.id !== action.repositoryId,
+              );
+              if (left.length) assignments.set(action.accountId, left);
+              else assignments.delete(action.accountId);
             } else if (action.action === "revoke")
               assignments.delete(action.accountId);
             else if (action.action === "disconnect") {
@@ -3081,12 +3137,60 @@ export function installMockTauri(scenario: string): void {
           });
         }
         case "bots_connections": {
-          if (!triggerFixture) return { connections: [], signingSecret: null };
           const bot = String(args.botId);
           const request = args.request as ConnectionAction;
           const connections = demoRelayRows.get(bot) ?? [];
           let signingSecret: string | null = null;
-          if (request.action === "create") {
+          if (
+            request.action === "reusableGitHubEvents" ||
+            request.action === "createGitHubEvents" ||
+            request.action === "attachGitHubEvents"
+          ) {
+            const key = "fixture-account-github";
+            const grant = demoAssignments
+              .get(bot)
+              ?.get(key)
+              ?.find((row) => row.id === request.repositoryId);
+            if (!grant)
+              throw {
+                kind: "changeRefused",
+                message: "Grant this bot access to that repository first.",
+              };
+            const choices = [...demoRelayRows.values()]
+              .flat()
+              .filter(
+                (row) =>
+                  row.kind === "githubEvents" &&
+                  !row.shared &&
+                  row.repo === grant.label &&
+                  !connections.some((link) => link.url === row.url),
+              );
+            if (request.action === "reusableGitHubEvents")
+              return { connections: choices, signingSecret: null };
+            if (request.action === "createGitHubEvents") {
+              const row = demoRelay(
+                crypto.randomUUID(),
+                "githubEvents",
+                grant.label,
+                false,
+              );
+              connections.push({ ...row, relay: request.relay });
+              demoWebhookGrants.set(row.id, grant.id);
+              signingSecret = "fixture-github-signing-secret";
+            } else {
+              const existing = choices.find(
+                (row) => row.id === request.sourceId,
+              );
+              if (!existing)
+                throw {
+                  kind: "changeRefused",
+                  message: "Connection not found.",
+                };
+              const id = crypto.randomUUID();
+              connections.push({ ...existing, id, shared: true });
+              demoWebhookGrants.set(id, grant.id);
+            }
+          } else if (request.action === "create") {
             connections.push({
               ...demoRelay(
                 crypto.randomUUID(),
@@ -3129,7 +3233,10 @@ export function installMockTauri(scenario: string): void {
           demoRelayRows.set(bot, connections);
           if (request.action !== "list")
             void emit("bot-connections-changed", { bot });
-          return structuredClone({ connections, signingSecret });
+          return structuredClone({
+            connections: demoConnectionViews(bot),
+            signingSecret,
+          });
         }
         case "bots_execution_settings":
           return {

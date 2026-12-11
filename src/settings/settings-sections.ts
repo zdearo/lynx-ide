@@ -8,6 +8,7 @@ import {
   HouseIcon,
   LockIcon,
   PaletteIcon,
+  PlugsConnectedIcon,
   RobotIcon,
   SlidersIcon,
   SparkleIcon,
@@ -75,6 +76,7 @@ export const SETTINGS_SECTIONS: Record<SettingsSectionId, SettingsSection> = {
     ],
   },
   bots: { icon: RobotIcon },
+  connections: { icon: PlugsConnectedIcon },
   browser: {
     icon: GlobeIcon,
     tabs: [
@@ -98,7 +100,14 @@ export const SETTINGS_GROUPS: readonly {
   { sections: ["overview"] },
   {
     label: page.workspace,
-    sections: ["terminal", "projects", "agents", "bots", "browser"],
+    sections: [
+      "terminal",
+      "projects",
+      "agents",
+      "bots",
+      "connections",
+      "browser",
+    ],
   },
   { label: page.application, sections: ["system", "advanced", "updates"] },
 ];
@@ -162,6 +171,13 @@ function target(
 }
 
 export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
+  target(
+    "connections",
+    undefined,
+    "settings-connected-apps",
+    page.sections.connections.label,
+    "github linear sentry app oauth conectores integrações",
+  ),
   target(
     "terminal",
     "appearance",

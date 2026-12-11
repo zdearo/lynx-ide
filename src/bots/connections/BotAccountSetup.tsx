@@ -3,14 +3,21 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   CheckCircleIcon,
+  GitBranchIcon,
   InfoIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 
-import { commands, type CatalogView } from "@/bindings";
+import {
+  commands,
+  type CatalogAccountView,
+  type CatalogView,
+} from "@/bindings";
 import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import { GitHubRepositoryPicker } from "@/bots/connections/GitHubRepositoryPicker";
 import type { AppProvider } from "@/bots/connections/bot-catalog-model";
-import type { useBotCatalog } from "@/bots/connections/use-bot-catalog";
+import { useBotCatalog } from "@/bots/connections/use-bot-catalog";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
   DialogDescription,
@@ -20,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 import { CaretDownIcon } from "@/components/icons/line-icons";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { botCatalog } from "@/ui-copy/bot-catalog";
@@ -27,6 +35,7 @@ import { botTriggers } from "@/ui-copy/bot-triggers";
 
 const text = botCatalog.account;
 const hint = "text-meta leading-relaxed text-muted-foreground";
+type Catalog = ReturnType<typeof useBotCatalog>;
 
 export function BotAccountDisconnectResult({
   provider,
@@ -116,347 +125,113 @@ function GitHubSteps({ step }: { step: number }) {
   );
 }
 
-export function BotAccountSetup({
+function AccountSignIn({
   provider,
   catalog,
-  onBack,
-  onClose,
-  onGithubRelay,
-  onGithubEvents,
+  onConnected,
 }: {
   provider: AppProvider;
-  catalog: ReturnType<typeof useBotCatalog>;
-  onBack: () => void;
-  onClose: () => void;
-  onGithubRelay: () => void;
-  onGithubEvents: () => void;
+  catalog: Catalog;
+  onConnected?: () => void;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), [provider]);
-  const repositoryId = useId();
-  const [connectionCode, setConnectionCode] = useState("");
-  const [repository, setRepository] = useState("");
-  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
-  const [disconnectResult, setDisconnectResult] = useState<{
-    provider: AppProvider;
-    remoteRevoked: boolean;
-    official: boolean;
-  }>();
-  const [repoSource, setRepoSource] = useState<{
-    accountId: string;
-    rows: CatalogView["repositories"];
-  }>();
-  const [loadingRepositories, setLoadingRepositories] = useState(false);
-  const { view, busy, problem, initialError, run, reopen } = catalog;
+  const [code, setCode] = useState("");
+  const { view, initialError, problem, busy, run, reopen } = catalog;
   const github = provider === "github";
-  const account = view?.accounts.find((item) => item.provider === provider);
   const prompt = view?.prompt;
   const ownPrompt = prompt?.provider === provider ? prompt : null;
-  const name = botCatalog.providers[provider].label;
-  const officialAvailable = github && view?.officialGithubReady;
-  const githubAccess = account?.officialGithub
-    ? text.officialGitHubGrant
-    : text.providerGrant.github;
-  const repositories =
-    repoSource && repoSource.accountId === account?.id
-      ? repoSource.rows
-      : undefined;
-  const repoSelected = repositories?.some((item) => item.id === repository);
-  const trimmedCode = connectionCode.trim();
-  const codeReady = /^[a-zA-Z0-9_-]{43}$/.test(trimmedCode);
-  const step = account ? 2 : ownPrompt ? 1 : 0;
-  const description =
-    confirmDisconnect && account
-      ? github
-        ? account.officialGithub
-          ? text.officialDisconnectHint
-          : text.disconnectGitHubHint
-        : text.disconnectHint
-      : account
-        ? account.assigned
-          ? github
-            ? text.githubGrantedHint
-            : text.reviewHint
-          : github
-            ? text.githubGrantHint
-            : text.preGrantHint
-        : github && ownPrompt
-          ? text.officialConnectionCodeHint
-          : github
-            ? text.githubIntro
-            : text.intro;
-
-  async function loadRepositories(accountId: string) {
-    setLoadingRepositories(true);
-    try {
-      const next = await run({ action: "repositories", accountId });
-      if (!next) return;
-      setRepoSource({ accountId, rows: next.repositories });
-      setRepository((current) =>
-        next.repositories.some((row) => row.id === current) ? current : "",
-      );
-    } finally {
-      setLoadingRepositories(false);
-    }
-  }
-
-  async function finishGithub(flowId: string) {
-    if (!codeReady || busy) return;
-    const next = await run({
-      action: "finishGitHub",
-      flowId,
-      code: trimmedCode,
-    });
-    const linked = next?.accounts.find((item) => item.provider === "github");
-    if (!linked) return;
-    setConnectionCode("");
-    if (!linked.assigned) await loadRepositories(linked.id);
-  }
-
+  const unavailable = github && view && !view.officialGithubReady;
+  const connected = view?.accounts.find(
+    (account) => account.provider === provider,
+  );
+  const codeReady = /^[a-zA-Z0-9_-]{43}$/.test(code.trim());
+  const notify = useRef(onConnected);
+  useEffect(() => {
+    notify.current = onConnected;
+  }, [onConnected]);
+  useEffect(() => {
+    if (connected) notify.current?.();
+  }, [connected]);
   return (
-    <>
-      <DialogHeader className={github ? "pr-7" : undefined}>
-        {github ? (
-          <div className="flex items-center gap-3">
-            <div className="grid size-9 shrink-0 place-items-center rounded-lg border border-sidebar-border bg-card">
-              <BotConnectorMark entry="github" className="size-5" />
-            </div>
-            <div className="min-w-0 space-y-1.5">
-              <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
-                {name}
-              </DialogTitle>
-              <DialogDescription>{description}</DialogDescription>
-            </div>
-          </div>
-        ) : (
-          <>
-            <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
-              {name}
-            </DialogTitle>
-            <DialogDescription>{description}</DialogDescription>
-          </>
-        )}
-      </DialogHeader>
-      {github &&
-        !confirmDisconnect &&
-        !account?.assigned &&
-        (officialAvailable || ownPrompt) && <GitHubSteps step={step} />}
-      {initialError && (
-        <p role="alert" className="text-meta text-destructive">
-          {text.loadError}
-        </p>
+    <div className="grid min-w-0 gap-3">
+      {github && !unavailable && !connected && view && (
+        <GitHubSteps step={ownPrompt ? 1 : 0} />
       )}
       {problem && (
         <p role="alert" className="text-meta text-destructive">
           {problem}
         </p>
       )}
-      {!account && !ownPrompt && disconnectResult?.provider === provider && (
-        <BotAccountDisconnectResult {...disconnectResult} />
-      )}
-      {confirmDisconnect && account ? (
-        <div className="grid gap-3 rounded-md border border-sidebar-border bg-card/50 p-3">
-          <h3 className="text-nested font-medium">{text.disconnectTitle}</h3>
-          <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => setConfirmDisconnect(false)}
-            >
-              {text.cancelDisconnect}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={async () => {
-                const next = await run({
-                  action: "disconnect",
-                  accountId: account.id,
-                });
-                if (
-                  !next ||
-                  next.accounts.some((item) => item.id === account.id)
-                )
-                  return;
-                setDisconnectResult({
-                  provider,
-                  remoteRevoked: next.remoteRevoked,
-                  official: account.officialGithub,
-                });
-                setRepository("");
-                setRepoSource(undefined);
-                setConfirmDisconnect(false);
-              }}
-            >
-              {text.disconnect}
-            </Button>
-          </div>
+      {initialError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-meta text-destructive">
+            {text.loadError}
+          </p>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={busy}
+            onClick={() => void run({ action: "list" })}
+          >
+            {text.retry}
+          </Button>
         </div>
-      ) : account ? (
-        <div className="grid min-w-0 gap-3">
-          <dl className="grid min-w-0 gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
-            <div className="grid min-w-0 gap-0.5">
-              <dt className={hint}>{text.account}</dt>
-              <dd className="break-all text-ui font-medium">{account.label}</dd>
-            </div>
-            <div className="grid min-w-0 gap-0.5">
-              <dt className={hint}>{text.grants}</dt>
-              <dd className="break-all text-nested">
-                {account.assigned
-                  ? account.repository || text.providerGrant[provider]
-                  : text.noGrant}
-              </dd>
-            </div>
-          </dl>
-          {account.assigned ? (
-            <div className="grid gap-1.5">
-              <p
-                role="status"
-                className="flex items-center gap-1.5 text-nested"
-              >
-                <CheckCircleIcon aria-hidden="true" className="size-4" />
-                {text.granted}
-              </p>
-              {github && <p className={hint}>{githubAccess}</p>}
-              {!account.officialGithub && (
-                <p className={hint}>{text.onlyChat}</p>
-              )}
-            </div>
-          ) : github ? (
-            <div className="grid min-w-0 gap-2">
-              {repositories?.length ? (
-                <>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor={repositoryId}
-                      className="text-nested font-medium"
-                    >
-                      {text.repository}
-                    </label>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={busy || loadingRepositories}
-                      onClick={() => void loadRepositories(account.id)}
-                    >
-                      {text.refreshRepositories}
-                    </Button>
-                  </div>
-                  <GitHubRepositoryPicker
-                    id={repositoryId}
-                    value={repository}
-                    repositories={repositories}
-                    disabled={busy || loadingRepositories}
-                    onChange={setRepository}
-                  />
-                </>
-              ) : loadingRepositories ? (
-                <p role="status" className={hint}>
-                  {text.loadingRepositories}
-                </p>
-              ) : (
-                <div className="grid gap-2">
-                  {repositories && (
-                    <p role="status" className={hint}>
-                      {text.noRepositories}
-                    </p>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="w-fit"
-                    disabled={busy}
-                    onClick={() => void loadRepositories(account.id)}
-                  >
-                    {repositories
-                      ? text.refreshRepositories
-                      : text.loadRepositories}
-                  </Button>
-                </div>
-              )}
-              <p className={hint}>{githubAccess}</p>
-            </div>
-          ) : (
-            <p className={hint}>{text.providerGrant[provider]}</p>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            {account.assigned ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  setRepository("");
-                  setRepoSource(undefined);
-                  void run({ action: "revoke", accountId: account.id });
-                }}
-              >
-                {text.revoke}
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                disabled={busy || (github && !repoSelected)}
-                onClick={() =>
-                  void run({
-                    action: "assign",
-                    accountId: account.id,
-                    repositoryId: github ? repository : null,
-                  })
-                }
-              >
-                {text.grant}
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setConfirmDisconnect(true)}
-            >
-              {text.disconnect}
-            </Button>
+      ) : connected ? (
+        <p role="status" className={hint}>
+          {text.signedInWithoutAccess}
+        </p>
+      ) : unavailable ? (
+        <div className="flex gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+          <InfoIcon
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+          <div className="grid gap-1">
+            <p className="text-nested font-medium">{text.githubUnavailable}</p>
+            <p className={hint}>{text.officialGitHubUnavailable}</p>
           </div>
         </div>
       ) : ownPrompt ? (
         <form
-          className="grid min-w-0 gap-3"
-          onSubmit={(event) => {
+          className="grid gap-3"
+          onSubmit={async (event) => {
             event.preventDefault();
-            if (ownPrompt.needsConnectionCode) void finishGithub(ownPrompt.id);
-            else if (!busy) void run({ action: "poll", flowId: ownPrompt.id });
+            if (busy || (ownPrompt.needsConnectionCode && !codeReady)) return;
+            const next = await run(
+              ownPrompt.needsConnectionCode
+                ? {
+                    action: "finishGitHub",
+                    flowId: ownPrompt.id,
+                    code: code.trim(),
+                  }
+                : { action: "poll", flowId: ownPrompt.id },
+            );
+            if (next?.accounts.some((account) => account.provider === provider))
+              setCode("");
           }}
         >
           {ownPrompt.needsConnectionCode ? (
-            <label className="grid gap-1.5 text-nested font-medium">
-              {text.officialConnectionCode}
-              <Input
-                value={connectionCode}
-                onChange={(event) =>
-                  setConnectionCode(event.currentTarget.value)
-                }
-                placeholder={text.officialConnectionCodePlaceholder}
-                className="font-mono font-normal"
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                maxLength={48}
-                required
-                disabled={busy}
-              />
-            </label>
+            <>
+              <p className={hint}>{text.officialConnectionCodeHint}</p>
+              <label className="grid gap-1.5 text-nested font-medium">
+                {text.officialConnectionCode}
+                <Input
+                  value={code}
+                  onChange={(event) => setCode(event.currentTarget.value)}
+                  placeholder={text.officialConnectionCodePlaceholder}
+                  className="font-mono font-normal"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  maxLength={48}
+                  required
+                  disabled={busy}
+                />
+              </label>
+            </>
           ) : (
-            <div className="grid gap-1 rounded-md border border-sidebar-border bg-card/50 p-3">
-              <p role="status" className="text-nested font-medium">
-                {text.pending}
-              </p>
-              <p className={hint}>{text.redirectHint}</p>
-            </div>
+            <p role="status" className={hint}>
+              {text.redirectHint}
+            </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -483,7 +258,7 @@ export function BotAccountSetup({
               size="sm"
               disabled={busy}
               onClick={() => {
-                setConnectionCode("");
+                setCode("");
                 void run({ action: "cancel", flowId: ownPrompt.id });
               }}
             >
@@ -491,58 +266,457 @@ export function BotAccountSetup({
             </Button>
           </div>
         </form>
+      ) : prompt ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className={hint}>{text.otherSignIn}</p>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void run({ action: "cancel", flowId: prompt.id })}
+          >
+            {text.cancel}
+          </Button>
+        </div>
       ) : (
-        <div className="grid min-w-0 gap-3">
-          {github && view && !officialAvailable ? (
-            <div className="flex gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
-              <InfoIcon
+        <Button
+          type="button"
+          size="sm"
+          className="w-fit"
+          disabled={busy || !view}
+          onClick={() => void run({ action: "start", provider })}
+        >
+          {github ? text.githubConnect : text.connect} <ArrowUpRightIcon />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function AccountHeader({
+  provider,
+  description,
+}: {
+  provider: AppProvider;
+  description: string;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus(), [provider]);
+  return (
+    <DialogHeader className="pr-7">
+      <div className="flex items-center gap-3">
+        <div className="grid size-9 shrink-0 place-items-center rounded-lg border border-sidebar-border bg-card">
+          <BotConnectorMark entry={provider} className="size-5" />
+        </div>
+        <div className="min-w-0 space-y-1.5">
+          <DialogTitle ref={heading} tabIndex={-1} className="outline-none">
+            {botCatalog.providers[provider].label}
+          </DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </div>
+      </div>
+    </DialogHeader>
+  );
+}
+
+export function ProfileAccountSetup({
+  provider,
+  catalog,
+  onClose,
+}: {
+  provider: AppProvider;
+  catalog: Catalog;
+  onClose: () => void;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const [result, setResult] = useState<{
+    official: boolean;
+    remoteRevoked: boolean;
+  }>();
+  const account = catalog.view?.accounts.find(
+    (item) => item.provider === provider,
+  );
+  const { busy, run } = catalog;
+  const disconnectHint =
+    provider === "github"
+      ? account?.officialGithub
+        ? text.officialDisconnectHint
+        : text.disconnectGitHubHint
+      : text.disconnectHint;
+  return (
+    <>
+      <AccountHeader
+        provider={provider}
+        description={confirm && account ? disconnectHint : text.profileIntro}
+      />
+      {!account ? (
+        <>
+          {result && (
+            <BotAccountDisconnectResult provider={provider} {...result} />
+          )}
+          <AccountSignIn
+            provider={provider}
+            catalog={catalog}
+            onConnected={() => setResult(undefined)}
+          />
+        </>
+      ) : (
+        <div className="grid gap-3">
+          <div className="flex min-w-0 items-start justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+            <div className="min-w-0">
+              <p className="truncate text-ui font-medium">{account.label}</p>
+              <p className={hint}>{text.usedBy(account.usedBy.length)}</p>
+              {account.usedBy.length > 0 && (
+                <p className="break-words text-nested">
+                  {account.usedBy.join(", ")}
+                </p>
+              )}
+            </div>
+            <span className="text-meta text-muted-foreground">
+              {text.connected}
+            </span>
+          </div>
+          {catalog.problem && (
+            <p role="alert" className="text-meta text-destructive">
+              {catalog.problem}
+            </p>
+          )}
+          {confirm && (
+            <p className="text-nested font-medium">{text.disconnectTitle}</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {confirm && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => setConfirm(false)}
+              >
+                {text.cancelDisconnect}
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant={confirm ? "destructive" : "outline"}
+              disabled={busy}
+              onClick={async () => {
+                if (!confirm) {
+                  setConfirm(true);
+                  return;
+                }
+                const next = await run({
+                  action: "disconnect",
+                  accountId: account.id,
+                });
+                if (
+                  !next ||
+                  next.accounts.some((item) => item.id === account.id)
+                )
+                  return;
+                setConfirm(false);
+                setResult({
+                  official: account.officialGithub,
+                  remoteRevoked: next.remoteRevoked,
+                });
+              }}
+            >
+              {text.disconnect}
+            </Button>
+          </div>
+        </div>
+      )}
+      <DialogFooter>
+        <Button variant="outline" onClick={onClose} disabled={busy}>
+          {text.close}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+function InlineAccountSignIn({
+  provider,
+  refresh,
+}: {
+  provider: AppProvider;
+  refresh: () => void;
+}) {
+  const catalog = useBotCatalog(null);
+  return (
+    <AccountSignIn
+      provider={provider}
+      catalog={catalog}
+      onConnected={refresh}
+    />
+  );
+}
+
+function RepositoryGrants({
+  catalog,
+  account,
+}: {
+  catalog: Catalog;
+  account: CatalogAccountView;
+}) {
+  const id = useId();
+  const permissionId = useId();
+  const [rows, setRows] = useState<CatalogView["repositories"]>();
+  const [repository, setRepository] = useState("");
+  const [canComment, setCanComment] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const { run, busy } = catalog;
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      void run({ action: "repositories", accountId: account.id }).then(
+        (next) => {
+          if (next) setRows(next.repositories);
+          setLoading(false);
+        },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [account.id, run]);
+
+  const choices = rows?.filter(
+    (row) => !account.grants.some((grant) => grant.id === row.id),
+  );
+  return (
+    <div className="grid min-w-0 gap-3" data-bot-repository-grants>
+      {account.grants.length > 0 && (
+        <ul
+          aria-label={text.grants}
+          className="divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+        >
+          {account.grants.map((grant) => (
+            <li
+              key={grant.id}
+              className="flex min-w-0 items-center gap-2 p-2.5"
+            >
+              <GitBranchIcon
                 aria-hidden="true"
                 className="size-4 shrink-0 text-muted-foreground"
               />
-              <div className="grid gap-1">
-                <p className="text-nested font-medium">
-                  {text.githubUnavailable}
+              <div className="min-w-0 flex-1">
+                <p
+                  className="truncate text-nested font-medium"
+                  title={grant.label}
+                >
+                  {grant.label}
                 </p>
-                <p className={hint}>{text.officialGitHubUnavailable}</p>
+                <p className={hint}>
+                  {grant.canComment ? text.readAndComment : text.readOnly}
+                </p>
               </div>
-            </div>
-          ) : (
-            <>
-              {officialAvailable && (
-                <p className={hint}>{text.officialGitHubGrant}</p>
+              {account.officialGithub && (
+                <Switch
+                  aria-label={text.commentFor(grant.label)}
+                  checked={grant.canComment}
+                  disabled={busy}
+                  onCheckedChange={(allowed) =>
+                    void run({
+                      action: "assign",
+                      accountId: account.id,
+                      repositoryId: grant.id,
+                      canComment: allowed,
+                    })
+                  }
+                />
               )}
-              <Button
-                type="button"
-                size="sm"
-                className="w-fit"
-                disabled={busy || !view || !!prompt}
-                onClick={() => {
-                  setDisconnectResult(undefined);
-                  void run({ action: "start", provider });
-                }}
+              <TooltipIconButton
+                label={text.revokeRepository(grant.label)}
+                disabled={busy}
+                onClick={() =>
+                  void run({
+                    action: "revokeRepository",
+                    accountId: account.id,
+                    repositoryId: grant.id,
+                  })
+                }
               >
-                {github ? text.githubConnect : text.connect}{" "}
-                <ArrowUpRightIcon />
-              </Button>
-            </>
-          )}
-          {prompt && <p className={hint}>{text.otherSignIn}</p>}
-          {!github && !prompt && <p className={hint}>{text.tls}</p>}
-          {initialError && (
+                <XIcon />
+              </TooltipIconButton>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="grid gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor={id} className="text-nested font-medium">
+            {text.repository}
+          </label>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={busy || loading}
+            onClick={async () => {
+              setLoading(true);
+              try {
+                const next = await run({
+                  action: "repositories",
+                  accountId: account.id,
+                });
+                if (next) setRows(next.repositories);
+              } finally {
+                setLoading(false);
+              }
+            }}
+          >
+            {text.refreshRepositories}
+          </Button>
+        </div>
+        {loading && !rows ? (
+          <p role="status" className={hint}>
+            {text.loadingRepositories}
+          </p>
+        ) : choices?.length ? (
+          <>
+            <GitHubRepositoryPicker
+              id={id}
+              value={repository}
+              repositories={choices}
+              disabled={busy}
+              onChange={setRepository}
+            />
+            {account.officialGithub && (
+              <div className="flex items-center justify-between gap-3 rounded-md border border-sidebar-border px-3 py-2">
+                <label htmlFor={permissionId} className="text-nested">
+                  {text.allowComments}
+                </label>
+                <Switch
+                  id={permissionId}
+                  checked={canComment}
+                  disabled={busy}
+                  onCheckedChange={setCanComment}
+                />
+              </div>
+            )}
             <Button
               type="button"
-              variant="outline"
-              size="xs"
+              size="sm"
               className="w-fit"
-              disabled={busy}
-              onClick={() => void run({ action: "list" })}
+              disabled={busy || !choices.some((row) => row.id === repository)}
+              onClick={async () => {
+                const next = await run({
+                  action: "assign",
+                  accountId: account.id,
+                  repositoryId: repository,
+                  canComment,
+                });
+                if (next) {
+                  setRepository("");
+                  setCanComment(false);
+                }
+              }}
             >
-              {text.retry}
+              {text.grant}
             </Button>
-          )}
-        </div>
+          </>
+        ) : rows ? (
+          <p role="status" className={hint}>
+            {rows.length ? text.allGranted : text.noRepositories}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function BotAccountSetup({
+  provider,
+  catalog,
+  onBack,
+  onClose,
+  onGithubRelay,
+  onGithubEvents,
+}: {
+  provider: AppProvider;
+  catalog: Catalog;
+  onBack: () => void;
+  onClose: () => void;
+  onGithubRelay: () => void;
+  onGithubEvents: () => void;
+}) {
+  const { view, busy, problem, initialError, run } = catalog;
+  const account = view?.accounts.find((item) => item.provider === provider);
+  const github = provider === "github";
+  return (
+    <>
+      <AccountHeader
+        provider={provider}
+        description={account ? text.botGrantIntro : text.botConnectIntro}
+      />
+      {problem && (
+        <p role="alert" className="text-meta text-destructive">
+          {problem}
+        </p>
       )}
-      {github && !confirmDisconnect && !ownPrompt && (
+      {initialError ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-meta text-destructive">
+            {text.loadError}
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void run({ action: "list" })}
+          >
+            {text.retry}
+          </Button>
+        </div>
+      ) : !view ? null : account ? (
+        <>
+          <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+            <p className="truncate text-nested font-medium">{account.label}</p>
+            <span className="shrink-0 text-meta text-muted-foreground">
+              {text.profileBadge}
+            </span>
+          </div>
+          {github ? (
+            <RepositoryGrants
+              key={account.id}
+              catalog={catalog}
+              account={account}
+            />
+          ) : (
+            <div className="grid gap-2">
+              <p className={hint}>{text.providerGrant[provider]}</p>
+              <p role="status" className={hint}>
+                {account.assigned ? text.granted : text.noGrant}
+              </p>
+              <Button
+                size="sm"
+                className="w-fit"
+                variant={account.assigned ? "outline" : "default"}
+                disabled={busy}
+                onClick={() =>
+                  void run(
+                    account.assigned
+                      ? { action: "revoke", accountId: account.id }
+                      : {
+                          action: "assign",
+                          accountId: account.id,
+                          repositoryId: null,
+                          canComment: false,
+                        },
+                  )
+                }
+              >
+                {account.assigned ? text.revoke : text.grant}
+              </Button>
+            </div>
+          )}
+        </>
+      ) : (
+        <InlineAccountSignIn
+          provider={provider}
+          refresh={() => void run({ action: "list" })}
+        />
+      )}
+      {github && (
         <details className="group min-w-0 border-t border-sidebar-border pt-2">
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-md py-1.5 text-nested text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
             {text.githubWebhookOptions}

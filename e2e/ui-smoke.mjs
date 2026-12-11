@@ -9509,7 +9509,7 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 });
 
-await session("?mock=full", 1440, 900, async (p) => {
+await session("?mock=github-accounts", 1440, 900, async (p) => {
   await runGitHubConnection(p);
   check(
     "GitHub official sign-in and keyboard repository selection require an explicit grant",

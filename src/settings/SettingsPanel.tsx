@@ -15,6 +15,7 @@ import { useConfigStore } from "@/config/config-store";
 import { AgentsSettings } from "@/settings/AgentsSettings";
 import { BotsSettings } from "@/settings/BotsSettings";
 import { BrowserSettings, EngineSetting } from "@/settings/BrowserSettings";
+import { ConnectionsSettings } from "@/settings/ConnectionsSettings";
 import { GitSettings } from "@/settings/GitSettings";
 import { NotificationsSettings } from "@/settings/NotificationsSettings";
 import { OrchestrationSettings } from "@/settings/OrchestrationSettings";
@@ -77,6 +78,8 @@ export function SettingsPanel({
           <BotsSettings />
         </Card>
       );
+    case "connections":
+      return <ConnectionsSettings />;
     case "browser":
       return route.tab === "engine" ? (
         <Card>

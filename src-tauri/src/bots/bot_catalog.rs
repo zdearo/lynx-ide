@@ -18,8 +18,8 @@ use uuid::Uuid;
 
 use crate::error::{IpcError, IpcErrorKind};
 
-use super::bot_connections::{create_incarnation, read_incarnation};
-use super::bot_folder::BotFolder;
+use super::bot_connections::{BotConnections, create_incarnation, read_incarnation};
+use super::bot_folder::{self, BotFolder};
 use super::catalog_mcp_oauth::{self as oauth, CatalogApp, OAuthGrant};
 use lynx_github::broker_client::{BrokerClient, FilePage, Login, RepoSelection, Review};
 use lynx_github::catalog_github::{
@@ -110,6 +110,12 @@ pub enum CatalogRequest {
     Assign {
         account_id: String,
         repository_id: Option<String>,
+        #[serde(default)]
+        can_comment: bool,
+    },
+    RevokeRepository {
+        account_id: String,
+        repository_id: String,
     },
     Revoke {
         account_id: String,
@@ -139,6 +145,16 @@ struct CatalogAccountView {
     assigned: bool,
     official_github: bool,
     repository: Option<String>,
+    grants: Vec<CatalogGrantView>,
+    used_by: Vec<String>,
+}
+
+#[derive(Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+struct CatalogGrantView {
+    id: String,
+    label: String,
+    can_comment: bool,
 }
 
 #[derive(Clone, Serialize, Type)]
@@ -194,6 +210,24 @@ struct ScopedRepository {
     label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     official: Option<OfficialScope>,
+    // Existing official grants already included comments. New grants explicitly opt in.
+    #[serde(default = "legacy_comment_access")]
+    can_comment: bool,
+    #[serde(default)]
+    webhook_generation: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct GitEventGrant {
+    account_id: String,
+    selector: String,
+    generation: String,
+    pub(super) repository: u64,
+    pub(super) name: String,
+}
+
+fn legacy_comment_access() -> bool {
+    true
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,22 +401,62 @@ impl BotCatalog {
 
     fn view(&self, owner: Option<&str>) -> Result<CatalogView, String> {
         let saved = self.load()?;
+        let known_bots: Vec<_> = if owner.is_none() && !saved.assignments.is_empty() {
+            bot_folder::list(&self.bots)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|bot| {
+                    self.owner(&bot.id, false)
+                        .ok()
+                        .flatten()
+                        .map(|marker| (marker, bot.name))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let accounts = saved
             .accounts
             .into_iter()
             .map(|account| {
-                let assignment = saved.assignments.iter().find(|grant| {
-                    Some(grant.owner.as_str()) == owner && grant.account_id == account.id
-                });
+                let assigned: Vec<_> = saved
+                    .assignments
+                    .iter()
+                    .filter(|grant| {
+                        Some(grant.owner.as_str()) == owner && grant.account_id == account.id
+                    })
+                    .collect();
+                let mut grants: Vec<_> = assigned
+                    .iter()
+                    .filter_map(|grant| {
+                        let repo = grant.repository.as_ref()?;
+                        Some(CatalogGrantView {
+                            id: ScopedRepository::selector(repo.installation, repo.repository),
+                            label: repo.label.clone(),
+                            can_comment: repo.official.is_some() && repo.can_comment,
+                        })
+                    })
+                    .collect();
+                grants.sort_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
+                let used_by = known_bots
+                    .iter()
+                    .filter(|(owner, _)| {
+                        saved
+                            .assignments
+                            .iter()
+                            .any(|grant| grant.account_id == account.id && grant.owner == *owner)
+                    })
+                    .map(|(_, name)| name.clone())
+                    .collect();
                 CatalogAccountView {
                     id: account.id,
                     label: account.label,
                     provider: account.provider,
-                    assigned: assignment.is_some(),
+                    assigned: !assigned.is_empty(),
                     official_github: matches!(account.secret, Secret::GithubOfficial { .. }),
-                    repository: assignment
-                        .and_then(|grant| grant.repository.as_ref())
-                        .map(|repo| repo.label.clone()),
+                    repository: grants.first().map(|repo| repo.label.clone()),
+                    grants,
+                    used_by,
                 }
             })
             .collect();
@@ -395,12 +469,35 @@ impl BotCatalog {
         })
     }
 
-    async fn handle(&self, bot: &str, request: CatalogRequest) -> Result<CatalogView, String> {
-        let create_owner = matches!(
+    async fn handle(
+        &self,
+        bot: Option<&str>,
+        request: CatalogRequest,
+    ) -> Result<CatalogView, String> {
+        // Account lifecycle is profile-wide; bot scope may only inspect and manage its own grants.
+        let account_action = matches!(
             &request,
-            CatalogRequest::Start { .. } | CatalogRequest::Assign { .. }
+            CatalogRequest::Start { .. }
+                | CatalogRequest::FinishGitHub { .. }
+                | CatalogRequest::Poll { .. }
+                | CatalogRequest::Cancel { .. }
+                | CatalogRequest::Disconnect { .. }
         );
-        let owner = self.owner(bot, create_owner)?;
+        let bot_action = matches!(
+            &request,
+            CatalogRequest::Assign { .. }
+                | CatalogRequest::Revoke { .. }
+                | CatalogRequest::RevokeRepository { .. }
+        );
+        if account_action && bot.is_some() || bot_action && bot.is_none() {
+            return Err("Manage accounts in Settings and grant access from a bot.".into());
+        }
+        let owner = bot
+            .map(|id| self.owner(id, matches!(&request, CatalogRequest::Assign { .. })))
+            .transpose()?
+            .flatten();
+        // Incarnations are hexadecimal, so the profile flow cannot collide with a bot.
+        const PROFILE: &str = "profile";
         match request {
             CatalogRequest::List => {
                 let mut view = self.view(owner.as_deref())?;
@@ -408,14 +505,13 @@ impl BotCatalog {
                 expire(&mut flows);
                 view.prompt = flows
                     .values()
-                    .filter(|f| Some(f.owner.as_str()) == owner.as_deref())
+                    .filter(|f| bot.is_none() && f.owner == PROFILE)
                     .max_by_key(|f| f.began)
                     .map(|f| f.prompt.clone());
                 Ok(view)
             }
             CatalogRequest::Start { provider } => {
-                let owner = owner.as_deref().ok_or(CHANGED)?;
-                let mut view = self.view(Some(owner))?;
+                let mut view = self.view(None)?;
                 if view
                     .accounts
                     .iter()
@@ -423,11 +519,10 @@ impl BotCatalog {
                 {
                     return Err("Disconnect the existing account before signing in again.".into());
                 }
-                view.prompt = Some(self.start(owner, provider).await?);
+                view.prompt = Some(self.start(PROFILE, provider).await?);
                 Ok(view)
             }
             CatalogRequest::FinishGitHub { flow_id, code } => {
-                let owner = owner.as_deref().ok_or(CHANGED)?;
                 // Only one finish can consume the one-time pairing at once.
                 let _serial = self.starting.lock().await;
                 let pending = {
@@ -435,7 +530,7 @@ impl BotCatalog {
                     expire(&mut flows);
                     flows
                         .get(&flow_id)
-                        .filter(|flow| flow.owner == owner)
+                        .filter(|flow| flow.owner == PROFILE)
                         .and_then(|flow| flow.official.clone())
                         .ok_or("The sign-in expired. Start it again.")?
                 };
@@ -457,23 +552,16 @@ impl BotCatalog {
                     Self::revoke_secret(&secret).await;
                     return Err(CHANGED.into());
                 }
-                self.save_login(
-                    bot,
-                    owner,
-                    CatalogProvider::Github,
-                    linked.identity.login,
-                    secret,
-                )
-                .await
+                self.save_login(CatalogProvider::Github, linked.identity.login, secret)
+                    .await
             }
             CatalogRequest::Poll { flow_id } => {
-                let owner = owner.as_deref().ok_or(CHANGED)?;
                 let (flow, result) = {
                     let mut flows = self.flows.lock().map_err(|_| STORE_ERROR)?;
                     expire(&mut flows);
                     let flow = flows
                         .get_mut(&flow_id)
-                        .filter(|flow| flow.owner == owner)
+                        .filter(|flow| flow.owner == PROFILE)
                         .ok_or("The sign-in expired. Start it again.")?;
                     let answer = flow
                         .answer
@@ -482,7 +570,7 @@ impl BotCatalog {
                     let result = match answer.try_recv() {
                         Ok(result) => result,
                         Err(oneshot::error::TryRecvError::Empty) => {
-                            let mut v = self.view(Some(owner))?;
+                            let mut v = self.view(None)?;
                             v.prompt = Some(flow.prompt.clone());
                             return Ok(v);
                         }
@@ -493,14 +581,13 @@ impl BotCatalog {
                     (flows.remove(&flow_id).ok_or(CHANGED)?, result)
                 };
                 let (label, secret) = result?;
-                self.save_login(bot, owner, flow.prompt.provider, label, secret)
-                    .await
+                self.save_login(flow.prompt.provider, label, secret).await
             }
             CatalogRequest::Cancel { flow_id } => {
                 let mut flows = self.flows.lock().map_err(|_| STORE_ERROR)?;
                 if flows
                     .get(&flow_id)
-                    .is_some_and(|flow| Some(flow.owner.as_str()) == owner.as_deref())
+                    .is_some_and(|flow| flow.owner == PROFILE)
                 {
                     flows.remove(&flow_id);
                 }
@@ -525,10 +612,12 @@ impl BotCatalog {
             CatalogRequest::Assign {
                 account_id,
                 repository_id,
+                can_comment,
             } => {
+                let bot = bot.ok_or(CHANGED)?;
                 let owner = owner.as_deref().ok_or(CHANGED)?;
                 let account = self.account(&account_id)?;
-                let repository = match (&account.provider, repository_id) {
+                let mut repository = match (&account.provider, repository_id) {
                     (CatalogProvider::Github, Some(id)) => {
                         let (installation, repository) = ScopedRepository::parse(&id)?;
                         let (row, official) = match self.live_secret(&account_id).await? {
@@ -567,6 +656,8 @@ impl BotCatalog {
                             installation,
                             repository,
                             label: row.full_name,
+                            can_comment: can_comment && official.is_some(),
+                            webhook_generation: unique_id(),
                             official,
                         })
                     }
@@ -584,7 +675,39 @@ impl BotCatalog {
                         if !saved.accounts.iter().any(|a| a.id == account_id) {
                             return Err(CHANGED.into());
                         }
-                        let retired = take_assignment(saved, owner, &account_id);
+                        if let Some(repo) = repository.as_mut()
+                            && let Some(previous) = saved
+                                .assignments
+                                .iter()
+                                .filter(|row| row.owner == owner && row.account_id == account_id)
+                                .filter_map(|row| row.repository.as_ref())
+                                .find(|row| {
+                                    row.installation == repo.installation
+                                        && row.repository == repo.repository
+                                })
+                        {
+                            repo.webhook_generation
+                                .clone_from(&previous.webhook_generation);
+                        }
+                        let retired = take_assignments(
+                            saved,
+                            owner,
+                            &account_id,
+                            repository
+                                .as_ref()
+                                .map(|repo| (repo.installation, repo.repository)),
+                        );
+                        if saved
+                            .assignments
+                            .iter()
+                            .filter(|row| row.owner == owner && row.account_id == account_id)
+                            .count()
+                            >= 32
+                        {
+                            return Err(
+                                "Remove a repository before adding another to this bot.".into()
+                            );
+                        }
                         saved.assignments.push(Assignment {
                             owner: owner.to_owned(),
                             account_id,
@@ -595,7 +718,7 @@ impl BotCatalog {
                 })();
                 match result {
                     Ok(retired) => {
-                        if let Some(scope) = retired {
+                        for scope in retired {
                             scope.revoke().await;
                         }
                     }
@@ -609,17 +732,19 @@ impl BotCatalog {
                 self.view(Some(owner))
             }
             CatalogRequest::Revoke { account_id } => {
-                let mut remote_revoked = false;
-                if let Some(owner) = owner.as_deref()
-                    && let Some(scope) =
-                        self.change(|saved| Ok(take_assignment(saved, owner, &account_id)))?
-                    && let Ok(client) = scope.client()
-                {
-                    remote_revoked = client.revoke(&scope.token).await;
-                }
-                let mut view = self.view(owner.as_deref())?;
-                view.remote_revoked = remote_revoked;
-                Ok(view)
+                self.revoke_grants(owner.as_deref(), &account_id, None)
+                    .await
+            }
+            CatalogRequest::RevokeRepository {
+                account_id,
+                repository_id,
+            } => {
+                self.revoke_grants(
+                    owner.as_deref(),
+                    &account_id,
+                    Some(ScopedRepository::parse(&repository_id)?),
+                )
+                .await
             }
             CatalogRequest::Disconnect { account_id } => {
                 // Detach locally before contacting a provider. Serialize with refresh so
@@ -649,46 +774,59 @@ impl BotCatalog {
         }
     }
 
+    async fn revoke_grants(
+        &self,
+        owner: Option<&str>,
+        account_id: &str,
+        repository: Option<(u64, u64)>,
+    ) -> Result<CatalogView, String> {
+        let mut revoked = false;
+        if let Some(owner) = owner {
+            let scopes =
+                self.change(|saved| Ok(take_assignments(saved, owner, account_id, repository)))?;
+            for scope in scopes {
+                if let Ok(client) = scope.client() {
+                    revoked |= client.revoke(&scope.token).await;
+                }
+            }
+        }
+        let mut view = self.view(owner)?;
+        view.remote_revoked = revoked;
+        Ok(view)
+    }
+
     async fn save_login(
         &self,
-        bot: &str,
-        owner: &str,
         provider: CatalogProvider,
         label: String,
         secret: Secret,
     ) -> Result<CatalogView, String> {
-        let result = (|| {
-            if self.owner(bot, false)?.as_deref() != Some(owner) {
-                return Err(CHANGED.into());
+        let result = self.change(|saved| {
+            if saved
+                .accounts
+                .iter()
+                .any(|account| account.provider == provider)
+            {
+                return Err(
+                    "An account was already connected. Disconnect it before replacing it.".into(),
+                );
             }
-            self.change(|saved| {
-                if saved
-                    .accounts
-                    .iter()
-                    .any(|account| account.provider == provider)
-                {
-                    return Err(
-                        "An account was already connected. Disconnect it before replacing it."
-                            .into(),
-                    );
-                }
-                saved.accounts.push(Account {
-                    id: unique_id(),
-                    version: unique_id(),
-                    label,
-                    provider,
-                    secret: secret.clone(),
-                });
-                Ok(())
-            })
-        })();
+            saved.accounts.push(Account {
+                id: unique_id(),
+                version: unique_id(),
+                label,
+                provider,
+                secret: secret.clone(),
+            });
+            Ok(())
+        });
         if let Err(error) = result {
             if matches!(&secret, Secret::GithubOfficial { .. }) {
                 Self::revoke_secret(&secret).await;
             }
             return Err(error);
         }
-        self.view(Some(owner))
+        self.view(None)
     }
 
     async fn start(&self, owner: &str, provider: CatalogProvider) -> Result<CatalogPrompt, String> {
@@ -846,26 +984,83 @@ impl BotCatalog {
         Ok(next)
     }
 
-    fn permissions(&self, owner: &str, provider: CatalogProvider) -> Result<Assignment, String> {
+    fn permission_matching(
+        &self,
+        owner: &str,
+        provider: CatalogProvider,
+        matches: impl Fn(&Assignment) -> bool,
+    ) -> Result<Assignment, String> {
         let saved = self.load()?;
-        saved
-            .assignments
-            .into_iter()
-            .find(|grant| {
-                grant.owner == owner
-                    && saved
-                        .accounts
-                        .iter()
-                        .any(|a| a.id == grant.account_id && a.provider == provider)
+        let mut candidates = saved.assignments.into_iter().filter(|grant| {
+            grant.owner == owner
+                && matches(grant)
+                && saved
+                    .accounts
+                    .iter()
+                    .any(|a| a.id == grant.account_id && a.provider == provider)
+        });
+        let chosen = candidates.next().ok_or(MISSING_GRANT)?;
+        if candidates.next().is_some() {
+            return Err("Choose the exact repository ID from your connected repositories.".into());
+        }
+        Ok(chosen)
+    }
+
+    fn permissions(
+        &self,
+        owner: &str,
+        provider: CatalogProvider,
+        selector: Option<&str>,
+    ) -> Result<Assignment, String> {
+        let pair = selector.map(ScopedRepository::parse).transpose()?;
+        self.permission_matching(owner, provider, |grant| {
+            pair.is_none_or(|pair| {
+                grant
+                    .repository
+                    .as_ref()
+                    .is_some_and(|repo| (repo.installation, repo.repository) == pair)
             })
-            .ok_or_else(|| MISSING_GRANT.to_owned())
+        })
+    }
+
+    pub(super) fn owns_webhook(&self, bot: &str, owner: &str) -> bool {
+        self.owner(bot, false).ok().flatten().as_deref() == Some(owner)
+    }
+
+    pub(super) fn webhook_grant(
+        &self,
+        owner: &str,
+        selector: &str,
+    ) -> Result<GitEventGrant, String> {
+        let grant = self.permissions(owner, CatalogProvider::Github, Some(selector))?;
+        let repo = grant.repository.ok_or(MISSING_GRANT)?;
+        Ok(GitEventGrant {
+            account_id: grant.account_id,
+            selector: selector.to_owned(),
+            generation: repo.webhook_generation,
+            repository: repo.repository,
+            name: repo.label,
+        })
+    }
+
+    pub(super) fn valid_webhook_grant(&self, owner: &str, grant: &GitEventGrant) -> bool {
+        self.webhook_grant(owner, &grant.selector).as_ref() == Ok(grant)
+    }
+
+    fn event_grant(&self, owner: &str, repository_id: u64) -> Result<Assignment, String> {
+        self.permission_matching(owner, CatalogProvider::Github, |grant| {
+            grant
+                .repository
+                .as_ref()
+                .is_some_and(|repo| repo.repository == repository_id)
+        })
     }
 
     pub fn tool_list(&self, bot: &str) -> Result<String, String> {
         let owner = self.owner(bot, false)?;
         let v = self.view(owner.as_deref())?;
         let rows: Vec<Value> = v.accounts.into_iter().filter(|a| a.assigned).map(|a| json!({
-            "provider": a.provider, "server": a.provider.oauth_app().map(CatalogApp::server_name), "repository": a.repository, "commentReviews": a.official_github,
+            "provider": a.provider, "server": a.provider.oauth_app().map(CatalogApp::server_name), "repository": a.repository, "repositories": a.grants, "commentReviews": a.grants.iter().any(|grant| grant.can_comment),
             "operations": operations(a.provider), "readOnly": true
         })).collect();
         Ok(json!({"connections": rows}).to_string())
@@ -880,7 +1075,7 @@ impl BotCatalog {
         page: Option<u32>,
     ) -> Result<String, String> {
         let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
-        let grant = self.permissions(&owner, CatalogProvider::Github)?;
+        let grant = self.event_grant(&owner, repository_id)?;
         let repo = grant
             .repository
             .as_ref()
@@ -945,7 +1140,7 @@ impl BotCatalog {
         }
         .map_err(|_| "The pull request response could not be read.")?;
         if self.owner(bot, false)?.as_deref() != Some(owner.as_str())
-            || self.permissions(&owner, CatalogProvider::Github)? != grant
+            || self.event_grant(&owner, repository_id)? != grant
         {
             return Err(MISSING_GRANT.into());
         }
@@ -958,12 +1153,12 @@ impl BotCatalog {
         repository_id: u64,
     ) -> Result<Option<OfficialScope>, String> {
         let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
-        let grant = self.permissions(&owner, CatalogProvider::Github)?;
-        Ok(grant
-            .repository
-            .filter(|repo| repo.repository == repository_id)
-            .ok_or(MISSING_GRANT)?
-            .official)
+        let grant = self.event_grant(&owner, repository_id)?;
+        let repo = grant.repository.ok_or(MISSING_GRANT)?;
+        if repo.official.is_some() && !repo.can_comment {
+            return Err("This bot has read-only access to this repository.".into());
+        }
+        Ok(repo.official)
     }
 
     pub(super) fn uses_official_scope(
@@ -984,10 +1179,18 @@ impl BotCatalog {
             .ok_or_else(|| MISSING_GRANT.into())
     }
 
-    fn direct_scope(&self, bot: &str) -> Result<(ScopedRepository, OfficialScope), String> {
+    fn direct_scope(
+        &self,
+        bot: &str,
+        selector: Option<&str>,
+        write: bool,
+    ) -> Result<(ScopedRepository, OfficialScope), String> {
         let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
-        let grant = self.permissions(&owner, CatalogProvider::Github)?;
+        let grant = self.permissions(&owner, CatalogProvider::Github, selector)?;
         let repo = grant.repository.ok_or(MISSING_GRANT)?;
+        if write && !repo.can_comment {
+            return Err("This bot has read-only access to this repository.".into());
+        }
         let scope = repo
             .official
             .clone()
@@ -998,10 +1201,11 @@ impl BotCatalog {
     pub(super) async fn direct_pull(
         &self,
         bot: &str,
+        selector: Option<&str>,
         number: u64,
         page: Option<u32>,
     ) -> Result<String, String> {
-        let (repo, scope) = self.direct_scope(bot)?;
+        let (repo, scope) = self.direct_scope(bot, selector, false)?;
         let client = scope.client()?;
         let details = client.pull(&scope.token, number).await?;
         if details.repository.id != repo.repository
@@ -1025,7 +1229,7 @@ impl BotCatalog {
             ),
         }
         .map_err(|_| "Could not read the pull request.")?;
-        if self.direct_scope(bot)?.1.generation != scope.generation {
+        if self.direct_scope(bot, selector, false)?.1.generation != scope.generation {
             return Err(CHANGED.into());
         }
         Ok(result)
@@ -1034,17 +1238,18 @@ impl BotCatalog {
     pub(super) async fn prepare_review(
         &self,
         bot: &str,
+        selector: Option<&str>,
         review: Review,
     ) -> Result<PreparedGitHubReview, String> {
         check_review_draft(&review.revision, &review.draft)?;
-        let (repo, scope) = self.direct_scope(bot)?;
+        let (repo, scope) = self.direct_scope(bot, selector, true)?;
         let details = scope.client()?.pull(&scope.token, review.number).await?;
         if details.repository.id != repo.repository
             || details.repository.installation_id != repo.installation
             || details.number != review.number
             || details.state != "open"
             || details.revision != review.revision
-            || self.direct_scope(bot)?.1.generation != scope.generation
+            || self.direct_scope(bot, selector, true)?.1.generation != scope.generation
         {
             return Err("The repository or pull request changed. Read it again first.".into());
         }
@@ -1060,10 +1265,22 @@ impl BotCatalog {
         bot: &str,
         prepared: PreparedGitHubReview,
     ) -> Result<GitHubPublishedReview, String> {
-        let (_, scope) = self.direct_scope(bot)?;
-        if scope.generation != prepared.generation {
-            return Err("The GitHub grant changed. Prepare a new review before publishing.".into());
-        }
+        let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
+        let scope = self
+            .permission_matching(&owner, CatalogProvider::Github, |grant| {
+                grant.repository.as_ref().is_some_and(|repo| {
+                    repo.can_comment
+                        && repo.label.eq_ignore_ascii_case(&prepared.repository)
+                        && repo
+                            .official
+                            .as_ref()
+                            .is_some_and(|scope| scope.generation == prepared.generation)
+                })
+            })
+            .ok()
+            .and_then(|grant| grant.repository)
+            .and_then(|repo| repo.official)
+            .ok_or("The GitHub grant changed. Prepare a new review before publishing.")?;
         scope
             .client()?
             .publish(&scope.token, prepared.review)
@@ -1088,10 +1305,33 @@ impl BotCatalog {
 
     pub async fn tool_read(&self, bot: &str, read: CatalogRead) -> Result<String, String> {
         let owner = self.owner(bot, false)?.ok_or(MISSING_GRANT)?;
-        let grant = self.permissions(&owner, read.provider)?;
+        let selector = if read.provider == CatalogProvider::Github {
+            let args = read
+                .arguments
+                .as_object()
+                .ok_or("Arguments must be an object.")?;
+            match args.get("repositoryId") {
+                None if args.is_empty() => None,
+                Some(value) if args.len() == 1 => {
+                    Some(value.as_str().ok_or("Choose a GitHub repository ID.")?)
+                }
+                _ => {
+                    return Err(
+                        "Pass only the repositoryId from your connected repositories.".into(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let grant = self.permissions(&owner, read.provider, selector)?;
         let valid = || {
             self.owner(bot, false).ok().flatten().as_deref() == Some(owner.as_str())
-                && self.permissions(&owner, read.provider).ok().as_ref() == Some(&grant)
+                && self
+                    .permissions(&owner, read.provider, selector)
+                    .ok()
+                    .as_ref()
+                    == Some(&grant)
         };
         if !operations(read.provider)
             .iter()
@@ -1106,15 +1346,6 @@ impl BotCatalog {
         let output = match access {
             Secret::Github { access_token, .. } => {
                 let repo = grant.repository.as_ref().ok_or(MISSING_GRANT)?;
-                let args = read
-                    .arguments
-                    .as_object()
-                    .ok_or("Arguments must be an object.")?;
-                if !args.is_empty() {
-                    return Err(
-                        "GitHub uses the assigned repository. No arguments are needed.".into(),
-                    );
-                }
                 let result = self
                     .github()?
                     .summary(&access_token, repo.installation, repo.repository)
@@ -1124,15 +1355,6 @@ impl BotCatalog {
             Secret::GithubOfficial { .. } => {
                 let repo = grant.repository.as_ref().ok_or(MISSING_GRANT)?;
                 let scope = repo.official.as_ref().ok_or(MISSING_GRANT)?;
-                if !read
-                    .arguments
-                    .as_object()
-                    .is_some_and(serde_json::Map::is_empty)
-                {
-                    return Err(
-                        "GitHub uses the assigned repository. No arguments are needed.".into(),
-                    );
-                }
                 let result = scope.client()?.summary(&scope.token).await?;
                 if result.repository.id != repo.repository
                     || result.repository.installation_id != repo.installation
@@ -1146,7 +1368,7 @@ impl BotCatalog {
                     return Err(CHANGED.into());
                 }
                 let app = grant.app;
-                let arguments = read.arguments;
+                let arguments = read.arguments.clone();
                 if !arguments.is_object() || arguments.to_string().len() > 8192 {
                     return Err("Arguments must be a small JSON object.".into());
                 }
@@ -1188,12 +1410,32 @@ fn pinned_broker(origin: &str) -> Result<BrokerClient, String> {
         })
 }
 
-fn take_assignment(saved: &mut Saved, owner: &str, account_id: &str) -> Option<OfficialScope> {
-    let index = saved
-        .assignments
-        .iter()
-        .position(|grant| grant.owner == owner && grant.account_id == account_id)?;
-    saved.assignments.remove(index).repository?.official
+fn take_assignments(
+    saved: &mut Saved,
+    owner: &str,
+    account_id: &str,
+    repository: Option<(u64, u64)>,
+) -> Vec<OfficialScope> {
+    let mut retired = Vec::new();
+    saved.assignments.retain(|row| {
+        let matches = row.owner == owner
+            && row.account_id == account_id
+            && repository.is_none_or(|pair| {
+                row.repository
+                    .as_ref()
+                    .is_some_and(|repo| (repo.installation, repo.repository) == pair)
+            });
+        if matches
+            && let Some(scope) = row
+                .repository
+                .as_ref()
+                .and_then(|repo| repo.official.clone())
+        {
+            retired.push(scope);
+        }
+        !matches
+    });
+    retired
 }
 
 fn expire(flows: &mut HashMap<String, Flow>) {
@@ -1276,7 +1518,8 @@ fn empty_arguments() -> Value {
 pub async fn bots_catalog(
     window: WebviewWindow,
     catalog: State<'_, Arc<BotCatalog>>,
-    bot_id: String,
+    connections: State<'_, Arc<BotConnections>>,
+    bot_id: Option<String>,
     request: CatalogRequest,
 ) -> Result<CatalogView, IpcError> {
     let refusal = |message| IpcError {
@@ -1288,7 +1531,21 @@ pub async fn bots_catalog(
             "Open the bot in Lynx to manage its connections.".to_owned(),
         ));
     }
-    catalog.handle(&bot_id, request).await.map_err(refusal)
+    let invalidates = matches!(
+        &request,
+        CatalogRequest::Assign { .. }
+            | CatalogRequest::Revoke { .. }
+            | CatalogRequest::RevokeRepository { .. }
+            | CatalogRequest::Disconnect { .. }
+    );
+    let result = catalog
+        .handle(bot_id.as_deref(), request)
+        .await
+        .map_err(refusal);
+    if invalidates && result.is_ok() {
+        connections.catalog_changed();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1356,6 +1613,8 @@ mod tests {
                         repository: 42,
                         label: "qa/only".into(),
                         official: None,
+                        can_comment: false,
+                        webhook_generation: "fixture-grant".into(),
                     }),
                 });
                 Ok(())
@@ -1424,7 +1683,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let view = service
                 .handle(
-                    "ada",
+                    Some("ada"),
                     CatalogRequest::Revoke {
                         account_id: "test-account".into(),
                     },
@@ -1433,13 +1692,22 @@ mod tests {
                 .unwrap();
             assert!(!view.accounts[0].assigned);
             assert!(service.account("test-account").is_ok());
-            assert!(service.permissions(&ada, CatalogProvider::Github).is_err());
-            assert!(service.permissions(&ben, CatalogProvider::Github).is_ok());
+            assert!(
+                service
+                    .permissions(&ada, CatalogProvider::Github, None)
+                    .is_err()
+            );
+            assert!(
+                service
+                    .permissions(&ben, CatalogProvider::Github, None)
+                    .is_ok()
+            );
             assign_fixture(&service);
 
+            assert_eq!(service.view(None).unwrap().accounts[0].used_by.len(), 2);
             let disconnected = service
                 .handle(
-                    "ada",
+                    None,
                     CatalogRequest::Disconnect {
                         account_id: "test-account".into(),
                     },
@@ -1453,6 +1721,179 @@ mod tests {
             assert!(after.accounts.is_empty());
             assert!(after.assignments.is_empty());
             assert!(service.live_secret("test-account").await.is_err());
+        });
+    }
+
+    #[test]
+    fn two_repositories_are_explicit_and_revocation_is_scoped() {
+        let (_root, service) = showcase();
+        let owner = assign_fixture(&service);
+        service
+            .change(|saved| {
+                let mut second = saved.assignments[0].clone();
+                let repo = second.repository.as_mut().unwrap();
+                repo.repository = 43;
+                repo.label = "qa/another".into();
+                repo.official = Some(OfficialScope {
+                    origin: "https://test.invalid".into(),
+                    generation: "approval".into(),
+                    token: "private-grant".into(),
+                });
+                saved.assignments.push(second);
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            service
+                .permissions(&owner, CatalogProvider::Github, None)
+                .is_err()
+        );
+        assert!(
+            service
+                .permissions(&owner, CatalogProvider::Github, Some("6:42"))
+                .is_err()
+        );
+        assert!(service.direct_scope("ada", Some("5:43"), false).is_ok());
+        assert_eq!(
+            service.direct_scope("ada", Some("5:43"), true).unwrap_err(),
+            "This bot has read-only access to this repository."
+        );
+        assert_eq!(
+            service.official_scope("ada", 43).unwrap_err(),
+            "This bot has read-only access to this repository."
+        );
+        assert!(!service.tool_list("ada").unwrap().contains("private-grant"));
+        tauri::async_runtime::block_on(async {
+            assert!(
+                service
+                    .handle(
+                        Some("ada"),
+                        CatalogRequest::Disconnect {
+                            account_id: "test-account".into()
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                service
+                    .handle(
+                        None,
+                        CatalogRequest::Assign {
+                            account_id: "test-account".into(),
+                            repository_id: Some("5:43".into()),
+                            can_comment: false
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+            let updated = service
+                .handle(
+                    Some("ada"),
+                    CatalogRequest::RevokeRepository {
+                        account_id: "test-account".into(),
+                        repository_id: "5:42".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(updated.accounts[0].grants.len(), 1);
+            assert_eq!(updated.accounts[0].grants[0].id, "5:43");
+            assert!(service.account("test-account").is_ok());
+        });
+    }
+
+    #[test]
+    fn shared_webhook_reuses_ingress_without_granting_other_repositories() {
+        use super::super::bot_connections::ConnectionAction;
+        let (root, service) = showcase();
+        let owner = assign_fixture(&service);
+        let ben = service.owner("ben", true).unwrap().unwrap();
+        let file = root.path().join("bot-connections.json");
+        let connections = BotConnections::new(file.clone());
+        let service = Arc::new(service);
+        connections.set_catalog(Arc::clone(&service));
+        let hook = "a".repeat(32);
+        let url = format!("https://relay.test/hooks/{hook}");
+        let rows = json!([{"bot":"ada", "incarnation": owner, "token": "relay-private",
+            "github_grant": service.webhook_grant(&owner, "5:42").unwrap(),
+            "view": {"id": hook, "relay":"https://relay.test", "url":url,
+                "kind":"githubEvents", "repo":"qa/only", "enabled":true, "tested":true, "recent":[]}}]);
+        crate::private_file::write(&file, &serde_json::to_vec(&rows).unwrap()).unwrap();
+        let reusable = || {
+            connections.mutate_with_receiver(
+                "ben",
+                &ben,
+                ConnectionAction::ReusableGitHubEvents {
+                    repository_id: "5:42".into(),
+                },
+                None,
+            )
+        };
+        assert!(reusable().is_err());
+        service
+            .change(|saved| {
+                let mut other = saved.assignments[0].clone();
+                other.owner.clone_from(&ben);
+                saved.assignments.push(other);
+                Ok(())
+            })
+            .unwrap();
+        let list = serde_json::to_value(reusable().unwrap()).unwrap();
+        assert_eq!(list["connections"][0]["id"], hook);
+        assert!(!list.to_string().contains("relay-private"));
+        let attach = || {
+            connections.mutate_with_receiver(
+                "ben",
+                &ben,
+                ConnectionAction::AttachGitHubEvents {
+                    repository_id: "5:42".into(),
+                    source_id: hook.clone(),
+                },
+                None,
+            )
+        };
+        let linked = serde_json::to_value(attach().unwrap()).unwrap();
+        let alias = linked["connections"][0]["id"].as_str().unwrap();
+        assert_ne!(alias, hook);
+        assert_eq!(linked["connections"][0]["url"], url);
+        assert_eq!(linked["connections"][0]["shared"], true);
+        assert!(attach().is_err());
+        assert!(connections.trigger_sources("ben", Some(&ben)).unwrap()[0].active);
+        assert!(
+            connections
+                .mutate_with_receiver(
+                    "ben",
+                    &ben,
+                    ConnectionAction::Rotate { id: alias.into() },
+                    None
+                )
+                .is_err()
+        );
+        tauri::async_runtime::block_on(async {
+            service
+                .handle(
+                    Some("ada"),
+                    CatalogRequest::RevokeRepository {
+                        account_id: "test-account".into(),
+                        repository_id: "5:42".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(!connections.trigger_sources("ada", Some(&owner)).unwrap()[0].active);
+            assert!(connections.trigger_sources("ben", Some(&ben)).unwrap()[0].active);
+            service
+                .handle(
+                    None,
+                    CatalogRequest::Disconnect {
+                        account_id: "test-account".into(),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(!connections.trigger_sources("ben", Some(&ben)).unwrap()[0].active);
         });
     }
 
@@ -1475,7 +1916,7 @@ mod tests {
                 .unwrap_err();
         assert!(outcome.contains("does not allow"));
         let view = tauri::async_runtime::block_on(service.handle(
-            "ada",
+            Some("ada"),
             CatalogRequest::Revoke {
                 account_id: "test-account".into(),
             },

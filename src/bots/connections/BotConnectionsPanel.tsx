@@ -21,6 +21,7 @@ import { BotAccountSetup } from "@/bots/connections/BotAccountSetup";
 import { BotConnectorCatalog } from "@/bots/connections/BotConnectorCatalog";
 import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import { DeliveryList } from "@/bots/connections/DeliveryList";
+import { GitHubRepositoryPicker } from "@/bots/connections/GitHubRepositoryPicker";
 import { GitHubLink } from "@/bots/connections/GitHubLink";
 import { SecretCopy } from "@/bots/connections/SecretCopy";
 import {
@@ -90,7 +91,9 @@ function ConnectionStatus({ item }: { item: ConnectionView }) {
           status === "active" ? "bg-live" : "border border-muted-foreground",
         )}
       />
-      {text.status[status]}
+      {item.needsRepositoryAccess
+        ? text.repositoryAccessMissing
+        : text.status[status]}
     </span>
   );
 }
@@ -105,11 +108,25 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<ConnectionKind | null>(null);
   const [delivery, setDelivery] = useState<"direct" | "relay">("direct");
+  const [repo, setRepo] = useState("");
+  const [reusable, setReusable] = useState<{
+    repo: string;
+    rows: ConnectionView[];
+  }>();
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [newWebhook, setNewWebhook] = useState(false);
+  const lookup = useRef(0);
   const direct = kind === "generic" && delivery === "direct";
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [appProvider, setAppProvider] = useState<AppProvider | null>(null);
   const catalog = useBotCatalog(botId);
   const assigned = catalog.view?.accounts.filter((item) => item.assigned) ?? [];
+  const githubGrants =
+    assigned.find((item) => item.provider === "github")?.grants ?? [];
+  const currentReusable = reusable?.repo === repo ? reusable?.rows : undefined;
+  const showRelaySetup =
+    kind !== "githubEvents" ||
+    (!!currentReusable && (!currentReusable.length || newWebhook));
   const total = (connections?.length ?? 0) + assigned.length;
   const [secret, setSecret] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"remove" | "rotate">();
@@ -158,7 +175,12 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     try {
       const result = await ask(botId, request);
       setBotConnections(botId, result.connections);
-      if (request.action === "create" || request.action === "createDirect") {
+      if (
+        request.action === "create" ||
+        request.action === "createDirect" ||
+        request.action === "createGitHubEvents" ||
+        request.action === "attachGitHubEvents"
+      ) {
         const created = result.connections.filter(
           (item) => !connections?.some((old) => old.id === item.id),
         );
@@ -190,6 +212,17 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     event.preventDefault();
     if (!kind) return;
     const values = new FormData(event.currentTarget);
+    if (kind === "githubEvents") {
+      if (!githubGrants.some((grant) => grant.id === repo) || !showRelaySetup)
+        return;
+      void run({
+        action: "createGitHubEvents",
+        relay: String(values.get("relay") ?? "").trim(),
+        token: String(values.get("token") ?? "").trim(),
+        repositoryId: repo,
+      });
+      return;
+    }
     if (direct) {
       void run({
         action: "createDirect",
@@ -207,15 +240,41 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   }
 
   function openForm(value: ConnectionKind) {
+    setRepo("");
+    setNewWebhook(false);
+    setReusable(undefined);
     setKind(value);
     setProblem("");
   }
 
   function closeForm() {
+    lookup.current += 1;
+    setLookupBusy(false);
     setKind(null);
     setCatalogOpen(false);
     setAppProvider(null);
     setProblem("");
+  }
+
+  async function lookupSources(id: string) {
+    const attempt = ++lookup.current;
+    setRepo(id);
+    setNewWebhook(false);
+    setReusable(undefined);
+    setProblem("");
+    setLookupBusy(true);
+    try {
+      const next = await ask(botId, {
+        action: "reusableGitHubEvents",
+        repositoryId: id,
+      });
+      if (lookup.current === attempt)
+        setReusable({ repo: id, rows: next.connections });
+    } catch {
+      if (lookup.current === attempt) setProblem(text.updateError);
+    } finally {
+      if (lookup.current === attempt) setLookupBusy(false);
+    }
   }
 
   function chooseCatalogEntry(value: CatalogEntry) {
@@ -309,11 +368,15 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                             {label}
                           </span>
                           <span className="truncate text-meta text-muted-foreground">
-                            {account.repository || account.label}
+                            {account.grants.length > 1
+                              ? botCatalog.account.repoCount(
+                                  account.grants.length,
+                                )
+                              : account.repository || account.label}
                           </span>
                         </span>
                         <span className="shrink-0 text-meta text-muted-foreground">
-                          {botCatalog.account.connected}
+                          {botCatalog.account.granted}
                         </span>
                         <CaretRightIcon
                           aria-hidden="true"
@@ -411,9 +474,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-44">
-                <DropdownMenuItem onSelect={() => setConfirm("rotate")}>
-                  {text.rotate}
-                </DropdownMenuItem>
+                {!current.shared && (
+                  <DropdownMenuItem onSelect={() => setConfirm("rotate")}>
+                    {text.rotate}
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuItem
                   variant="destructive"
                   onSelect={() => setConfirm("remove")}
@@ -426,15 +491,20 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
           <div className="grid min-w-0 gap-4 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-2.5">
               <p className={hint}>
-                {current.enabled
-                  ? text.activeHint
-                  : current.tested
-                    ? text.pausedHint
-                    : current.localUrl
-                      ? text.directUntestedHint
-                      : text.untestedHint}
+                {current.needsRepositoryAccess
+                  ? text.repositoryAccessMissingHint
+                  : current.shared
+                    ? text.sharedHint
+                    : current.enabled
+                      ? text.activeHint
+                      : current.tested
+                        ? text.pausedHint
+                        : current.localUrl
+                          ? text.directUntestedHint
+                          : text.untestedHint}
               </p>
-              {current.tested ? (
+              {current.shared ||
+              current.needsRepositoryAccess ? null : current.tested ? (
                 <Button
                   size="xs"
                   variant={current.enabled ? "outline" : "default"}
@@ -541,18 +611,20 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     {current.kind !== "generic" && (
                       <GitHubLink repo={current.repo} page="settings" />
                     )}
-                    {current.tested && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={() =>
-                          void run({ action: "test", id: current.id })
-                        }
-                      >
-                        {text.test}
-                      </Button>
-                    )}
+                    {current.tested &&
+                      !current.shared &&
+                      !current.needsRepositoryAccess && (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            void run({ action: "test", id: current.id })
+                          }
+                        >
+                          {text.test}
+                        </Button>
+                      )}
                   </div>
                 </div>
               )}
@@ -623,7 +695,100 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 </DialogDescription>
               </DialogHeader>
               <form className="grid min-w-0 gap-3" onSubmit={create}>
-                {kind !== "generic" && (
+                {kind === "githubEvents" && (
+                  <div className="grid min-w-0 gap-2">
+                    {githubGrants.length ? (
+                      <>
+                        <label
+                          htmlFor="event-webhook-repo"
+                          className="text-nested"
+                        >
+                          {text.repo}
+                        </label>
+                        <GitHubRepositoryPicker
+                          id="event-webhook-repo"
+                          value={repo}
+                          repositories={githubGrants}
+                          disabled={busy || lookupBusy}
+                          onChange={(id) => void lookupSources(id)}
+                        />
+                        {lookupBusy && (
+                          <p role="status" className={hint}>
+                            {text.loadingWebhooks}
+                          </p>
+                        )}
+                        {repo && !lookupBusy && !currentReusable && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="w-fit"
+                            onClick={() => void lookupSources(repo)}
+                          >
+                            {text.retryWebhooks}
+                          </Button>
+                        )}
+                        {!!currentReusable?.length && (
+                          <div className="grid gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+                            <p className="text-nested font-medium">
+                              {text.reuseWebhook}
+                            </p>
+                            <p className={hint}>{text.reuseHint}</p>
+                            {currentReusable.map((source) => (
+                              <Button
+                                key={source.id}
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                className="min-w-0 justify-start"
+                                onClick={() =>
+                                  void run({
+                                    action: "attachGitHubEvents",
+                                    sourceId: source.id,
+                                    repositoryId: repo,
+                                  })
+                                }
+                              >
+                                <PlugsConnectedIcon />
+                                <span className="truncate">
+                                  {text.useWebhook(source.relay)}
+                                </span>
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <p className={hint}>{text.grantBeforeWebhook}</p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="w-fit"
+                          onClick={() => chooseCatalogEntry("github")}
+                        >
+                          {text.manageGitHubAccess}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {kind === "githubEvents" &&
+                  !!currentReusable?.length &&
+                  !newWebhook && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="w-fit"
+                      onClick={() => setNewWebhook(true)}
+                    >
+                      {text.newWebhook}
+                    </Button>
+                  )}
+                {kind === "github" && (
                   <label className="grid gap-1 text-nested">
                     {text.repo}
                     <Input
@@ -672,30 +837,37 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     <span className={hint}>{text.publicOriginHint}</span>
                   </label>
                 ) : (
-                  <>
-                    <label className="grid gap-1 text-nested">
-                      {text.relay}
-                      <Input
-                        name="relay"
-                        type="url"
-                        autoComplete="off"
-                        placeholder={text.relayPlaceholder}
-                        required
-                      />
-                    </label>
-                    <label className="grid gap-1 text-nested">
-                      {text.token}
-                      <Input
-                        name="token"
-                        type="password"
-                        autoComplete="off"
-                        required
-                        minLength={64}
-                        maxLength={64}
-                      />
-                      <span className={hint}>{text.tokenHint}</span>
-                    </label>
-                  </>
+                  showRelaySetup && (
+                    <>
+                      {kind === "githubEvents" && !!currentReusable?.length && (
+                        <h3 className="text-nested font-medium">
+                          {text.newWebhook}
+                        </h3>
+                      )}
+                      <label className="grid gap-1 text-nested">
+                        {text.relay}
+                        <Input
+                          name="relay"
+                          type="url"
+                          autoComplete="off"
+                          placeholder={text.relayPlaceholder}
+                          required
+                        />
+                      </label>
+                      <label className="grid gap-1 text-nested">
+                        {text.token}
+                        <Input
+                          name="token"
+                          type="password"
+                          autoComplete="off"
+                          required
+                          minLength={64}
+                          maxLength={64}
+                        />
+                        <span className={hint}>{text.tokenHint}</span>
+                      </label>
+                    </>
+                  )
                 )}
                 {problem && (
                   <p role="alert" className="text-meta text-destructive">
@@ -711,9 +883,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                   >
                     {text.cancel}
                   </Button>
-                  <Button type="submit" disabled={busy}>
-                    {text.createPaused}
-                  </Button>
+                  {showRelaySetup && (
+                    <Button type="submit" disabled={busy}>
+                      {text.createPaused}
+                    </Button>
+                  )}
                 </DialogFooter>
               </form>
             </>
@@ -750,9 +924,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                   ? current.localUrl && current.signingVersion !== 2
                     ? text.rotateToTimestampHint
                     : text.rotateHint
-                  : current.localUrl
-                    ? text.directRemoveHint
-                    : text.removeHint}
+                  : current.shared
+                    ? text.removeSharedHint
+                    : current.localUrl
+                      ? text.directRemoveHint
+                      : text.removeHint}
               </DialogDescription>
             </DialogHeader>
             {problem && (

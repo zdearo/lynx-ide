@@ -52,6 +52,11 @@ export const settingsPageCopy = {
       label: "Bots & accounts",
       description: "Manage providers for the bots you chat with in Lynx.",
     },
+    connections: {
+      label: "Connections",
+      description:
+        "Connect apps once. Decide what each bot can use in its Connections panel.",
+    },
     browser: {
       label: "Browser & access",
       description:

@@ -186,7 +186,7 @@ export const commands = {
 	botsSkillAdd: (id: string, path: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_add", { id, path })),
 	/**  Takes a skill out of the bot. Returns the bot's skills after it. */
 	botsSkillRemove: (id: string, name: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skill_remove", { id, name })),
-	botsCatalog: (botId: string, request: CatalogRequest) => typedError<CatalogView, IpcError>(__TAURI_INVOKE("bots_catalog", { botId, request })),
+	botsCatalog: (botId: string | null, request: CatalogRequest) => typedError<CatalogView, IpcError>(__TAURI_INVOKE("bots_catalog", { botId, request })),
 	/**  The MCP servers a bot has, by name and where each runs. Their secrets are not listed. */
 	botsMcpServers: (id: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_servers", { id })),
 	/**  Reviews the configured endpoint(s) without launching anything or returning authentication data. */
@@ -1070,6 +1070,14 @@ export type CatalogAccountView = {
 	assigned: boolean,
 	officialGithub: boolean,
 	repository: string | null,
+	grants: CatalogGrantView[],
+	usedBy: string[],
+};
+
+export type CatalogGrantView = {
+	id: string,
+	label: string,
+	canComment: boolean,
 };
 
 export type CatalogPrompt = {
@@ -1087,7 +1095,7 @@ export type CatalogRepositoryView = {
 	label: string,
 };
 
-export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
+export type CatalogRequest = { action: "list" } | { action: "start"; provider: CatalogProvider } | { action: "finishGitHub"; flowId: string; code: string } | { action: "poll"; flowId: string } | { action: "cancel"; flowId: string } | { action: "repositories"; accountId: string } | { action: "assign"; accountId: string; repositoryId: string | null; canComment?: boolean } | { action: "revokeRepository"; accountId: string; repositoryId: string } | { action: "revoke"; accountId: string } | { action: "disconnect"; accountId: string };
 
 export type CatalogView = {
 	accounts: CatalogAccountView[],
@@ -1286,7 +1294,7 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
-export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "createDirect"; publicOrigin: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
+export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "createGitHubEvents"; relay: string; token: string; repositoryId: string } | { action: "reusableGitHubEvents"; repositoryId: string } | { action: "attachGitHubEvents"; sourceId: string; repositoryId: string } | { action: "createDirect"; publicOrigin: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
 
 export type ConnectionDelivery = {
 	id: number,
@@ -1324,6 +1332,8 @@ export type ConnectionView_Deserialize = {
 	enabled: boolean,
 	tested: boolean,
 	recent: ConnectionDelivery[],
+	shared?: boolean | null,
+	needsRepositoryAccess?: boolean | null,
 };
 
 export type ConnectionView_Serialize = {
@@ -1337,6 +1347,8 @@ export type ConnectionView_Serialize = {
 	enabled: boolean,
 	tested: boolean,
 	recent: ConnectionDelivery[],
+	shared?: boolean | null,
+	needsRepositoryAccess?: boolean | null,
 };
 
 export type ConversationKind = "thread" | "channel";

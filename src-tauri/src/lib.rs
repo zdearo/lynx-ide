@@ -223,6 +223,8 @@ pub fn run() {
             let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
                 bots_dir.with_file_name("bot-connections.json"),
             ));
+            let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
+            bot_connections.set_catalog(Arc::clone(&bot_catalog));
             let changed_connections = app.handle().clone();
             bot_connections.on_changed(Arc::new(move |bot| {
                 let _ = bots::bots_events::BotConnectionsChanged {
@@ -418,7 +420,6 @@ pub fn run() {
                     bots::bot_chat::BotChat::kick(Arc::clone(&waking), session.clone());
                 },
             ));
-            let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
             app.manage(Arc::clone(&bot_catalog));
             let trigger_runtime = Arc::new(bots::bot_trigger_runtime::TriggerRuntime::new(
                 bot_triggers,

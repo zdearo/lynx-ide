@@ -61,7 +61,29 @@ export const botCatalog = {
     githubIntro:
       "Connect with the official Lynx app, then choose one repository for this bot.",
     githubConnect: "Connect with GitHub",
-    githubSteps: ["Authorize", "Connection code", "Repository"],
+    githubSteps: ["Authorize", "Connection code"],
+    profileIntro:
+      "Connect this account once in Lynx. Each bot needs its own grant.",
+    botGrantIntro:
+      "Choose what this bot can use from the account connected in Lynx.",
+    botConnectIntro:
+      "Connect an account for this Lynx profile, then grant this bot only what it needs.",
+    signedInWithoutAccess:
+      "Account connected. No bot has been given access automatically.",
+    profileBadge: "Connected in Lynx",
+    readOnly: "Read only",
+    readAndComment: "Read and comment",
+    allowComments: "Allow PR review comments",
+    commentFor: (name: string) => `Allow PR review comments on ${name}`,
+    revokeRepository: (name: string) => `Remove access to ${name}`,
+    usedBy: (count: number) =>
+      count === 0
+        ? "Not used by any bot"
+        : count === 1
+          ? "Used by 1 bot"
+          : `Used by ${count} bots`,
+    repoCount: (count: number) => `${count} repositories`,
+    allGranted: "This bot already has access to all available repositories.",
     githubSetup: "GitHub connection steps",
     githubUnavailable: "GitHub sign-in unavailable",
     officialGitHubUnavailable:
@@ -74,7 +96,7 @@ export const botCatalog = {
     githubGrantHint: "Choose the one repository this bot can access.",
     githubGrantedHint: "This bot can use the repository shown below.",
     officialDisconnectHint:
-      "Removes this GitHub account and its repository grants for every bot in this Lynx profile.",
+      "Removes access for every bot in this Lynx profile. Triggers that depend on these repository grants stop running.",
     officialDisconnected:
       "The Lynx GitHub service ended this session and removed its repository grants.",
     officialDisconnectUnconfirmed:

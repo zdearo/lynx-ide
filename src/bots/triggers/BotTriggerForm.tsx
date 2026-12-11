@@ -53,7 +53,7 @@ export function BotTriggerForm({
   botId,
   initial,
   sources,
-  officialRepository,
+  commentRepositories = [],
   busy,
   problem,
   onCancel,
@@ -62,7 +62,7 @@ export function BotTriggerForm({
   botId: string;
   initial?: TriggerView;
   sources: TriggerSource[];
-  officialRepository?: string | null;
+  commentRepositories?: readonly string[];
   busy: boolean;
   problem: string;
   onCancel: () => void;
@@ -111,8 +111,9 @@ export function BotTriggerForm({
   const prFilters = allowsPrFilters(config.events);
   const canComment =
     source?.kind === "githubEvents" &&
-    !!officialRepository &&
-    source.label.toLowerCase() === officialRepository.toLowerCase();
+    commentRepositories.some(
+      (name) => source.label.toLowerCase() === name.toLowerCase(),
+    );
   const references = triggerSkillLinks(instructions);
   const missingSkill = references.names.find(
     (name) => !skills?.some((skill) => skill.name === name),

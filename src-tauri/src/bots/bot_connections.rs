@@ -15,6 +15,7 @@ use specta::Type;
 use tauri::{State, WebviewWindow};
 use url::Url;
 
+use super::bot_catalog::{BotCatalog, GitEventGrant};
 use super::bot_folder::{BotFolder, BotsRoot};
 use super::bot_triggers::{BotTriggers, TriggerEvent, TriggerSource};
 use super::trigger_webhook_payload::WebhookPayloadConfig;
@@ -110,6 +111,10 @@ pub struct ConnectionView {
     pub enabled: bool,
     pub tested: bool,
     pub recent: Vec<ConnectionDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_repository_access: Option<bool>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -122,6 +127,10 @@ struct Connection {
     #[serde(default)]
     generation: u64,
     view: ConnectionView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    github_grant: Option<GitEventGrant>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +180,18 @@ pub enum ConnectionAction {
         token: String,
         kind: ConnectionKind,
         repo: String,
+    },
+    CreateGitHubEvents {
+        relay: String,
+        token: String,
+        repository_id: String,
+    },
+    ReusableGitHubEvents {
+        repository_id: String,
+    },
+    AttachGitHubEvents {
+        source_id: String,
+        repository_id: String,
     },
     CreateDirect {
         public_origin: String,
@@ -223,6 +244,7 @@ pub struct BotConnections {
     // Loaded before listening, then replaced only after a successful save under access.
     direct: Mutex<HashMap<String, DirectCached>>,
     changed: OnceLock<ConnectionsChanged>,
+    catalog: OnceLock<Arc<BotCatalog>>,
     agent: ureq::Agent,
     loopback: ureq::Agent,
 }
@@ -234,6 +256,7 @@ impl BotConnections {
             access: Mutex::new(()),
             direct: Mutex::new(HashMap::new()),
             changed: OnceLock::new(),
+            catalog: OnceLock::new(),
             loopback: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .proxy(None)
@@ -280,12 +303,138 @@ impl BotConnections {
         }
     }
 
+    pub(crate) fn set_catalog(&self, catalog: Arc<BotCatalog>) {
+        let _ = self.catalog.set(catalog);
+    }
+
+    pub(super) fn catalog_changed(&self) {
+        let bots: Vec<_> = self
+            .access
+            .lock()
+            .ok()
+            .and_then(|_lock| self.load().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.github_grant.is_some())
+            .map(|row| row.bot)
+            .collect();
+        for bot in bots {
+            self.notify_changed(&bot);
+        }
+    }
+
+    fn webhook_grant(&self, owner: &str, selector: &str) -> Result<GitEventGrant, AppError> {
+        self.catalog
+            .get()
+            .and_then(|catalog| catalog.webhook_grant(owner, selector).ok())
+            .ok_or(AppError::ChangeRefused(
+                "Grant this bot access to that repository first.",
+            ))
+    }
+
+    fn live_hook_owner(&self, source: &Connection) -> bool {
+        self.catalog
+            .get()
+            .is_some_and(|catalog| catalog.owns_webhook(&source.bot, &source.incarnation))
+    }
+
+    fn resolve(&self, rows: &[Connection], row: &Connection) -> Connection {
+        let mut current = row.clone();
+        if let Some(ref shared) = row.shared_id {
+            current.view.shared = Some(true);
+            if let Some(source) = rows.iter().find(|source| {
+                source.shared_id.is_none()
+                    && source.view.kind == ConnectionKind::GithubEvents
+                    && source.view.id == *shared
+                    && source.view.repo == row.view.repo
+                    && self.live_hook_owner(source)
+            }) {
+                current.token.clone_from(&source.token);
+                current.view.relay.clone_from(&source.view.relay);
+                current.view.url.clone_from(&source.view.url);
+                current.view.enabled = source.view.enabled;
+                current.view.tested = source.view.tested;
+                current.view.recent.clone_from(&source.view.recent);
+                current.generation = source.generation;
+            } else {
+                current.view.enabled = false;
+                current.view.tested = false;
+            }
+        }
+        if let Some(grant) = &row.github_grant
+            && !self
+                .catalog
+                .get()
+                .is_some_and(|catalog| catalog.valid_webhook_grant(&row.incarnation, grant))
+        {
+            current.view.enabled = false;
+            current.view.needs_repository_access = Some(true);
+        }
+        current
+    }
+
+    fn views(
+        &self,
+        rows: Vec<Connection>,
+        bot: &str,
+        owner: &str,
+        port: Option<u16>,
+    ) -> Vec<ConnectionView> {
+        let effective = rows
+            .iter()
+            .filter(|row| row.matches_bot(bot, owner))
+            .map(|row| self.resolve(&rows, row))
+            .collect();
+        views(effective, bot, owner, port)
+    }
+
+    fn reusable<'a>(
+        &'a self,
+        rows: &'a [Connection],
+        owner: &'a str,
+        grant: &'a GitEventGrant,
+    ) -> impl Iterator<Item = &'a Connection> {
+        rows.iter().filter(move |row| {
+            row.shared_id.is_none()
+                && row.view.kind == ConnectionKind::GithubEvents
+                && self.live_hook_owner(row)
+                && row.view.repo.eq_ignore_ascii_case(&grant.name)
+                && row
+                    .github_grant
+                    .as_ref()
+                    .is_none_or(|source| source.repository == grant.repository)
+                && !rows.iter().any(|link| {
+                    link.incarnation == owner
+                        && (link.view.id == row.view.id
+                            || link.shared_id.as_ref() == Some(&row.view.id))
+                })
+        })
+    }
+
+    fn notify_shared(&self, id: &str) {
+        let bots: Vec<_> = self
+            .access
+            .lock()
+            .ok()
+            .and_then(|_lock| self.load().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| row.shared_id.as_deref() == Some(id))
+            .map(|row| row.bot)
+            .collect();
+        for bot in bots {
+            self.notify_changed(&bot);
+        }
+    }
+
     fn active(&self) -> Result<Vec<Connection>, AppError> {
         let _lock = self.access.lock().map_err(|_| BUSY)?;
         Ok(self
             .load()?
             .into_iter()
-            .filter(|row| row.view.enabled && row.view.local_url.is_none())
+            .filter(|row| {
+                row.view.enabled && row.view.local_url.is_none() && row.shared_id.is_none()
+            })
             .collect())
     }
 
@@ -419,9 +568,10 @@ impl BotConnections {
 
     fn get(&self, bot: &str, incarnation: &str, id: &str) -> Result<Connection, AppError> {
         let _lock = self.access.lock().map_err(|_| BUSY)?;
-        self.load()?
-            .into_iter()
+        let rows = self.load()?;
+        rows.iter()
             .find(|row| row.matches_bot(bot, incarnation) && row.view.id == id)
+            .map(|row| self.resolve(&rows, row))
             .ok_or(MISSING_CONNECTION)
     }
 
@@ -487,10 +637,11 @@ impl BotConnections {
             return Ok(vec![]);
         };
         let _lock = self.access.lock().map_err(|_| BUSY)?;
-        Ok(self
-            .load()?
-            .into_iter()
+        let rows = self.load()?;
+        Ok(rows
+            .iter()
             .filter(|row| row.matches_bot(bot, owner) && row.view.kind != ConnectionKind::Github)
+            .map(|row| self.resolve(&rows, row))
             .map(|row| TriggerSource {
                 id: row.view.id,
                 label: if row.view.local_url.is_some() {
@@ -548,6 +699,7 @@ impl BotConnections {
             || !current.view.tested
             || current.token != row.token
             || current.view.kind != row.view.kind
+            || current.generation != row.generation
         {
             return Err(unavailable);
         }
@@ -565,6 +717,10 @@ impl BotConnections {
         for event in &feed.events {
             if !event.event.supports_source(row.view.kind)
                 || (projection.is_none() && event.webhook_context.is_some())
+                || row
+                    .github_grant
+                    .as_ref()
+                    .is_some_and(|grant| event.repository_id != Some(grant.repository))
                 || (row.view.kind == ConnectionKind::GithubEvents
                     && !event
                         .repository
@@ -650,6 +806,7 @@ impl BotConnections {
             self.save(&rows)?;
             drop(_lock);
             self.notify_changed(&selected.bot);
+            self.notify_shared(&selected.view.id);
         }
         Ok(())
     }
@@ -660,9 +817,10 @@ impl BotConnections {
         incarnation: &str,
         relay: &str,
         admin: &str,
-        kind: ConnectionKind,
-        repo: &str,
+        target: (ConnectionKind, &str),
+        github_grant: Option<GitEventGrant>,
     ) -> Result<String, AppError> {
+        let (kind, repo) = target;
         let relay = relay_origin(relay)?;
         if !valid_hex(admin, 64) {
             return Err(AppError::ChangeRefused(
@@ -720,6 +878,8 @@ impl BotConnections {
                     incarnation: incarnation.to_owned(),
                     token: control_token.clone(),
                     generation: 0,
+                    shared_id: None,
+                    github_grant,
                     view: ConnectionView {
                         url: format!("{relay}/hooks/{hook_id}"),
                         id: hook_id.clone(),
@@ -731,6 +891,8 @@ impl BotConnections {
                         enabled: false,
                         tested: false,
                         recent: Vec::new(),
+                        shared: None,
+                        needs_repository_access: None,
                     },
                 });
                 self.save(&rows)?;
@@ -800,6 +962,8 @@ impl BotConnections {
             incarnation: incarnation.into(),
             token: secret.clone(),
             generation: 0,
+            shared_id: None,
+            github_grant: None,
             view: ConnectionView {
                 url: public.map_or_else(|| url.clone(), |origin| format!("{origin}/hooks/{id}")),
                 local_url: Some(url),
@@ -811,6 +975,8 @@ impl BotConnections {
                 enabled: false,
                 tested: false,
                 recent: Vec::new(),
+                shared: None,
+                needs_repository_access: None,
             },
         });
         self.save(&rows)?;
@@ -869,7 +1035,67 @@ impl BotConnections {
                 repo,
             } => {
                 signing_secret =
-                    Some(self.create(bot, incarnation, &relay, &token, kind, &repo)?);
+                    Some(self.create(bot, incarnation, &relay, &token, (kind, &repo), None)?);
+            }
+            ConnectionAction::CreateGitHubEvents {
+                relay,
+                token,
+                repository_id,
+            } => {
+                let grant = self.webhook_grant(incarnation, &repository_id)?;
+                let repo = grant.name.clone();
+                signing_secret = Some(self.create(
+                    bot,
+                    incarnation,
+                    &relay,
+                    &token,
+                    (ConnectionKind::GithubEvents, &repo),
+                    Some(grant),
+                )?);
+            }
+            ConnectionAction::ReusableGitHubEvents { repository_id } => {
+                let grant = self.webhook_grant(incarnation, &repository_id)?;
+                let _lock = self.access.lock().map_err(|_| BUSY)?;
+                let rows = self.load()?;
+                return Ok(ConnectionUpdate {
+                    connections: self
+                        .reusable(&rows, incarnation, &grant)
+                        .map(|row| row.view.clone())
+                        .collect(),
+                    signing_secret: None,
+                });
+            }
+            ConnectionAction::AttachGitHubEvents {
+                source_id,
+                repository_id,
+            } => {
+                let grant = self.webhook_grant(incarnation, &repository_id)?;
+                let _lock = self.access.lock().map_err(|_| BUSY)?;
+                let mut rows = self.load()?;
+                let source = self
+                    .reusable(&rows, incarnation, &grant)
+                    .find(|row| row.view.id == source_id)
+                    .ok_or(MISSING_CONNECTION)?
+                    .view
+                    .clone();
+                if rows.len() >= MAX_CONNECTIONS {
+                    return Err(AppError::ChangeRefused(
+                        "Remove an existing connection before adding another.",
+                    ));
+                }
+                let mut view = source;
+                view.id = receiver::signing_secret()?[..32].to_owned();
+                view.shared = Some(true);
+                rows.push(Connection {
+                    bot: bot.to_owned(),
+                    incarnation: incarnation.to_owned(),
+                    token: String::new(),
+                    generation: 0,
+                    shared_id: Some(source_id),
+                    github_grant: Some(grant),
+                    view,
+                });
+                self.save(&rows)?;
             }
             ConnectionAction::CreateDirect { public_origin } => {
                 let port =
@@ -880,7 +1106,10 @@ impl BotConnections {
                 );
             }
             ConnectionAction::Refresh { id } => {
-                self.refresh(&self.get(bot, incarnation, &id)?)?
+                let selected = self.get(bot, incarnation, &id)?;
+                if selected.shared_id.is_none() {
+                    self.refresh(&selected)?;
+                }
             }
             action => {
                 let (id, suffix, body) = match &action {
@@ -914,6 +1143,30 @@ impl BotConnections {
                 else {
                     return Err(AppError::ChangeRefused("Connection not found."));
                 };
+                if rows[index].shared_id.is_some() {
+                    if !matches!(action, ConnectionAction::Remove { .. }) {
+                        return Err(AppError::ChangeRefused(
+                            "Manage this shared webhook from its original connection.",
+                        ));
+                    }
+                    rows.remove(index);
+                    self.save(&rows)?;
+                    return Ok(ConnectionUpdate {
+                        connections: self.views(rows, bot, incarnation, port),
+                        signing_secret,
+                    });
+                }
+                if matches!(action, ConnectionAction::SetEnabled { enabled: true, .. })
+                    && self
+                        .resolve(&rows, &rows[index])
+                        .view
+                        .needs_repository_access
+                        == Some(true)
+                {
+                    return Err(AppError::ChangeRefused(
+                        "Connect the repository before enabling this webhook.",
+                    ));
+                }
                 let row = &mut rows[index];
                 if row.view.local_url.is_some() {
                     row.generation = row.generation.wrapping_add(1);
@@ -949,7 +1202,7 @@ impl BotConnections {
                     }
                     self.save(&rows)?;
                     return Ok(ConnectionUpdate {
-                        connections: views(rows, bot, incarnation, port),
+                        connections: self.views(rows, bot, incarnation, port),
                         signing_secret,
                     });
                 }
@@ -987,11 +1240,13 @@ impl BotConnections {
                     _ => return Err(FORMAT),
                 }
                 self.save(&rows)?;
+                drop(_lock);
+                self.notify_shared(id);
             }
         }
         let _lock = self.access.lock().map_err(|_| BUSY)?;
         Ok(ConnectionUpdate {
-            connections: views(self.load()?, bot, incarnation, port),
+            connections: self.views(self.load()?, bot, incarnation, port),
             signing_secret,
         })
     }
@@ -1117,7 +1372,11 @@ fn valid_hex(value: &str, len: usize) -> bool {
 }
 
 fn endpoint(row: &Connection, suffix: &str) -> String {
-    let uri = format!("{}/v1/hooks/{}", row.view.relay, row.view.id);
+    let uri = format!(
+        "{}/v1/hooks/{}",
+        row.view.relay,
+        row.shared_id.as_deref().unwrap_or(&row.view.id)
+    );
     if suffix.is_empty() {
         uri
     } else {
@@ -1189,10 +1448,24 @@ pub async fn bots_connections(
     let service = Arc::clone(service.inner());
     let triggers = Arc::clone(triggers.inner());
     run_blocking(move || {
+        if matches!(
+            request,
+            ConnectionAction::Create {
+                kind: ConnectionKind::GithubEvents,
+                ..
+            }
+        ) {
+            return Err(AppError::ChangeRefused(
+                "Choose a repository granted to this bot.",
+            ));
+        }
         let folder = BotFolder::existing(&root.0, &bot_id)?;
         let marker = if matches!(
             request,
-            ConnectionAction::Create { .. } | ConnectionAction::CreateDirect { .. }
+            ConnectionAction::Create { .. }
+                | ConnectionAction::CreateDirect { .. }
+                | ConnectionAction::CreateGitHubEvents { .. }
+                | ConnectionAction::AttachGitHubEvents { .. }
         ) {
             create_incarnation(folder.dir())?
         } else {
@@ -1212,7 +1485,9 @@ pub async fn bots_connections(
         };
         let changed = !matches!(
             request,
-            ConnectionAction::List | ConnectionAction::Refresh { .. }
+            ConnectionAction::List
+                | ConnectionAction::Refresh { .. }
+                | ConnectionAction::ReusableGitHubEvents { .. }
         );
         let mut update = service.mutate_with_receiver(&bot_id, &marker, request, port)?;
         if changed {
@@ -1302,6 +1577,8 @@ mod tests {
             incarnation: old.clone(),
             token: "fixture-secret".into(),
             generation: 0,
+            shared_id: None,
+            github_grant: None,
             view: ConnectionView {
                 id: "old-hook".into(),
                 local_url: None,
@@ -1313,6 +1590,8 @@ mod tests {
                 enabled: true,
                 tested: true,
                 recent: Vec::new(),
+                shared: None,
+                needs_repository_access: None,
             },
         };
         service.save(&[retired]).unwrap();
@@ -1513,7 +1792,6 @@ mod tests {
     #[ignore = "runs a disposable signed webhook relay over loopback"]
     fn projected_webhooks_are_isolated_and_pause_survives_relay_outage_and_restart() {
         use super::super::bot_triggers::{self, BotTriggers, TriggerRequest, TriggerStatus};
-        use ring::hmac;
         use rusqlite::Connection as Sqlite;
         use std::io::{BufRead, BufReader};
         use std::process::{Child, Command, Stdio};
@@ -1569,10 +1847,7 @@ mod tests {
             )
             .unwrap();
         let source = &created.connections[0];
-        let key = hmac::Key::new(
-            hmac::HMAC_SHA256,
-            created.signing_secret.as_ref().unwrap().as_bytes(),
-        );
+        let secret = created.signing_secret.as_deref().unwrap();
         connections
             .mutate(
                 "ada",
@@ -1593,17 +1868,17 @@ mod tests {
             )
             .unwrap();
         let deliver = |delivery: u32, status: &str| {
-            let json = json!({"id":delivery,"status":status, "service":"API_SELECTED",
+            let json = json!({"event_id":format!("test-{delivery}"),"status":status, "service":"API_SELECTED",
                 "worker":"WORKER_SELECTED","token":"DO_NOT_KEEP_TOKEN", "instruction":"DO_NOT_KEEP_INSTRUCTION"}).to_string();
-            let signature: String = hmac::sign(&key, json.as_bytes())
-                .as_ref()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let timestamp = receiver::timestamp_now();
             connections
                 .agent
                 .post(&source.url)
-                .header("X-Hub-Signature-256", format!("sha256={signature}"))
+                .header(receiver::TIMESTAMP, &timestamp)
+                .header(
+                    "X-Hub-Signature-256",
+                    receiver::signature(secret, Some(&timestamp), json.as_bytes()),
+                )
                 .send(json)
                 .unwrap()
                 .status()

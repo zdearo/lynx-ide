@@ -16,22 +16,15 @@ export function findConnections(query: string): CatalogEntry[] {
 }
 
 const providerAuthorization = {
-  github: { host: "github.com", path: "/login/device" },
+  github: { host: "github.com", path: "/login/oauth/authorize" },
   linear: { host: "mcp.linear.app", path: "/authorize" },
   sentry: { host: "mcp.sentry.dev", path: "/oauth/authorize" },
 } as const satisfies Record<AppProvider, { host: string; path: string }>;
 
-export function browserSignInUrl(
-  provider: AppProvider,
-  input: string,
-  official = false,
-) {
+export function browserSignInUrl(provider: AppProvider, input: string) {
   try {
     const url = new URL(input);
-    const expected =
-      provider === "github" && official
-        ? { host: "github.com", path: "/login/oauth/authorize" }
-        : providerAuthorization[provider];
+    const expected = providerAuthorization[provider];
     if (
       url.protocol === "https:" &&
       !url.port &&

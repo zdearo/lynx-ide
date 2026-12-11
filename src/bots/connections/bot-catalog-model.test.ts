@@ -21,9 +21,12 @@ describe("Bot connection catalog", () => {
   });
 
   it("only accepts provider-owned HTTPS for opening the browser", () => {
-    expect(browserSignInUrl("github", "https://github.com/login/device")).toBe(
-      "https://github.com/login/device",
-    );
+    expect(
+      browserSignInUrl(
+        "github",
+        "https://github.com/login/oauth/authorize?state=fixture",
+      ),
+    ).toBe("https://github.com/login/oauth/authorize?state=fixture");
     expect(browserSignInUrl("linear", "https://mcp.linear.app/authorize")).toBe(
       "https://mcp.linear.app/authorize",
     );
@@ -34,12 +37,13 @@ describe("Bot connection catalog", () => {
       )?.startsWith("https:"),
     ).toBe(true);
     for (const addr of [
-      "http://github.com/login/device",
-      "https://github.com.attacker.test/login/device",
-      "https://github.com@attacker.test/login/device",
-      "https://someone:secret@github.com/login/device",
-      "https://github.com:8080/login/device",
-      "https://github.com/login/device#fragment",
+      "https://github.com/login/device",
+      "http://github.com/login/oauth/authorize",
+      "https://github.com.attacker.test/login/oauth/authorize",
+      "https://github.com@attacker.test/login/oauth/authorize",
+      "https://someone:secret@github.com/login/oauth/authorize",
+      "https://github.com:8080/login/oauth/authorize",
+      "https://github.com/login/oauth/authorize#fragment",
       "https://github.com/contact",
       "https://mcp.linear.app/authorize",
     ])

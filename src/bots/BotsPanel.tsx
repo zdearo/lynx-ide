@@ -1,4 +1,5 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 import type { BotMessagePreview, BotSummary } from "@/bindings";
@@ -9,7 +10,7 @@ import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { useBotsStore } from "@/bots/bots-store";
-import { PlusIcon } from "@/components/icons/line-icons";
+import { CaretRightIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
@@ -17,9 +18,12 @@ import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
+const rowContent =
+  "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none";
 const row = (selected: boolean) =>
   cn(
-    "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
+    rowContent,
+    "hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring",
     selected && "bg-sidebar-accent",
   );
 
@@ -30,11 +34,17 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const selectedId = useBotsStore((state) => state.selectedId);
   const selectedChannelId = useBotsStore((state) => state.selectedChannelId);
   const select = useBotsStore((state) => state.select);
+  const createThread = useBotsStore((state) => state.createThread);
   const selectChannel = useBotsStore((state) => state.selectChannel);
   const load = useBotsStore((state) => state.load);
   const loadChannels = useBotsStore((state) => state.loadChannels);
   const askBotWizard = useDialogStore((state) => state.askBotWizard);
   const [creating, setCreating] = useState(false);
+  const [search, setSearch] = useState<{ botId: string; query: string } | null>(
+    null,
+  );
+  const searchId = useId();
+  const searchButton = useRef<HTMLButtonElement>(null);
   const previews = useBotPreviewStore((state) => state.previews);
   const loadPreviews = useBotPreviewStore((state) => state.load);
   const previewRevision = useBotPreviewStore((state) => state.revision);
@@ -63,6 +73,18 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
     });
   }, [botsForPreview, loadPreviews, previewRevision]);
 
+  async function startThread(botId: string) {
+    try {
+      await createThread(botId);
+      setSearch((current) => (current?.botId === botId ? null : current));
+      onNavigate?.();
+    } catch (error) {
+      toast.error(text.threads.createFailed, {
+        description: errorMessage(error),
+      });
+    }
+  }
+
   // Bots of one team sit together; a bot with no team comes first.
   const sorted = bots
     ?.slice()
@@ -76,6 +98,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <ScrollArea className="min-h-0 flex-1 [&>div]:block!">
         <Section
+          id="channels"
           title={channelText.title}
           action={
             <TooltipIconButton
@@ -104,6 +127,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
                     type="button"
                     aria-current={selected ? "true" : undefined}
                     onClick={() => {
+                      setSearch(null);
                       selectChannel(channel.id);
                       onNavigate?.();
                     }}
@@ -123,6 +147,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
         </Section>
 
         <Section
+          id="bots"
           title={text.title}
           action={
             <TooltipIconButton
@@ -144,23 +169,73 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
               aria-label={text.title}
               className="grid grid-cols-1 gap-0.5 px-2 pb-3"
             >
-              {sorted.map((bot) => (
-                <li key={bot.id}>
-                  <BotRow
-                    bot={bot}
-                    selected={bot.id === selectedId}
-                    onSelect={() => {
-                      select(bot.id);
-                      onNavigate?.();
-                    }}
-                    saved={previews?.find((preview) => preview.bot === bot.id)}
-                    previewsLoaded={previews !== null}
-                  />
-                  {bot.id === selectedId && (
-                    <ThreadSidebar bot={bot} onPicked={onNavigate} />
-                  )}
-                </li>
-              ))}
+              {sorted.map((bot) => {
+                const selected = bot.id === selectedId;
+                const ownSearch = search?.botId === bot.id ? search : null;
+                return (
+                  <li key={bot.id}>
+                    <BotRow
+                      bot={bot}
+                      selected={selected}
+                      onSelect={() => {
+                        if (!selected) setSearch(null);
+                        select(bot.id);
+                        onNavigate?.();
+                      }}
+                      saved={previews?.find(
+                        (preview) => preview.bot === bot.id,
+                      )}
+                      previewsLoaded={previews !== null}
+                      actions={
+                        selected && (
+                          <>
+                            <TooltipIconButton
+                              ref={searchButton}
+                              label={
+                                ownSearch
+                                  ? text.threads.hideSearch
+                                  : text.threads.showSearch
+                              }
+                              aria-expanded={!!ownSearch}
+                              aria-controls={searchId}
+                              className="text-muted-foreground"
+                              onClick={() =>
+                                setSearch(
+                                  ownSearch
+                                    ? null
+                                    : { botId: bot.id, query: "" },
+                                )
+                              }
+                            >
+                              <MagnifyingGlassIcon />
+                            </TooltipIconButton>
+                            <TooltipIconButton
+                              label={text.threads.newThread}
+                              className="text-muted-foreground"
+                              onClick={() => void startThread(bot.id)}
+                            >
+                              <PlusIcon />
+                            </TooltipIconButton>
+                          </>
+                        )
+                      }
+                    />
+                    {selected && (
+                      <ThreadSidebar
+                        bot={bot}
+                        onPicked={onNavigate}
+                        searchId={searchId}
+                        query={ownSearch?.query}
+                        onQuery={(query) => setSearch({ botId: bot.id, query })}
+                        onCloseSearch={() => {
+                          setSearch(null);
+                          searchButton.current?.focus({ preventScroll: true });
+                        }}
+                      />
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Section>
@@ -176,18 +251,21 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
 function BotRow({
   bot,
   selected,
+  actions,
   onSelect,
   saved,
   previewsLoaded,
 }: {
   bot: BotSummary;
   selected: boolean;
+  actions?: ReactNode;
   onSelect: () => void;
   saved?: BotMessagePreview;
   previewsLoaded: boolean;
 }) {
   const text = copy.bots.sidebar;
   const statusId = useId();
+  const teamId = useId();
   const previewId = useId();
   const answering = useBotChatStore(
     (state) =>
@@ -218,78 +296,126 @@ function BotRow({
       : null;
 
   return (
-    <button
-      type="button"
-      aria-label={bot.name}
-      aria-describedby={
-        answering || bot.team ? `${statusId} ${previewId}` : previewId
-      }
-      aria-current={selected ? "true" : undefined}
-      onClick={onSelect}
-      className={cn(row(selected), "min-h-12")}
+    <div
+      className={cn(
+        // Draw one ring around the whole row only when the name button has focus.
+        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md hover:bg-sidebar-accent has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
+        selected && "bg-sidebar-accent",
+      )}
     >
-      <BotAvatar
-        name={bot.name}
-        seed={bot.id}
-        color={bot.color}
-        size="md"
-        working={answering}
-      />
-      <span className="grid min-w-0 flex-1 gap-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-ui font-medium">
-            {bot.name}
-          </span>
-          {answering ? (
-            <span
-              id={statusId}
-              className="flex shrink-0 items-center gap-1.5 text-meta text-foreground"
-            >
-              <span
-                aria-hidden="true"
-                className="size-1.5 rounded-full bg-current motion-safe:animate-pulse"
-              />
-              {text.working}
+      <button
+        type="button"
+        aria-label={bot.name}
+        aria-describedby={[answering && statusId, bot.team && teamId, previewId]
+          .filter(Boolean)
+          .join(" ")}
+        aria-current={selected ? "true" : undefined}
+        onClick={onSelect}
+        className={cn(rowContent, "min-h-12")}
+      >
+        <BotAvatar
+          name={bot.name}
+          seed={bot.id}
+          color={bot.color}
+          size="md"
+          working={answering}
+        />
+        <span className="grid min-w-0 flex-1 gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-ui font-medium">
+              {bot.name}
             </span>
-          ) : (
-            bot.team && (
+            {answering && (
+              <span id={statusId} className="sr-only">
+                {text.working}
+              </span>
+            )}
+            {bot.team && (
               <span
-                id={statusId}
+                id={teamId}
                 className="max-w-[40%] truncate text-meta text-muted-foreground"
               >
                 {bot.team}
               </span>
-            )
-          )}
+            )}
+          </span>
+          <span
+            id={previewId}
+            className="min-h-4 truncate text-meta text-muted-foreground"
+          >
+            {summary}
+          </span>
         </span>
-        <span
-          id={previewId}
-          className="min-h-4 truncate text-meta text-muted-foreground"
-        >
-          {summary}
-        </span>
-      </span>
-    </button>
+      </button>
+      {actions && (
+        <div className="flex shrink-0 items-center pr-1.5">{actions}</div>
+      )}
+    </div>
   );
 }
 
-/** A labelled group of the panel: a heading with one action beside it, then its rows. */
+/** Collapsing a section affects navigation only, not the selected chat. */
 function Section({
+  id,
   title,
   action,
   children,
 }: {
+  id: "channels" | "bots";
   title: string;
   action: ReactNode;
   children: ReactNode;
 }) {
+  const contentId = useId();
+  const storageKey = `lynx.bots.sidebar.${id}.collapsed`;
+  const [expanded, setExpanded] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey) !== "true";
+    } catch {
+      return true;
+    }
+  });
+
+  function toggle() {
+    setExpanded(!expanded);
+    try {
+      localStorage.setItem(storageKey, String(expanded));
+    } catch {
+      // The section still works if storage is unavailable.
+    }
+  }
+
   return (
-    <div className="pt-3">
-      <div className="flex h-7 items-center justify-between pr-2 pl-3">
-        <h2 className="text-xs font-medium text-muted-foreground">{title}</h2>
+    <section className="pt-3">
+      <div className="flex h-7 items-center gap-1 px-2">
+        <h2 className="min-w-0 flex-1">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            aria-label={
+              expanded
+                ? copy.bots.sidebar.collapse(title)
+                : copy.bots.sidebar.expand(title)
+            }
+            className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-meta font-medium text-muted-foreground outline-none hover:bg-sidebar-accent/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={toggle}
+          >
+            <CaretRightIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3 shrink-0 motion-safe:transition-transform",
+                expanded && "rotate-90",
+              )}
+            />
+            <span className="truncate">{title}</span>
+          </button>
+        </h2>
         {action}
       </div>
-      {children}
-    </div>
+      <div id={contentId} hidden={!expanded}>
+        {expanded && children}
+      </div>
+    </section>
   );
 }

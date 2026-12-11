@@ -1,151 +1,138 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { BotAccountDisconnectResult, BotAccountSetup } from "./BotAccountSetup";
+import type { CatalogAccountView, CatalogView } from "@/bindings";
+import {
+  BotAccountDisconnectResult,
+  BotAccountSetup,
+  ProfileAccountSetup,
+} from "./BotAccountSetup";
 import { Dialog } from "@/components/ui/dialog";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
-function renderFixture(
-  props: Pick<React.ComponentProps<typeof BotAccountSetup>, "provider"> &
-    Partial<React.ComponentProps<typeof BotAccountSetup>["catalog"]>,
-) {
-  const { provider, ...catalog } = props;
-  return renderToStaticMarkup(
-    <Dialog open>
-      <BotAccountSetup
-        provider={provider}
-        catalog={{
-          view: {
-            accounts: [],
-            prompt: null,
-            repositories: [],
-            githubConfigured: false,
-            officialGithubReady: false,
-            remoteRevoked: false,
-          },
-          busy: false,
-          problem: "",
-          initialError: false,
-          run: vi.fn(),
-          reopen: vi.fn(),
-          clearProblem: vi.fn(),
-          ...catalog,
-        }}
-        onBack={vi.fn()}
-        onClose={vi.fn()}
-        onGithubRelay={vi.fn()}
-        onGithubEvents={vi.fn()}
-      />
-    </Dialog>,
-  );
+const account: CatalogAccountView = {
+  id: "fixture",
+  provider: "github",
+  label: "demo-owner",
+  assigned: false,
+  officialGithub: true,
+  repository: null,
+  grants: [],
+  usedBy: [],
+};
+
+function catalog(overrides: Partial<CatalogView> = {}) {
+  return {
+    view: {
+      accounts: [],
+      prompt: null,
+      repositories: [],
+      officialGithubReady: true,
+      remoteRevoked: false,
+      ...overrides,
+    },
+    busy: false,
+    problem: "",
+    initialError: false,
+    run: vi.fn(),
+    reopen: vi.fn(),
+    clearProblem: vi.fn(),
+  };
 }
 
-describe("account permissions in bot setup", () => {
-  it("distinguishes GitHub App public setup from the separate CI webhook", () => {
-    const markup = renderFixture({ provider: "github" });
-    expect(markup).toContain(
-      "The official Lynx GitHub service is not configured.",
+describe("account connections and bot permissions", () => {
+  it("never offers a custom GitHub App when the official service is unavailable", () => {
+    const markup = renderToStaticMarkup(
+      <Dialog open>
+        <ProfileAccountSetup
+          provider="github"
+          catalog={catalog({ officialGithubReady: false })}
+          onClose={vi.fn()}
+        />
+      </Dialog>,
     );
-    expect(markup).toContain("GitHub App client ID");
-    expect(markup).toContain("Do not enter a secret or access token.");
-    expect(markup).toContain("Set up GitHub CI webhook");
-    expect(markup).toContain("Set up GitHub event webhook");
-  });
-
-  it("shows the official app as default with comment permission and no key input", () => {
-    const markup = renderFixture({
-      provider: "github",
-      view: {
-        accounts: [],
-        prompt: null,
-        repositories: [],
-        githubConfigured: false,
-        officialGithubReady: true,
-        remoteRevoked: false,
-      },
-    });
-    expect(markup).toContain("review comments as Lynx");
-    expect(markup).not.toContain(
-      "The official Lynx GitHub service is not configured.",
-    );
-    expect(markup).toContain("Use your own read-only GitHub App");
+    expect(markup).toContain("GitHub sign-in unavailable");
     expect(markup).not.toContain("GitHub App client ID");
+    expect(markup).not.toContain("Connect with GitHub");
   });
 
-  it("asks for an official app pairing code, not a Client Secret or GitHub token", () => {
-    const markup = renderFixture({
-      provider: "github",
-      view: {
-        accounts: [],
-        prompt: {
-          id: "flow",
-          provider: "github",
-          url: "https://github.com/login/oauth/authorize",
-          code: null,
-          needsConnectionCode: true,
-          retryAfterSecs: 2,
-        },
-        repositories: [],
-        githubConfigured: false,
-        officialGithubReady: true,
-        remoteRevoked: false,
-      },
-    });
+  it("asks for a one-time pairing code at profile scope without granting a bot", () => {
+    const markup = renderToStaticMarkup(
+      <Dialog open>
+        <ProfileAccountSetup
+          provider="github"
+          catalog={catalog({
+            prompt: {
+              id: "flow",
+              provider: "github",
+              url: "https://github.com/login/oauth/authorize",
+              needsConnectionCode: true,
+              retryAfterSecs: 2,
+            },
+          })}
+          onClose={vi.fn()}
+        />
+      </Dialog>,
+    );
     expect(markup).toContain("Connection code");
     expect(markup).toContain("shown in your browser");
+    expect(markup).toContain('aria-current="step"');
+    expect(markup).toContain("Verify code");
+    expect(markup).not.toContain("Grant to this bot");
     expect(markup).not.toContain("GitHub App client ID");
   });
 
-  it("shows a connected but unassigned account as not granted", () => {
-    const markup = renderFixture({
-      provider: "linear",
-      view: {
-        accounts: [
-          {
-            id: "fixture",
-            provider: "linear",
-            label: "Demo",
-            assigned: false,
-            officialGithub: false,
-            repository: null,
-          },
-        ],
-        prompt: null,
-        repositories: [],
-        githubConfigured: false,
-        officialGithubReady: false,
-        remoteRevoked: false,
-      },
-    });
-    expect(markup).toContain("No access for this bot");
-    expect(markup).toContain("Grant to this bot");
-    expect(markup).toContain("cannot limit access to one project or team");
+  it("shows how many bots use a global connection, without repository controls", () => {
+    const markup = renderToStaticMarkup(
+      <Dialog open>
+        <ProfileAccountSetup
+          provider="github"
+          catalog={catalog({
+            accounts: [{ ...account, usedBy: ["Lead", "Scout"] }],
+          })}
+          onClose={vi.fn()}
+        />
+      </Dialog>,
+    );
+    expect(markup).toContain("Used by 2 bots");
+    expect(markup).toContain("Lead, Scout");
+    expect(markup).toContain("Remove account from Lynx");
+    expect(markup).not.toContain("GitHub webhooks");
+    expect(markup).not.toContain("Grant to this bot");
   });
 
-  it("shows the selected GitHub repository, read-only scope and bot-only revoke", () => {
-    const markup = renderFixture({
-      provider: "github",
-      view: {
-        accounts: [
-          {
-            id: "fixture",
-            provider: "github",
-            label: "Demo",
-            assigned: true,
-            officialGithub: false,
-            repository: "demo/api",
-          },
-        ],
-        prompt: null,
-        repositories: [],
-        githubConfigured: false,
-        officialGithubReady: false,
-        remoteRevoked: false,
-      },
-    });
-    expect(markup).toContain("demo/api");
-    expect(markup).toContain("Read pull requests, checks and workflows");
-    expect(markup).toContain("Read-only in direct bot chats.");
-    expect(markup).toContain("Revoke from this bot");
+  it("shows per-repo access on the bot and keeps account removal out of that screen", () => {
+    const markup = renderToStaticMarkup(
+      <TooltipProvider>
+        <Dialog open>
+          <BotAccountSetup
+            provider="github"
+            catalog={catalog({
+              accounts: [
+                {
+                  ...account,
+                  assigned: true,
+                  repository: "demo/api",
+                  grants: [
+                    { id: "4:12", label: "demo/api", canComment: true },
+                    { id: "4:13", label: "demo/web", canComment: false },
+                  ],
+                },
+              ],
+            })}
+            onBack={vi.fn()}
+            onClose={vi.fn()}
+            onGithubEvents={vi.fn()}
+            onGithubRelay={vi.fn()}
+          />
+        </Dialog>
+      </TooltipProvider>,
+    );
+    expect(markup).toContain("Read and comment");
+    expect(markup).toContain("Read only");
+    expect(markup).toContain("Remove access to demo/api");
+    expect(markup).toContain("GitHub webhooks");
+    expect(markup).not.toContain("Remove account from Lynx");
   });
 
   it("guides the user to revoke GitHub authorization after a local disconnect", () => {
@@ -156,17 +143,5 @@ describe("account permissions in bot setup", () => {
     expect(markup).toContain("Authorized GitHub Apps");
     expect(markup).toContain("Open GitHub application settings");
     expect(markup).not.toContain("accepted token revocation");
-  });
-
-  it("reports provider revocation only when the provider accepted it", () => {
-    const sentry = renderToStaticMarkup(
-      <BotAccountDisconnectResult provider="sentry" remoteRevoked={true} />,
-    );
-    expect(sentry).toContain("The provider accepted token revocation.");
-    const linear = renderToStaticMarkup(
-      <BotAccountDisconnectResult provider="linear" remoteRevoked={false} />,
-    );
-    expect(linear).toContain("The provider did not confirm revocation.");
-    expect(linear).not.toContain("accepted token revocation");
   });
 });

@@ -329,6 +329,11 @@ function App() {
         <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
           <SheetContent
             side="left"
+            onEscapeKeyDown={(event) => {
+              // The search closes first; the left drawer stays open.
+              if (document.activeElement?.matches("[data-bot-thread-search]"))
+                event.preventDefault();
+            }}
             onOpenAutoFocus={(event) => {
               // Land on the current worktree, not on the first button (which would pop its tooltip).
               event.preventDefault();

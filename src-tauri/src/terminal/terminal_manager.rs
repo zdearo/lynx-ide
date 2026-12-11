@@ -349,6 +349,10 @@ impl TerminalManager {
             let _ = std::fs::remove_file(&file);
             let file = file.into_os_string().into_string().ok()?;
             env.push((codex_app_server::ENDPOINT_ENV.to_owned(), file));
+            env.push((
+                codex_app_server::WORKTREE_ENV.to_owned(),
+                worktree_path.to_owned(),
+            ));
             Some(line)
         });
         // A resumed Codex can accept /rename before it emits the first hook.

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { authorizationPage } from "./authorization-page";
 import {
   GitHub,
   type GitHubConfig,
@@ -141,9 +142,7 @@ export class GitHubBroker extends DurableObject<Env> {
         identity,
         credentials,
       );
-      return response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Connect GitHub to Lynx</title>
-        <h1>Finish connecting GitHub in Lynx</h1><p>Copy this code into your own Lynx window, then close this tab.
-        Do not share it or enter it anywhere else.</p><p><code>${verification}</code></p></html>`);
+      return authorizationPage(verification);
     }
 
     requireValue(request.method === "POST" && !url.search);

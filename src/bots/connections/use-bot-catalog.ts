@@ -5,7 +5,9 @@ import { browserSignInUrl } from "@/bots/connections/bot-catalog-model";
 import { unwrap } from "@/lib/ipc-result";
 import { botCatalog as text } from "@/ui-copy/bot-catalog";
 
-export function useBotCatalog(botId: string) {
+const changed = new EventTarget();
+
+export function useBotCatalog(botId: string | null) {
   const [view, setView] = useState<CatalogView>();
   const [initialError, setInitialError] = useState(false);
   const [problem, setProblem] = useState("");
@@ -22,15 +24,24 @@ export function useBotCatalog(botId: string) {
       setProblem("");
       try {
         const next = await unwrap(commands.botsCatalog(botId, request));
+        if (
+          [
+            "finishGitHub",
+            "poll",
+            "disconnect",
+            "assign",
+            "revoke",
+            "revokeRepository",
+          ].includes(request.action) &&
+          !next.prompt
+        ) {
+          changed.dispatchEvent(new Event("catalog"));
+        }
         if (!live.current) return;
         setView(next);
         if (request.action === "list") setInitialError(false);
         if (request.action === "start" && next.prompt) {
-          const url = browserSignInUrl(
-            next.prompt.provider,
-            next.prompt.url,
-            next.prompt.needsConnectionCode,
-          );
+          const url = browserSignInUrl(next.prompt.provider, next.prompt.url);
           if (!url) {
             setProblem(text.account.formatError);
             return;
@@ -57,9 +68,14 @@ export function useBotCatalog(botId: string) {
     live.current = true;
     // A new panel subscribes after mounting. Clear the scheduled read when a
     // Strict Mode probe or quick bot switch discards this panel.
-    const timer = window.setTimeout(() => void run({ action: "list" }), 0);
+    const refresh = () => {
+      if (!running.current) void run({ action: "list" });
+    };
+    const timer = window.setTimeout(refresh, 0);
+    changed.addEventListener("catalog", refresh);
     return () => {
       window.clearTimeout(timer);
+      changed.removeEventListener("catalog", refresh);
       live.current = false;
     };
   }, [run]);
@@ -77,11 +93,7 @@ export function useBotCatalog(botId: string) {
 
   async function reopen() {
     if (running.current || !prompt) return;
-    const url = browserSignInUrl(
-      prompt.provider,
-      prompt.url,
-      prompt.needsConnectionCode,
-    );
+    const url = browserSignInUrl(prompt.provider, prompt.url);
     if (!url) {
       setProblem(text.account.formatError);
       return;

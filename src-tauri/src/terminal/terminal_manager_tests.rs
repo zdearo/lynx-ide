@@ -112,10 +112,12 @@ fn a_managed_codex_uses_the_wrapper_and_lists_the_requested_command() {
     use std::os::unix::fs::PermissionsExt;
 
     let (manager, sink, dir) = setup();
+    let worktree = dir.path().join("project worktree");
+    fs::create_dir(&worktree).expect("create worktree");
     let wrapper = dir.path().join("lynx test wrapper");
     fs::write(
         &wrapper,
-        "#!/bin/sh\n[ \"$1\" = --codex-tui ] && [ -n \"$LYNX_CODEX_TITLE_ENDPOINT\" ] && printf 'wrapper-%s\\n' \"$3\"\n",
+        "#!/bin/sh\n[ \"$1\" = --codex-tui ] && [ -n \"$LYNX_CODEX_TITLE_ENDPOINT\" ] && printf 'wrapper-%s in %s\\n' \"$3\" \"$LYNX_CODEX_WORKTREE\"\n",
     )
     .expect("write wrapper");
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).expect("make executable");
@@ -126,9 +128,18 @@ fn a_managed_codex_uses_the_wrapper_and_lists_the_requested_command() {
 
     let command = "codex --model fixture";
     let info = manager
-        .create(&path_of(&dir), Some(command), 80, 24, Owner::Loose)
+        .create(
+            worktree.to_str().unwrap(),
+            Some(command),
+            80,
+            24,
+            Owner::Loose,
+        )
         .expect("create");
-    sink.wait_for_text(&info.id, "wrapper-fixture");
+    sink.wait_for_text(
+        &info.id,
+        &format!("wrapper-fixture in {}", worktree.display()),
+    );
     assert_eq!(info.command.as_deref(), Some(command));
     manager.close(&info.id).expect("close");
 }

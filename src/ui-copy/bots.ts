@@ -47,6 +47,23 @@ export const botsCopy = {
       tokenHint: "Used to set up the connection, then discarded.",
       repo: "GitHub repository",
       repoPlaceholder: "owner/repository",
+      repositoryAccessMissing: "Access removed",
+      repositoryAccessMissingHint:
+        "This webhook cannot start this bot without its original repository grant.",
+      sharedHint:
+        "This webhook is shared. Configure which events wake this bot in Triggers.",
+      reuseWebhook: "Use an existing webhook",
+      reuseHint:
+        "Reuse the same receiver. This bot keeps its own triggers and filters.",
+      useWebhook: (relay: string) => `Use webhook on ${relay}`,
+      loadingWebhooks: "Looking for webhooks on this Lynx host…",
+      retryWebhooks: "Retry loading webhooks",
+      grantBeforeWebhook:
+        "Grant this bot access to a GitHub repository before adding a PR event webhook.",
+      manageGitHubAccess: "Manage GitHub access",
+      newWebhook: "Or set up a new receiver",
+      removeSharedHint:
+        "This removes the webhook from this bot only. Other bots keep their rules.",
       createPaused: "Create paused",
       cancel: "Cancel",
       status: {
@@ -246,6 +263,8 @@ export const botsCopy = {
     loadFailed: "Could not load the bots",
     none: "No bots yet.",
     sidebar: {
+      collapse: (name: string) => `Collapse ${name}`,
+      expand: (name: string) => `Expand ${name}`,
       working: "Working…",
       noMessages: "No messages yet",
       interactiveReply: "Interactive reply",
@@ -449,8 +468,11 @@ export const botsCopy = {
     },
     threads: {
       title: "Conversations",
-      recent: "Recent conversations",
       all: "View all conversations",
+      more: (count: number) => `${count} more`,
+      less: "Show less",
+      showSearch: "Search conversations",
+      hideSearch: "Hide conversation search",
       fewer: "Show recent conversations",
       untitled: "New thread",
       newThread: "New thread",

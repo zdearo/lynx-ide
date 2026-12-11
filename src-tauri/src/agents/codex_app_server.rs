@@ -22,6 +22,7 @@ use crate::process::app_image_environment::clean_command;
 
 use super::harness::CODEX_TUI_FLAG as FLAG;
 pub const ENDPOINT_ENV: &str = "LYNX_CODEX_TITLE_ENDPOINT";
+pub const WORKTREE_ENV: &str = "LYNX_CODEX_WORKTREE";
 const TOKEN_ENV: &str = "LYNX_CODEX_REMOTE_TOKEN";
 const STARTUP_WAIT: Duration = Duration::from_secs(5);
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
@@ -132,9 +133,11 @@ pub fn run_if_requested() -> Option<i32> {
     }
     let args = args.collect::<Vec<_>>();
     let endpoint_file = std::env::var_os(ENDPOINT_ENV).map(PathBuf::from);
+    // Re-entering the AppImage can change the wrapper's working directory to its mount.
+    let worktree = std::env::var_os(WORKTREE_ENV).map(PathBuf::from);
     let status = match endpoint_file.as_deref() {
-        Some(path) => run_managed(path, &args),
-        None => terminal_command(&args).status(),
+        Some(path) => run_managed(path, &args, worktree.as_deref()),
+        None => terminal_command(&args, worktree.as_deref()).status(),
     };
     Some(match status {
         Ok(status) => status.code().unwrap_or(1),
@@ -145,15 +148,21 @@ pub fn run_if_requested() -> Option<i32> {
     })
 }
 
-fn codex_command() -> Command {
+fn codex_command(worktree: Option<&Path>) -> Command {
     let mut command = Command::new("codex");
     clean_command(&mut command);
-    command.env_remove(ENDPOINT_ENV).env_remove(TOKEN_ENV);
+    command
+        .env_remove(ENDPOINT_ENV)
+        .env_remove(WORKTREE_ENV)
+        .env_remove(TOKEN_ENV);
+    if let Some(worktree) = worktree {
+        command.current_dir(worktree);
+    }
     command
 }
 
-fn terminal_command(args: &[OsString]) -> Command {
-    let mut command = codex_command();
+fn terminal_command(args: &[OsString], worktree: Option<&Path>) -> Command {
+    let mut command = codex_command(worktree);
     command.args(args);
     command
 }
@@ -167,14 +176,18 @@ impl Drop for Server {
     }
 }
 
-fn run_managed(endpoint_file: &Path, args: &[OsString]) -> io::Result<ExitStatus> {
+fn run_managed(
+    endpoint_file: &Path,
+    args: &[OsString],
+    worktree: Option<&Path>,
+) -> io::Result<ExitStatus> {
     let _ = fs::remove_file(endpoint_file);
-    let launch = start(endpoint_file);
+    let launch = start(endpoint_file, worktree);
     let Ok((_server, endpoint)) = launch else {
         eprintln!("Lynx: Codex App Server unavailable, starting Codex directly.");
-        return terminal_command(args).status();
+        return terminal_command(args, worktree).status();
     };
-    let status = codex_command()
+    let status = codex_command(worktree)
         .args([
             "--remote",
             &endpoint.url(),
@@ -188,14 +201,14 @@ fn run_managed(endpoint_file: &Path, args: &[OsString]) -> io::Result<ExitStatus
     status
 }
 
-fn start(endpoint_file: &Path) -> io::Result<(Server, Endpoint)> {
+fn start(endpoint_file: &Path, worktree: Option<&Path>) -> io::Result<(Server, Endpoint)> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     // Codex reads this file at startup. The persistent endpoint uses a private tempfile too.
     let mut token_file = tempfile::NamedTempFile::new()?;
     token_file.write_all(token.as_bytes())?;
     token_file.flush()?;
 
-    let mut command = codex_command();
+    let mut command = codex_command(worktree);
     command
         .args([
             "app-server",
@@ -369,6 +382,26 @@ fn title_in(frame: &Value, thread: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_runs_from_the_worktree_without_overriding_explicit_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("project worktree");
+        let args = ["resume", "--cd", "another project", "thread-a"].map(OsString::from);
+        assert_eq!(
+            codex_command(Some(&worktree)).get_current_dir(),
+            Some(worktree.as_path())
+        );
+        let fallback = terminal_command(&args, Some(&worktree));
+        assert_eq!(fallback.get_current_dir(), Some(worktree.as_path()));
+        assert!(fallback.get_args().eq(args.iter()));
+        assert!(
+            fallback
+                .get_envs()
+                .any(|(key, value)| { key == WORKTREE_ENV && value.is_none() })
+        );
+        assert_eq!(terminal_command(&args, None).get_current_dir(), None);
+    }
 
     #[test]
     fn accepts_only_the_title_of_the_followed_thread() {

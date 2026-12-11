@@ -97,7 +97,7 @@ O broker usa a interseção conta/instalação/repositório e revalida a permiss
 
 ### Migração e revogação
 
-Perfis existentes não mudam sozinhos. Para migrar, remova a conta antiga, conecte o app oficial e conceda o repositório aos bots novamente. **Use your own read-only GitHub App** continua disponível com Device Flow (permissões somente leitura e Client ID público). Não use o ID do app oficial com escrita nesse modo. Webhooks e triggers existentes não são apagados nem habilitados automaticamente. Revogar um bot remove sua concessão local e pede a revogação no broker; desconectar tenta invalidar a sessão e todas as concessões no broker. Sem confirmação do serviço, o perfil local perde acesso e o usuário pode revogar no GitHub.
+Novas conexões usam apenas o GitHub App oficial do Lynx. Contas e concessões legadas continuam em modo somente leitura. Para migrar, remova a conta antiga, conecte o app oficial e conceda o repositório aos bots novamente. Webhooks e triggers existentes não são apagados nem habilitados automaticamente. Revogar um bot remove sua concessão local e pede a revogação no broker; desconectar tenta invalidar a sessão e todas as concessões no broker. Sem confirmação do serviço, o perfil local perde acesso e o usuário pode revogar no GitHub.
 
 ### Testes locais
 

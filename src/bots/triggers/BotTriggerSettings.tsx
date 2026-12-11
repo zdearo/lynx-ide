@@ -46,12 +46,13 @@ export function BotTriggerSettings({
   api?: TriggerApi;
 }) {
   const catalog = useBotCatalog(botId);
-  const officialRepository = catalog.view?.accounts.find(
-    (account) =>
-      account.provider === "github" &&
-      account.assigned &&
-      account.officialGithub,
-  )?.repository;
+  const commentRepositories =
+    catalog.view?.accounts
+      .find(
+        (account) => account.provider === "github" && account.officialGithub,
+      )
+      ?.grants.filter((grant) => grant.canComment)
+      .map((grant) => grant.label) ?? [];
   const [step, setStep] = useState<Step>({ kind: "list" });
   const [view, setView] = useState<BotTriggerView>();
   const [busy, setBusy] = useState(false);
@@ -186,7 +187,7 @@ export function BotTriggerSettings({
           botId={botId}
           initial={step.row}
           sources={sources}
-          officialRepository={officialRepository}
+          commentRepositories={commentRepositories}
           busy={busy}
           problem={problem}
           onCancel={() => change({ kind: "list" })}
@@ -269,8 +270,11 @@ export function BotTriggerSettings({
                         ...row.config.events.map((event) => text.labels[event]),
                         (row.config.allowPublish ||
                           (source?.kind === "githubEvents" &&
-                            source.label.toLowerCase() ===
-                              officialRepository?.toLowerCase() &&
+                            commentRepositories.some(
+                              (name) =>
+                                name.toLowerCase() ===
+                                source.label.toLowerCase(),
+                            ) &&
                             row.config.events.some((event) =>
                               event.startsWith("github.pull_request."),
                             ))) &&

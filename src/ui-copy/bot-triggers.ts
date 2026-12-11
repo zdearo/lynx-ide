@@ -91,7 +91,7 @@ export const botTriggers = {
   loadingSkills: "Loading skills…",
   skillError: "Could not load skills. You can still save without a skill.",
   save: "Save trigger",
-  savePaused: "Save paused",
+  savePaused: "Save",
   newHelp: "New triggers stay paused until you enable them.",
   editHelp: "Saving changes pauses this trigger until you enable it again.",
   cancel: "Cancel",

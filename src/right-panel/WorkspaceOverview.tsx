@@ -1,4 +1,4 @@
-import { GitBranchIcon } from "@phosphor-icons/react";
+import { EyeIcon, GitBranchIcon } from "@phosphor-icons/react";
 import { useId, type ReactNode } from "react";
 
 import { relativeTime } from "@/changes/commits/commit-time";
@@ -32,6 +32,7 @@ import { TeamQueryList } from "@/team/TeamQueryList";
 import { TeamStatusIcon } from "@/team/TeamStatus";
 import { useTeamMembersOf, useTeamStore } from "@/team/team-store";
 import { useTeamQueries } from "@/team/use-team-queries";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -48,7 +49,8 @@ export function WorkspaceOverview() {
   const selected = useSelectedWorktree();
   const path = selected?.worktree.path ?? null;
   const members = useTeamMembersOf(path);
-  const selectedId = useTeamStore((state) => state.selectedId);
+  const detailsId = useTeamStore((state) => state.detailsId);
+  const liveSessions = useTerminalStore((state) => state.sessions);
   const noteCount = useTeamStore((state) =>
     path ? state.notes.filter((note) => note.worktree === path).length : 0,
   );
@@ -69,7 +71,7 @@ export function WorkspaceOverview() {
   const roleOf = (memberId: string) =>
     members.find((member) => member.id === memberId)?.role ?? memberId;
 
-  const picked = members.find((member) => member.id === selectedId);
+  const picked = members.find((member) => member.id === detailsId);
   if (picked) {
     return (
       <TeamMemberPanel
@@ -150,7 +152,7 @@ export function WorkspaceOverview() {
             </div>
             <ul className="mt-1 grid grid-cols-1 gap-0.5">
               {agents.map((member) => (
-                <li key={member.id}>
+                <li key={member.id} className="flex items-center gap-0.5">
                   <button
                     type="button"
                     aria-label={copy.team.rowLabel(
@@ -158,7 +160,7 @@ export function WorkspaceOverview() {
                       copy.team.status[member.status],
                     )}
                     onClick={() => useTeamStore.getState().select(member.id)}
-                    className="flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left text-nested hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+                    className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left text-nested hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <AgentBrandIcon
                       harness={member.harness}
@@ -173,6 +175,19 @@ export function WorkspaceOverview() {
                       {copy.team.status[member.status]}
                     </span>
                   </button>
+                  <TooltipIconButton
+                    label={copy.team.focusTerminalOf(member.role)}
+                    className="shrink-0 text-muted-foreground"
+                    // Only a live session has a terminal to focus.
+                    disabled={
+                      !liveSessions.some(
+                        (session) => session.id === member.sessionId,
+                      )
+                    }
+                    onClick={() => void focusFromList(member.id)}
+                  >
+                    <EyeIcon />
+                  </TooltipIconButton>
                 </li>
               ))}
             </ul>
@@ -261,4 +276,10 @@ function pullRequestSummaryOf(
 function statusOfActivity(kind: TeamActionKind | undefined): TeamStatus {
   if (kind === "done" || kind === "failed" || kind === "needsYou") return kind;
   return "idle";
+}
+
+/** Shows a member's terminal in focus from the list: its branch is opened first, so the map can draw it. */
+async function focusFromList(id: string) {
+  const store = useTeamStore.getState();
+  if (await store.revealMember(id)) store.focusTerminal(id);
 }

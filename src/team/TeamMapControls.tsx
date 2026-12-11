@@ -1,9 +1,4 @@
-import {
-  ArrowUUpLeftIcon,
-  ArrowsOutIcon,
-  CornersOutIcon,
-  UserPlusIcon,
-} from "@phosphor-icons/react";
+import { ArrowsOutIcon, UserPlusIcon } from "@phosphor-icons/react";
 
 import {
   MinusIcon,
@@ -12,8 +7,6 @@ import {
   TerminalWindowIcon,
 } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { Button } from "@/components/ui/button";
-import { isMacPlatform, shortcutLabel } from "@/platform-shortcuts";
 import { useTeamStore } from "@/team/team-store";
 import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { copy } from "@/ui-copy";
@@ -62,70 +55,35 @@ export function TeamZoomControls({
   percent,
   onZoom,
   onFit,
-  canFocus,
-  focused,
-  onFocus,
 }: {
   percent: number;
   onZoom: (factor: number) => void;
   onFit: () => void;
-  canFocus: boolean;
-  focused: boolean;
-  onFocus: () => void;
 }) {
-  const shortcut = shortcutLabel("toggleTerminalFocus");
-  const ariaShortcut = isMacPlatform() ? "Meta+Shift+F" : "Control+Shift+F";
   return (
     <div
       role="group"
       aria-label={copy.team.zoomLabel}
       className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.75 shadow-[0_4px_18px_rgb(0_0_0/0.35)]"
     >
-      {focused ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onFocus}
-          aria-keyshortcuts={ariaShortcut}
-          aria-label={copy.team.backToMap}
-        >
-          <ArrowUUpLeftIcon aria-hidden />
-          {copy.team.backToMap}
-          <kbd className="text-meta text-muted-foreground">{shortcut}</kbd>
-        </Button>
-      ) : (
-        <>
-          <TooltipIconButton
-            label={copy.team.zoomOut}
-            onClick={() => onZoom(1 / ZOOM_STEP)}
-          >
-            <MinusIcon />
-          </TooltipIconButton>
-          <output className="w-11 text-center font-mono text-meta text-muted-foreground tabular-nums">
-            {percent}%
-          </output>
-          <TooltipIconButton
-            label={copy.team.zoomIn}
-            onClick={() => onZoom(ZOOM_STEP)}
-          >
-            <PlusIcon />
-          </TooltipIconButton>
-          <TooltipIconButton label={copy.team.fit} onClick={onFit}>
-            <ArrowsOutIcon />
-          </TooltipIconButton>
-          <TooltipIconButton
-            label={copy.team.focusTerminal}
-            data-team-focus-toggle
-            shortcut={shortcut}
-            aria-keyshortcuts={ariaShortcut}
-            disabled={!canFocus}
-            onClick={onFocus}
-          >
-            <CornersOutIcon />
-          </TooltipIconButton>
-        </>
-      )}
+      <TooltipIconButton
+        label={copy.team.zoomOut}
+        onClick={() => onZoom(1 / ZOOM_STEP)}
+      >
+        <MinusIcon />
+      </TooltipIconButton>
+      <output className="w-11 text-center font-mono text-meta text-muted-foreground tabular-nums">
+        {percent}%
+      </output>
+      <TooltipIconButton
+        label={copy.team.zoomIn}
+        onClick={() => onZoom(ZOOM_STEP)}
+      >
+        <PlusIcon />
+      </TooltipIconButton>
+      <TooltipIconButton label={copy.team.fit} onClick={onFit}>
+        <ArrowsOutIcon />
+      </TooltipIconButton>
     </div>
   );
 }

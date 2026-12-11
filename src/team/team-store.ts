@@ -116,6 +116,13 @@ interface TeamState {
   /** The members whose own members are listed under them: each member's flag from the backend's snapshot. */
   expanded: string[];
   selectedId: string | null;
+  /**
+   * The member whose sheet the side panel shows. A pick that reveals the context sets it; working in a terminal selects
+   * without it, so the side panel stays as it was.
+   */
+  detailsId: string | null;
+  /** The member whose terminal fills the map. The map drops it when that terminal can no longer be shown. */
+  focusedTerminalId: string | null;
   /** The note picked on the map, by worktree and name: the side panel shows its context instead of a member's. */
   selectedNote: { worktree: string; name: string } | null;
   /** Counts every pick on the map, a member already picked included: the side panel opens its sheet on each one. */
@@ -146,6 +153,10 @@ interface TeamState {
   closeTerminal: (id: string) => void;
   setTerminalSize: (id: string, size: CardSize) => void;
   select: (id: string | null, options?: { revealContext?: boolean }) => void;
+  /** Shows a member's sheet in the side panel, or the overview with null. It changes neither the pick nor the focus. */
+  showDetails: (id: string | null) => void;
+  /** Focuses a member's open terminal, picking it without changing the side panel; null leaves the focus. */
+  focusTerminal: (id: string | null) => void;
   revealMember: (id: string) => Promise<boolean>;
   /** Picks a note on the map. It replaces a member's pick, and a member's pick replaces it. */
   selectNote: (
@@ -449,8 +460,11 @@ export function agentNameOf(harness: HarnessId): string {
 function teamOf(
   snapshot: TeamSnapshot,
   selectedId: string | null,
+  detailsId: string | null,
   previous: TeamMember[],
 ): Partial<TeamState> {
+  const has = (id: string | null) =>
+    snapshot.members.some((member) => member.id === id);
   return {
     expanded: snapshot.members
       .filter((member) => member.expanded)
@@ -461,9 +475,8 @@ function teamOf(
     notes: snapshot.notes,
     noteLinks: snapshot.noteLinks,
     // A picked member that the team no longer has is not picked.
-    selectedId: snapshot.members.some((member) => member.id === selectedId)
-      ? selectedId
-      : null,
+    selectedId: has(selectedId) ? selectedId : null,
+    detailsId: has(detailsId) ? detailsId : null,
   };
 }
 
@@ -534,6 +547,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   expanded: [],
   // The mock opens on its seeded pick; the real app starts with nothing picked.
   selectedId: isMockBackend() ? TEAM_NEEDS_YOU_ID : null,
+  detailsId: isMockBackend() ? TEAM_NEEDS_YOU_ID : null,
+  focusedTerminalId: null,
   selectedNote: null,
   pickSerial: 0,
   extraRows: {},
@@ -555,7 +570,9 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     try {
       const snapshot = await teamBackend.snapshot();
       if (sequence !== latestLoad) return;
-      set((state) => teamOf(snapshot, state.selectedId, state.members));
+      set((state) =>
+        teamOf(snapshot, state.selectedId, state.detailsId, state.members),
+      );
       // A terminal open on a member who left the team has nothing to show.
       const { openIds, members } = get();
       const kept = openIds.filter((id) =>
@@ -613,6 +630,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   select: (selectedId, { revealContext = true } = {}) => {
     set((state) => ({
       selectedId,
+      detailsId:
+        selectedId === null || revealContext ? selectedId : state.detailsId,
       selectedNote: null,
       pickSerial:
         selectedId !== null && revealContext
@@ -624,10 +643,24 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (picked?.kind === "agent" && picked.sessionId)
       useTerminalStore.getState().setActive(picked.worktree, picked.sessionId);
   },
+  showDetails: (detailsId) => set({ detailsId }),
+  focusTerminal: (id) => {
+    if (id === null) {
+      set({ focusedTerminalId: null });
+      return;
+    }
+    const member = get().members.find((candidate) => candidate.id === id);
+    if (member?.kind !== "agent" || !member.sessionId) return;
+    get().select(id, { revealContext: false });
+    if (!get().openIds.includes(id)) get().openTerminal(id);
+    set({ focusedTerminalId: id });
+    useTerminalStore.getState().requestFocus(member.sessionId);
+  },
   selectNote: (selectedNote, { revealContext = true } = {}) =>
     set((state) => ({
       selectedNote,
       selectedId: null,
+      detailsId: null,
       pickSerial:
         selectedNote && revealContext ? state.pickSerial + 1 : state.pickSerial,
     })),
@@ -702,6 +735,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     if (!done) return;
     set((state) => ({
       selectedId: state.selectedId === id ? null : state.selectedId,
+      detailsId: state.detailsId === id ? null : state.detailsId,
     }));
   },
   setLinked: async (from, to, linked) => {
@@ -847,7 +881,12 @@ export const useTeamStore = create<TeamState>((set, get) => ({
 // The pick and an open terminal belong to the team on screen: a worktree switch leaves neither behind.
 useWorkspaceStore.subscribe((state, previous) => {
   if (state.selectedWorktreePath !== previous.selectedWorktreePath) {
-    useTeamStore.setState({ selectedId: null, creatingNote: false });
+    useTeamStore.setState({
+      selectedId: null,
+      detailsId: null,
+      focusedTerminalId: null,
+      creatingNote: false,
+    });
   }
 });
 

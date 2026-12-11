@@ -1,3 +1,4 @@
+import { CornersInIcon, CornersOutIcon } from "@phosphor-icons/react";
 import { memo, useEffect, useRef } from "react";
 
 import { BotAvatar } from "@/bots/BotAvatar";
@@ -12,6 +13,7 @@ import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { useNow } from "@/hooks/use-now";
 import { cn } from "@/lib/utils";
+import { isMacPlatform, shortcutLabel } from "@/platform-shortcuts";
 import type { TeamMember } from "@/team/team-fixtures";
 import { hasTask } from "@/team/team-hierarchy";
 import { runningLabelOf } from "@/team/team-live";
@@ -37,6 +39,7 @@ function TeamNodeCardBase({
   active,
   onScreen,
   resizeLive,
+  focused,
 }: {
   member: TeamMember;
   hasChildren: boolean;
@@ -53,6 +56,8 @@ function TeamNodeCardBase({
   onScreen: boolean;
   /** Whether the node is being dragged to a new size. */
   resizeLive: boolean;
+  /** Whether its terminal fills the map (focus mode). */
+  focused: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   // The actions read the store, so the card needs nothing but its own state: a memoised card keeps its place.
@@ -61,6 +66,13 @@ function TeamNodeCardBase({
     openMember(member.id);
   };
   const onClose = () => useTeamStore.getState().closeTerminal(member.id);
+  // Only a terminal with a live session can fill the map.
+  const canFocus = useTerminalStore(
+    (state) =>
+      member.kind === "agent" &&
+      member.sessionId !== null &&
+      state.sessions.some((session) => session.id === member.sessionId),
+  );
   // A double click on the header of an open node gives its terminal the focus: it neither opens nor closes the node.
   const onFocusTerminal = () => {
     useTeamStore.getState().select(member.id);
@@ -230,13 +242,34 @@ function TeamNodeCardBase({
                 }}
               >
                 {title}
+                {canFocus && (
+                  <TooltipIconButton
+                    label={
+                      focused ? copy.team.exitFocus : copy.team.focusTerminal
+                    }
+                    data-team-focus-toggle
+                    shortcut={shortcutLabel("toggleTerminalFocus")}
+                    aria-keyshortcuts={
+                      isMacPlatform() ? "Meta+Shift+F" : "Control+Shift+F"
+                    }
+                    className="ml-auto shrink-0"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      useTeamStore
+                        .getState()
+                        .focusTerminal(focused ? null : member.id);
+                    }}
+                  >
+                    {focused ? <CornersInIcon /> : <CornersOutIcon />}
+                  </TooltipIconButton>
+                )}
                 <TooltipIconButton
                   label={
                     member.kind === "bot"
                       ? copy.team.closeChat
                       : copy.team.closeTerminal
                   }
-                  className="ml-auto shrink-0"
+                  className={cn("shrink-0", !canFocus && "ml-auto")}
                   onClick={close}
                 >
                   <XIcon />

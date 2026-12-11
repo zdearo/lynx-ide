@@ -42,6 +42,7 @@ const terminal = vi.hoisted(() => ({
   create: vi.fn(),
   close: vi.fn(),
   setActive: vi.fn(),
+  requestFocus: vi.fn(),
   sessions: [] as TerminalInfo[],
 }));
 vi.mock("@/terminal/terminal-store", () => ({
@@ -1058,6 +1059,69 @@ describe("picking a note or a member", () => {
     store().select(null);
     store().selectNote(null);
     expect(store().pickSerial).toBe(before + 3);
+  });
+});
+
+describe("the side panel's member and the focused terminal", () => {
+  it("shows a member's sheet only for a pick that reveals the context", () => {
+    store().select("builder");
+    expect(store().detailsId).toBe("builder");
+
+    // Working in another terminal picks it, and the side panel keeps the sheet it had.
+    store().select("reviewer", { revealContext: false });
+    expect(store().selectedId).toBe("reviewer");
+    expect(store().detailsId).toBe("builder");
+
+    store().select(null);
+    expect(store().detailsId).toBeNull();
+  });
+
+  it("going back to the overview keeps the pick and the focused terminal", async () => {
+    await loadTeam(
+      snapshot({
+        members: snapshot().members.map((m) =>
+          m.id === "builder" ? { ...m, sessionId: "s-builder" } : m,
+        ),
+      }),
+    );
+    store().select("builder");
+    store().focusTerminal("builder");
+
+    store().showDetails(null);
+    expect(store().detailsId).toBeNull();
+    expect(store().selectedId).toBe("builder");
+    expect(store().focusedTerminalId).toBe("builder");
+  });
+
+  it("focuses a terminal by opening and picking it without changing the side panel", async () => {
+    await loadTeam(
+      snapshot({
+        members: snapshot().members.map((m) =>
+          m.id === "builder" ? { ...m, sessionId: "s-builder" } : m,
+        ),
+      }),
+    );
+    useTeamStore.setState({ openIds: [] });
+    store().select("lead");
+
+    store().focusTerminal("builder");
+    expect(store()).toMatchObject({
+      focusedTerminalId: "builder",
+      selectedId: "builder",
+      detailsId: "lead",
+      openIds: ["builder"],
+    });
+    expect(terminal.requestFocus).toHaveBeenCalledWith("s-builder");
+
+    store().focusTerminal(null);
+    expect(store().focusedTerminalId).toBeNull();
+    expect(store().openIds).toEqual(["builder"]);
+  });
+
+  it("does not focus a member without a session", async () => {
+    await loadTeam();
+    store().focusTerminal("lead");
+    expect(store().focusedTerminalId).toBeNull();
   });
 });
 

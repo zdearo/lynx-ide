@@ -68,6 +68,7 @@ mod trigger_checks;
 #[cfg(target_os = "linux")]
 pub(crate) mod trigger_headless;
 mod trigger_webhook_payload;
+mod trigger_webhook_receiver;
 pub mod turn_note;
 pub mod worktree_command;
 

@@ -45,6 +45,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -61,7 +68,7 @@ function ask(botId: string, request: ConnectionAction) {
 
 function nameOf(item: ConnectionView) {
   if (item.kind === "githubEvents") return githubEvents.name(item.repo);
-  return item.repo || text.generic;
+  return item.localUrl ? text.direct : item.repo || text.generic;
 }
 
 function statusOf(item: ConnectionView) {
@@ -94,6 +101,8 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<ConnectionKind | null>(null);
+  const [delivery, setDelivery] = useState<"direct" | "relay">("direct");
+  const direct = kind === "generic" && delivery === "direct";
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [appProvider, setAppProvider] = useState<AppProvider | null>(null);
   const catalog = useBotCatalog(botId);
@@ -176,7 +185,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
       const result = await ask(botId, request);
       setConnections(result.connections);
       setLoadProblem(false);
-      if (request.action === "create") {
+      if (request.action === "create" || request.action === "createDirect") {
         const created = result.connections.filter(
           (item) => !connections?.some((old) => old.id === item.id),
         );
@@ -208,6 +217,13 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     event.preventDefault();
     if (!kind) return;
     const values = new FormData(event.currentTarget);
+    if (direct) {
+      void run({
+        action: "createDirect",
+        publicOrigin: String(values.get("publicOrigin") ?? "").trim(),
+      });
+      return;
+    }
     void run({
       action: "create",
       relay: String(values.get("relay") ?? "").trim(),
@@ -235,6 +251,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     catalog.clearProblem();
     setAppProvider(value === "webhook" ? null : value);
     setKind(value === "webhook" ? "generic" : null);
+    setDelivery("direct");
   }
 
   return (
@@ -440,7 +457,9 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                   ? text.activeHint
                   : current.tested
                     ? text.pausedHint
-                    : text.untestedHint}
+                    : current.localUrl
+                      ? text.directUntestedHint
+                      : text.untestedHint}
               </p>
               {current.tested ? (
                 <Button
@@ -496,13 +515,27 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                       ? githubEvents.setup
                       : current.kind === "github"
                         ? text.githubSetup
-                        : text.genericSetup}
+                        : current.localUrl
+                          ? text.directSetup
+                          : text.genericSetup}
                   </p>
                   <SecretCopy
-                    label={text.url}
-                    copyLabel={text.copyUrl}
-                    value={current.url}
+                    label={current.localUrl ? text.localUrl : text.url}
+                    copyLabel={
+                      current.localUrl ? text.copyLocalUrl : text.copyUrl
+                    }
+                    value={current.localUrl ?? current.url}
                   />
+                  {current.localUrl && current.localUrl !== current.url && (
+                    <SecretCopy
+                      label={text.publicUrl}
+                      copyLabel={text.copyPublicUrl}
+                      value={current.url}
+                    />
+                  )}
+                  {current.localUrl && (
+                    <p className={hint}>{text.genericSetup}</p>
+                  )}
                   {secret && (
                     <div className="grid min-w-0 gap-1.5">
                       <SecretCopy
@@ -601,7 +634,9 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     ? githubEvents.hint
                     : kind === "github"
                       ? text.githubHint
-                      : text.genericHint}
+                      : direct
+                        ? text.directHint
+                        : text.genericHint}
                 </DialogDescription>
               </DialogHeader>
               <form className="grid min-w-0 gap-3" onSubmit={create}>
@@ -617,28 +652,68 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     />
                   </label>
                 )}
-                <label className="grid gap-1 text-nested">
-                  {text.relay}
-                  <Input
-                    name="relay"
-                    type="url"
-                    autoComplete="off"
-                    placeholder={text.relayPlaceholder}
-                    required
-                  />
-                </label>
-                <label className="grid gap-1 text-nested">
-                  {text.token}
-                  <Input
-                    name="token"
-                    type="password"
-                    autoComplete="off"
-                    required
-                    minLength={64}
-                    maxLength={64}
-                  />
-                  <span className={hint}>{text.tokenHint}</span>
-                </label>
+                {kind === "generic" && (
+                  <div className="grid gap-1">
+                    <label htmlFor="webhook-delivery" className="text-nested">
+                      {text.webhookDelivery}
+                    </label>
+                    <Select
+                      value={delivery}
+                      onValueChange={(value) => {
+                        setDelivery(value === "relay" ? "relay" : "direct");
+                        setProblem("");
+                      }}
+                    >
+                      <SelectTrigger id="webhook-delivery" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="direct">{text.direct}</SelectItem>
+                        <SelectItem value="relay">
+                          {text.existingRelay}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+                {direct ? (
+                  <label className="grid gap-1 text-nested">
+                    {text.publicOrigin}
+                    <Input
+                      name="publicOrigin"
+                      type="url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={text.publicOriginPlaceholder}
+                    />
+                    <span className={hint}>{text.publicOriginHint}</span>
+                  </label>
+                ) : (
+                  <>
+                    <label className="grid gap-1 text-nested">
+                      {text.relay}
+                      <Input
+                        name="relay"
+                        type="url"
+                        autoComplete="off"
+                        placeholder={text.relayPlaceholder}
+                        required
+                      />
+                    </label>
+                    <label className="grid gap-1 text-nested">
+                      {text.token}
+                      <Input
+                        name="token"
+                        type="password"
+                        autoComplete="off"
+                        required
+                        minLength={64}
+                        maxLength={64}
+                      />
+                      <span className={hint}>{text.tokenHint}</span>
+                    </label>
+                  </>
+                )}
                 {problem && (
                   <p role="alert" className="text-meta text-destructive">
                     {problem}
@@ -688,7 +763,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 {confirm === "rotate" ? text.confirmRotate : text.confirmRemove}
               </DialogTitle>
               <DialogDescription>
-                {confirm === "rotate" ? text.rotateHint : text.removeHint}
+                {confirm === "rotate"
+                  ? text.rotateHint
+                  : current?.localUrl
+                    ? text.directRemoveHint
+                    : text.removeHint}
               </DialogDescription>
             </DialogHeader>
             {problem && (

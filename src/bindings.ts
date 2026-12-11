@@ -76,7 +76,7 @@ export const commands = {
 	botsConversationPage: (conversation: string, before: string | null, around: string | null, after: string | null, limit: number) => typedError<ConversationPage_Serialize, IpcError>(__TAURI_INVOKE("bots_conversation_page", { conversation, before, around, after, limit })),
 	/**  The recent executions and the traces for messages in the visible page. */
 	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
-	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
+	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate_Serialize, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
 	botsTriggers: (botId: string, request: TriggerRequest_Deserialize) => typedError<BotTriggerView_Serialize, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
@@ -1285,7 +1285,7 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
-export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
+export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "createDirect"; publicOrigin: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
 
 export type ConnectionDelivery = {
 	id: number,
@@ -1296,15 +1296,37 @@ export type ConnectionDelivery = {
 
 export type ConnectionKind = "generic" | "github" | "githubEvents";
 
-export type ConnectionUpdate = {
-	connections: ConnectionView[],
+export type ConnectionUpdate = ConnectionUpdate_Serialize | ConnectionUpdate_Deserialize;
+
+export type ConnectionUpdate_Deserialize = {
+	connections: ConnectionView_Deserialize[],
 	signingSecret: string | null,
 };
 
-export type ConnectionView = {
+export type ConnectionUpdate_Serialize = {
+	connections: ConnectionView_Serialize[],
+	signingSecret: string | null,
+};
+
+export type ConnectionView = ConnectionView_Serialize | ConnectionView_Deserialize;
+
+export type ConnectionView_Deserialize = {
 	id: string,
 	relay: string,
 	url: string,
+	localUrl?: string | null,
+	kind: ConnectionKind,
+	repo: string,
+	enabled: boolean,
+	tested: boolean,
+	recent: ConnectionDelivery[],
+};
+
+export type ConnectionView_Serialize = {
+	id: string,
+	relay: string,
+	url: string,
+	localUrl?: string | null,
 	kind: ConnectionKind,
 	repo: string,
 	enabled: boolean,

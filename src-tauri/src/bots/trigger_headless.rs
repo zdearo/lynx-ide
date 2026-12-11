@@ -16,14 +16,17 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::bot_chat::{BotChat, BotReply};
-use super::bot_connections::{BotConnections, read_incarnation};
+use super::bot_connections::{BotConnections, ConnectionAction, read_incarnation};
 use super::bot_execution_policy::{self, ExecutionMode};
 use super::bot_folder::{self, BotFolder};
 use super::bot_triggers::{
-    self, BotTriggers, TriggerConfig, TriggerEventKind, TriggerJob, TriggerStatus,
+    self, BotTriggers, TriggerConfig, TriggerEventKind, TriggerJob, TriggerRequest, TriggerStatus,
 };
 use super::conversation_key::ConversationKey;
+use super::trigger_webhook_payload::WebhookPayloadConfig;
+use super::trigger_webhook_receiver as receiver;
 use super::{bot_mcp, bot_skills, bot_thread, claude_cli::ClaudeCli};
+use crate::error::AppError;
 
 const ENROLLMENT: &str = "headless-profile.json";
 const LEASE: &str = "bot-trigger-runner.lock";
@@ -46,10 +49,27 @@ pub enum HeadlessError {
     Provider,
     #[error("The host trigger database could not be read or written.")]
     Store,
+    #[error("The direct webhook receiver could not listen on the configured loopback port.")]
+    Receiver,
+    #[error("Use a private, owner-readable JSON webhook configuration.")]
+    WebhookConfig,
+    #[error("Could not configure the webhook: {0}")]
+    WebhookSetup(#[from] AppError),
     #[error("A protected conversation cannot be used for an unattended trigger.")]
     Confidential,
     #[error("The shared bot turn did not complete: {0}")]
     Turn(#[from] bot_folder::BotError),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WebhookSetup {
+    name: String,
+    instructions: String,
+    #[serde(default)]
+    public_origin: String,
+    #[serde(default)]
+    webhook_payload: Option<WebhookPayloadConfig>,
 }
 
 #[derive(Deserialize)]
@@ -186,27 +206,7 @@ impl HeadlessBotRuntime {
         )?)
     }
     fn report_bot(&self, bot: &str) -> Result<BotFolder, HeadlessError> {
-        owned_dir(&self.bots.join(bot), self.uid)?;
-        let folder = BotFolder::existing(&self.bots, bot)?;
-        let settings = folder.settings().map_err(|_| HeadlessError::Enrollment)?;
-        let mode = bot_execution_policy::mode_for(&self.bots, bot)
-            .map_err(|_| HeadlessError::Enrollment)?;
-        let (hosts, once) =
-            bot_execution_policy::grants(&self.bots, bot).map_err(|_| HeadlessError::Enrollment)?;
-        if settings.provider != "claude"
-            || mode != ExecutionMode::Worktree
-            || !hosts.is_empty()
-            || !once.is_empty()
-            || !settings.projects.is_empty()
-            || settings.default_project_id.is_some()
-            || !settings.commands.is_empty()
-            || settings.team.is_some()
-            || bot_skills::any(folder.dir())
-            || !bot_mcp::servers(folder.dir())?.is_empty()
-        {
-            return Err(HeadlessError::Unsupported);
-        }
-        Ok(folder)
+        report_bot(&self.bots, self.uid, bot)
     }
 
     fn turn_id(&self, incarnation: Uuid, job: Uuid) -> Uuid {
@@ -265,8 +265,12 @@ impl HeadlessBotRuntime {
                     && self.report_bot(bot).is_ok()
             })
             .collect();
-        if !rules.is_empty() {
-            let rule = &rules[*rotation % rules.len()];
+        let relay: Vec<_> = rules
+            .iter()
+            .filter(|rule| triggers.uses_relay(rule))
+            .collect();
+        if !relay.is_empty() {
+            let rule = relay[*rotation % relay.len()];
             *rotation = rotation.wrapping_add(1);
             // A temporary network failure must not discard already owned jobs.
             let _ = triggers.collect(rule);
@@ -390,15 +394,178 @@ impl HeadlessBotRuntime {
         }
     }
 
+    fn listen(&self, triggers: &Arc<BotTriggers>) -> Result<u16, HeadlessError> {
+        let port = receiver::configured_port().map_err(|_| HeadlessError::Receiver)?;
+        let root = self.root.clone();
+        let bots = self.bots.clone();
+        let uid = self.uid;
+        let instance = self.instance;
+        triggers
+            .ensure_receiver(
+                port,
+                Arc::new(move |bot, owner, cfg| {
+                    report_rule(cfg)
+                        && report_bot(&bots, uid, bot).is_ok()
+                        && read_enrollment(&root, uid).is_ok_and(|enrollment| {
+                            enrollment.instance.parse().ok() == Some(instance)
+                                && enrollment
+                                    .bots
+                                    .get(bot)
+                                    .is_some_and(|entry| entry.0 == owner)
+                        })
+                }),
+            )
+            .map_err(|_| HeadlessError::Receiver)
+    }
+
+    fn setup_webhook(&self, bot: &str, path: &Path) -> Result<(), HeadlessError> {
+        let folder = self.report_bot(bot)?;
+        let owner = read_incarnation(folder.dir())?.ok_or(HeadlessError::Assignment)?;
+        let enrollment = read_enrollment(&self.root, self.uid)?;
+        if enrollment.instance.parse()? != self.instance
+            || !enrollment
+                .bots
+                .get(bot)
+                .is_some_and(|entry| entry.0 == owner)
+        {
+            return Err(HeadlessError::Assignment);
+        }
+        let file = owner_open_options()
+            .open(path)
+            .map_err(|_| HeadlessError::WebhookConfig)?;
+        verify_file(&file, self.uid).map_err(|_| HeadlessError::WebhookConfig)?;
+        let mut bytes = Vec::new();
+        file.take(CAP + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| HeadlessError::WebhookConfig)?;
+        if bytes.len() as u64 > CAP {
+            return Err(HeadlessError::WebhookConfig);
+        }
+        let config: WebhookSetup =
+            serde_json::from_slice(&bytes).map_err(|_| HeadlessError::WebhookConfig)?;
+        let triggers = Arc::new(self.triggers()?);
+        let port = self.listen(&triggers)?;
+        let service = triggers.connections();
+        let (source, secret) = service.create_direct(bot, &owner, &config.public_origin, port)?;
+        let mut saved = None;
+        let result = (|| {
+            let cfg = TriggerConfig {
+                name: config.name,
+                source_id: source.clone(),
+                events: vec![TriggerEventKind::WebhookReceived],
+                target_branch: None,
+                label: None,
+                ignore_drafts: false,
+                instructions: config.instructions,
+                skill: None,
+                allow_publish: false,
+                check_profile: None,
+                webhook_payload: config.webhook_payload,
+            };
+            if !report_rule(&cfg) {
+                return Err(HeadlessError::Unsupported);
+            }
+            let view = triggers.handle(
+                bot,
+                TriggerRequest::Save {
+                    id: None,
+                    config: Box::new(cfg),
+                },
+            )?;
+            saved = Some(BotTriggers::saved_rule_id(&view, &source)?);
+            service.mutate_with_receiver(
+                bot,
+                &owner,
+                ConnectionAction::Test { id: source.clone() },
+                Some(port),
+            )?;
+            let view = service.mutate_with_receiver(
+                bot,
+                &owner,
+                ConnectionAction::SetEnabled {
+                    id: source.clone(),
+                    enabled: true,
+                },
+                Some(port),
+            )?;
+            let item = view
+                .connections
+                .iter()
+                .find(|item| item.id == source)
+                .ok_or(HeadlessError::Store)?;
+            // Finish activation before presenting a usable URL. No third-party requests are sent.
+            triggers.handle(
+                bot,
+                TriggerRequest::Enable {
+                    id: saved.clone().ok_or(HeadlessError::Store)?,
+                    enabled: true,
+                },
+            )?;
+            println!(
+                "Local URL: {}",
+                item.local_url.as_deref().ok_or(HeadlessError::Store)?
+            );
+            if item.local_url.as_deref() != Some(&item.url) {
+                println!("Public URL (configure your proxy separately): {}", item.url);
+            }
+            println!("Signing secret (shown once): {secret}");
+            Ok(())
+        })();
+        if result.is_err() {
+            if let Some(id) = saved {
+                let _ = triggers.handle(bot, TriggerRequest::Remove { id });
+            }
+            let _ = service.mutate_with_receiver(
+                bot,
+                &owner,
+                ConnectionAction::Remove { id: source },
+                Some(port),
+            );
+        }
+        result
+    }
+
     fn serve(&self) -> Result<(), HeadlessError> {
-        let triggers = self.triggers()?;
+        let triggers = Arc::new(self.triggers()?);
         triggers.recover().map_err(|_| HeadlessError::Store)?;
+        if triggers
+            .has_direct_sources()
+            .map_err(|_| HeadlessError::Store)?
+        {
+            self.listen(&triggers)?;
+        }
         let mut rotation = 0;
         loop {
             self.scan_once(&triggers, &mut rotation)?;
-            std::thread::sleep(INTERVAL);
+            triggers.wait_for_work(INTERVAL);
         }
     }
+}
+
+fn report_bot(bots: &Path, uid: u32, bot: &str) -> Result<BotFolder, HeadlessError> {
+    if !bot_folder::valid_id(bot) {
+        return Err(HeadlessError::Assignment);
+    }
+    owned_dir(&bots.join(bot), uid)?;
+    let folder = BotFolder::existing(bots, bot)?;
+    let settings = folder.settings().map_err(|_| HeadlessError::Enrollment)?;
+    let mode = bot_execution_policy::mode_for(bots, bot).map_err(|_| HeadlessError::Enrollment)?;
+    let (hosts, once) =
+        bot_execution_policy::grants(bots, bot).map_err(|_| HeadlessError::Enrollment)?;
+    if settings.provider != "claude"
+        || mode != ExecutionMode::Worktree
+        || !hosts.is_empty()
+        || !once.is_empty()
+        || !settings.projects.is_empty()
+        || settings.default_project_id.is_some()
+        || !settings.commands.is_empty()
+        || settings.team.is_some()
+        || bot_skills::any(folder.dir())
+        || !bot_mcp::servers(folder.dir())?.is_empty()
+    {
+        return Err(HeadlessError::Unsupported);
+    }
+    Ok(folder)
 }
 
 fn report_rule(config: &TriggerConfig) -> bool {
@@ -414,21 +581,47 @@ pub(crate) fn run_if_requested(args: &[String]) -> Option<i32> {
     if args.get(1).map(String::as_str) != Some("--bot-host") {
         return None;
     }
-    const USAGE: &str = "Usage: lynx-ide --bot-host serve --profile /absolute/host-profile --claude /absolute/claude";
+    const USAGE: &str = "Usage:
+  lynx-ide --bot-host serve --profile /absolute/host-profile --claude /absolute/claude
+  lynx-ide --bot-host webhook --profile /absolute/host-profile --claude /absolute/claude --bot <id> --config /absolute/webhook.json";
     if args.get(2).map(String::as_str) == Some("--help") && args.len() == 3 {
         println!("{USAGE}");
         return Some(0);
     }
-    let [_, _, mode, profile_flag, profile, claude_flag, claude] = args else {
-        eprintln!("{USAGE}");
-        return Some(2);
+    let result = match args {
+        [_, _, mode, profile_flag, profile, claude_flag, claude]
+            if mode == "serve" && profile_flag == "--profile" && claude_flag == "--claude" =>
+        {
+            HeadlessBotRuntime::open(Path::new(profile), Path::new(claude))
+                .and_then(|rt| rt.serve())
+        }
+        [
+            _,
+            _,
+            mode,
+            profile_flag,
+            profile,
+            claude_flag,
+            claude,
+            bot_flag,
+            bot,
+            config_flag,
+            config,
+        ] if mode == "webhook"
+            && profile_flag == "--profile"
+            && claude_flag == "--claude"
+            && bot_flag == "--bot"
+            && config_flag == "--config" =>
+        {
+            HeadlessBotRuntime::open(Path::new(profile), Path::new(claude))
+                .and_then(|rt| rt.setup_webhook(bot, Path::new(config)))
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return Some(2);
+        }
     };
-    if mode != "serve" || profile_flag != "--profile" || claude_flag != "--claude" {
-        eprintln!("{USAGE}");
-        return Some(2);
-    }
-    match HeadlessBotRuntime::open(Path::new(profile), Path::new(claude)).and_then(|rt| rt.serve())
-    {
+    match result {
         Ok(()) => Some(0),
         Err(e) => {
             eprintln!("Lynx bot host: {e}");

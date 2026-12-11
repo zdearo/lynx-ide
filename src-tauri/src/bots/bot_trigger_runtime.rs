@@ -104,15 +104,30 @@ impl TriggerRuntime {
             log::warn!("bot trigger runs could not be recovered");
             return;
         }
-        let mut rotation = 0usize;
+        self.triggers.desktop_ready();
+        let polling = Arc::clone(&self.triggers);
+        if std::thread::Builder::new()
+            .name("lynx-trigger-relay".into())
+            .spawn(move || {
+                let mut rotation = 0usize;
+                loop {
+                    let _ = polling.flush_projection_cleanup();
+                    if let Ok(mut rules) = polling.active() {
+                        rules.retain(|rule| polling.uses_relay(rule));
+                        if !rules.is_empty() {
+                            let _ = polling.collect(&rules[rotation % rules.len()]);
+                            rotation = rotation.wrapping_add(1);
+                            polling.notify();
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+            })
+            .is_err()
+        {
+            log::warn!("could not start trigger relay polling");
+        }
         loop {
-            let _ = self.triggers.flush_projection_cleanup();
-            if let Ok(rules) = self.triggers.active()
-                && !rules.is_empty()
-            {
-                let _ = self.triggers.collect(&rules[rotation % rules.len()]);
-                rotation = rotation.wrapping_add(1);
-            }
             if self.active.lock().is_ok_and(|active| active.is_empty())
                 && let Ok(Some(job)) = self.triggers.claim()
             {
@@ -132,10 +147,11 @@ impl TriggerRuntime {
                         if let Ok(mut used) = runtime.used_checks.lock() {
                             used.remove(&work.id);
                         }
+                        let _ = runtime.triggers.finish(&work, status.0, status.1);
                         if let Ok(mut active) = runtime.active.lock() {
                             active.remove(&work_key);
                         }
-                        let _ = runtime.triggers.finish(&work, status.0, status.1);
+                        runtime.triggers.notify();
                     })
                     .is_err()
                 {
@@ -149,7 +165,7 @@ impl TriggerRuntime {
                     );
                 }
             }
-            std::thread::sleep(Duration::from_secs(3));
+            self.triggers.wait_for_work(Duration::from_secs(3));
         }
     }
 

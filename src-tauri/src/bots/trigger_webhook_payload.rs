@@ -81,6 +81,39 @@ impl WebhookPayloadConfig {
         Ok(())
     }
 
+    pub(super) fn project(&self, payload: &Value) -> Option<WebhookContext> {
+        for filter in &self.filters {
+            let value = payload.pointer(&filter.path);
+            let matches = match filter.op {
+                WebhookFilterOp::Exists => value.is_some(),
+                WebhookFilterOp::Equals | WebhookFilterOp::NotEquals => {
+                    let value = value.filter(|v| valid_scalar(v))?;
+                    let equal = match filter.value.as_ref()? {
+                        WebhookScalar::String(s) => value.as_str() == Some(s),
+                        WebhookScalar::Number(n) => value.as_f64() == Some(*n),
+                        WebhookScalar::Boolean(b) => value.as_bool() == Some(*b),
+                        WebhookScalar::Null => value.is_null(),
+                    };
+                    equal == matches!(filter.op, WebhookFilterOp::Equals)
+                }
+            };
+            if !matches {
+                return None;
+            }
+        }
+        Some(
+            self.context_paths
+                .iter()
+                .filter_map(|path| {
+                    payload
+                        .pointer(path)
+                        .filter(|value| valid_scalar(value))
+                        .map(|value| (path.clone(), value.clone()))
+                })
+                .collect(),
+        )
+    }
+
     pub(super) fn permits(&self, context: &WebhookContext) -> bool {
         context.len() <= MAX_CONTEXT
             && context.iter().all(|(path, value)| {

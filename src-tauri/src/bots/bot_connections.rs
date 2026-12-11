@@ -1,4 +1,4 @@
-//! Inbound connector rules owned by the person. The desktop only initiates outbound calls.
+//! Inbound connector rules owned by the person. Direct HTTP is separate from relay control.
 //! External payloads never become bot instructions or commands: the first action is a receipt in
 //! the bot's inbox. No tokens are passed to an agent or included in the bot's home.
 use std::fs;
@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hyper::StatusCode;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use specta::Type;
@@ -14,8 +15,9 @@ use tauri::{State, WebviewWindow};
 use url::Url;
 
 use super::bot_folder::{BotFolder, BotsRoot};
-use super::bot_triggers::{TriggerEvent, TriggerSource};
+use super::bot_triggers::{BotTriggers, TriggerEvent, TriggerSource};
 use super::trigger_webhook_payload::WebhookPayloadConfig;
+use super::trigger_webhook_receiver as receiver;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
@@ -97,6 +99,8 @@ pub struct ConnectionView {
     pub id: String,
     pub relay: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_url: Option<String>,
     pub kind: ConnectionKind,
     pub repo: String,
     pub enabled: bool,
@@ -160,6 +164,9 @@ pub enum ConnectionAction {
         kind: ConnectionKind,
         repo: String,
     },
+    CreateDirect {
+        public_origin: String,
+    },
     Test {
         id: String,
     },
@@ -189,6 +196,7 @@ pub struct BotConnections {
     path: PathBuf,
     access: Mutex<()>,
     agent: ureq::Agent,
+    loopback: ureq::Agent,
 }
 
 impl BotConnections {
@@ -196,6 +204,13 @@ impl BotConnections {
         Self {
             path,
             access: Mutex::new(()),
+            loopback: ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .proxy(None)
+                .max_redirects(0)
+                .http_status_as_error(false)
+                .build()
+                .new_agent(),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .max_redirects(0)
@@ -240,7 +255,7 @@ impl BotConnections {
         Ok(self
             .load()?
             .into_iter()
-            .filter(|row| row.view.enabled)
+            .filter(|row| row.view.enabled && row.view.local_url.is_none())
             .collect())
     }
 
@@ -322,6 +337,51 @@ impl BotConnections {
             .ok_or(MISSING_CONNECTION)
     }
 
+    pub(super) fn direct_source_exists(&self) -> Result<bool, AppError> {
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        Ok(self.load()?.iter().any(|row| row.view.local_url.is_some()))
+    }
+
+    pub(super) fn is_direct(
+        &self,
+        bot: &str,
+        incarnation: &str,
+        id: &str,
+    ) -> Result<bool, AppError> {
+        Ok(self.get(bot, incarnation, id)?.view.local_url.is_some())
+    }
+
+    pub(super) fn with_direct_source(
+        &self,
+        id: &str,
+        signed: &[u8; 32],
+        body: &[u8],
+        dispatch: impl FnOnce(&str, &str, bool) -> StatusCode,
+    ) -> StatusCode {
+        // Serialize with disable/rotate/remove until the acceptance transaction has committed.
+        let Ok(_lock) = self.access.lock() else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        let Ok(rows) = self.load() else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        let Some(row) = rows.iter().find(|row| {
+            row.view.id == id
+                && row.view.local_url.is_some()
+                && row.view.kind == ConnectionKind::Generic
+        }) else {
+            return StatusCode::NOT_FOUND;
+        };
+        if !receiver::verifies(&row.token, body, signed) {
+            return StatusCode::UNAUTHORIZED;
+        }
+        dispatch(
+            &row.bot,
+            &row.incarnation,
+            row.view.enabled && row.view.tested,
+        )
+    }
+
     pub(super) fn trigger_sources(
         &self,
         bot: &str,
@@ -337,7 +397,9 @@ impl BotConnections {
             .filter(|row| row.matches_bot(bot, owner) && row.view.kind != ConnectionKind::Github)
             .map(|row| TriggerSource {
                 id: row.view.id,
-                label: if row.view.repo.is_empty() {
+                label: if row.view.local_url.is_some() {
+                    "Direct webhook".to_owned()
+                } else if row.view.repo.is_empty() {
                     "Signed webhook".to_owned()
                 } else {
                     row.view.repo
@@ -370,7 +432,11 @@ impl BotConnections {
             "Enable the signed connection before using it as a trigger source.",
         );
         let row = self.get(bot, owner, id)?;
-        if !row.view.enabled || !row.view.tested || row.view.kind == ConnectionKind::Github {
+        if row.view.local_url.is_some()
+            || !row.view.enabled
+            || !row.view.tested
+            || row.view.kind == ConnectionKind::Github
+        {
             return Err(unavailable);
         }
         let route = match projection {
@@ -436,6 +502,9 @@ impl BotConnections {
         if row.view.kind != ConnectionKind::Generic {
             return Err(FORMAT);
         }
+        if row.view.local_url.is_some() {
+            return if config.is_none() { Ok(0) } else { Err(FORMAT) };
+        }
         if let Some(config) = config {
             if !row.view.enabled || !row.view.tested {
                 return Err(AppError::ChangeRefused(
@@ -465,6 +534,9 @@ impl BotConnections {
     }
 
     fn refresh(&self, selected: &Connection) -> Result<(), AppError> {
+        if selected.view.local_url.is_some() {
+            return Ok(());
+        }
         let readback: Readback = self.call(&endpoint(selected, ""), &selected.token, None)?;
         let _lock = self.access.lock().map_err(|_| BUSY)?;
         let mut rows = self.load()?;
@@ -535,6 +607,7 @@ impl BotConnections {
             view: ConnectionView {
                 url: format!("{relay}/hooks/{}", created.id),
                 id: created.id,
+                local_url: None,
                 relay,
                 kind,
                 repo,
@@ -548,11 +621,90 @@ impl BotConnections {
         Ok(created.signing_secret)
     }
 
+    pub(super) fn create_direct(
+        &self,
+        bot: &str,
+        incarnation: &str,
+        public_origin: &str,
+        port: u16,
+    ) -> Result<(String, String), AppError> {
+        let public = if public_origin.trim().is_empty() {
+            None
+        } else {
+            let origin = relay_origin(public_origin)?;
+            if !origin.starts_with("https://") {
+                return Err(AppError::ChangeRefused(
+                    "Enter an HTTPS public origin, without a path.",
+                ));
+            }
+            Some(origin)
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let url = local_url(port, &id);
+        let secret = receiver::signing_secret()?;
+        let _lock = self.access.lock().map_err(|_| BUSY)?;
+        let mut rows = self.load()?;
+        rows.retain(|row| row.bot != bot || row.incarnation == incarnation);
+        if rows.len() >= MAX_CONNECTIONS {
+            return Err(AppError::ChangeRefused(
+                "Remove an existing connection before adding another.",
+            ));
+        }
+        rows.push(Connection {
+            bot: bot.into(),
+            incarnation: incarnation.into(),
+            token: secret.clone(),
+            generation: 0,
+            view: ConnectionView {
+                url: public.map_or_else(|| url.clone(), |origin| format!("{origin}/hooks/{id}")),
+                local_url: Some(url),
+                id: id.clone(),
+                relay: String::new(),
+                kind: ConnectionKind::Generic,
+                repo: String::new(),
+                enabled: false,
+                tested: false,
+                recent: Vec::new(),
+            },
+        });
+        self.save(&rows)?;
+        Ok((id, secret))
+    }
+
+    fn probe(&self, row: &Connection, port: u16) -> Result<(), AppError> {
+        const BLOCKED: AppError =
+            AppError::ChangeRefused("The local webhook test did not reach this bot's receiver.");
+        let body = b"{}";
+        let response = self
+            .loopback
+            .post(local_url(port, &row.view.id))
+            .header("content-type", "application/json")
+            .header("x-lynx-test", "1")
+            .header("x-hub-signature-256", receiver::signature(&row.token, body))
+            .send(body.as_slice())
+            .map_err(|_| BLOCKED)?;
+        if response.status() != StatusCode::NO_CONTENT {
+            return Err(BLOCKED);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn mutate(
         &self,
         bot: &str,
         incarnation: &str,
         action: ConnectionAction,
+    ) -> Result<ConnectionUpdate, AppError> {
+        self.mutate_with_receiver(bot, incarnation, action, None)
+    }
+
+    pub(super) fn mutate_with_receiver(
+        &self,
+        bot: &str,
+        incarnation: &str,
+        action: ConnectionAction,
+        port: Option<u16>,
     ) -> Result<ConnectionUpdate, AppError> {
         let mut signing_secret = None;
         match action {
@@ -565,6 +717,14 @@ impl BotConnections {
             } => {
                 signing_secret =
                     Some(self.create(bot, incarnation, &relay, &token, kind, &repo)?);
+            }
+            ConnectionAction::CreateDirect { public_origin } => {
+                let port =
+                    port.ok_or(AppError::ChangeRefused("The bot receiver isn't running."))?;
+                signing_secret = Some(
+                    self.create_direct(bot, incarnation, &public_origin, port)?
+                        .1,
+                );
             }
             ConnectionAction::Refresh { id } => {
                 self.refresh(&self.get(bot, incarnation, &id)?)?
@@ -579,6 +739,20 @@ impl BotConnections {
                     ConnectionAction::Remove { id } => (id, "remove", json!({})),
                     _ => return Err(FORMAT),
                 };
+                let probe = if matches!(action, ConnectionAction::Test { .. }) {
+                    let snapshot = self.get(bot, incarnation, id)?;
+                    if snapshot.view.local_url.is_some() {
+                        self.probe(
+                            &snapshot,
+                            port.ok_or(AppError::ChangeRefused("The bot receiver isn't running."))?,
+                        )?;
+                        Some(snapshot.generation)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let _lock = self.access.lock().map_err(|_| BUSY)?;
                 let mut rows = self.load()?;
                 let Some(index) = rows
@@ -588,6 +762,43 @@ impl BotConnections {
                     return Err(AppError::ChangeRefused("Connection not found."));
                 };
                 let row = &mut rows[index];
+                if row.view.local_url.is_some() {
+                    row.generation = row.generation.wrapping_add(1);
+                    match action {
+                        ConnectionAction::Remove { .. } => {
+                            rows.remove(index);
+                        }
+                        ConnectionAction::Rotate { .. } => {
+                            let secret = receiver::signing_secret()?;
+                            row.token.clone_from(&secret);
+                            row.view.enabled = false;
+                            row.view.tested = false;
+                            signing_secret = Some(secret);
+                        }
+                        ConnectionAction::SetEnabled { enabled, .. } => {
+                            if enabled && (!row.view.tested || port.is_none()) {
+                                return Err(AppError::ChangeRefused(
+                                    "Test the local webhook before enabling it.",
+                                ));
+                            }
+                            row.view.enabled = enabled;
+                        }
+                        ConnectionAction::Test { .. } => {
+                            if probe != Some(row.generation.wrapping_sub(1)) {
+                                return Err(AppError::ChangeRefused(
+                                    "The webhook changed during its test. Try again.",
+                                ));
+                            }
+                            row.view.tested = true;
+                        }
+                        _ => return Err(FORMAT),
+                    }
+                    self.save(&rows)?;
+                    return Ok(ConnectionUpdate {
+                        connections: views(rows, bot, incarnation, port),
+                        signing_secret,
+                    });
+                }
                 let uri = endpoint(row, suffix);
                 let reply = self.call::<Value>(&uri, &row.token, Some(body))?;
                 row.generation = row.generation.wrapping_add(1);
@@ -624,15 +835,31 @@ impl BotConnections {
         }
         let _lock = self.access.lock().map_err(|_| BUSY)?;
         Ok(ConnectionUpdate {
-            connections: self
-                .load()?
-                .into_iter()
-                .filter(|row| row.matches_bot(bot, incarnation))
-                .map(|row| row.view)
-                .collect(),
+            connections: views(self.load()?, bot, incarnation, port),
             signing_secret,
         })
     }
+}
+
+fn local_url(port: u16, id: &str) -> String {
+    format!("http://127.0.0.1:{port}/hooks/{id}")
+}
+
+fn views(rows: Vec<Connection>, bot: &str, owner: &str, port: Option<u16>) -> Vec<ConnectionView> {
+    rows.into_iter()
+        .filter(|row| row.matches_bot(bot, owner))
+        .map(|row| {
+            let mut view = row.view;
+            if let (Some(port), Some(stored)) = (port, &view.local_url) {
+                let actual = local_url(port, &view.id);
+                if view.url == *stored {
+                    view.url.clone_from(&actual);
+                }
+                view.local_url = Some(actual);
+            }
+            view
+        })
+        .collect()
 }
 
 impl Connection {
@@ -775,6 +1002,7 @@ pub async fn bots_connections(
     window: WebviewWindow,
     service: State<'_, Arc<BotConnections>>,
     root: State<'_, Arc<BotsRoot>>,
+    triggers: State<'_, Arc<BotTriggers>>,
     bot_id: String,
     request: ConnectionAction,
 ) -> Result<ConnectionUpdate, IpcError> {
@@ -785,14 +1013,40 @@ pub async fn bots_connections(
     }
     let root = Arc::clone(root.inner());
     let service = Arc::clone(service.inner());
+    let triggers = Arc::clone(triggers.inner());
     run_blocking(move || {
         let folder = BotFolder::existing(&root.0, &bot_id)?;
-        let marker = if matches!(request, ConnectionAction::Create { .. }) {
+        let marker = if matches!(
+            request,
+            ConnectionAction::Create { .. } | ConnectionAction::CreateDirect { .. }
+        ) {
             create_incarnation(folder.dir())?
         } else {
             read_incarnation(folder.dir())?.unwrap_or_default()
         };
-        service.mutate(&bot_id, &marker, request)
+        let start = match &request {
+            ConnectionAction::CreateDirect { .. } => true,
+            ConnectionAction::Test { id } | ConnectionAction::SetEnabled { id, enabled: true } => {
+                service.is_direct(&bot_id, &marker, id).unwrap_or(false)
+            }
+            _ => false,
+        };
+        let port = if start {
+            Some(triggers.ensure_desktop_receiver()?)
+        } else {
+            triggers.direct_port()
+        };
+        let mut update = service.mutate_with_receiver(&bot_id, &marker, request, port)?;
+        for view in update
+            .connections
+            .iter_mut()
+            .filter(|view| view.local_url.is_some())
+        {
+            if let Ok(recent) = triggers.direct_recent(&view.id) {
+                view.recent = recent;
+            }
+        }
+        Ok(update)
     })
     .await
 }
@@ -869,6 +1123,7 @@ mod tests {
             generation: 0,
             view: ConnectionView {
                 id: "old-hook".into(),
+                local_url: None,
                 relay: "https://relay.example.com".into(),
                 url: "https://relay.example.com/hooks/old".into(),
                 kind: ConnectionKind::Generic,

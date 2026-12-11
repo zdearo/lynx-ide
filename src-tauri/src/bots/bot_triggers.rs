@@ -3,20 +3,25 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use hyper::StatusCode;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
 
 use super::bot_connections::{
-    BotConnections, ConnectionKind, Feed, ProjectionKey, create_incarnation, read_incarnation,
+    BotConnections, ConnectionDelivery, ConnectionKind, DeliveryKind, Feed, ProjectionKey,
+    create_incarnation, read_incarnation,
 };
 use super::bot_folder::BotFolder;
 use super::trigger_webhook_payload::{WebhookContext, WebhookPayloadConfig};
+use super::trigger_webhook_receiver::{self as receiver, Admission, Receiver};
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
@@ -362,6 +367,10 @@ pub struct BotTriggers {
     bots: PathBuf,
     connections: Arc<BotConnections>,
     management: Mutex<()>,
+    desktop_owner: AtomicBool,
+    receiver: Mutex<Option<Receiver>>,
+    pending: Mutex<bool>,
+    wake: Condvar,
 }
 
 impl BotTriggers {
@@ -371,6 +380,10 @@ impl BotTriggers {
             bots,
             connections,
             management: Mutex::new(()),
+            desktop_owner: AtomicBool::new(false),
+            receiver: Mutex::new(None),
+            pending: Mutex::new(false),
+            wake: Condvar::new(),
         }
     }
 
@@ -425,11 +438,252 @@ impl BotTriggers {
                 rule TEXT NOT NULL, revision TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (bot,owner,source,rule,revision)
              );
+             CREATE TABLE IF NOT EXISTS direct_receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, digest TEXT NOT NULL,
+                at INTEGER NOT NULL, UNIQUE(source,digest)
+             );
+             CREATE INDEX IF NOT EXISTS direct_receipts_source ON direct_receipts(source,id);
              CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, at, id);
              CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(bot, owner, at);",
         )
         .map_err(|_| STORE)?;
         Ok(db)
+    }
+
+    pub(super) fn desktop_ready(self: &Arc<Self>) {
+        self.desktop_owner.store(true, Ordering::Release);
+        if self.connections.direct_source_exists().unwrap_or(false)
+            && self.ensure_desktop_receiver().is_err()
+        {
+            log::warn!("local webhook port unavailable");
+        }
+    }
+
+    pub(super) fn ensure_desktop_receiver(self: &Arc<Self>) -> Result<u16> {
+        if !self.desktop_owner.load(Ordering::Acquire) {
+            return Err(AppError::ChangeRefused(
+                "The desktop bot runner is not available.",
+            ));
+        }
+        self.ensure_receiver(receiver::configured_port()?, Arc::new(|_, _, _| true))
+    }
+
+    pub(super) fn ensure_receiver(self: &Arc<Self>, port: u16, admit: Admission) -> Result<u16> {
+        let mut receiver = self.receiver.lock().map_err(|_| STORE)?;
+        if let Some(existing) = receiver.as_ref().filter(|r| r.running()) {
+            return Ok(existing.port());
+        }
+        let started = Receiver::start(Arc::downgrade(self), port, admit)?;
+        let port = started.port();
+        *receiver = Some(started);
+        Ok(port)
+    }
+
+    pub(super) fn direct_port(&self) -> Option<u16> {
+        self.receiver
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|r| r.running())
+            .map(Receiver::port)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn connections(&self) -> &BotConnections {
+        &self.connections
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn saved_rule_id(view: &BotTriggerView, source: &str) -> Result<String> {
+        view.triggers
+            .iter()
+            .find(|rule| rule.config.source_id == source)
+            .map(|rule| rule.id.clone())
+            .ok_or(MISSING)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn has_direct_sources(&self) -> Result<bool> {
+        self.connections.direct_source_exists()
+    }
+
+    pub(super) fn notify(&self) {
+        if let Ok(mut pending) = self.pending.lock() {
+            *pending = true;
+            self.wake.notify_one();
+        }
+    }
+
+    pub(super) fn wait_for_work(&self, timeout: Duration) {
+        if let Ok(pending) = self.pending.lock()
+            && let Ok((mut pending, _)) = self
+                .wake
+                .wait_timeout_while(pending, timeout, |ready| !*ready)
+        {
+            *pending = false;
+        }
+    }
+
+    pub(super) fn receive_direct(
+        &self,
+        id: &str,
+        signed: &[u8; 32],
+        bytes: &[u8],
+        probe: bool,
+        admission: &super::trigger_webhook_receiver::AdmissionFn,
+    ) -> StatusCode {
+        self.connections
+            .with_direct_source(id, signed, bytes, |bot, owner, active| {
+                if self.owner(bot, false).ok().flatten().as_deref() != Some(owner) {
+                    return StatusCode::NOT_FOUND;
+                }
+                let Ok(payload) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                    return StatusCode::BAD_REQUEST;
+                };
+                if !payload.is_object() {
+                    return StatusCode::BAD_REQUEST;
+                }
+                if probe || !active {
+                    return StatusCode::NO_CONTENT;
+                }
+                let digest = receiver::hex(&Sha256::digest(bytes));
+                match self.enqueue_direct(id, bot, owner, &digest, &payload, admission) {
+                    Ok(true) => {
+                        self.notify();
+                        StatusCode::ACCEPTED
+                    }
+                    Ok(false) => StatusCode::NO_CONTENT,
+                    Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+                }
+            })
+    }
+
+    fn enqueue_direct(
+        &self,
+        source: &str,
+        bot: &str,
+        owner: &str,
+        digest: &str,
+        payload: &serde_json::Value,
+        admission: &super::trigger_webhook_receiver::AdmissionFn,
+    ) -> Result<bool> {
+        let mut db = self.db()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| STORE)?;
+        let at = now();
+        if tx
+            .execute(
+                "INSERT INTO direct_receipts(source,digest,at) VALUES(?1,?2,?3)
+             ON CONFLICT(source,digest) DO NOTHING",
+                params![source, digest, at],
+            )
+            .map_err(|_| STORE)?
+            == 0
+        {
+            return Ok(false);
+        }
+        let sequence = tx.last_insert_rowid();
+        let mut open: u32 = tx
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE status IN ('queued','running')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|_| STORE)?;
+        let mut statement = tx
+            .prepare("SELECT id,revision,config FROM rules WHERE bot=?1 AND owner=?2 AND enabled=1")
+            .map_err(|_| STORE)?;
+        let mut rows = statement.query(params![bot, owner]).map_err(|_| STORE)?;
+        while let Some(row) = rows.next().map_err(|_| STORE)? {
+            let cfg: TriggerConfig = decode(&row.get::<_, String>(2).map_err(|_| STORE)?)?;
+            if cfg.source_id != source || !admission(bot, owner, &cfg) {
+                continue;
+            }
+            let webhook_context = if let Some(cfg) = &cfg.webhook_payload {
+                let Some(context) = cfg.project(payload) else {
+                    continue;
+                };
+                Some(context)
+            } else {
+                None
+            };
+            let event = TriggerEvent {
+                id: sequence,
+                at,
+                event: TriggerEventKind::WebhookReceived,
+                repository_id: None,
+                repository: None,
+                branch: None,
+                pull_request: None,
+                head_sha: None,
+                draft: false,
+                fork: false,
+                labels: vec![],
+                run_id: None,
+                webhook_context,
+            };
+            if cfg.matches(&event) {
+                if open >= MAX_OPEN {
+                    // Reject the whole delivery, including its receipt, so a sender can retry.
+                    return Err(AppError::ChangeRefused("The bot trigger queue is full."));
+                }
+                let rule = ActiveRule {
+                    id: row.get(0).map_err(|_| STORE)?,
+                    revision: row.get(1).map_err(|_| STORE)?,
+                    bot: bot.into(),
+                    owner: owner.into(),
+                    cursor: 0,
+                    cfg,
+                };
+                insert_job_with_sequence(
+                    &tx,
+                    &rule,
+                    &event,
+                    TriggerStatus::Queued,
+                    None,
+                    -event.id,
+                )?;
+                open += 1;
+            }
+        }
+        drop(rows);
+        drop(statement);
+        tx.execute(
+            "DELETE FROM direct_receipts WHERE source=?1 AND id <= (
+                SELECT id FROM direct_receipts WHERE source=?1 ORDER BY id DESC LIMIT 1 OFFSET 1000
+            )",
+            [source],
+        )
+        .map_err(|_| STORE)?;
+        // Global cap also bounds receipts for deleted connectors.
+        tx.execute(
+            "DELETE FROM direct_receipts WHERE id <= (
+                SELECT id FROM direct_receipts ORDER BY id DESC LIMIT 1 OFFSET 24000
+            )",
+            [],
+        )
+        .map_err(|_| STORE)?;
+        tx.commit().map_err(|_| STORE)?;
+        Ok(true)
+    }
+
+    pub(super) fn direct_recent(&self, source: &str) -> Result<Vec<ConnectionDelivery>> {
+        let db = self.db()?;
+        let mut stmt = db
+            .prepare("SELECT id,at FROM direct_receipts WHERE source=?1 ORDER BY id DESC LIMIT 50")
+            .map_err(|_| STORE)?;
+        stmt.query_map([source], |r| {
+            Ok(ConnectionDelivery {
+                id: r.get::<_, i64>(0)? as u32,
+                at: r.get(1)?,
+                kind: DeliveryKind::Received,
+                run_id: None,
+            })
+        })
+        .map_err(|_| STORE)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|_| STORE)
     }
 
     fn owner(&self, bot: &str, create: bool) -> Result<Option<String>> {
@@ -515,14 +769,20 @@ impl BotTriggers {
                     .as_deref()
                     .map(|id| self.rule(bot, owner, id))
                     .transpose()?;
+                let previous_projection = previous.filter(|row| {
+                    row.enabled
+                        && row.cfg.webhook_payload.is_some()
+                        && !self
+                            .connections
+                            .is_direct(bot, owner, &row.cfg.source_id)
+                            .unwrap_or(false)
+                });
                 let mut db = self.db()?;
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|_| STORE)?;
                 if let Some(id) = id {
-                    if let Some(previous) =
-                        previous.filter(|row| row.enabled && row.cfg.webhook_payload.is_some())
-                    {
+                    if let Some(previous) = previous_projection {
                         queue_projection_cleanup(
                             &tx,
                             bot,
@@ -569,12 +829,26 @@ impl BotTriggers {
             }
             TriggerRequest::Enable { id, enabled } => {
                 let rule = self.rule(bot, owner, &id)?;
+                let direct = self.connections.is_direct(bot, owner, &rule.cfg.source_id);
                 let mut cursor = rule.cursor;
                 let revision = unique();
                 if enabled && !rule.enabled {
                     enabled_skills(&rule.cfg, &self.bots.join(bot))?;
                     // Enabling means "from now on": an old delivery never leads to a surprise turn.
-                    if let Some(configuration) = &rule.cfg.webhook_payload {
+                    if direct.as_ref().is_ok_and(|direct| *direct) {
+                        let source = self
+                            .connections
+                            .trigger_sources(bot, Some(owner))?
+                            .into_iter()
+                            .find(|source| source.id == rule.cfg.source_id)
+                            .ok_or(MISSING)?;
+                        if !source.active {
+                            return Err(AppError::ChangeRefused(
+                                "Enable the signed connection before using it as a trigger source.",
+                            ));
+                        }
+                        cursor = 0;
+                    } else if let Some(configuration) = &rule.cfg.webhook_payload {
                         // Persist revocation before remote setup. A lost acknowledgement can't leave
                         // the relay capturing fields indefinitely after a failed local enable.
                         let db = self.db()?;
@@ -620,7 +894,7 @@ impl BotTriggers {
                     let tx = db
                         .transaction_with_behavior(TransactionBehavior::Immediate)
                         .map_err(|_| STORE)?;
-                    if rule.cfg.webhook_payload.is_some() {
+                    if rule.cfg.webhook_payload.is_some() && !direct.unwrap_or(false) {
                         if enabled {
                             tx.execute(
                                 "DELETE FROM projection_cleanup WHERE bot=?1 AND owner=?2 AND source=?3 AND rule=?4",
@@ -651,11 +925,17 @@ impl BotTriggers {
             }
             TriggerRequest::Remove { id } => {
                 let rule = self.rule(bot, owner, &id)?;
+                let needs_cleanup = rule.enabled
+                    && rule.cfg.webhook_payload.is_some()
+                    && !self
+                        .connections
+                        .is_direct(bot, owner, &rule.cfg.source_id)
+                        .unwrap_or(false);
                 let mut db = self.db()?;
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|_| STORE)?;
-                if rule.enabled && rule.cfg.webhook_payload.is_some() {
+                if needs_cleanup {
                     queue_projection_cleanup(
                         &tx,
                         bot,
@@ -788,6 +1068,14 @@ impl BotTriggers {
             tx.commit().map_err(|_| STORE)?;
         }
         Ok(active)
+    }
+
+    pub(super) fn uses_relay(&self, rule: &ActiveRule) -> bool {
+        matches!(
+            self.connections
+                .is_direct(&rule.bot, &rule.owner, &rule.cfg.source_id),
+            Ok(false)
+        )
     }
 
     pub(super) fn collect(&self, rule: &ActiveRule) -> Result<()> {
@@ -1029,13 +1317,17 @@ impl BotTriggers {
             status,
             TriggerStatus::Queued | TriggerStatus::Running
         ));
-        self.db()?
-            .execute(
-                "UPDATE jobs SET status=?1,detail=?2 WHERE id=?3 AND status='running'",
-                params![status.name(), detail, job.id],
-            )
+        let mut db = self.db()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| STORE)?;
-        Ok(())
+        tx.execute(
+            "UPDATE jobs SET status=?1,detail=?2 WHERE id=?3 AND status='running'",
+            params![status.name(), detail, job.id],
+        )
+        .map_err(|_| STORE)?;
+        prune(&tx, &job.bot, &job.owner)?;
+        tx.commit().map_err(|_| STORE)
     }
 
     pub(super) fn bots_dir(&self) -> &Path {
@@ -1130,6 +1422,19 @@ fn insert_job(
     status: TriggerStatus,
     detail: Option<&str>,
 ) -> Result<()> {
+    insert_job_with_sequence(tx, rule, event, status, detail, event.id)
+}
+
+fn insert_job_with_sequence(
+    tx: &Connection,
+    rule: &ActiveRule,
+    event: &TriggerEvent,
+    status: TriggerStatus,
+    detail: Option<&str>,
+    sequence: i64,
+) -> Result<()> {
+    // The sequence is only an internal unique key. Direct receipts use the negative
+    // namespace so editing a rule to switch transports cannot collide with relay IDs.
     tx.execute(
         "INSERT OR IGNORE INTO jobs(id,rule,bot,owner,revision,sequence,event,at,status,detail)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -1139,7 +1444,7 @@ fn insert_job(
             rule.bot,
             rule.owner,
             rule.revision,
-            event.id,
+            sequence,
             encode(event)?,
             event.at,
             status.name(),
@@ -1230,6 +1535,245 @@ mod tests {
             params![rule.id,rule.bot,rule.owner,encode(&rule.cfg).unwrap(),rule.revision,rule.cursor],
         ).unwrap();
         (root, service, rule)
+    }
+
+    struct DirectFixture {
+        _dir: tempfile::TempDir,
+        service: Arc<BotTriggers>,
+        rule: ActiveRule,
+        url: String,
+        secret: String,
+        port: u16,
+    }
+
+    impl DirectFixture {
+        fn setup() -> Self {
+            use super::super::bot_connections::ConnectionAction;
+            let (dir, service, mut rule) = fixture();
+            let service = Arc::new(service);
+            let port = service
+                .ensure_receiver(0, Arc::new(|_, _, _| true))
+                .unwrap();
+            let created = service
+                .connections
+                .mutate_with_receiver(
+                    "ada",
+                    &rule.owner,
+                    ConnectionAction::CreateDirect {
+                        public_origin: "https://hooks.example.test".into(),
+                    },
+                    Some(port),
+                )
+                .unwrap();
+            let view = &created.connections[0];
+            let url = view.local_url.clone().unwrap();
+            assert_eq!(
+                view.url,
+                format!("https://hooks.example.test/hooks/{}", view.id)
+            );
+            assert!(url.starts_with(&format!("http://127.0.0.1:{port}/")));
+            rule.cfg.source_id.clone_from(&view.id);
+            rule.cfg.events = vec![TriggerEventKind::WebhookReceived];
+            rule.cfg.target_branch = None;
+            rule.cfg.label = None;
+            rule.cfg.ignore_drafts = false;
+            rule.cfg.webhook_payload = Some(serde_json::from_value(serde_json::json!({
+                "filters": [{"path":"/kind","op":"equals","value":{"kind":"string","value":"deploy"}}],
+                "contextPaths": ["/status", "/nested/a~1b"]
+            })).unwrap());
+            Self {
+                _dir: dir,
+                service,
+                rule,
+                url,
+                secret: created.signing_secret.unwrap(),
+                port,
+            }
+        }
+
+        fn request(&self, body: &[u8], secret: &str) -> StatusCode {
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .new_agent()
+                .post(&self.url)
+                .header("content-type", "application/json")
+                .header("x-hub-signature-256", receiver::signature(secret, body))
+                .send(body)
+                .unwrap()
+                .status()
+        }
+
+        fn enable(&mut self) {
+            use super::super::bot_connections::ConnectionAction;
+            let id = self.rule.cfg.source_id.clone();
+            let apply = |action| {
+                self.service.connections.mutate_with_receiver(
+                    "ada",
+                    &self.rule.owner,
+                    action,
+                    Some(self.port),
+                )
+            };
+            assert!(
+                apply(ConnectionAction::SetEnabled {
+                    id: id.clone(),
+                    enabled: true
+                })
+                .is_err()
+            );
+            let tested = apply(ConnectionAction::Test { id: id.clone() }).unwrap();
+            assert!(tested.connections[0].tested && !tested.connections[0].enabled);
+            apply(ConnectionAction::SetEnabled { id, enabled: true }).unwrap();
+            self.service
+                .handle(
+                    "ada",
+                    TriggerRequest::Save {
+                        id: Some(self.rule.id.clone()),
+                        config: Box::new(self.rule.cfg.clone()),
+                    },
+                )
+                .unwrap();
+            self.service
+                .handle(
+                    "ada",
+                    TriggerRequest::Enable {
+                        id: self.rule.id.clone(),
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn direct_webhook_accepts_signed_http_matches_fields_and_deduplicates_concurrently() {
+        use super::super::bot_connections::ConnectionAction;
+        let mut f = DirectFixture::setup();
+        let good = br#"{"kind":"deploy","status":"ready","nested":{"a/b":42},"private":"not-a-context-field"}"#;
+        assert_eq!(f.request(good, &f.secret), StatusCode::NO_CONTENT);
+        assert_eq!(f.request(good, "wrong"), StatusCode::UNAUTHORIZED);
+        f.enable();
+        assert_eq!(f.request(b"[]", &f.secret), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            f.request(&vec![b' '; 256 * 1024 + 1], &f.secret),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert_eq!(
+            f.request(br#"{"kind":"test"}"#, &f.secret),
+            StatusCode::ACCEPTED
+        );
+        assert!(f.service.claim().unwrap().is_none());
+        let statuses = std::thread::scope(|scope| {
+            let f = &f;
+            let workers: Vec<_> = (0..3)
+                .map(|_| scope.spawn(|| f.request(good, &f.secret)))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|s| **s == StatusCode::ACCEPTED)
+                .count(),
+            1
+        );
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|s| **s == StatusCode::NO_CONTENT)
+                .count(),
+            2
+        );
+        assert_eq!(
+            f.service
+                .direct_recent(&f.rule.cfg.source_id)
+                .unwrap()
+                .len(),
+            2
+        );
+        let run = f.service.claim().unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(&run.event.webhook_context).unwrap(),
+            serde_json::json!({
+                "/status": "ready", "/nested/a~1b": 42
+            })
+        );
+        assert!(f.service.claim().unwrap().is_none());
+        f.service
+            .handle(
+                "ada",
+                TriggerRequest::Enable {
+                    id: f.rule.id.clone(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            f.request(br#"{"kind":"deploy","status":"paused"}"#, &f.secret),
+            StatusCode::ACCEPTED
+        );
+        assert!(f.service.claim().unwrap().is_none());
+        let update = f
+            .service
+            .connections
+            .mutate_with_receiver(
+                "ada",
+                &f.rule.owner,
+                ConnectionAction::Rotate {
+                    id: f.rule.cfg.source_id.clone(),
+                },
+                Some(f.port),
+            )
+            .unwrap();
+        assert_eq!(f.request(good, &f.secret), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            f.request(good, &update.signing_secret.unwrap()),
+            StatusCode::NO_CONTENT
+        );
+        assert!(
+            f.service
+                .active()
+                .unwrap()
+                .iter()
+                .all(|rule| !f.service.uses_relay(rule))
+        );
+    }
+
+    #[test]
+    fn direct_webhook_backpressure_rolls_back_receipt_and_jobs_before_retry() {
+        let mut f = DirectFixture::setup();
+        f.enable();
+        let body = br#"{"kind":"deploy","status":"retry-me"}"#;
+        let db = f.service.db().unwrap();
+        for i in 1..=MAX_OPEN {
+            db.execute(
+                "INSERT INTO jobs(id,rule,bot,owner,revision,sequence,event,at,status)
+                    VALUES(?1,'other','other','other','other',?2,'{}',1,'queued')",
+                params![format!("other-{i}"), i],
+            )
+            .unwrap();
+        }
+        assert_eq!(f.request(body, &f.secret), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            f.service
+                .direct_recent(&f.rule.cfg.source_id)
+                .unwrap()
+                .is_empty()
+        );
+        db.execute("DELETE FROM jobs WHERE rule='other'", [])
+            .unwrap();
+        assert_eq!(f.request(body, &f.secret), StatusCode::ACCEPTED);
+        // Another SQLite handle (the next executor after a restart) owns the same durable queue.
+        let restarted =
+            BotTriggers::new(f.service.bots.clone(), Arc::clone(&f.service.connections));
+        assert!(restarted.claim().unwrap().is_some());
+        assert_eq!(f.request(body, &f.secret), StatusCode::NO_CONTENT);
     }
 
     fn pr(id: i64) -> TriggerEvent {
@@ -1469,6 +2013,7 @@ mod tests {
         rule.cfg.events.push(TriggerEventKind::WorkflowFailed);
         assert!(rule.cfg.validate(&source).is_err());
         rule.cfg.label = None;
+        rule.cfg.ignore_drafts = false;
         rule.cfg.ignore_drafts = false;
         assert!(rule.cfg.validate(&source).is_ok());
     }

@@ -78,7 +78,7 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
             payload = json.dumps({
                 "replayFloor": 0, "latestId": 1, "events": [] if offset else [{
                     "id":1, "at":int(time.time()), "event":"webhook.received",
-                    "draft":False,"fork":False, "labels":["must-not-reach-provider"]
+                    "draft":False,"fork":False, "labels":[], "fixturePrivate":"must-not-reach-provider"
                 }]
             }).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(payload))); self.end_headers()

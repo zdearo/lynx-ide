@@ -92,9 +92,26 @@ export async function verifyBotConnections(
           "GitHub CI webhook option",
         ),
       );
-    } else if (capture) {
-      // Capture the setup before filling either the administrative key or the signing secret.
-      await capture("03-webhook-personalizado");
+    } else {
+      await session.click(
+        await session.waitFor(
+          () =>
+            session.find(`${createForm} [role=combobox]`, /^Direct webhook$/),
+          6000,
+          "webhook delivery selector",
+        ),
+      );
+      await session.click(
+        await session.waitFor(
+          () => session.find("[role=option]", /^External relay$/),
+          6000,
+          "existing external relay option",
+        ),
+      );
+      if (capture) {
+        // Capture the setup before filling either the administrative key or the signing secret.
+        await capture("03-webhook-personalizado");
+      }
     }
     await session.waitFor(
       () =>

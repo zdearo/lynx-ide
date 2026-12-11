@@ -2931,6 +2931,19 @@ export function installMockTauri(scenario: string): void {
               demoRelay(crypto.randomUUID(), request.kind, request.repo, false),
             );
             signingSecret = "fixture-signing-secret";
+          } else if (request.action === "createDirect") {
+            const id = crypto.randomUUID().replaceAll("-", "");
+            const endpoint = `/hooks/${id}`;
+            const localUrl = `http://127.0.0.1:47180${endpoint}`;
+            connections.push({
+              ...demoRelay(id, "generic", "", false),
+              relay: "",
+              localUrl,
+              url: request.publicOrigin
+                ? `${new URL(request.publicOrigin).origin}${endpoint}`
+                : localUrl,
+            });
+            signingSecret = "fixture-signing-secret";
           } else if (request.action !== "list") {
             const index = connections.findIndex((row) => row.id === request.id);
             const row = connections[index];

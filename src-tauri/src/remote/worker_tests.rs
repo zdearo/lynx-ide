@@ -437,3 +437,128 @@ fn log_flushed_after_drop(home: &Path, worker: &RemoteWorker, delivery: Delivery
     drop(delivery);
     log_flushed(home, worker, cursor);
 }
+
+#[test]
+fn land_merge_uses_the_host_git_identity() {
+    use std::io::Write as _;
+    use std::process::Command;
+
+    fn git(args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .output()
+            .expect("git fixture");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = Host Person\n\temail = host@example.test\n",
+    )
+    .unwrap();
+    let repo = fixture.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&["-C", repo.to_str().unwrap(), "init", "-b", "main"]);
+    fs::write(repo.join("file.txt"), "base\n").unwrap();
+    git(&["-C", repo.to_str().unwrap(), "add", "."]);
+    git(&[
+        "-C",
+        repo.to_str().unwrap(),
+        "-c",
+        "user.name=Setup",
+        "-c",
+        "user.email=setup@example.test",
+        "commit",
+        "-m",
+        "Fixture",
+    ]);
+    let source = fixture.path().join("source");
+    git(&[
+        "-C",
+        repo.to_str().unwrap(),
+        "worktree",
+        "add",
+        "-b",
+        "feature/land",
+        source.to_str().unwrap(),
+        "HEAD",
+    ]);
+    fs::write(source.join("feature.txt"), "from the worker\n").unwrap();
+    git(&["-C", source.to_str().unwrap(), "add", "."]);
+    git(&[
+        "-C",
+        source.to_str().unwrap(),
+        "-c",
+        "user.name=Setup",
+        "-c",
+        "user.email=setup@example.test",
+        "commit",
+        "-m",
+        "Worker change",
+    ]);
+
+    // Run the same host helper the app sends over SSH, with HOME pointing at a
+    // host whose global Git config carries the identity (B1).
+    let helper_path = fixture.path().join("helper.py");
+    fs::write(&helper_path, HELPER).unwrap();
+    let run_helper = |request: Value| -> Value {
+        let mut child = Command::new("python3")
+            .arg(&helper_path)
+            .env("HOME", &home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("python helper");
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(serde_json::to_vec(&request).unwrap().as_slice())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "helper: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let inspect = |path: &Path| -> Value {
+        let path = fs::canonicalize(path).unwrap();
+        run_helper(serde_json::json!({
+            "operation": "inspectCheckout",
+            "path": path.to_str().unwrap(),
+        }))["result"]
+            .clone()
+    };
+    let target = inspect(&repo);
+    let source_checkout = inspect(&source);
+    let landed = run_helper(serde_json::json!({
+        "operation": "workerLand",
+        "checkout": source_checkout,
+        "target": target,
+    }));
+    assert_eq!(landed["result"], "merged feature/land");
+    assert_eq!(
+        git(&[
+            "-C",
+            repo.to_str().unwrap(),
+            "log",
+            "-1",
+            "--format=%an %ae",
+        ]),
+        "Host Person host@example.test"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("feature.txt")).unwrap(),
+        "from the worker\n"
+    );
+}

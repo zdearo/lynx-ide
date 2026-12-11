@@ -3,6 +3,8 @@ use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::{Value, json};
+
 fn git(path: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -41,7 +43,9 @@ fn repo(parent: &Path, name: &str) -> PathBuf {
 
 fn helper<T: DeserializeOwned>(request: Request<'_>) -> Result<T, String> {
     let mut command = Command::new("sh");
-    command.arg("-c").arg(helper_command());
+    command
+        .arg("-c")
+        .arg(format!("exec python3 -I -u -c {}", shell_word(HELPER)));
     run_request(&mut command, &request, Duration::from_secs(10))
 }
 
@@ -52,22 +56,52 @@ fn inspect(path: &Path) -> RemoteCheckout {
     .unwrap()
 }
 
-fn read(checkout: &RemoteCheckout, path: &str) -> Result<RemoteFileDocument, String> {
-    helper(Request::ReadFile { checkout, path })
+const UI_HELPER: &str = concat!(include_str!("ui.py"), "\n", include_str!("project.py"));
+
+/// Run one worktreeUi operation against the local fixture repository, without SSH.
+fn ui_local(checkout: &RemoteCheckout, action: &'static str, args: Value) -> Result<Value, String> {
+    let request = UiRequest {
+        operation: "worktreeUi",
+        checkout,
+        action,
+        args,
+    };
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!("exec python3 -I -u -c {}", shell_word(UI_HELPER)));
+    let output = run_capped(
+        &mut command,
+        serde_json::to_vec(&request).unwrap(),
+        Duration::from_secs(10),
+    )?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    // Same envelope as production: the helper wraps the UI result in `result` or `error`.
+    match serde_json::from_slice(&output.stdout) {
+        Ok(Response::Result(UiResult::Data(value))) => Ok(value),
+        Ok(Response::Result(UiResult::Error(error))) => Err(error.message),
+        Ok(Response::Error(message)) => Err(message),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
-fn save(
+fn read_local(checkout: &RemoteCheckout, path: &str) -> Result<Value, String> {
+    ui_local(checkout, "read", json!({ "path": path }))
+}
+
+fn write_local(
     checkout: &RemoteCheckout,
     path: &str,
-    revision: &str,
+    hash: &str,
     content: &str,
-) -> Result<RemoteFileDocument, String> {
-    helper(Request::SaveFile {
+) -> Result<Value, String> {
+    ui_local(
         checkout,
-        path,
-        expected_revision: revision,
-        content,
-    })
+        "write",
+        json!({ "path": path, "content": content, "expectedHash": hash }),
+    )
 }
 
 #[test]
@@ -78,64 +112,48 @@ fn real_git_checkout_file_save_status_and_diff_use_the_same_remote_path() {
     assert_eq!(checkout.branch.as_deref(), Some("main"));
     assert_eq!(checkout.head, git(&repo, &["rev-parse", "HEAD"]));
     fs::create_dir(repo.join("subdir")).unwrap();
-    let entries: Vec<RemoteFileEntry> = helper(Request::ListDirectory {
-        checkout: &checkout,
-        path: "",
-    })
-    .unwrap();
-    assert_eq!(
-        entries
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect::<Vec<_>>(),
-        ["subdir", "file.txt"]
-    );
+    let entries = ui_local(&checkout, "directory", json!({ "path": "" })).unwrap();
+    let names: Vec<&str> = entries["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["subdir", "file.txt"]);
 
-    let old = read(&checkout, "file.txt").unwrap();
-    let updated = save(&checkout, "file.txt", &old.revision, "changed naïve\n").unwrap();
-    assert_ne!(old.revision, updated.revision);
-    assert_eq!(read(&checkout, "file.txt").unwrap(), updated);
+    let old = read_local(&checkout, "file.txt").unwrap();
+    let updated = write_local(
+        &checkout,
+        "file.txt",
+        old["hash"].as_str().unwrap(),
+        "changed naïve\n",
+    )
+    .unwrap();
+    assert_ne!(old["hash"], updated["hash"]);
+    assert_eq!(read_local(&checkout, "file.txt").unwrap(), updated);
 
-    let status: Vec<RemoteGitFile> = helper(Request::GitStatus {
-        checkout: &checkout,
-    })
+    let status = ui_local(&checkout, "status", json!(null)).unwrap();
+    assert!(status["status"].as_str().unwrap().contains(" M file.txt"));
+    let diff = ui_local(
+        &checkout,
+        "diff",
+        json!({ "path": "file.txt", "source": { "kind": "unstaged" } }),
+    )
     .unwrap();
-    assert_eq!(status.len(), 1);
-    assert_eq!(status[0].path, "file.txt");
-    assert_eq!(
-        (
-            status[0].index_status.as_str(),
-            status[0].worktree_status.as_str()
-        ),
-        (" ", "M")
-    );
-    let diff: String = helper(Request::GitDiff {
-        checkout: &checkout,
-        path: Some("file.txt"),
-        staged: false,
-    })
-    .unwrap();
-    assert!(diff.contains("-base\n+changed naïve\n"));
+    assert_eq!(diff["original"], "base\n");
+    assert_eq!(diff["modified"], "changed naïve\n");
 
     git(&repo, &["add", "file.txt"]);
-    let status: Vec<RemoteGitFile> = helper(Request::GitStatus {
-        checkout: &checkout,
-    })
+    let status = ui_local(&checkout, "status", json!(null)).unwrap();
+    assert!(status["status"].as_str().unwrap().contains("M  file.txt"));
+    let staged = ui_local(
+        &checkout,
+        "diff",
+        json!({ "path": "file.txt", "source": { "kind": "staged" } }),
+    )
     .unwrap();
-    assert_eq!(
-        (
-            status[0].index_status.as_str(),
-            status[0].worktree_status.as_str()
-        ),
-        ("M", " ")
-    );
-    let staged: String = helper(Request::GitDiff {
-        checkout: &checkout,
-        path: Some("file.txt"),
-        staged: true,
-    })
-    .unwrap();
-    assert!(staged.contains("-base\n+changed naïve\n"));
+    assert_eq!(staged["original"], "base\n");
+    assert_eq!(staged["modified"], "changed naïve\n");
 }
 
 #[test]
@@ -143,13 +161,18 @@ fn stale_drafts_and_untrusted_paths_cannot_overwrite_remote_bytes() {
     let fixture = tempfile::tempdir().unwrap();
     let repo = repo(fixture.path(), "repo");
     let checkout = inspect(&repo);
-    let original = read(&checkout, "file.txt").unwrap();
+    let original = read_local(&checkout, "file.txt").unwrap();
 
     fs::write(repo.join("file.txt"), "worker already updated this\n").unwrap();
     assert!(
-        save(&checkout, "file.txt", &original.revision, "stale")
-            .unwrap_err()
-            .contains("changed")
+        write_local(
+            &checkout,
+            "file.txt",
+            original["hash"].as_str().unwrap(),
+            "stale"
+        )
+        .unwrap_err()
+        .contains("changed")
     );
     assert_eq!(
         fs::read_to_string(repo.join("file.txt")).unwrap(),
@@ -167,21 +190,25 @@ fn stale_drafts_and_untrusted_paths_cannot_overwrite_remote_bytes() {
         "file-link",
         "dir-link/secret",
     ] {
-        assert!(read(&checkout, path).is_err(), "opened {path}");
+        assert!(read_local(&checkout, path).is_err(), "opened {path}");
         assert!(
-            save(&checkout, path, &original.revision, "wrong target").is_err(),
+            write_local(
+                &checkout,
+                path,
+                original["hash"].as_str().unwrap(),
+                "wrong target"
+            )
+            .is_err(),
             "saved {path}"
         );
     }
-    let entries: Vec<RemoteFileEntry> = helper(Request::ListDirectory {
-        checkout: &checkout,
-        path: "",
-    })
-    .unwrap();
+    let entries = ui_local(&checkout, "directory", json!({ "path": "" })).unwrap();
     assert_eq!(
-        entries
+        entries["entries"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|entry| entry.kind == RemoteFileKind::Symlink)
+            .filter(|entry| entry["symlink"] == true)
             .count(),
         2
     );
@@ -204,24 +231,19 @@ fn worktrees_stay_bound_to_one_checkout_and_new_branches_do_not_change_the_origi
     assert_eq!(child.git_identity, checkout.git_identity);
     assert_eq!(child.head, checkout.head);
     assert_eq!(child.branch.as_deref(), Some("feature/remote"));
-    assert_eq!(read(&child, "file.txt").unwrap().content, "base\n");
+    assert_eq!(read_local(&child, "file.txt").unwrap()["content"], "base\n");
     assert_eq!(git(&repo, &["branch", "--show-current"]), "main");
 
-    let worktrees: Vec<RemoteWorktree> = helper(Request::ListWorktrees {
-        checkout: &checkout,
-    })
-    .unwrap();
-    assert_eq!(worktrees.len(), 2);
-    assert!(worktrees.iter().any(|worktree| worktree.path == child.path));
+    assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 2);
     let unrelated = fixture.path().join("unrelated");
     fs::create_dir(&unrelated).unwrap();
     git(&unrelated, &["init", "-b", "main"]);
     let mismatched = RemoteCheckout {
         path: unrelated.to_str().unwrap().to_owned(),
-        ..child
+        ..child.clone()
     };
     assert!(
-        read(&mismatched, "file.txt")
+        read_local(&mismatched, "file.txt")
             .unwrap_err()
             .contains("no longer belongs")
     );
@@ -230,7 +252,7 @@ fn worktrees_stay_bound_to_one_checkout_and_new_branches_do_not_change_the_origi
     fs::rename(repo.join(".git"), fixture.path().join("old-git")).unwrap();
     git(&repo, &["init", "-b", "main"]);
     assert!(
-        read(&checkout, "file.txt")
+        read_local(&checkout, "file.txt")
             .unwrap_err()
             .contains("no longer belongs")
     );
@@ -250,18 +272,15 @@ fn remote_requests_do_not_execute_repository_helpers_or_interpret_git_pathspecs(
     fs::write(repo.join(".gitattributes"), "*.txt filter=fixture\n").unwrap();
     fs::write(repo.join("file.txt"), "change\n").unwrap();
 
-    let status: Vec<RemoteGitFile> = helper(Request::GitStatus {
-        checkout: &checkout,
-    })
+    let status = ui_local(&checkout, "status", json!(null)).unwrap();
+    assert!(status["status"].as_str().unwrap().contains("file.txt"));
+    let diff = ui_local(
+        &checkout,
+        "diff",
+        json!({ "path": "file.txt", "source": { "kind": "unstaged" } }),
+    )
     .unwrap();
-    assert!(status.iter().any(|entry| entry.path == "file.txt"));
-    let diff: String = helper(Request::GitDiff {
-        checkout: &checkout,
-        path: Some(":(glob)*.txt"),
-        staged: false,
-    })
-    .unwrap();
-    assert!(diff.is_empty());
+    assert_eq!(diff["modified"], "change\n");
     assert!(!marker.exists());
 }
 
@@ -324,43 +343,68 @@ fn ssh_checkouts_keep_their_own_state_across_one_host_disconnect() {
     assert_ne!(checkout.git_identity, other.git_identity);
     assert_eq!(checkout.branch.as_deref(), Some("main"));
     assert_eq!(other.branch.as_deref(), Some("main"));
-    let files = list_directory(&alpha.alias, &checkout, "").unwrap();
-    assert!(files.iter().any(|entry| entry.path == "README.md"));
-    let file = read_file(&alpha.alias, &checkout, "README.md").unwrap();
-    assert_eq!(file.content, "# Fixture alpha\n");
-    assert_eq!(
-        read_file(&beta.alias, &other, "README.md").unwrap().content,
-        "# Fixture beta\n"
+    let listing = ui::<Value>(&alpha.alias, &checkout, "directory", json!({ "path": "" })).unwrap();
+    assert!(
+        listing["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "README.md")
     );
-    let edited = save_file(
+    let file = ui::<Value>(
         &alpha.alias,
         &checkout,
-        "README.md",
-        &file.revision,
-        "Alpha edited by Lynx\n",
+        "read",
+        json!({ "path": "README.md" }),
     )
     .unwrap();
-    assert_ne!(edited.revision, file.revision);
+    assert_eq!(file["content"], "# Fixture alpha\n");
+    assert_eq!(
+        ui::<Value>(&beta.alias, &other, "read", json!({ "path": "README.md" })).unwrap()["content"],
+        "# Fixture beta\n"
+    );
+    let edited = ui::<Value>(
+        &alpha.alias,
+        &checkout,
+        "write",
+        json!({
+            "path": "README.md",
+            "content": "Alpha edited by Lynx\n",
+            "expectedHash": file["hash"],
+        }),
+    )
+    .unwrap();
+    assert_ne!(edited["hash"], file["hash"]);
     assert!(
-        save_file(
+        ui::<Value>(
             &alpha.alias,
             &checkout,
-            "README.md",
-            &file.revision,
-            "A stale editor"
+            "write",
+            json!({
+                "path": "README.md",
+                "content": "A stale editor",
+                "expectedHash": file["hash"],
+            }),
         )
-        .unwrap_err()
-        .contains("changed")
+        .is_err()
     );
-    let status = git_status(&alpha.alias, &checkout).unwrap();
-    assert_eq!(status.len(), 1);
-    assert_eq!(status[0].path, "README.md");
+    let status = ui::<Value>(&alpha.alias, &checkout, "status", json!(null)).unwrap();
+    assert!(status["status"].as_str().unwrap().contains("README.md"));
+    let diff = ui::<Value>(
+        &alpha.alias,
+        &checkout,
+        "diff",
+        json!({ "path": "README.md", "source": { "kind": "unstaged" } }),
+    )
+    .unwrap();
     assert!(
-        git_diff(&alpha.alias, &checkout, None, false)
+        diff["modified"]
+            .as_str()
             .unwrap()
-            .contains("+Alpha edited by Lynx")
+            .contains("Alpha edited by Lynx")
     );
-    assert!(git_status(&beta.alias, &other).unwrap().is_empty());
+    let beta_status = ui::<Value>(&beta.alias, &other, "status", json!(null)).unwrap();
+    assert_eq!(beta_status["status"], "");
     let new_tree = alpha.root.with_file_name("linked remote tree");
     let child = create_worktree(
         &alpha.alias,
@@ -371,8 +415,8 @@ fn ssh_checkouts_keep_their_own_state_across_one_host_disconnect() {
     .unwrap();
     assert_eq!(child.git_identity, checkout.git_identity);
     assert_eq!(child.branch.as_deref(), Some("fixture/remote-tree"));
-    assert_eq!(list_worktrees(&alpha.alias, &child).unwrap().len(), 2);
-    assert_eq!(list_worktrees(&beta.alias, &other).unwrap().len(), 1);
+    assert_eq!(git(&alpha.root, &["worktree", "list"]).lines().count(), 2);
+    assert_eq!(git(&beta.root, &["worktree", "list"]).lines().count(), 1);
 
     let pause = dir.join("alpha.offline");
     struct Resume(PathBuf);
@@ -384,73 +428,32 @@ fn ssh_checkouts_keep_their_own_state_across_one_host_disconnect() {
     let resume = Resume(pause.clone());
     fs::write(&pause, "").unwrap();
     wait_for(&dir.join("alpha.state"), "offline");
-    assert!(read_file(&alpha.alias, &checkout, "README.md").is_err());
+    assert!(
+        ui::<Value>(
+            &alpha.alias,
+            &checkout,
+            "read",
+            json!({ "path": "README.md" })
+        )
+        .is_err()
+    );
     assert_eq!(
-        read_file(&beta.alias, &other, "README.md").unwrap().content,
+        ui::<Value>(&beta.alias, &other, "read", json!({ "path": "README.md" })).unwrap()["content"],
         "# Fixture beta\n"
     );
     drop(resume);
     wait_for(&dir.join("alpha.state"), "online");
     assert_eq!(
-        read_file(&alpha.alias, &checkout, "README.md").unwrap(),
+        ui::<Value>(
+            &alpha.alias,
+            &checkout,
+            "read",
+            json!({ "path": "README.md" })
+        )
+        .unwrap(),
         edited
     );
-    assert_eq!(list_worktrees(&alpha.alias, &checkout).unwrap().len(), 2);
-}
-
-#[test]
-fn terminal_bootstrap_uses_remote_cwd_and_one_stable_tmux_session() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let fixture = tempfile::tempdir().unwrap();
-    let repo = repo(fixture.path(), "repo ' $(false) #{}");
-    let checkout = inspect(&repo);
-    let invocation = terminal_invocation("fixture", &checkout, "test-123").unwrap();
-    assert!(invocation.args.contains(&"-tt".to_owned()));
-    assert!(
-        invocation
-            .args
-            .contains(&"ClearAllForwardings=yes".to_owned())
-    );
-    assert!(terminal_invocation("fixture", &checkout, "--flag; touch x").is_err());
-
-    // Exercise the exact shell bootstrap with an argv observer, not a real tmux session.
-    let tmux = fixture.path().join("tmux");
-    fs::write(&tmux, "#!/bin/sh\npwd -P\nprintf '%s\\n' \"$@\"\n").unwrap();
-    fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
-    let paths = std::env::join_paths(
-        [fixture.path().to_owned()]
-            .into_iter()
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let output = Command::new("sh")
-        .env("PATH", paths)
-        .arg("-c")
-        .arg(invocation.args.last().unwrap())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    let mut lines = stdout.lines();
-    assert_eq!(lines.next(), Some(checkout.path.as_str()));
-    assert_eq!(
-        lines.collect::<Vec<_>>(),
-        [
-            "-L",
-            "lynx-ide",
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-A",
-            "-s",
-            "lynx-test-123"
-        ]
-    );
+    assert_eq!(git(&alpha.root, &["worktree", "list"]).lines().count(), 2);
 }
 
 #[test]

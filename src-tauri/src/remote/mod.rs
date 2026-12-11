@@ -27,12 +27,12 @@ use specta::Type;
 use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
-use crate::browser::{BrowserPageInfo, BrowserService, PageOwner};
+use crate::browser::BrowserService;
 use crate::workspace::workspace_service::WorkspaceService;
 
 use hosts::{HostRegistry, RemoteHost};
-use preview::{RemotePreview, RemotePreviewState, RemotePreviews};
-use project::{RemoteCheckout, RemoteFileDocument, RemoteFileEntry, RemoteGitFile, RemoteWorktree};
+use preview::{RemotePreview, RemotePreviews};
+use project::RemoteCheckout;
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
 const MAX_CHECKOUTS: usize = 128;
@@ -237,15 +237,6 @@ impl RemoteState {
         Ok((self.hosts.get(&workspace.host_id)?, workspace))
     }
 
-    fn ready_preview(&self, id: &str, checkout_id: &str) -> Result<RemotePreview, String> {
-        let (host, _) = self.workspace(checkout_id)?;
-        let preview = self.previews.get(id)?;
-        if preview.host_id != host.id || preview.state != RemotePreviewState::Ready {
-            return Err("This preview is not connected to the selected host".to_owned());
-        }
-        Ok(preview)
-    }
-
     fn drop_closed_preview_pages(&self, browser: &BrowserService) {
         let stale = if let Ok(mut pages) = self.preview_pages.lock() {
             let mut stale = Vec::new();
@@ -404,22 +395,6 @@ pub async fn remote_checkouts(
     work(move || state.checkouts()).await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_checkout_open(
-    state: State<'_, Arc<RemoteState>>,
-    host_id: String,
-    path: String,
-) -> Result<RemoteWorkspace, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let host = state.hosts.get(&host_id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
-        state.remember(&host, checkout, None)
-    })
-    .await
-}
-
 fn project_scope(id: Option<String>) -> Result<Option<String>, String> {
     if id.as_deref().is_some_and(|id| Uuid::parse_str(id).is_err()) {
         return Err("Choose a valid Projects workspace".to_owned());
@@ -530,161 +505,6 @@ pub async fn remote_create_project_worktree(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn remote_project_worktree_open(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<RemoteWorkspace, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, source) = state.workspace(&id)?;
-        let checkout = project::inspect_checkout(&host.alias, &path)?;
-        if checkout.git_common_dir != source.checkout.git_common_dir
-            || checkout.git_identity != source.checkout.git_identity
-        {
-            return Err("This worktree does not belong to the selected remote project".to_owned());
-        }
-        state.remember(&host, checkout, Some(ProjectPlacement::related_to(source)))
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_checkout_remove(
-    state: State<'_, Arc<RemoteState>>,
-    canvas_terminals: State<'_, crate::terminal::terminal_manager::TerminalManager>,
-    id: String,
-) -> Result<bool, String> {
-    let state = Arc::clone(state.inner());
-    let terminals = canvas_terminals.inner().clone();
-    work(move || state.forget_worktree_key(&id, &terminals)).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_files(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<Vec<RemoteFileEntry>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::list_directory(&host.alias, &workspace.checkout, &path)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_read(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-) -> Result<RemoteFileDocument, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::read_file(&host.alias, &workspace.checkout, &path)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_save(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-    expected_revision: String,
-    content: String,
-) -> Result<RemoteFileDocument, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::save_file(
-            &host.alias,
-            &workspace.checkout,
-            &path,
-            &expected_revision,
-            &content,
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_git_status(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-) -> Result<Vec<RemoteGitFile>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::git_status(&host.alias, &workspace.checkout)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_git_diff(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: Option<String>,
-    staged: bool,
-) -> Result<String, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::git_diff(&host.alias, &workspace.checkout, path.as_deref(), staged)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_worktrees(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-) -> Result<Vec<RemoteWorktree>, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        project::list_worktrees(&host.alias, &workspace.checkout)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_create_worktree(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    path: String,
-    branch: String,
-) -> Result<RemoteWorkspace, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        // Reject known capacity problems before the remote Git command.
-        if state.checkouts()?.len() >= MAX_CHECKOUTS {
-            return Err("Remove a saved checkout before adding another".to_owned());
-        }
-        let checkout = project::create_worktree(&host.alias, &workspace.checkout, &path, &branch)?;
-        state.remember(
-            &host,
-            checkout,
-            Some(ProjectPlacement::related_to(workspace)),
-        )
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
 pub async fn remote_preview_start(
     state: State<'_, Arc<RemoteState>>,
     host_id: String,
@@ -731,102 +551,6 @@ pub async fn remote_preview_stop(
         state.previews.stop(&id);
         state.drop_closed_preview_pages(&browser);
         Ok(())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_preview_open(
-    state: State<'_, Arc<RemoteState>>,
-    browser: State<'_, Arc<BrowserService>>,
-    id: String,
-    checkout_id: String,
-) -> Result<BrowserPageInfo, String> {
-    let state = Arc::clone(state.inner());
-    let browser = Arc::clone(browser.inner());
-    work(move || {
-        let preview = state.ready_preview(&id, &checkout_id)?;
-        let mut pages = state
-            .preview_pages
-            .lock()
-            .map_err(|_| "Preview pages are unavailable")?;
-        if let Some(existing) = pages.get(&id).and_then(|page| browser.page_info(*page)) {
-            let expected_owner = PageOwner::Workspace {
-                worktree_path: format!("lynx-remote:{checkout_id}"),
-            };
-            if existing.owner == expected_owner {
-                return Ok(existing);
-            }
-        }
-        let page = browser
-            .new_background_page(
-                PageOwner::Workspace {
-                    worktree_path: format!("lynx-remote:{checkout_id}"),
-                },
-                &preview.url,
-            )
-            .map_err(|error| error.to_string())?;
-        if let Err(error) = state.ready_preview(&id, &checkout_id) {
-            let _ = browser.close_page(page.id);
-            return Err(error);
-        }
-        if let Some(previous) = pages.insert(id, page.id)
-            && previous != page.id
-        {
-            let _ = browser.close_page(previous);
-        }
-        Ok(page)
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_preview_open_external(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    checkout_id: String,
-) -> Result<(), String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let preview = state.ready_preview(&id, &checkout_id)?;
-        // Unlike the general open-link command, this URL is generated by Rust
-        // from the live loopback listener, not passed in from the renderer.
-        open::that(preview.url).map_err(|error| error.to_string())
-    })
-    .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn remote_terminal_open(
-    state: State<'_, Arc<RemoteState>>,
-    id: String,
-    cols: u16,
-    rows: u16,
-    on_output: Channel<RemoteTerminalEvent>,
-) -> Result<String, String> {
-    let state = Arc::clone(state.inner());
-    work(move || {
-        let (host, workspace) = state.workspace(&id)?;
-        let stable_session = workspace.id.replace('-', "");
-        let invocation =
-            project::terminal_invocation(&host.alias, &workspace.checkout, &stable_session)?;
-        let _gate = state
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
-        let (current, saved) = state.workspace(&id)?;
-        if current.alias != host.alias || saved.checkout.path != workspace.checkout.path {
-            return Err("The remote checkout changed before opening its terminal".to_owned());
-        }
-        state
-            .terminals
-            .open(&id, invocation, cols, rows, move |event| {
-                on_output.send(event).is_ok()
-            })
-            .map_err(|error| error.to_string())
     })
     .await
 }

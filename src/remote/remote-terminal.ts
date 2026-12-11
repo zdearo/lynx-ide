@@ -51,7 +51,7 @@ type OpenShell = (
   cols: number,
   rows: number,
   output: Channel<RemoteTerminalEvent>,
-) => ReturnType<typeof commands.remoteTerminalOpen>;
+) => ReturnType<typeof commands.remoteHostTerminalOpen>;
 
 export const remoteHostShellId = (hostId: string) => `host:${hostId}`;
 export const remoteSetupShellId = (alias: string) => `setup:${alias}`;
@@ -299,12 +299,6 @@ async function connectShell(
   prior?.dispose();
   sessions.set(id, createSession(id, parent, openShell, options));
   return true;
-}
-
-export function connectRemoteShell(id: string, parent: HTMLDivElement) {
-  return connectShell(id, parent, (cols, rows, output) =>
-    commands.remoteTerminalOpen(id, cols, rows, output),
-  );
 }
 
 export function connectRemoteHostShell(hostId: string, parent: HTMLDivElement) {

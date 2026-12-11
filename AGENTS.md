@@ -295,6 +295,17 @@ Um workspace ou grupo pode seguir um diretório do disco pelo campo “Link to a
 - Daemon de PTY (`terminal.ptyDaemon`, desligado por padrão; `crates/pty-daemon` e `terminal/daemon_host.rs`, `daemon_pty.rs`): com a opção ligada, uma sessão nova roda num processo à parte, o próprio app com `--pty-daemon <pasta>`, em `LYNX_HOME/daemon/pty-v1`. O daemon guarda cada sessão, o buffer e o `seq`, e sai dois segundos depois da última sessão. A sessão do app recebe um `PtyProcess` do daemon no lugar do PTY local (`TerminalSession::start`), então o monitor, a saída e o `seq` não mudam. Se o daemon não sobe, a sessão roda no próprio processo; o rodapé mostra o estado. Ao abrir, `TerminalManager::restore` reanexa as sessões que o daemon ainda roda e que o banco (`terminal_sessions`, em `app.db`) conhece; marca como encerradas as que o daemon perdeu; e encerra as que o banco não conhece. Ao fechar, `quit()` encerra as sessões locais e, a menos que o usuário tenha escolhido manter (diálogo `QuitDialog`, guarda em `quit-guard.ts`), as do daemon, e pede ao daemon que saia. Reiniciar pelo update encerra tudo antes de abrir a nova versão. O socket do daemon exige um token aleatório, gravado em `token` (0600) na pasta do daemon (0700): a primeira mensagem de cada conexão tem que mostrá-lo. No Windows o daemon roda de uma cópia em `LYNX_HOME/daemon/bin/`, para o instalador poder trocar o executável do app. A saída chega em lotes de 4 ms; um cliente que para de ler perde só a própria fila. Uma queda do daemon encerra as sessões. Não há ainda histórico em disco. O caminho do Windows não foi verificado numa máquina.
 - Os testes de `terminal_manager_tests.rs` usam shells reais e só rodam em Unix. Os `seq` do contrato são `u32` porque o specta não exporta `u64` para TypeScript.
 
+## Remote hosts
+
+Hosts SSH são máquinas Linux acessadas pelo alias já configurado no `~/.ssh/config` do usuário: `ssh.rs` roda com BatchMode e StrictHostKeyChecking, sem forwarding (agente, X11, portas) e sem enviar segredo local ao host; Git, `gh` e as CLIs dos agentes usam o login do próprio host. O registro fica em `hosts.json`/`checkouts.json` no perfil (`remote/`), ainda fora do SQLite.
+
+- A chave do worktree remoto é `lynx-ssh://<uuid>` (`workspace_view.rs`, `src/remote/worktree-key.ts`): ela nunca é um caminho local. Todo comando que recebe uma chave resolve `workspace_for_key` antes de tocar o disco; sem registro, erro — nunca fallback para caminho local.
+- Importar, clonar e criar worktree num host (`remote_project_import`, `remote_project_clone`, `remote_create_project_worktree`, `bootstrap.py`) registram o checkout e o mostram nas telas normais de Projects, como worktrees de um repo local vinculado ou como projeto importado próprio.
+- Files, Changes, PR, Team e terminais de um worktree SSH são as telas normais. O backend desvia para `project::ui` (`ui.py` + `project.py`) e `project::git` (`git_actions.py` + `bootstrap.py` + `project.py`) em `files_commands`, `changes_commands`, `pull_request_commands` e no `ChangeTracker`: cada operação abre uma conexão SSH nova e injeta o helper Python pelo stdin (o pedido nunca vira comando de shell). Remover um worktree SSH usa o fluxo normal, que chama `forget_worktree_key` (recusa com terminal aberto, `ensure_can_forget`) e não apaga nada no host.
+- A view Remote (`RemoteHostWorkspace`) é só do host, sem checkout: shell persistente em tmux no host (`host_commands`, `RemoteTerminals`), previews por túnel `ssh -W` (`preview.rs`) e o setup do host (`host_setup`, check/instalação de tmux, git e python3). Não há mais workbench, editor, Git nem terminal por checkout nessa view.
+- Workers remotos da Equipe rodam no host (`worker.py`, `worker_runtime.py`, `worker_stream.py`): o relatório volta pelo stream de eventos, e o land (`worker_land`) mescla com a identidade Git do próprio host (`host_git_environment` em `project.py`, o mesmo ambiente do `host_tool` de `git_actions.py`), mantendo `no_filters`, `merge.autoStash=false` e a recusa a merge driver customizado.
+- Cada operação remota abre SSH novo e injeta ~65 KB de Python; as fases seguintes desta arquitetura (lynx-core, lynx-server, transporte multiplexado) substituem esse transporte. Esta seção descreve o estado atual e será reescrita por elas.
+
 ## Convenções
 
 - **Idioma:** documentação e comunicação com o dono do projeto em português (pt-BR). Código, identificadores, nomes de arquivo, logs e mensagens de commit em inglês.
@@ -337,7 +348,7 @@ Gerenciador de pacotes: Bun (`bun install`, lockfile `bun.lock`).
 
 ## Fora de escopo por enquanto
 
-Automações agendadas, execução remota por SSH, companion mobile e pastas que não são repositórios git. A CLI do Lynx (`--cli`) é usada pelos agentes e pelos bots; ainda não é uma CLI pública para a pessoa.
+Automações agendadas, companion mobile e pastas que não são repositórios git. A CLI do Lynx (`--cli`) é usada pelos agentes e pelos bots; ainda não é uma CLI pública para a pessoa.
 
 ## Desempenho
 

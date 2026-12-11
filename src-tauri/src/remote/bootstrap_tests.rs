@@ -130,12 +130,14 @@ fn two_hosts_clone_and_create_published_worktrees_without_uploading() {
     assert_eq!(alpha_main.branch.as_deref(), Some("main"));
     assert_eq!(alpha_main.head, original);
     assert_eq!(clone_project(&alpha.alias, &url).unwrap(), alpha_main);
-    assert_eq!(
-        project::read_file(&alpha.alias, &alpha_main, "README.md")
-            .unwrap()
-            .content,
-        "# Fixture origin\n"
-    );
+    let document: serde_json::Value = project::ui(
+        &alpha.alias,
+        &alpha_main,
+        "read",
+        serde_json::json!({ "path": "README.md" }),
+    )
+    .unwrap();
+    assert_eq!(document["content"], "# Fixture origin\n");
 
     let alpha_child = create_worktree(&alpha.alias, local_path, "main", "feature/alpha").unwrap();
     assert_eq!(alpha_child.head, original);
@@ -183,7 +185,15 @@ fn two_hosts_clone_and_create_published_worktrees_without_uploading() {
     )
     .unwrap();
     assert_eq!(published_again.head, original);
-    assert!(project::read_file(&alpha.alias, &published_again, "unpublished.txt").is_err());
+    assert!(
+        project::ui::<serde_json::Value>(
+            &alpha.alias,
+            &published_again,
+            "read",
+            serde_json::json!({ "path": "unpublished.txt" }),
+        )
+        .is_err()
+    );
     assert_eq!(
         command(&fixture.git_origin.root, &["show-ref"]),
         origin_before

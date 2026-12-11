@@ -14,25 +14,12 @@ export const commands = {
 	remoteHostSetupInstall: (alias: string, packages: HostSetupPackage[]) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_install", { alias, packages })),
 	remoteHostSetupOpenInstall: (alias: string, packages: HostSetupPackage[], cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_host_setup_open_install", { alias, packages, cols, rows, onOutput })),
 	remoteCheckouts: () => typedError<RemoteWorkspace[], string>(__TAURI_INVOKE("remote_checkouts")),
-	remoteCheckoutOpen: (hostId: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_checkout_open", { hostId, path })),
-	remoteCheckoutRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_checkout_remove", { id })),
 	remoteProjectImport: (hostId: string, path: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_import", { hostId, path, scopeId })),
 	remoteProjectClone: (hostId: string, url: string, scopeId: string | null) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_clone", { hostId, url, scopeId })),
 	remoteCreateProjectWorktree: (repoId: string, hostId: string, base: string, branch: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_create_project_worktree", { repoId, hostId, base, branch })),
-	remoteProjectWorktreeOpen: (id: string, path: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_project_worktree_open", { id, path })),
-	remoteFiles: (id: string, path: string) => typedError<RemoteFileEntry[], string>(__TAURI_INVOKE("remote_files", { id, path })),
-	remoteRead: (id: string, path: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_read", { id, path })),
-	remoteSave: (id: string, path: string, expectedRevision: string, content: string) => typedError<RemoteFileDocument, string>(__TAURI_INVOKE("remote_save", { id, path, expectedRevision, content })),
-	remoteGitStatus: (id: string) => typedError<RemoteGitFile[], string>(__TAURI_INVOKE("remote_git_status", { id })),
-	remoteGitDiff: (id: string, path: string | null, staged: boolean) => typedError<string, string>(__TAURI_INVOKE("remote_git_diff", { id, path, staged })),
-	remoteWorktrees: (id: string) => typedError<RemoteWorktree[], string>(__TAURI_INVOKE("remote_worktrees", { id })),
-	remoteCreateWorktree: (id: string, path: string, branch: string) => typedError<RemoteWorkspace, string>(__TAURI_INVOKE("remote_create_worktree", { id, path, branch })),
 	remotePreviewStart: (hostId: string, remotePort: number) => typedError<RemotePreview, string>(__TAURI_INVOKE("remote_preview_start", { hostId, remotePort })),
 	remotePreviews: () => typedError<RemotePreview[], string>(__TAURI_INVOKE("remote_previews")),
 	remotePreviewStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_stop", { id })),
-	remotePreviewOpen: (id: string, checkoutId: string) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_preview_open", { id, checkoutId })),
-	remotePreviewOpenExternal: (id: string, checkoutId: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_open_external", { id, checkoutId })),
-	remoteTerminalOpen: (id: string, cols: number, rows: number, onOutput: Channel<RemoteTerminalEvent>) => typedError<string, string>(__TAURI_INVOKE("remote_terminal_open", { id, cols, rows, onOutput })),
 	remoteTerminalWrite: (sessionId: string, data: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_write", { sessionId, data })),
 	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),
 	remoteTerminalResize: (sessionId: string, cols: number, rows: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_resize", { sessionId, cols, rows })),
@@ -194,7 +181,7 @@ export const commands = {
 	 *  Answers a request in its own conversation. A literal configuration proposal is dispatched
 	 *  directly; other approvals let the bot retry the exact call once.
 	 */
-	botsMcpAnswer: (bot: string, conversation: ConversationRef, id: string, decision: ApprovalDecision) => typedError<null, IpcError>(__TAURI_INVOKE("bots_mcp_answer", { bot, conversation, id, decision })),
+	botsMcpAnswer: (answer: McpAnswer) => typedError<null, IpcError>(__TAURI_INVOKE("bots_mcp_answer", { answer })),
 	/**  Replaces a channel's members, and returns the channel as it now is. */
 	channelsUpdateMembers: (id: string, members: string[]) => typedError<ChannelSummary, IpcError>(__TAURI_INVOKE("channels_update_members", { id, members })),
 	/**  Removes a channel with its conversation. Refused while the channel is answering. */
@@ -1405,6 +1392,14 @@ export type LiveCredentials = {
 	token: string,
 };
 
+/**  One person's answer to one held request: which bot and conversation, which request, and the decision. */
+export type McpAnswer = {
+	bot: string,
+	conversation: ConversationRef,
+	id: string,
+	decision: ApprovalDecision,
+};
+
 /**  A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again. */
 export type McpApprovalsChanged = {
 	bot: string,
@@ -1695,27 +1690,6 @@ export type RemoteCheckout = {
 	head: string,
 };
 
-export type RemoteFileDocument = {
-	path: string,
-	content: string,
-	revision: string,
-};
-
-export type RemoteFileEntry = {
-	name: string,
-	path: string,
-	kind: RemoteFileKind,
-};
-
-export type RemoteFileKind = "directory" | "file" | "symlink";
-
-export type RemoteGitFile = {
-	path: string,
-	originalPath: string | null,
-	indexStatus: string,
-	worktreeStatus: string,
-};
-
 export type RemoteHost = {
 	id: string,
 	label: string,
@@ -1743,15 +1717,6 @@ export type RemoteWorkspace = {
 	linkedRepoId?: string | null,
 	scopeId?: string | null,
 	displayName?: string | null,
-};
-
-export type RemoteWorktree = {
-	path: string,
-	branch: string | null,
-	head: string,
-	bare: boolean,
-	locked: boolean,
-	prunable: boolean,
 };
 
 export type RemoveWorktreeResult = {

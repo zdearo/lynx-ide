@@ -14,7 +14,6 @@ use super::ssh;
 
 const HELPER: &str = include_str!("project.py");
 const WIRE_LIMIT: usize = 16 * 1024 * 1024;
-const TEXT_LIMIT: usize = 2 * 1024 * 1024;
 const ERROR_LIMIT: usize = 16 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(50);
@@ -27,50 +26,6 @@ pub struct RemoteCheckout {
     pub git_identity: String,
     pub branch: Option<String>,
     pub head: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum RemoteFileKind {
-    Directory,
-    File,
-    Symlink,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteFileEntry {
-    pub name: String,
-    pub path: String,
-    pub kind: RemoteFileKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteFileDocument {
-    pub path: String,
-    pub content: String,
-    pub revision: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteGitFile {
-    pub path: String,
-    pub original_path: Option<String>,
-    pub index_status: String,
-    pub worktree_status: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteWorktree {
-    pub path: String,
-    pub branch: Option<String>,
-    pub head: String,
-    pub bare: bool,
-    pub locked: bool,
-    pub prunable: bool,
 }
 
 /// Command spec for a local PTY attaching to one persistent tmux session on the approved host.
@@ -90,42 +45,11 @@ enum Request<'a> {
     InspectCheckout {
         path: &'a str,
     },
-    ListDirectory {
-        checkout: &'a RemoteCheckout,
-        path: &'a str,
-    },
-    ReadFile {
-        checkout: &'a RemoteCheckout,
-        path: &'a str,
-    },
-    SaveFile {
-        checkout: &'a RemoteCheckout,
-        path: &'a str,
-        expected_revision: &'a str,
-        content: &'a str,
-    },
-    GitStatus {
-        checkout: &'a RemoteCheckout,
-    },
-    GitDiff {
-        checkout: &'a RemoteCheckout,
-        path: Option<&'a str>,
-        staged: bool,
-    },
-    ListWorktrees {
-        checkout: &'a RemoteCheckout,
-    },
     CreateWorktree {
         checkout: &'a RemoteCheckout,
         path: &'a str,
         branch: &'a str,
     },
-}
-
-#[derive(Serialize)]
-struct TerminalRequest<'a> {
-    checkout: &'a RemoteCheckout,
-    session: String,
 }
 
 #[derive(Deserialize)]
@@ -137,76 +61,6 @@ enum Response<T> {
 
 pub fn inspect_checkout(alias: &str, path: &str) -> Result<RemoteCheckout, String> {
     request(alias, Request::InspectCheckout { path }, READ_TIMEOUT)
-}
-
-pub fn list_directory(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    path: &str,
-) -> Result<Vec<RemoteFileEntry>, String> {
-    request(
-        alias,
-        Request::ListDirectory { checkout, path },
-        READ_TIMEOUT,
-    )
-}
-
-pub fn read_file(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    path: &str,
-) -> Result<RemoteFileDocument, String> {
-    request(alias, Request::ReadFile { checkout, path }, READ_TIMEOUT)
-}
-
-pub fn save_file(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    path: &str,
-    expected_revision: &str,
-    content: &str,
-) -> Result<RemoteFileDocument, String> {
-    if content.len() > TEXT_LIMIT {
-        return Err("This remote file exceeds the 2 MiB text limit.".to_owned());
-    }
-    request(
-        alias,
-        Request::SaveFile {
-            checkout,
-            path,
-            expected_revision,
-            content,
-        },
-        READ_TIMEOUT,
-    )
-}
-
-pub fn git_status(alias: &str, checkout: &RemoteCheckout) -> Result<Vec<RemoteGitFile>, String> {
-    request(alias, Request::GitStatus { checkout }, READ_TIMEOUT)
-}
-
-pub fn git_diff(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    path: Option<&str>,
-    staged: bool,
-) -> Result<String, String> {
-    request(
-        alias,
-        Request::GitDiff {
-            checkout,
-            path,
-            staged,
-        },
-        READ_TIMEOUT,
-    )
-}
-
-pub fn list_worktrees(
-    alias: &str,
-    checkout: &RemoteCheckout,
-) -> Result<Vec<RemoteWorktree>, String> {
-    request(alias, Request::ListWorktrees { checkout }, READ_TIMEOUT)
 }
 
 pub fn create_worktree(
@@ -226,60 +80,10 @@ pub fn create_worktree(
     )
 }
 
-/// ASCII IDs never become tmux options or session target patterns. The caller should namespace an
-/// ID by host + worktree + terminal, and reuse it when explicitly reconnecting that terminal.
-pub fn terminal_invocation(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    stable_session_id: &str,
-) -> Result<RemoteTerminalInvocation, String> {
-    if stable_session_id.is_empty()
-        || stable_session_id.len() > 80
-        || !stable_session_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
-        return Err("Invalid remote session identifier.".to_owned());
-    }
-
-    let payload = serde_json::to_string(&TerminalRequest {
-        checkout,
-        session: format!("lynx-{stable_session_id}"),
-    })
-    .map_err(|error| error.to_string())?;
-    let mut command = command_without_forwards(alias)?;
-    command.args([
-        "-tt",
-        "-e",
-        "none",
-        "--",
-        alias,
-        &format!("{} --terminal {}", helper_command(), shell_word(&payload)),
-    ]);
-    let executable = command
-        .get_program()
-        .to_str()
-        .ok_or("The local SSH executable path is not UTF-8.")?
-        .to_owned();
-    let args = command
-        .get_args()
-        .map(|arg| {
-            arg.to_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "The local SSH options are not UTF-8.".to_owned())
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(RemoteTerminalInvocation { executable, args })
-}
-
 fn command_without_forwards(alias: &str) -> Result<Command, String> {
     let mut command = ssh::command(alias)?;
     command.args(["-o", "ClearAllForwardings=yes"]);
     Ok(command)
-}
-
-fn helper_command() -> String {
-    format!("exec python3 -I -u -c {}", shell_word(HELPER))
 }
 
 /// SSH sends one remote command string to the login shell, not a remote argv. Quote each argument

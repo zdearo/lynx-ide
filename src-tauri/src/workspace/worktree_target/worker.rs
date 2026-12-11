@@ -14,7 +14,7 @@ impl WorktreeTarget {
             (Self::Local(from), Self::Local(into)) => {
                 land_branch(&from, &into).map_err(|error| error.to_string())
             }
-            (Self::Remote(from_host, from), Self::Remote(into_host, into))
+            (Self::Remote(from_host, from, _), Self::Remote(into_host, into, _))
                 if from_host.id == into_host.id =>
             {
                 worker::land(&from_host.alias, &from.checkout, &into.checkout)
@@ -26,7 +26,7 @@ impl WorktreeTarget {
     pub(crate) fn remote_agent_available(&self, harness: HarnessId) -> Result<Option<()>, String> {
         match self {
             Self::Local(_) => Ok(None),
-            Self::Remote(host, workspace) => {
+            Self::Remote(host, workspace, _) => {
                 worker::check(&host.alias, &workspace.checkout, harness).map(Some)
             }
         }
@@ -37,7 +37,9 @@ impl WorktreeTarget {
             Self::Local(root) => {
                 turn_changes::capture(root, &BTreeSet::new()).map_err(|error| error.to_string())
             }
-            Self::Remote(host, workspace) => worker::begin_turn(&host.alias, &workspace.checkout),
+            Self::Remote(host, workspace, _) => {
+                worker::begin_turn(&host.alias, &workspace.checkout)
+            }
         }
     }
 
@@ -50,7 +52,7 @@ impl WorktreeTarget {
             Self::Local(root) => {
                 turn_changes::summarize(root, begin, window).map_err(|error| error.to_string())
             }
-            Self::Remote(host, workspace) => {
+            Self::Remote(host, workspace, _) => {
                 worker::end_turn(&host.alias, &workspace.checkout, begin, window)
             }
         }

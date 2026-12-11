@@ -12,7 +12,7 @@ use super::github_remote::{GitHubRemoteError, run_gh, run_gh_with_input};
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_BODY_CHARS: usize = 60_000;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscussionComment {
     pub id: String,
@@ -23,7 +23,7 @@ pub struct DiscussionComment {
     pub url: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ReviewVerdict {
     Approved,
@@ -33,7 +33,7 @@ pub enum ReviewVerdict {
     Pending,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewSummary {
     pub author: String,
@@ -43,7 +43,7 @@ pub struct ReviewSummary {
 }
 
 /// A conversation on a line of the diff.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewThread {
     pub id: String,
@@ -55,7 +55,7 @@ pub struct ReviewThread {
     pub comments: Vec<DiscussionComment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Discussion {
     pub comments: Vec<DiscussionComment>,
@@ -298,19 +298,12 @@ pub fn reply_to_thread(root: &Path, thread_id: &str, body: &str) -> Result<(), G
             "that is not a thread id".to_owned(),
         ));
     }
-    run_gh(
-        &[
-            "api",
-            "graphql",
-            "-f",
-            &format!("query={REPLY_MUTATION}"),
-            "-F",
-            &format!("thread={thread_id}"),
-            "-f",
-            &format!("body={body}"),
-        ],
-        Some(root),
-        TIMEOUT,
+    run_thread_mutation(
+        root,
+        REPLY_MUTATION,
+        serde_json::json!({
+            "thread": thread_id, "body": body,
+        }),
     )?;
     Ok(())
 }
@@ -330,16 +323,19 @@ pub fn set_thread_resolved(
     } else {
         UNRESOLVE_MUTATION
     };
-    run_gh(
-        &[
-            "api",
-            "graphql",
-            "-f",
-            &format!("query={mutation}"),
-            "-F",
-            &format!("thread={thread_id}"),
-        ],
+    run_thread_mutation(root, mutation, serde_json::json!({ "thread": thread_id }))
+}
+
+fn run_thread_mutation(
+    root: &Path,
+    query: &str,
+    variables: serde_json::Value,
+) -> Result<(), GitHubRemoteError> {
+    let input = serde_json::json!({ "query": query, "variables": variables }).to_string();
+    run_gh_with_input(
+        &["api", "graphql", "--method=POST", "--input=-"],
         Some(root),
+        input.as_bytes(),
         TIMEOUT,
     )?;
     Ok(())

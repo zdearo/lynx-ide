@@ -84,7 +84,7 @@ fn relay_worker(
 ) {
     use super::service::OrchestrationError;
 
-    let Ok(WorktreeTarget::Remote(host, workspace)) =
+    let Ok(WorktreeTarget::Remote(host, workspace, _)) =
         WorktreeTarget::for_app(app, &connection.worktree)
     else {
         return;
@@ -116,7 +116,7 @@ fn relay_worker(
                 && orchestration.owns_worker_session(session, &connection.worktree)
                 && matches!(
                     WorktreeTarget::for_app(app, &connection.worktree),
-                    Ok(WorktreeTarget::Remote(host, _))
+                    Ok(WorktreeTarget::Remote(host, _, _))
                         if host.id == connection.host_id && host.alias == connection.alias
                 )
         };
@@ -235,7 +235,7 @@ impl WorkerHost for AppWorkers {
 
     fn new_worktree(&self, from: &str, name: &str) -> Result<String, String> {
         let workspace = self.app.state::<WorkspaceService>();
-        if let WorktreeTarget::Remote(host, source) = WorktreeTarget::for_app(&self.app, from)? {
+        if let WorktreeTarget::Remote(host, source, _) = WorktreeTarget::for_app(&self.app, from)? {
             let state = self.app.state::<Arc<RemoteState>>();
             let catalogs = workspace.list_repos().map_err(|err| err.to_string())?;
             let repo = state
@@ -382,7 +382,8 @@ impl WorkerHost for AppWorkers {
         worktree: &str,
         launch: worker::WorkerLaunch<'_>,
     ) -> Result<Option<String>, String> {
-        let WorktreeTarget::Remote(host, workspace) = WorktreeTarget::for_app(&self.app, worktree)?
+        let WorktreeTarget::Remote(host, workspace, _) =
+            WorktreeTarget::for_app(&self.app, worktree)?
         else {
             return Ok(None);
         };
@@ -459,7 +460,7 @@ impl WorkerHost for AppWorkers {
         else {
             return;
         };
-        let Ok(WorktreeTarget::Remote(host, _)) =
+        let Ok(WorktreeTarget::Remote(host, _, _)) =
             WorktreeTarget::for_app(&self.app, &info.worktree_path)
         else {
             return;

@@ -143,9 +143,7 @@ pub fn run() {
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
             let user_home = app.path().home_dir()?;
-            app.manage(Arc::new(remote::RemoteState::new(lynx_home(
-                user_home.clone(),
-            ))));
+            let remote_profile = lynx_home(user_home.clone());
             // The log starts first, so what follows is recorded. Without it the app still runs.
             if let Err(error) = app_log::init(&lynx_home(user_home.clone())) {
                 eprintln!("lynx: could not start the log: {error}");
@@ -245,10 +243,16 @@ pub fn run() {
             // AppDatabase::open creates the folder the file sits in.
             let database_file = app_database_file(app.path().app_data_dir()?);
             let worktrees_config = Arc::clone(&config);
-            app.manage(WorkspaceService::new(
+            let workspace = WorkspaceService::new(
                 AppDatabase::open(&database_file)?,
                 Arc::new(move || worktrees_config.worktrees_directory()),
-            ));
+            );
+            app.manage(Arc::new(remote::RemoteState::new(
+                remote_profile,
+                workspace.database(),
+                app.path().resource_dir()?,
+            )));
+            app.manage(workspace);
 
             app.manage(WatchState::default());
             app.manage(PlanUsageService::new(

@@ -45,7 +45,14 @@ interface RemoteState {
   previewsError: string | undefined;
   load(): Promise<void>;
   selectHost(id: string): void;
-  addHost(label: string, alias: string, prepared?: boolean): Promise<void>;
+  addHost(
+    label: string,
+    alias: string,
+    prepared?: boolean,
+    directory?: string,
+  ): Promise<void>;
+  setServerDirectory(id: string, directory: string): Promise<void>;
+  refreshHostStatus(): Promise<void>;
   recordHostReachable(id: string): void;
   removeHost(id: string): Promise<void>;
   probe(id: string): Promise<void>;
@@ -80,6 +87,7 @@ export function createRemoteStore(api: RemoteApi) {
   const changed = (key: string) => tunnelChanges.set(key, ++sequence);
 
   return create<RemoteState>((set, get) => {
+    let pollingHosts = false;
     const hasHost = (id: string) => get().hosts.some((host) => host.id === id);
 
     const setPreview = (key: string, slot: PreviewSlot | undefined) =>
@@ -157,8 +165,10 @@ export function createRemoteStore(api: RemoteApi) {
           set({ hostId: id });
         }
       },
-      async addHost(label, alias, prepared = false) {
-        const host = await api.saveHost(label, alias);
+      async addHost(label, alias, prepared = false, directory) {
+        const host = directory
+          ? await api.saveHost(label, alias, directory)
+          : await api.saveHost(label, alias);
         start("hosts");
         set((s) => {
           const hosts = itemsOf(s.hosts, host);
@@ -169,6 +179,62 @@ export function createRemoteStore(api: RemoteApi) {
           };
         });
         if (prepared) get().recordHostReachable(host.id);
+      },
+      async setServerDirectory(id, directory) {
+        const host = get().hosts.find((item) => item.id === id);
+        if (!host) return;
+        const saved = await api.saveHost(host.label, host.alias, directory, id);
+        start("hosts");
+        if (!hasHost(id)) return;
+        start("probe", id);
+        set((s) => {
+          const hosts = itemsOf(s.hosts, saved);
+          return {
+            hosts,
+            hostList: { phase: "ready", data: hosts },
+            probes: { ...s.probes, [id]: undefined },
+          };
+        });
+      },
+      async refreshHostStatus() {
+        if (pollingHosts) return;
+        pollingHosts = true;
+        const started = sequence;
+        try {
+          const current = await api.hosts();
+          set((s) => {
+            const hosts = s.hosts.map((host) => {
+              const next = current.find((entry) => entry.id === host.id);
+              if (
+                !next ||
+                next.serverDirectory !== host.serverDirectory ||
+                (next.status === host.status &&
+                  next.connectionDetail === host.connectionDetail)
+              ) {
+                return host;
+              }
+              return {
+                ...host,
+                status: next.status,
+                connectionDetail: next.connectionDetail,
+              };
+            });
+            if (
+              (requests.get(JSON.stringify(["hosts", ""])) ?? 0) > started ||
+              hosts.every((host, index) => host === s.hosts[index])
+            )
+              return s;
+            const hostList =
+              s.hostList?.phase === "ready"
+                ? { phase: "ready" as const, data: hosts }
+                : s.hostList;
+            return { hosts, hostList };
+          });
+        } catch {
+          // Keep the last snapshot if a status poll fails.
+        } finally {
+          pollingHosts = false;
+        }
       },
       recordHostReachable(id) {
         if (!hasHost(id)) return;
@@ -222,6 +288,8 @@ export function createRemoteStore(api: RemoteApi) {
               },
             }));
           }
+        } finally {
+          void get().refreshHostStatus();
         }
       },
       recordCheckout(checkout) {

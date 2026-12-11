@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the app's GitHub helper over real localhost SSH. Never contacts GitHub."""
+"""Exercise Lynx Server pull requests over real localhost SSH. Never contacts GitHub."""
+
+from contextlib import ExitStack
+
+from stdio_fixture import Server
 
 import argparse
 import json
@@ -13,7 +17,6 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-REMOTE = HERE.parents[1] / "src-tauri" / "src" / "remote"
 BRANCH = "feat/ssh-pr"
 JOB = "https://github.com/lynx-fixture/sandbox/actions/runs/23/job/781"
 URL = "https://github.com/lynx-fixture/sandbox/pull/7"
@@ -21,19 +24,15 @@ ORIGIN = "git@github.com:lynx-fixture/sandbox.git"
 SHA_OTHER = "b" * 40
 FIXTURE = HERE / "ssh-fixture.py"
 
-# Same split code/data framing as the production Rust request helper for >24 KiB payloads.
-LOADER = ("import io,json,sys; code,data=json.loads(sys.stdin.buffer.read(16777217)); "
-          "sys.stdin=io.TextIOWrapper(io.BytesIO(json.dumps(data).encode('ascii'))); "
-          "exec(compile(code,'<lynx-remote>','exec'))")
-
-
 class Session:
-    def __init__(self, metadata, name):
+    def __init__(self, metadata, name, cleanup):
         host = metadata["hosts"][name]
         self.home = Path(host["home"])
         self.root = host["root"]
         self.host = host["alias"]
         self.ssh = str(Path(metadata["path"]) / "ssh")
+        self.server = Server(metadata, self.host)
+        cleanup.callback(self.server.close)
         self.local_env = {
             **os.environ, "GH_TOKEN": "never-forward-this-test-marker",
             "GITHUB_TOKEN": "never-forward-this-second-test-marker",
@@ -51,40 +50,34 @@ class Session:
     def git(self, *args):
         return self.command(shlex.join(["git", "-C", self.root, *args])).strip()
 
-    def request(self, helper, data):
-        scrubbed = "GH_REPO=wrong/repo GH_HOST=invalid.invalid GH_DEBUG=api GH_FORCE_TTY=1"
-        remote_command = f"{scrubbed} exec python3 -I -u -c {shlex.quote(LOADER)}"
-        out = self.command(remote_command, json.dumps([helper, data]).encode("ascii"))
-        return json.loads(out)["result"]
-
     def inspect(self):
-        self.identity = self.request((REMOTE / "project.py").read_text(encoding="utf-8"),
-                                     {"operation": "inspectCheckout", "path": self.root})
+        self.identity = self.server.call({"request": "inspect", "path": self.root})["Ok"]
 
     def operation(self, action, /, *, identity=None, **args):
-        return self.request(HELPER, {
-            "operation": "worktreeGit", "checkout": identity or self.identity,
-            "action": action, "args": args,
+        if action == "createPr":
+            args = {"request": args}
+        if action in ("resolve", "unresolve"):
+            args["resolved"] = action == "resolve"
+            action = "resolve"
+        return self.server.call({
+            "request": "worktree", "checkout": identity or self.identity,
+            "operation": {"method": action, **args},
         })
 
     def data(self, action, /, **args):
         result = self.operation(action, **args)
-        assert "data" in result, (action, result)
-        return result["data"]
+        assert "Ok" in result, (action, result)
+        return result["Ok"]
 
     def error(self, action, kind, /, **args):
         result = self.operation(action, **args)
-        assert result.get("error", {}).get("kind") == kind, (action, kind, result)
-        return result["error"]["message"]
+        assert result.get("Err", {}).get("kind") == kind, (action, kind, result)
+        return result["Err"]["message"]
 
 
-HELPER = "\n".join((REMOTE / name).read_text(encoding="utf-8")
-                   for name in ("git_actions.py", "bootstrap.py", "project.py"))
-
-
-def exercise(metadata):
-    alpha = Session(metadata, "alpha")
-    beta = Session(metadata, "beta")
+def exercise(metadata, cleanup):
+    alpha = Session(metadata, "alpha", cleanup)
+    beta = Session(metadata, "beta", cleanup)
     gh = Path(metadata["path"]) / "gh"
     shutil.copyfile(HERE / "fake-gh.py", gh)
     gh.chmod(0o700)
@@ -108,7 +101,7 @@ def exercise(metadata):
         return json.loads(state_path.read_text(encoding="utf-8"))
 
     assert alpha.data("pr") is None, "fork PR with same branch must not win"
-    assert "SSH host" in beta.error("pr", "ghNotLoggedIn")
+    assert "not logged in" in beta.error("pr", "ghNotLoggedIn")
     assert alpha.data("prForm") == {
         "headBranch": BRANCH, "remote": "origin", "bases": ["main"], "defaultBase": "main",
         "needsPush": True, "suggestedTitle": "Improve SSH worktree Git panel",
@@ -127,19 +120,18 @@ def exercise(metadata):
     assert state()["writes"][-1] == {"mutation": "create", "title": title, "body": body}
     alpha.error("createPr", "pullRequestExists", base="main", title="Duplicate", body="", draft=True)
     pr = alpha.data("pr")
-    assert pr["number"] == 7 and pr["headRefOid"] == head and pr["isDraft"]
-    assert pr["statusCheckRollup"][0]["detailsUrl"] == JOB
-    assert alpha.data("mergeMethods") == {
-        "mergeCommitAllowed": True, "squashMergeAllowed": True, "rebaseMergeAllowed": False,
-    }
+    assert pr["number"] == 7 and pr["headSha"] == head and pr["isDraft"]
+    assert pr["checks"][0]["detailsUrl"] == JOB
+    assert alpha.data("mergeMethods") == ["squash", "merge"]
     alpha.error("prFiles", "changeRefused", number=7, head=SHA_OTHER, page=1)
     alpha.error("prFiles", "changeRefused", number=91, head=head, page=1)
-    files = json.loads(alpha.data("prFiles", number=7, head=head, page=1))
+    files = alpha.data("prFiles", number=7, head=head, page=1)["files"]
     assert files[0]["filename"] == "README.md" and "+Updated" in files[0]["patch"]
 
     discussion = alpha.data("prDiscussion", number=7)
-    assert json.loads(discussion["view"])["comments"][0]["author"]["login"] == "reviewer"
-    assert "PRRT_fixturE" in discussion["threads"] and "Inline review" in discussion["threads"]
+    assert discussion["comments"][0]["author"] == "reviewer"
+    thread = discussion["threads"][0]
+    assert thread["id"] == "PRRT_fixturE" and thread["comments"][0]["body"] == "Inline review"
     alpha.error("prComment", "changeRefused", number=91, body="Wrong PR")
     alpha.error("reply", "changeRefused", thread="PRRT_wrong", body="Wrong thread")
     alpha.error("prComment", "changeRefused", number=7, body="  ")
@@ -163,24 +155,24 @@ def exercise(metadata):
         if kind in ("markDraft", "markReady"):
             assert record["isDraft"] is (kind == "markDraft")
         if kind in ("close", "reopen"):
-            assert record["state"] == {"close": "CLOSED", "reopen": "OPEN"}[kind]
+            assert record["state"] == {"close": "closed", "reopen": "open"}[kind]
 
     merge = {"kind": "merge", "method": "squash", "auto": False}
     writes = len(state()["writes"])
     alpha.error("prAction", "changeRefused", number=7, action=merge)
     alpha.error("prAction", "changeRefused", number=7, head=SHA_OTHER, action=merge)
     alpha.error("prAction", "changeRefused", number=91, head=head, action=merge)
-    error = alpha.error("prAction", "pullRequest", number=7, head=head, action=merge)
-    assert "branch rules" in error and len(state()["writes"]) == writes
+    error = alpha.error("prAction", "gitHub", number=7, head=head, action=merge)
+    assert "required check" in error and len(state()["writes"]) == writes
     alpha.data("prAction", number=7, head=head, action={**merge, "auto": True})
-    assert alpha.data("pr")["autoMergeRequest"] is not None
+    assert alpha.data("pr")["autoMerge"] is True
     before = state()
     before["pr"]["mergeStateStatus"] = "CLEAN"
     state_path.write_text(json.dumps(before), encoding="utf-8")
     alpha.data("prAction", number=7, head=head, action=merge)
-    assert alpha.data("pr")["state"] == "MERGED"
+    assert alpha.data("pr")["state"] == "merged"
 
-    alpha.error("pr", "git", identity={**alpha.identity, "gitIdentity": "0:0"})
+    alpha.error("pr", "changeRefused", identity={**alpha.identity, "gitIdentity": "0:0"})
     assert [change["mutation"] for change in state()["writes"]] == [
         "create", "comment", "reply", "resolve", "unresolve",
         "ready", "draft", "ready", "close", "reopen", "autoMerge", "merge",
@@ -206,7 +198,8 @@ def run():
                 if fixture.poll() is not None:
                     raise RuntimeError(log.read_text(encoding="utf-8"))
                 time.sleep(0.05)
-            exercise(json.loads(metadata.read_text(encoding="utf-8")))
+            with ExitStack() as cleanup:
+                exercise(json.loads(metadata.read_text(encoding="utf-8")), cleanup)
         finally:
             fixture.terminate()
             fixture.wait(timeout=5)

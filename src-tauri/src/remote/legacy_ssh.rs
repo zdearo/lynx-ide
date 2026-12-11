@@ -1,31 +1,20 @@
-//! A registered remote checkout is never interpreted as a local path. Fixed remote operations take
-//! JSON on stdin; remote text, paths, and branch names are not part of an SSH shell command.
-
+//! SSH plumbing retained by the existing terminal and worker protocols.
+use super::ssh::{self, shell_word};
+pub use lynx_server::rpc::RemoteCheckout;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use specta::Type;
-
-use super::ssh;
-
-const HELPER: &str = include_str!("project.py");
 const WIRE_LIMIT: usize = 16 * 1024 * 1024;
 const ERROR_LIMIT: usize = 16 * 1024;
-const READ_TIMEOUT: Duration = Duration::from_secs(30);
-const MUTATION_TIMEOUT: Duration = Duration::from_secs(50);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RemoteCheckout {
-    pub path: String,
-    pub git_common_dir: String,
-    pub git_identity: String,
-    pub branch: Option<String>,
-    pub head: String,
+enum Response<T> {
+    Result(T),
+    Error(String),
 }
 
 /// Command spec for a local PTY attaching to one persistent tmux session on the approved host.
@@ -35,69 +24,10 @@ pub struct RemoteTerminalInvocation {
     pub args: Vec<String>,
 }
 
-#[derive(Serialize)]
-#[serde(
-    tag = "operation",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-enum Request<'a> {
-    InspectCheckout {
-        path: &'a str,
-    },
-    CreateWorktree {
-        checkout: &'a RemoteCheckout,
-        path: &'a str,
-        branch: &'a str,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum Response<T> {
-    Result(T),
-    Error(String),
-}
-
-pub fn inspect_checkout(alias: &str, path: &str) -> Result<RemoteCheckout, String> {
-    request(alias, Request::InspectCheckout { path }, READ_TIMEOUT)
-}
-
-pub fn create_worktree(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    path: &str,
-    branch: &str,
-) -> Result<RemoteCheckout, String> {
-    request(
-        alias,
-        Request::CreateWorktree {
-            checkout,
-            path,
-            branch,
-        },
-        MUTATION_TIMEOUT,
-    )
-}
-
 fn command_without_forwards(alias: &str) -> Result<Command, String> {
     let mut command = ssh::command(alias)?;
     command.args(["-o", "ClearAllForwardings=yes"]);
     Ok(command)
-}
-
-/// SSH sends one remote command string to the login shell, not a remote argv. Quote each argument
-/// independently. File content does not go in the shell command, even when it would fit.
-pub(super) fn shell_word(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}
-
-fn request<T: DeserializeOwned>(
-    alias: &str,
-    request: Request<'_>,
-    timeout: Duration,
-) -> Result<T, String> {
-    request_with(alias, HELPER, &request, timeout)
 }
 
 /// Shares bounded noninteractive SSH I/O with the one-shot project bootstrap.
@@ -268,119 +198,3 @@ fn collect_capped(pipe: impl Read, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UiRequest<'a> {
-    operation: &'static str,
-    checkout: &'a RemoteCheckout,
-    action: &'static str,
-    args: serde_json::Value,
-}
-
-#[derive(Deserialize)]
-struct UiFailure {
-    kind: crate::error::IpcErrorKind,
-    message: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum UiResult<T> {
-    Data(T),
-    Error(UiFailure),
-}
-
-/// Reuse the normal editor and Changes payloads without sending a local path
-/// or a command string. The remote helper validates the checkout identity for
-/// every operation and supplies the same error kinds the editor expects.
-pub(crate) fn ui<T: DeserializeOwned>(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    action: &'static str,
-    args: serde_json::Value,
-) -> Result<T, crate::error::AppError> {
-    const UI_HELPER: &str = concat!(include_str!("ui.py"), "\n", include_str!("project.py"));
-    worktree_operation(
-        alias,
-        checkout,
-        action,
-        args,
-        UI_HELPER,
-        "worktreeUi",
-        READ_TIMEOUT,
-    )
-}
-
-/// Bounded Git and GitHub CLI actions on the SSH account. This is not an IPC
-/// command: callers build fixed, typed actions in the normal Changes/PR commands.
-pub(crate) fn git<T: DeserializeOwned>(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    action: &'static str,
-    args: serde_json::Value,
-) -> Result<T, crate::error::AppError> {
-    const GIT_HELPER: &str = concat!(
-        include_str!("git_actions.py"),
-        "\n",
-        include_str!("bootstrap.py"),
-        "\n",
-        include_str!("project.py"),
-    );
-    let timeout = match action {
-        "branch" | "lastMessage" => READ_TIMEOUT,
-        "createPr" => Duration::from_secs(190),
-        _ => Duration::from_secs(160),
-    };
-    worktree_operation(
-        alias,
-        checkout,
-        action,
-        args,
-        GIT_HELPER,
-        "worktreeGit",
-        timeout,
-    )
-}
-
-fn worktree_operation<T: DeserializeOwned>(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    action: &'static str,
-    args: serde_json::Value,
-    helper: &str,
-    operation: &'static str,
-    timeout: Duration,
-) -> Result<T, crate::error::AppError> {
-    use crate::error::{AppError, IpcErrorKind};
-    let wire = request_with(
-        alias,
-        helper,
-        &UiRequest {
-            operation,
-            checkout,
-            action,
-            args,
-        },
-        timeout,
-    )
-    .map_err(|message| AppError::RemoteWorktree {
-        kind: if operation == "worktreeGit" {
-            IpcErrorKind::Git
-        } else {
-            IpcErrorKind::FileSystem
-        },
-        message,
-    })?;
-    match wire {
-        UiResult::Data(data) => Ok(data),
-        UiResult::Error(error) => Err(AppError::RemoteWorktree {
-            kind: error.kind,
-            message: error.message,
-        }),
-    }
-}
-
-#[cfg(all(test, unix))]
-#[path = "project_tests.rs"]
-mod tests;

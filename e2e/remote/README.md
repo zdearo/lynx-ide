@@ -16,7 +16,7 @@ CHROME_PATH=/caminho/chromium node e2e/remote/preview-open.mjs
 ## Integração SSH e preview
 
 Instale `asyncssh` num ambiente virtual Python de teste, as dependências do app e
-Chromium. Execute no diretório do repositório. O fixture escreve seu próprio
+Chromium. Execute no diretório do repositório após preparar o binário estático para a arquitetura local com `scripts/build-lynx-server.sh`. Os fixtures entram pelo mesmo canal stdio usado pelo app. O fixture escreve seu próprio
 `ssh_config`, `known_hosts` e um wrapper de teste fora do repositório.
 
 ```sh
@@ -42,9 +42,7 @@ rota, query, hash e dados locais da página, e volta a receber HMR sem afetar
 o outro host. Isso não substitui a validação do `tmux` e do CEF com um
 desktop nativo nem a verificação em hosts físicos diferentes.
 
-O teste de bootstrap clona de um Git origin descartável e autenticado por SSH,
-cria worktrees independentes nos dois hosts e verifica que commits que só existem
-no checkout local não são enviados ou usados como base.
+O cenário `git-sync.py` clona de um Git origin descartável e autenticado por SSH e cria worktrees independentes nos dois hosts. O teste sem SSH de `lynx-server` exercita o handshake, framing, Files, status, stage, commit e a recuperação de um resultado ainda sem ACK.
 
 ## Git, PR e terminal persistente
 
@@ -59,9 +57,6 @@ python3 e2e/remote/ssh-fixture.py --dir "$git_fixture/hosts" --allow-git-write -
 git_fixture_pid=$!
 # Aguarde a criação de "$git_fixture/hosts/fixture.json".
 python3 e2e/remote/git-sync.py "$git_fixture/hosts/fixture.json"
-PATH="$git_fixture/hosts/bin:$PATH" LYNX_REMOTE_SSH_FIXTURE="$git_fixture/hosts/fixture.json" \
-  cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib \
-  desktop_git_transport_commits_with_ssh_identity_and_publishes_one_branch -- --ignored
 kill "$git_fixture_pid"
 python3 e2e/remote/github-pr.py
 ```

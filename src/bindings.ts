@@ -7,7 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
-	remoteHostSave: (id: string | null, label: string, alias: string) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias })),
+	remoteHostSave: (id: string | null, label: string, alias: string, serverDirectory: string | null) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias, serverDirectory })),
 	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
 	remoteHostProbe: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_host_probe", { id })),
 	remoteHostSetupCheck: (alias: string) => typedError<HostSetupReport, string>(__TAURI_INVOKE("remote_host_setup_check", { alias })),
@@ -1063,6 +1063,8 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
+export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "offline" | "unsupported";
+
 export type ConversationKind = "thread" | "channel";
 
 /**  A conversation a person answers in, as the screens name it: a thread of the bot, or a channel it is in. */
@@ -1694,6 +1696,9 @@ export type RemoteHost = {
 	id: string,
 	label: string,
 	alias: string,
+	serverDirectory?: string | null,
+	status?: ConnectionStatus,
+	connectionDetail?: string | null,
 };
 
 export type RemotePreview = {

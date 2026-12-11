@@ -332,3 +332,9 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
+
+/// SSH sends one remote command string to the login shell, not a remote argv. Quote each argument
+/// independently. File content does not go in the shell command, even when it would fit.
+pub(super) fn shell_word(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}

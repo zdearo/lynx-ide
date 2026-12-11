@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::browser::{BrowserPageInfo, BrowserService, PageOwner};
 
+use super::legacy_ssh::RemoteTerminalInvocation;
 use super::preview::{RemotePreview, RemotePreviewState};
-use super::project::RemoteTerminalInvocation;
 use super::terminal::RemoteTerminalEvent;
 use super::{RemoteState, ssh, work};
 

@@ -37,6 +37,10 @@ pub struct WorkspaceService {
 }
 
 impl WorkspaceService {
+    pub(crate) fn database(&self) -> Arc<AppDatabase> {
+        Arc::clone(&self.database)
+    }
+
     pub fn new(database: AppDatabase, worktrees_root: WorktreesRoot) -> Self {
         Self {
             database: Arc::new(database),

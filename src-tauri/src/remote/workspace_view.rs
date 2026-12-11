@@ -116,7 +116,30 @@ impl RemoteState {
                 "Remove an SSH checkout before starting a worker in a new worktree.".to_owned(),
             );
         }
-        let checkout = super::worker::create_worktree(&host.alias, &source.checkout, name)?;
+        let name_ok = name.strip_prefix("lynx-task-").is_some_and(|hex| {
+            hex.len() == 8
+                && hex
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        });
+        if !name_ok {
+            return Err("Invalid worker branch.".to_owned());
+        }
+        let (parent, _) = source
+            .checkout
+            .path
+            .rsplit_once('/')
+            .ok_or("The remote worktree has no parent folder.")?;
+        let checkout = self
+            .endpoint(host)?
+            .call(lynx_server::rpc::Request::Worktree {
+                checkout: source.checkout.clone(),
+                operation: lynx_server::rpc::Operation::CreateWorktree {
+                    path: format!("{parent}/{name}"),
+                    branch: name.to_owned(),
+                },
+            })
+            .map_err(|error| error.to_string())?;
         self.remember_related(host, checkout, source)
     }
 
@@ -309,7 +332,7 @@ pub(crate) fn info(workspace: &RemoteWorkspace, host: &RemoteHost, is_main: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::project::RemoteCheckout;
+    use crate::remote::legacy_ssh::RemoteCheckout;
 
     fn entry(host: &RemoteHost, anchor: Option<&str>) -> RemoteWorkspace {
         RemoteWorkspace {
@@ -333,6 +356,9 @@ mod tests {
             id: Uuid::new_v4().to_string(),
             label: alias.to_owned(),
             alias: alias.to_owned(),
+            server_directory: None,
+            status: Default::default(),
+            connection_detail: None,
         }
     }
 
@@ -378,7 +404,7 @@ mod tests {
     #[test]
     fn remote_namespace_cannot_fall_back_to_local_or_use_an_unregistered_key() {
         let temp = tempfile::tempdir().unwrap();
-        let state = RemoteState::new(temp.path().into());
+        let state = super::super::server_fixture::state(temp.path());
         assert!(state.workspace_for_key("/home/dev/same").unwrap().is_none());
         assert!(
             state
@@ -395,8 +421,8 @@ mod tests {
     #[test]
     fn terminal_start_reservations_record_counts_only_for_registered_ssh_keys() {
         let temp = tempfile::tempdir().unwrap();
-        let state = RemoteState::new(temp.path().into());
-        let registered = state.hosts.save(None, "Build", "builder").unwrap();
+        let state = super::super::server_fixture::state(temp.path());
+        let registered = state.hosts.save(None, "Build", "builder", None).unwrap();
         let saved = state
             .remember(&registered, entry(&registered, None).checkout, None)
             .unwrap();

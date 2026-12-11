@@ -12,14 +12,17 @@ use crate::agents::{launch_line::launch_line_with_effort, omp_hooks};
 use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::app_config::{AgentEffort, LaunchMode};
 
-use super::project::{self, RemoteCheckout};
+use super::legacy_ssh::{self, RemoteCheckout};
 
-const HELPER: &str = concat!(include_str!("worker.py"), "\n", include_str!("project.py"));
+const HELPER: &str = concat!(
+    include_str!("worker.py"),
+    "\n",
+    include_str!("legacy_checkout.py")
+);
 pub(crate) const REPORT_INSTRUCTIONS: &str = "When you finish or cannot finish, use the shell command `lynx-report done 'short summary'` (or `lynx-report failed 'reason'`). A chat reply alone does not record a result for your Team. When answering a teammate's question, start the report with its [q-...] mark.";
 const RUNTIME: &str = include_str!("worker_runtime.py");
 const OPENCODE_PLUGIN: &str = include_str!("../agents/opencode_status.js");
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
-const PREPARE_TIMEOUT: Duration = Duration::from_secs(44);
 
 #[derive(Serialize)]
 #[allow(clippy::enum_variant_names)] // The fixed wire operations use a worker-specific namespace.
@@ -44,10 +47,6 @@ enum Request<'a> {
     },
     WorkerRemove {
         run: &'a str,
-    },
-    WorkerNewWorktree {
-        checkout: &'a RemoteCheckout,
-        name: &'a str,
     },
     WorkerSnapshot {
         checkout: &'a RemoteCheckout,
@@ -103,7 +102,7 @@ pub(crate) fn check(
     checkout: &RemoteCheckout,
     harness: HarnessId,
 ) -> Result<(), String> {
-    project::request_with(
+    legacy_ssh::request_with(
         alias,
         HELPER,
         &Request::WorkerCheck {
@@ -146,7 +145,7 @@ pub(crate) fn prepare(
         flags.extend(["--model", model]);
     }
     let prompt = format!("{}\n\n{REPORT_INSTRUCTIONS}", launch.prompt);
-    let worker: RemoteWorker = project::request_with(
+    let worker: RemoteWorker = legacy_ssh::request_with(
         alias,
         HELPER,
         &Request::WorkerPrepare {
@@ -201,7 +200,7 @@ pub(crate) fn recorded_run(command: &str, harness: HarnessId) -> Option<String> 
 }
 
 pub(crate) fn remove(alias: &str, run: &str) {
-    let _ = project::request_with::<()>(
+    let _ = legacy_ssh::request_with::<()>(
         alias,
         HELPER,
         &Request::WorkerRemove { run },
@@ -209,21 +208,8 @@ pub(crate) fn remove(alias: &str, run: &str) {
     );
 }
 
-pub(crate) fn create_worktree(
-    alias: &str,
-    checkout: &RemoteCheckout,
-    name: &str,
-) -> Result<RemoteCheckout, String> {
-    project::request_with(
-        alias,
-        HELPER,
-        &Request::WorkerNewWorktree { checkout, name },
-        PREPARE_TIMEOUT,
-    )
-}
-
 pub(crate) fn begin_turn(alias: &str, checkout: &RemoteCheckout) -> Result<TurnSnapshot, String> {
-    let start: Snapshot = project::request_with(
+    let start: Snapshot = legacy_ssh::request_with(
         alias,
         HELPER,
         &Request::WorkerSnapshot {
@@ -243,7 +229,7 @@ pub(crate) fn end_turn(
     begin: &TurnSnapshot,
     window: TurnWindow,
 ) -> Result<TurnChanges, String> {
-    let end: Snapshot = project::request_with(
+    let end: Snapshot = legacy_ssh::request_with(
         alias,
         HELPER,
         &Request::WorkerSnapshot {
@@ -268,7 +254,7 @@ pub(crate) fn land(
     checkout: &RemoteCheckout,
     target: &RemoteCheckout,
 ) -> Result<String, String> {
-    project::request_with(
+    legacy_ssh::request_with(
         alias,
         HELPER,
         &Request::WorkerLand { checkout, target },

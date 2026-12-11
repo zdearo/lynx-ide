@@ -17,14 +17,14 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
-use super::project::RemoteCheckout;
+use super::legacy_ssh::RemoteCheckout;
 use super::ssh;
 use super::worker::Sequenced;
 
 const CODE: &str = concat!(
     include_str!("worker.py"),
     "\n",
-    include_str!("project.py"),
+    include_str!("legacy_checkout.py"),
     "\n",
     include_str!("worker_stream.py"),
     "\nrun_worker_stream()\n",

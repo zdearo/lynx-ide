@@ -1,9 +1,7 @@
 // The workbench state uses the remote domain, independently of how IPC reports errors.
-export interface Host {
-  id: string;
-  label: string;
-  alias: string;
-}
+import type { RemoteHost } from "@/bindings";
+
+export type Host = RemoteHost;
 
 export interface Checkout {
   id: string;
@@ -32,7 +30,12 @@ export interface Preview {
 
 export interface RemoteApi {
   hosts(): Promise<Host[]>;
-  saveHost(label: string, alias: string): Promise<Host>;
+  saveHost(
+    label: string,
+    alias: string,
+    directory?: string,
+    id?: string,
+  ): Promise<Host>;
   removeHost(id: string): Promise<unknown>;
   probeHost(id: string): Promise<unknown>;
   checkouts(): Promise<Checkout[]>;

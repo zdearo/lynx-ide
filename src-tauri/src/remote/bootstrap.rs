@@ -4,72 +4,29 @@
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
-use url::Url;
+use lynx_server::rpc::{RemoteCheckout, Request, validate_origin};
 
-use super::project::{self, RemoteCheckout};
+use super::server_connection::Endpoint;
 use crate::git::git_command::git;
 
-const HELPER: &str = concat!(
-    include_str!("bootstrap.py"),
-    "\n",
-    include_str!("project.py")
-);
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(260);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
-const BAD_ORIGIN: &str =
-    "Choose a direct HTTPS or SSH Git origin, without a password, token, query, or fragment.";
 
-#[derive(Serialize)]
-#[serde(
-    tag = "operation",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-enum BootstrapRequest<'a> {
-    CloneProject {
-        origin: &'a str,
-    },
-    BootstrapWorktree {
-        origin: &'a str,
-        published_base: &'a str,
-        expected_base: Option<&'a str>,
-        branch: &'a str,
-    },
-}
-
-pub fn clone_project(alias: &str, url: &str) -> Result<RemoteCheckout, String> {
-    let origin = validate_origin(url)?;
-    project::request_with(
-        alias,
-        HELPER,
-        &BootstrapRequest::CloneProject { origin },
-        NETWORK_TIMEOUT,
-    )
-}
-
-/// The app resolves the path from a registered local project before invoking this function.
-/// A selected origin ref uses the published tip. A local branch uses its exact tip only if
-/// that commit is reachable from the corresponding published branch.
 pub fn create_worktree(
-    alias: &str,
+    endpoint: &Endpoint,
     registered_repo: &Path,
     base: &str,
     branch: &str,
 ) -> Result<RemoteCheckout, String> {
     let (origin, published_base, expected_base) = local_origin_and_base(registered_repo, base)?;
     validate_branch(registered_repo, branch)?;
-    project::request_with(
-        alias,
-        HELPER,
-        &BootstrapRequest::BootstrapWorktree {
-            origin: &origin,
-            published_base,
-            expected_base: expected_base.as_deref(),
-            branch,
-        },
-        NETWORK_TIMEOUT,
-    )
+    endpoint
+        .call(Request::Bootstrap {
+            origin,
+            published_base: published_base.to_owned(),
+            expected_base,
+            branch: branch.to_owned(),
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn local_origin_and_base<'a>(
@@ -140,77 +97,6 @@ fn validate_branch(repo: &Path, value: &str) -> Result<(), String> {
         return Err("Choose a valid Git branch name.".to_owned());
     }
     Ok(())
-}
-
-fn simple_path(value: &str) -> bool {
-    value.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-' | b'+' | b'~')
-    }) && value.split('/').any(|part| !part.is_empty())
-        && value.split('/').all(|part| !matches!(part, "." | ".."))
-}
-
-fn simple_user(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-}
-
-fn simple_host(value: &str) -> bool {
-    if let Some(ip) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return ip.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        && value.bytes().any(|byte| byte.is_ascii_alphanumeric())
-}
-
-fn validate_origin(value: &str) -> Result<&str, String> {
-    let invalid = || BAD_ORIGIN.to_owned();
-    if value.len() > 2048
-        || value.is_empty()
-        || value.bytes().any(|ch| !ch.is_ascii_graphic())
-        || value.contains(['\\', '%', '?', '#'])
-    {
-        return Err(invalid());
-    }
-    if value.starts_with("https://") || value.starts_with("ssh://") {
-        let url = Url::parse(value).map_err(|_| invalid())?;
-        let rest = value
-            .split_once("://")
-            .map(|(_, rest)| rest)
-            .ok_or_else(invalid)?;
-        let (authority, raw_path) = rest.split_once('/').ok_or_else(invalid)?;
-        let host = url.host_str().ok_or_else(invalid)?;
-        let (user, host_port) = match authority.split_once('@') {
-            Some((user, rest)) => (Some(user), rest),
-            None => (None, authority),
-        };
-        if authority.contains('@') && (url.scheme() != "ssh" || !user.is_some_and(simple_user))
-            || url.password().is_some()
-            || !simple_host(host)
-            || host_port.is_empty()
-            || host_port.starts_with('-')
-            || host_port.ends_with(':')
-            || url.port() == Some(0)
-            || !simple_path(raw_path)
-        {
-            return Err(invalid());
-        }
-        return Ok(value);
-    }
-
-    // OpenSSH's common scp-style spelling, retained verbatim so relative paths
-    // on self-hosted Git origins keep their meaning.
-    let (destination, path) = value.split_once(':').ok_or_else(invalid)?;
-    let (user, host) = destination.split_once('@').ok_or_else(invalid)?;
-    if !simple_user(user) || !simple_host(host) || !simple_path(path) {
-        return Err(invalid());
-    }
-    Ok(value)
 }
 
 #[cfg(all(test, unix))]

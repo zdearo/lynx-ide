@@ -14,7 +14,7 @@ use crate::orchestration::service::quote_for_shell;
 use crate::remote::hosts::RemoteHost;
 use crate::remote::persistent_terminal::PersistentTerminal;
 use crate::remote::worker_stream::{Delivery, Subscription, Update, WorkerStreams};
-use crate::remote::{RemoteWorkspace, project::inspect_checkout, ssh};
+use crate::remote::{RemoteWorkspace, server_fixture, ssh};
 
 fn wait_for(description: &str, condition: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(8);
@@ -45,6 +45,9 @@ impl Fixture {
         RemoteHost {
             id: uuid::Uuid::new_v4().to_string(),
             label: name.into(),
+            server_directory: None,
+            status: Default::default(),
+            connection_detail: None,
             alias: self.data["hosts"][name]["alias"].as_str().unwrap().into(),
         }
     }
@@ -54,8 +57,8 @@ impl Fixture {
     }
 
     fn checkout(&self, host: &RemoteHost) -> RemoteCheckout {
-        inspect_checkout(
-            &host.alias,
+        server_fixture::inspect(
+            host,
             self.data["hosts"][&host.label]["root"].as_str().unwrap(),
         )
         .unwrap()
@@ -260,10 +263,10 @@ fn ssh_worker_event_stream_multiplexes_recovers_and_keeps_hosts_isolated() {
     let different = &mut root.clone();
     different.git_identity = "wrong".into();
     assert!(check(&alpha.alias, different, HarnessId::Claude).is_err());
-    assert!(create_worktree(&alpha.alias, &root, "../not-allowed").is_err());
+    assert!(server_fixture::worker_worktree(&alpha, &root, "-not-allowed").is_err());
 
-    let checkout_a = create_worktree(&alpha.alias, &root, "lynx-task-1a2b3c4d").unwrap();
-    let checkout_b = create_worktree(&alpha.alias, &root, "lynx-task-2a3b4c5d").unwrap();
+    let checkout_a = server_fixture::worker_worktree(&alpha, &root, "lynx-task-1a2b3c4d").unwrap();
+    let checkout_b = server_fixture::worker_worktree(&alpha, &root, "lynx-task-2a3b4c5d").unwrap();
     let start = begin_turn(&alpha.alias, &checkout_b).unwrap();
     let claude = bundle(&alpha, &checkout_a, HarnessId::Claude);
     let codex = bundle(&alpha, &checkout_b, HarnessId::Codex);

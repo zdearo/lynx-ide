@@ -3,9 +3,13 @@ use lynx_server::rpc::Operation;
 use super::WorkspaceService;
 use super::{WorktreeTarget, rpc};
 use crate::error::AppError;
+use crate::remote::RemoteState;
+use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_models::RemoveWorktreeResult;
 
-use lynx_core::pull_request::github_remote::{CreateRemoteRequest, create_remote};
+use lynx_core::pull_request::github_remote::{
+    CreateRemoteRequest, GitHubAccount, account, create_remote,
+};
 use lynx_core::pull_request::pull_request_actions::{
     MergeMethod, PullRequestAction, merge_methods, run_action,
 };
@@ -34,6 +38,8 @@ impl WorktreeTarget {
         &self,
         repo_id: String,
         workspace: &WorkspaceService,
+        remote: &RemoteState,
+        terminals: &TerminalManager,
         worktree_path: &str,
     ) -> Result<RemoveWorktreeResult, AppError> {
         match self {
@@ -44,9 +50,29 @@ impl WorktreeTarget {
                     .ok_or(AppError::ChangeRefused("the pull request is not merged"))?;
                 workspace.remove_merged_worktree(&repo_id, worktree_path, &pull_request.head_sha)
             }
-            Self::Remote(..) => Err(AppError::ChangeRefused(
-                "Use Projects to forget this SSH worktree without deleting its files.",
-            )),
+            Self::Remote(_, entry, endpoint) => {
+                // The host re-verifies the merged pull request itself; this lookup only
+                // names the head whose branch may go with the worktree.
+                let pull_request = self
+                    .get_pull_request()?
+                    .filter(|pr| pr.state == PullRequestState::Merged && !pr.head_sha.is_empty())
+                    .ok_or(AppError::ChangeRefused("the pull request is not merged"))?;
+                let result: RemoveWorktreeResult = rpc(
+                    endpoint,
+                    entry,
+                    Operation::RemoveWorktree {
+                        force: false,
+                        merged_head: Some(pull_request.head_sha.clone()),
+                    },
+                )?;
+                let id = Self::ssh_id(worktree_path).map_err(AppError::TaskFailed)?;
+                if let Some(id) = id {
+                    remote
+                        .forget_worktree_key(id, terminals)
+                        .map_err(AppError::TaskFailed)?;
+                }
+                Ok(result)
+            }
         }
     }
 
@@ -56,9 +82,17 @@ impl WorktreeTarget {
     ) -> Result<(), AppError> {
         match self {
             Self::Local(root) => create_remote(root, &request).map_err(AppError::from),
-            Self::Remote(..) => Err(AppError::ChangeRefused(
-                "Configure your repository’s GitHub origin on the SSH host first.",
-            )),
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::CreateGithubRemote { request })
+            }
+        }
+    }
+
+    /// The `gh` login of the machine this worktree lives on.
+    pub(crate) fn get_github_account(&self) -> Result<GitHubAccount, AppError> {
+        match self {
+            Self::Local(_) => account().map_err(AppError::from),
+            Self::Remote(_, entry, endpoint) => rpc(endpoint, entry, Operation::GithubAccount),
         }
     }
 
@@ -77,9 +111,15 @@ impl WorktreeTarget {
     ) -> Result<DraftedPullRequest, AppError> {
         match self {
             Self::Local(root) => draft(root, agent, style, &base).map_err(AppError::from),
-            Self::Remote(..) => Err(AppError::ChangeRefused(
-                "Agent-generated pull request text is unavailable for SSH worktrees.",
-            )),
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::DraftPr {
+                    base,
+                    agent,
+                    style: style.to_owned(),
+                },
+            ),
         }
     }
 

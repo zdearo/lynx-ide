@@ -1,4 +1,5 @@
 import {
+  LinkSimpleIcon,
   LockIcon,
   PlugsConnectedIcon,
   StarIcon,
@@ -24,6 +25,7 @@ import {
 import { useDialogStore } from "@/dialog-store";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { remoteCopy } from "@/ui-copy/remote";
 import { remoteProjectCopy } from "@/ui-copy/remote-project";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -37,11 +39,21 @@ interface WorktreeRowProps {
 }
 
 /** Same content in the three-dot menu and in the right-click menu. */
-function RemoveWorktreeItem({ remote }: { remote: boolean }) {
+function RemoveWorktreeItem() {
   return (
     <>
       <TrashIcon aria-hidden />
-      {remote ? remoteProjectCopy.forgetSshWorktree : copy.worktree.remove}
+      {copy.worktree.remove}
+    </>
+  );
+}
+
+function PreviewWorktreeItem({ worktree }: { worktree: WorktreeInfo }) {
+  return (
+    <>
+      <LinkSimpleIcon aria-hidden />
+      {remoteCopy.worktreePreview}
+      <span className="sr-only">{worktreeLabel(worktree).text}</span>
     </>
   );
 }
@@ -58,6 +70,9 @@ export function WorktreeRow({
   onSelect,
 }: WorktreeRowProps) {
   const askRemoveWorktree = useDialogStore((state) => state.askRemoveWorktree);
+  const askWorktreePreview = useDialogStore(
+    (state) => state.askWorktreePreview,
+  );
   const label = worktreeLabel(worktree);
 
   const row = (
@@ -124,7 +139,7 @@ export function WorktreeRow({
       </button>
 
       <div className="flex shrink-0 items-center">
-        {!worktree.isMain && (
+        {(!worktree.isMain || worktree.destination) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <TooltipIconButton
@@ -135,12 +150,19 @@ export function WorktreeRow({
               </TooltipIconButton>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => askRemoveWorktree({ repoId, worktree })}
-              >
-                <RemoveWorktreeItem remote={!!worktree.destination} />
-              </DropdownMenuItem>
+              {worktree.destination && (
+                <DropdownMenuItem onSelect={() => askWorktreePreview(worktree)}>
+                  <PreviewWorktreeItem worktree={worktree} />
+                </DropdownMenuItem>
+              )}
+              {!worktree.isMain && (
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => askRemoveWorktree({ repoId, worktree })}
+                >
+                  <RemoveWorktreeItem />
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -148,19 +170,27 @@ export function WorktreeRow({
     </div>
   );
 
-  // The main worktree cannot be removed, so it has no actions of its own.
-  if (worktree.isMain) return row;
+  // A local main worktree cannot be removed and has no actions of its own; a
+  // remote one can still offer its previews.
+  if (worktree.isMain && !worktree.destination) return row;
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
       <ContextMenuContent className="min-w-44">
-        <ContextMenuItem
-          variant="destructive"
-          onSelect={() => askRemoveWorktree({ repoId, worktree })}
-        >
-          <RemoveWorktreeItem remote={!!worktree.destination} />
-        </ContextMenuItem>
+        {worktree.destination && (
+          <ContextMenuItem onSelect={() => askWorktreePreview(worktree)}>
+            <PreviewWorktreeItem worktree={worktree} />
+          </ContextMenuItem>
+        )}
+        {!worktree.isMain && (
+          <ContextMenuItem
+            variant="destructive"
+            onSelect={() => askRemoveWorktree({ repoId, worktree })}
+          >
+            <RemoveWorktreeItem />
+          </ContextMenuItem>
+        )}
       </ContextMenuContent>
     </ContextMenu>
   );

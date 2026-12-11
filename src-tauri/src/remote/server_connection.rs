@@ -171,6 +171,15 @@ impl Endpoint {
         self.closed.load(Ordering::Acquire)
     }
 
+    /// Whether a live multiplexed connection already exists, without opening one.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.slot
+            .try_lock()
+            .ok()
+            .and_then(|slot| slot.connection.clone())
+            .is_some_and(|connection| connection.is_live())
+    }
+
     /// Subscribes to the host watcher's events for one worktree. The subscription survives
     /// reconnects: the supervisor re-subscribes on the new connection by itself. Dropping the
     /// returned handle unsubscribes.
@@ -252,8 +261,10 @@ impl Endpoint {
         if let Some(path) = &slot.installed {
             match Connection::start(&self.alias, path, &self.id, &self.status) {
                 Ok(connection) => return Ok(connection),
-                Err(error @ ConnectionError::Protocol(ProtocolError::Version { .. })) => {
-                    return Err(error);
+                // A server from an older protocol: install this build's instead of
+                // reporting the host unsupported until the app restarts.
+                Err(ConnectionError::Protocol(ProtocolError::Version { .. })) => {
+                    slot.installed = None;
                 }
                 Err(_) => {}
             }

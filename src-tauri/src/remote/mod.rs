@@ -29,13 +29,13 @@ use specta::Type;
 use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
-use crate::browser::BrowserService;
+use crate::browser::{BrowserService, PageOwner};
 use crate::workspace::workspace_service::WorkspaceService;
 
 use crate::persistence::AppDatabase;
 use hosts::{HostRegistry, RemoteHost};
-use lynx_server::rpc::{RemoteCheckout, Request, validate_origin};
-use preview::{RemotePreview, RemotePreviews};
+use lynx_server::rpc::{Operation, RemoteCheckout, Request, validate_origin};
+use preview::{EndpointOpener, RemotePreview, RemotePreviews};
 use terminal::{RemoteTerminalEvent, RemoteTerminals};
 
 const MAX_CHECKOUTS: usize = 128;
@@ -506,6 +506,128 @@ pub async fn remote_create_project_worktree(
     .await
 }
 
+fn remote_parts(
+    state: &RemoteState,
+    worktree_path: &str,
+) -> Result<
+    (
+        RemoteHost,
+        RemoteWorkspace,
+        Arc<server_connection::Endpoint>,
+    ),
+    String,
+> {
+    match crate::workspace::worktree_target::WorktreeTarget::from_key(
+        Some(state),
+        worktree_path,
+        "SSH worktrees are unavailable.",
+    )? {
+        crate::workspace::worktree_target::WorktreeTarget::Remote(host, entry, endpoint) => {
+            Ok((host, *entry, endpoint))
+        }
+        crate::workspace::worktree_target::WorktreeTarget::Local(_) => {
+            Err("This worktree is not on an SSH host".to_owned())
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_worktree_ports(
+    state: State<'_, Arc<RemoteState>>,
+    worktree_path: String,
+) -> Result<Vec<u16>, String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let (_, entry, endpoint) = remote_parts(&state, &worktree_path)?;
+        endpoint
+            .call(Request::Worktree {
+                checkout: entry.checkout,
+                operation: Operation::Ports,
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_worktree_preview_open(
+    state: State<'_, Arc<RemoteState>>,
+    browser: State<'_, Arc<BrowserService>>,
+    worktree_path: String,
+    port: u16,
+) -> Result<crate::browser::BrowserPageInfo, String> {
+    let state = Arc::clone(state.inner());
+    let browser = Arc::clone(browser.inner());
+    work(move || {
+        let (host, _, endpoint) = remote_parts(&state, &worktree_path)?;
+        let preview = state
+            .previews
+            .start(host, Arc::new(EndpointOpener(endpoint)), port)?;
+        // The page opens only on a ready tunnel, and is rechecked after creation:
+        // a tunnel that drops in between must not leave a page behind.
+        let ready = |state: &RemoteState| {
+            state
+                .previews
+                .get(&preview.id)
+                .ok()
+                .filter(|current| current.state == preview::RemotePreviewState::Ready)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let current = loop {
+            if let Some(current) = ready(&state) {
+                break current;
+            }
+            if std::time::Instant::now() >= deadline {
+                let detail = state
+                    .previews
+                    .get(&preview.id)
+                    .ok()
+                    .and_then(|current| current.detail)
+                    .unwrap_or_else(|| "The preview tunnel did not connect.".to_owned());
+                return Err(detail);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        let owner = PageOwner::Workspace {
+            worktree_path: worktree_path.clone(),
+        };
+        {
+            let pages = state
+                .preview_pages
+                .lock()
+                .map_err(|_| "Preview pages are unavailable")?;
+            if let Some(existing) = pages
+                .get(&preview.id)
+                .and_then(|page| browser.page_info(*page))
+                && existing.owner == owner
+                && ready(&state).is_some()
+            {
+                return Ok(existing);
+            }
+        }
+        let page = browser
+            .new_background_page(owner.clone(), &current.url)
+            .map_err(|error| error.to_string())?;
+        if ready(&state).is_none() {
+            let _ = browser.close_page(page.id);
+            return Err("The preview tunnel did not stay connected.".to_owned());
+        }
+        let mut pages = state
+            .preview_pages
+            .lock()
+            .map_err(|_| "Preview pages are unavailable")?;
+        if let Some(previous) = pages.insert(preview.id.clone(), page.id)
+            && previous != page.id
+        {
+            let _ = browser.close_page(previous);
+        }
+        Ok(page)
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_preview_start(
@@ -515,13 +637,11 @@ pub async fn remote_preview_start(
 ) -> Result<RemotePreview, String> {
     let state = Arc::clone(state.inner());
     work(move || {
-        let _gate = state
-            .registry
-            .lock()
-            .map_err(|_| "Remote registry is unavailable")?;
+        let host = state.hosts.get(&host_id)?;
+        let endpoint = state.endpoint(&host)?;
         state
             .previews
-            .start(state.hosts.get(&host_id)?, remote_port)
+            .start(host, Arc::new(EndpointOpener(endpoint)), remote_port)
     })
     .await
 }

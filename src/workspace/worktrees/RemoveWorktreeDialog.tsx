@@ -16,7 +16,6 @@ import { errorMessage } from "@/lib/error-message";
 import { IpcRequestError } from "@/lib/ipc-result";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
-import { remoteProjectCopy } from "@/ui-copy/remote-project";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
@@ -56,7 +55,6 @@ function RemoveWorktreeBody({
   const [phase, setPhase] = useState<"confirm" | "changes">("confirm");
   const [busy, setBusy] = useState(false);
   const label = worktreeLabel(target.worktree).text;
-  const remote = !!target.worktree.destination;
 
   async function remove(force: boolean) {
     setBusy(true);
@@ -64,9 +62,8 @@ function RemoveWorktreeBody({
       const result = await useWorkspaceStore
         .getState()
         .removeWorktree(target.repoId, target.worktree.path, force);
-      if (!remote)
-        await useTerminalStore.getState().closeAllIn(target.worktree.path);
-      if (!remote && result.branch && !result.branchDeleted) {
+      await useTerminalStore.getState().closeAllIn(target.worktree.path);
+      if (result.branch && !result.branchDeleted) {
         toast.info(
           copy.removeWorktree.branchKept(
             result.branch,
@@ -98,18 +95,14 @@ function RemoveWorktreeBody({
     <AlertDialogContent>
       <AlertDialogHeader>
         <AlertDialogTitle>
-          {remote
-            ? remoteProjectCopy.forgetWorktreeTitle(label)
-            : needsForce
-              ? copy.removeWorktree.changesTitle
-              : copy.removeWorktree.title(label)}
+          {needsForce
+            ? copy.removeWorktree.changesTitle
+            : copy.removeWorktree.title(label)}
         </AlertDialogTitle>
         <AlertDialogDescription>
-          {remote
-            ? remoteProjectCopy.forgetWorktreeBody
-            : needsForce
-              ? copy.removeWorktree.changesBody
-              : copy.removeWorktree.body}
+          {needsForce
+            ? copy.removeWorktree.changesBody
+            : copy.removeWorktree.body}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
@@ -125,11 +118,9 @@ function RemoveWorktreeBody({
             void remove(needsForce);
           }}
         >
-          {remote
-            ? remoteProjectCopy.forgetWorktree
-            : needsForce
-              ? copy.removeWorktree.confirmForce
-              : copy.removeWorktree.confirm}
+          {needsForce
+            ? copy.removeWorktree.confirmForce
+            : copy.removeWorktree.confirm}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>

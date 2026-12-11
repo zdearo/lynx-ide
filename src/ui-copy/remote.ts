@@ -141,4 +141,13 @@ export const remoteCopy = {
   previewPageError: "The preview page didn’t load",
   previewPageErrorBody:
     "The SSH tunnel is connected. Check that the server is running on the remote port, then try reloading.",
+  worktreePreview: "Preview…",
+  worktreePreviewTitle: (name: string) => `Preview ${name}`,
+  worktreePreviewBody:
+    "Ports open on the SSH host by this worktree’s processes. Opening one forwards it through the host connection and shows it here.",
+  worktreePreviewLoading: "Looking for open ports…",
+  worktreePreviewNone: "No port is open in this worktree.",
+  worktreePreviewFailed: "Could not look for open ports",
+  worktreePreviewOpen: "Open",
+  worktreePreviewRefresh: "Look again",
 } as const;

@@ -305,6 +305,129 @@ fn stdio_watch_reports_a_new_file_on_its_channel() {
 }
 
 #[test]
+fn stdio_discards_changes_and_lists_the_worktrees_listening_ports() {
+    use std::io::{BufRead, BufReader};
+
+    let repo = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Server Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgSign", "false"]);
+    fs::write(root.join("readme.txt"), "before\n").unwrap();
+    git(&root, &["add", "readme.txt"]);
+    git(&root, &["commit", "-qm", "Initial"]);
+    fs::write(root.join("readme.txt"), "after\n").unwrap();
+    fs::write(root.join("new.txt"), "untracked\n").unwrap();
+
+    // A process of the worktree holding a port open, as a dev server would.
+    let mut listener = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import socket,time\n\
+             s=socket.socket()\n\
+             s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\n\
+             s.bind(('127.0.0.1',0))\n\
+             s.listen(1)\n\
+             print(s.getsockname()[1],flush=True)\n\
+             time.sleep(60)\n",
+        )
+        .current_dir(&root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(listener.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port: u16 = line.trim().parse().unwrap();
+
+    let mut server = Server::start(journal.path());
+    server.hello();
+    let checkout: RemoteCheckout = server.rpc(Request::Inspect {
+        path: root.to_str().unwrap().into(),
+    });
+    let work = |operation| Request::Worktree {
+        checkout: checkout.clone(),
+        operation,
+    };
+    let ports: Vec<u16> = server.rpc(work(Operation::Ports));
+    assert!(ports.contains(&port), "expected {port} in {ports:?}");
+    let _: () = server.rpc(work(Operation::Discard {
+        paths: vec!["readme.txt".into(), "new.txt".into()],
+    }));
+    assert_eq!(
+        fs::read_to_string(root.join("readme.txt")).unwrap(),
+        "before\n"
+    );
+    assert!(!root.join("new.txt").exists());
+    listener.kill().unwrap();
+    listener.wait().unwrap();
+}
+
+#[test]
+fn stdio_tunnel_carries_bytes_to_a_loopback_server_and_reports_a_dead_port() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let echo = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = [0u8; 5];
+        socket.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"hello");
+        socket.write_all(b"hello back").unwrap();
+        let mut extra = [0u8; 1];
+        let _ = socket.read(&mut extra);
+    });
+
+    let journal = tempfile::tempdir().unwrap();
+    let mut server = Server::start(journal.path());
+    server.hello();
+    server.send(21, Message::TunnelOpen { port });
+    server.send(
+        21,
+        Message::TunnelData {
+            data: b"hello".to_vec(),
+        },
+    );
+    let frame = server.reply();
+    server.ack = frame.seq;
+    assert_eq!(frame.channel, 21);
+    let Message::Event(ServerEvent::TunnelData { data }) = frame.body else {
+        panic!("expected tunnel data, got another channel body");
+    };
+    assert_eq!(data, b"hello back");
+    server.send(21, Message::TunnelClose);
+    let frame = server.reply();
+    server.ack = frame.seq;
+    assert!(matches!(
+        frame.body,
+        Message::Event(ServerEvent::TunnelClosed)
+    ));
+    echo.join().unwrap();
+
+    server.send(
+        22,
+        Message::TunnelOpen {
+            port: {
+                let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                free.local_addr().unwrap().port()
+            },
+        },
+    );
+    let frame = server.reply();
+    server.ack = frame.seq;
+    assert_eq!(frame.channel, 22);
+    assert!(matches!(
+        frame.body,
+        Message::Event(ServerEvent::TunnelError { .. })
+    ));
+}
+
+#[test]
 fn stdio_terminal_survives_disconnect_and_replays_only_missed_batches() {
     let repo = tempfile::tempdir().unwrap();
     let journal = tempfile::tempdir().unwrap();

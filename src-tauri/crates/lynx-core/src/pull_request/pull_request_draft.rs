@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::changes::branch_sync;
@@ -21,7 +21,7 @@ use super::pull_request_create::{CreatePullRequestError, is_valid_base};
 const TITLE_CHARS: usize = 100;
 const MAX_COMMITS: &str = "30";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftedPullRequest {
     pub title: String,

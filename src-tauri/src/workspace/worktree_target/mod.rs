@@ -120,6 +120,8 @@ fn rpc<T: serde::de::DeserializeOwned>(
                     FailureKind::BinaryFile => Ipc::BinaryFile,
                     FailureKind::FileChanged => Ipc::FileChanged,
                     FailureKind::FileSystem => Ipc::FileSystem,
+                    FailureKind::WorktreeHasChanges => Ipc::WorktreeHasChanges,
+                    FailureKind::CommitDraft => Ipc::CommitDraft,
                     FailureKind::Internal => Ipc::Internal,
                 },
                 _ => Ipc::Internal,

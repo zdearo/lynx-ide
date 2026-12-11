@@ -124,9 +124,14 @@ impl WorktreeTarget {
     ) -> Result<DraftedMessage, AppError> {
         match self {
             Self::Local(root) => draft_message(root, agent, style).map_err(AppError::from),
-            Self::Remote(..) => Err(AppError::ChangeRefused(
-                "Remote commit-message drafting is not available in Lynx yet.",
-            )),
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::DraftCommit {
+                    agent,
+                    style: style.to_owned(),
+                },
+            ),
         }
     }
 
@@ -167,9 +172,55 @@ impl WorktreeTarget {
     pub(crate) fn discard_changes(&self, relative_paths: Vec<String>) -> Result<(), AppError> {
         match self {
             Self::Local(root) => discard(root, &relative_paths).map_err(AppError::from),
-            Self::Remote(..) => Err(AppError::ChangeRefused(
-                "Discard through the terminal on the SSH host. Lynx did not alter these files.",
-            )),
+            Self::Remote(_, entry, endpoint) => rpc(
+                endpoint,
+                entry,
+                Operation::Discard {
+                    paths: relative_paths,
+                },
+            ),
+        }
+    }
+
+    /// Saves a long prompt where this worktree's terminals can read it: a local temp file
+    /// here, a file on the host for a remote worktree.
+    pub(crate) fn prepare_agent_prompt(&self, prompt: &str) -> Result<String, AppError> {
+        match self {
+            Self::Local(_) => {
+                let path = crate::agents::agent_prompt_file::write(prompt)?;
+                Ok(path.to_string_lossy().into_owned())
+            }
+            Self::Remote(_, _, endpoint) => {
+                let value: serde_json::Value = endpoint
+                    .call(lynx_server::rpc::Request::PreparePrompt {
+                        text: prompt.to_owned(),
+                    })
+                    .map_err(|error| {
+                        let kind = match &error {
+                            crate::remote::server_connection::ConnectionError::Rpc(failure) => {
+                                match failure.kind {
+                                    lynx_server::rpc::FailureKind::ChangeRefused => {
+                                        crate::error::IpcErrorKind::ChangeRefused
+                                    }
+                                    _ => crate::error::IpcErrorKind::Internal,
+                                }
+                            }
+                            _ => crate::error::IpcErrorKind::Internal,
+                        };
+                        AppError::RemoteWorktree {
+                            kind,
+                            message: error.to_string(),
+                        }
+                    })?;
+                value
+                    .get("path")
+                    .and_then(|path| path.as_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| AppError::RemoteWorktree {
+                        kind: crate::error::IpcErrorKind::Internal,
+                        message: "The host did not return a prompt path".to_owned(),
+                    })
+            }
         }
     }
 

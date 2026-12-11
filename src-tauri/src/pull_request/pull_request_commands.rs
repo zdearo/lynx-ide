@@ -48,15 +48,19 @@ pub async fn get_pull_request(
 pub async fn clean_up_merged_worktree(
     workspace: State<'_, WorkspaceService>,
     remote: State<'_, Arc<RemoteState>>,
+    terminals: State<'_, crate::terminal::terminal_manager::TerminalManager>,
     repo_id: String,
     worktree_path: String,
 ) -> Result<RemoveWorktreeResult, IpcError> {
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
+    let terminals = terminals.inner().clone();
     run_blocking(move || {
         WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.clean_up_merged_worktree(
             repo_id,
             &workspace,
+            &remote,
+            &terminals,
             &worktree_path,
         )
     })
@@ -64,10 +68,21 @@ pub async fn clean_up_merged_worktree(
 }
 
 /// The login and organizations `gh` is signed in with, for the account picker of the remote dialog.
+/// With a worktree, the account of the machine that worktree lives on.
 #[tauri::command]
 #[specta::specta]
-pub async fn get_github_account() -> Result<GitHubAccount, IpcError> {
-    run_blocking(|| account().map_err(AppError::from)).await
+pub async fn get_github_account(
+    workspace: State<'_, WorkspaceService>,
+    remote: State<'_, Arc<RemoteState>>,
+    worktree_path: Option<String>,
+) -> Result<GitHubAccount, IpcError> {
+    let workspace = workspace.inner().clone();
+    let remote = Arc::clone(remote.inner());
+    run_blocking(move || match &worktree_path {
+        Some(path) => WorktreeTarget::resolve(&workspace, &remote, path)?.get_github_account(),
+        None => account().map_err(AppError::from),
+    })
+    .await
 }
 
 /// Creates the GitHub repository for a local one that has no remote, and connects it as `origin`.

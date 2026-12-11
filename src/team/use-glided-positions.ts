@@ -3,7 +3,6 @@ import { useEffect, useRef } from "react";
 import type { TeamPosition } from "@/team/team-layout";
 
 export const TEAM_CARD_MOTION_MS = 180;
-const MAX_GLIDE_FRAME_MS = 50;
 
 /** Where each card is `t` (0 to 1) of the way from `from` to `to`, easing out. A card with no start goes straight to its target. */
 export function glidePositions(
@@ -67,19 +66,18 @@ export function useGlidedPositions(
       return;
     }
 
+    // Timed from the retarget, so a target that changes every frame still moves. A frame's timestamp can be earlier
+    // than this read: t is clamped, since a negative t eases backwards.
     const startedAt = performance.now();
-    let lastFrameAt = startedAt;
     let frame = 0;
     const step = (now: number) => {
       // A grab during a glide hands that card over to the pointer.
       if (heldId.current !== null) moving.delete(heldId.current);
       if (moving.size === 0) return;
-      // When the map misses several frames, settle instead of extending the interruption.
-      const t =
-        now - lastFrameAt >= MAX_GLIDE_FRAME_MS
-          ? 1
-          : Math.min(1, (now - startedAt) / TEAM_CARD_MOTION_MS);
-      lastFrameAt = now;
+      const t = Math.min(
+        1,
+        Math.max(0, (now - startedAt) / TEAM_CARD_MOTION_MS),
+      );
       draw(t === 1 ? moving : glidePositions(from, moving, t));
       if (t < 1) frame = requestAnimationFrame(step);
     };

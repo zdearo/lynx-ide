@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { TeamNote } from "@/bindings";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -83,6 +84,12 @@ import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { markPerformanceActivity } from "@/settings/performance-probe";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+
+// Memoised at the use site: their props (or none) do not change when a card is resized, so a resize frame must not re-render their tooltips.
+const MemoTeamMapActions = memo(TeamMapActions);
+const MemoTeamZoomControls = memo(TeamZoomControls);
+const MemoTeamNodeSearch = memo(TeamNodeSearch);
+const MemoTeamNoteNode = memo(TeamNoteNode);
 
 /**
  * Empty space around the team when the map fits the screen, in screen pixels: a side gap, and a top and a bottom one
@@ -508,8 +515,6 @@ export function TeamCanvas({
     id: string;
     size: CardSize;
   } | null>(null);
-  // The card being resized, read by the sync: its size follows the pointer, so it is not animated.
-  const resizingId = useRef<string | null>(null);
   // The size each node was last drawn at: a change is animated by a scale of its card in the DOM.
   const sizesDrawn = useRef(new Map<string, CardSize>());
   // The size each card's scale last ended at, read before the paint by the layout effect that starts a change.
@@ -892,12 +897,7 @@ export function TeamCanvas({
           box.y2 > bounds.height
         );
       });
-      if (
-        offScreen &&
-        latest.current.selected &&
-        !focusedRef.current &&
-        !resizingId.current
-      )
+      if (offScreen && latest.current.selected && !focusedRef.current)
         fitTeam(cy, element, true);
       const box = element.getBoundingClientRect();
       setArea({ width: box.width, height: box.height });
@@ -1038,7 +1038,7 @@ export function TeamCanvas({
   }, [selected]);
 
   // Zoom keeps the middle of the free part of the map where it is.
-  const zoomBy = (factor: number) => {
+  const zoomBy = useCallback((factor: number) => {
     const cy = canvas.current;
     const element = surface.current;
     if (!cy || !element) return;
@@ -1047,7 +1047,7 @@ export function TeamCanvas({
       level: Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor)),
       renderedPosition: { x: area.width / 2, y: area.height / 2 },
     });
-  };
+  }, []);
 
   // Deliberately opening an existing terminal centres it. Opening a newly created card leaves an established
   // camera alone. Closing a terminal or restoring several fits the whole map.
@@ -1063,12 +1063,7 @@ export function TeamCanvas({
     closedInFocus.current = false;
     if (!cy || !element || sameIds(before, openList)) return;
     // A team kept hidden keeps its camera: it is centred when it is shown, not while it is out of sight.
-    if (
-      !latest.current.selected ||
-      focusedRef.current ||
-      restoreFocusedMap ||
-      resizingId.current
-    )
+    if (!latest.current.selected || focusedRef.current || restoreFocusedMap)
       return;
     const bounds = fitArea(element, true);
     const { placed: places, sizeNowOf: sizeAt } = latest.current;
@@ -1126,8 +1121,7 @@ export function TeamCanvas({
       !area ||
       newest === undefined ||
       !latest.current.selected ||
-      focusedRef.current ||
-      resizingId.current
+      focusedRef.current
     )
       return;
     const node = cy.getElementById(newest);
@@ -1154,13 +1148,13 @@ export function TeamCanvas({
       if (
         from &&
         (from.width !== size.width || from.height !== size.height) &&
-        resizingId.current !== id &&
+        resizing?.id !== id &&
         focusedRef.current !== id
       ) {
         animateSize(card, from, size);
       }
     }
-  }, [members, sizeNowOf]);
+  }, [members, sizeNowOf, resizing]);
 
   // Sync membership and size after layout changes. The glide only updates positions.
   useEffect(() => {
@@ -1347,21 +1341,29 @@ export function TeamCanvas({
     cy.viewport({ zoom: view.zoom, pan: view.pan });
   }, [searchFocus]);
 
-  const pickSearchResult = async (target: TeamSearchTarget) => {
-    const store = useTeamStore.getState();
-    if ("member" in target) {
-      if (
-        !(await store.revealMember(target.member)) ||
-        !latest.current.selected
-      )
-        return;
-      store.select(target.member);
-      setSearchFocus({ id: target.member });
-    } else {
-      store.selectNote({ worktree, name: target.note });
-      setSearchFocus({ id: noteNodeId(target.note) });
-    }
-  };
+  const pickSearchResult = useCallback(
+    async (target: TeamSearchTarget) => {
+      const store = useTeamStore.getState();
+      if ("member" in target) {
+        if (
+          !(await store.revealMember(target.member)) ||
+          !latest.current.selected
+        )
+          return;
+        store.select(target.member);
+        setSearchFocus({ id: target.member });
+      } else {
+        store.selectNote({ worktree, name: target.note });
+        setSearchFocus({ id: noteNodeId(target.note) });
+      }
+    },
+    [worktree],
+  );
+  const pickSearch = useCallback(
+    (target: TeamSearchTarget) => void pickSearchResult(target),
+    [pickSearchResult],
+  );
+  const fitMap = useCallback(() => useTeamStore.getState().fitMap?.(), []);
 
   // The pointer's place in canvas units: the screen point, minus the canvas's pan, divided by its zoom.
   const onCanvas = (clientX: number, clientY: number): TeamPosition => {
@@ -1470,7 +1472,8 @@ export function TeamCanvas({
     const zoom = cy?.zoom() ?? 1;
     const origin = { x: event.clientX, y: event.clientY };
     let last = first;
-    resizingId.current = id;
+    // One commit per frame with the latest size: a pointermove per commit re-rendered the whole canvas.
+    let pendingFrame = 0;
     const move = (moment: globalThis.PointerEvent) => {
       const dx = (moment.clientX - origin.x) / zoom;
       const dy = (moment.clientY - origin.y) / zoom;
@@ -1478,13 +1481,18 @@ export function TeamCanvas({
         width: edge === "bottom" ? first.width : first.width + dx,
         height: edge === "right" ? first.height : first.height + dy,
       });
-      setResizing({ id, size: last });
+      if (pendingFrame) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = 0;
+        setResizing({ id, size: last });
+      });
     };
     const release = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
-      resizingId.current = null;
+      if (pendingFrame) cancelAnimationFrame(pendingFrame);
+      pendingFrame = 0;
       const store = useTeamStore.getState();
       if (terminal) store.setTerminalSize(id, last);
       else store.setCardSize(id, last);
@@ -1826,7 +1834,7 @@ export function TeamCanvas({
                 focusedId !== null && "invisible",
               )}
             >
-              <TeamNoteNode note={note} />
+              <MemoTeamNoteNode note={note} />
               {candidates.length > 0 ? (
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>
@@ -1873,18 +1881,18 @@ export function TeamCanvas({
       </div>
       {focusedId === null && (
         <>
-          <TeamMapActions />
-          <TeamNodeSearch
+          <MemoTeamMapActions />
+          <MemoTeamNodeSearch
             members={members}
             notes={notes}
-            onPick={(target) => void pickSearchResult(target)}
+            onPick={pickSearch}
           />
         </>
       )}
-      <TeamZoomControls
+      <MemoTeamZoomControls
         percent={zoomPercent}
         onZoom={zoomBy}
-        onFit={() => useTeamStore.getState().fitMap?.()}
+        onFit={fitMap}
         canFocus={focusCandidate !== undefined}
         focused={focusedId !== null}
         onFocus={toggleFocus}

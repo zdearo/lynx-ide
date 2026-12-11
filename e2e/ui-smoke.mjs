@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
+import { runBotSidebar } from "./bot-sidebar.mjs";
 import {
   runGitHubConnection,
   runGitHubUnavailable,
@@ -6122,11 +6123,11 @@ await session("?mock=empty", 1400, 800, async (p) => {
         .count()) === 0,
   );
 
-  // Recent threads are under the selected bot; the full search expands there.
+  // The search in the selected bot row filters all threads, independently of the recent list.
   await p
-    .getByRole("button", { name: "View all conversations", exact: true })
+    .getByRole("button", { name: "Search conversations", exact: true })
     .click();
-  const search = p.getByRole("textbox", {
+  const search = p.getByRole("searchbox", {
     name: "Search threads",
     exact: true,
   });
@@ -6139,16 +6140,11 @@ await session("?mock=empty", 1400, 800, async (p) => {
     "searching narrows the list to the threads that match",
     (await threadList.getByRole("listitem").count()) === 1,
   );
-  await search.fill("");
-  await p
-    .getByRole("button", { name: "Show recent conversations", exact: true })
-    .click();
-  await p.waitForTimeout(200);
+  await search.press("Escape");
+  await search.waitFor({ state: "hidden" });
   check(
-    "the full list can collapse back to recent conversations",
-    (await p
-      .getByRole("textbox", { name: "Search threads", exact: true })
-      .count()) === 0,
+    "Escape closes the search and restores the recent list",
+    (await threadList.getByRole("listitem").count()) === 2,
   );
   await threadList
     .getByText("Oi, tudo bem?", { exact: true })
@@ -9508,6 +9504,16 @@ await session("?mock=full", 1400, 800, async (p) => {
     address,
   );
 });
+
+for (const width of [1320, 650]) {
+  await session("?mock=full", width, 860, async (p) => {
+    await runBotSidebar(p);
+    check(
+      `bot sidebar sections, search and following conversations work at ${width}px`,
+      true,
+    );
+  });
+}
 
 await session("?mock=github-accounts", 1440, 900, async (p) => {
   await runGitHubConnection(p);

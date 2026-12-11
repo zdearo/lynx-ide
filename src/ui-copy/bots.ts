@@ -263,6 +263,8 @@ export const botsCopy = {
     loadFailed: "Could not load the bots",
     none: "No bots yet.",
     sidebar: {
+      collapse: (name: string) => `Collapse ${name}`,
+      expand: (name: string) => `Expand ${name}`,
       working: "Working…",
       noMessages: "No messages yet",
       interactiveReply: "Interactive reply",
@@ -466,8 +468,11 @@ export const botsCopy = {
     },
     threads: {
       title: "Conversations",
-      recent: "Recent conversations",
       all: "View all conversations",
+      more: (count: number) => `${count} more`,
+      less: "Show less",
+      showSearch: "Search conversations",
+      hideSearch: "Hide conversation search",
       fewer: "Show recent conversations",
       untitled: "New thread",
       newThread: "New thread",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import type { BotSummary, ThreadSummary } from "@/bindings";
@@ -6,7 +6,8 @@ import { botThread, threadOf, useBotChatStore } from "@/bots/bot-chat-store";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { threadAge } from "@/bots/thread-age";
 import { CaretDownIcon } from "@phosphor-icons/react";
-import { DotsThreeIcon, PlusIcon } from "@/components/icons/line-icons";
+import { SidebarSearch } from "@/components/SidebarSearch";
+import { DotsThreeIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import {
   AlertDialog,
@@ -50,8 +51,17 @@ const nameOf = (thread: ThreadSummary) => thread.title || text.untitled;
 export function ThreadSidebar({
   bot,
   onPicked,
+  searchId,
+  query,
+  onQuery,
+  onCloseSearch,
 }: {
   bot: BotSummary;
+  searchId: string;
+  /** Undefined means the search field is closed. */
+  query?: string;
+  onQuery: (query: string) => void;
+  onCloseSearch: () => void;
   /** Called after a thread is picked, so a column that opens over the chat can close. */
   onPicked?: () => void;
 }) {
@@ -59,68 +69,68 @@ export function ThreadSidebar({
   const threads = useBotsStore((state) => state.threadsByBot[botId]);
   const shown = useBotsStore((state) => shownThreadOf(state, botId));
   const selectThread = useBotsStore((state) => state.selectThread);
-  const createThread = useBotsStore((state) => state.createThread);
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
   const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
-  const [query, setQuery] = useState("");
   const [allOpen, setAllOpen] = useState(false);
+  const searchOpen = query !== undefined;
+  const listId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (searchOpen) input.current?.focus({ preventScroll: true });
+  }, [searchOpen]);
   // Ages stay true on a still screen.
   const now = Math.floor(useNow(30_000) / 1000);
-  const wanted = query.trim().toLowerCase();
+  const wanted = (query ?? "").trim().toLowerCase();
   const recent = (threads ?? []).slice(0, 3);
   const active = threads?.find((thread) => thread.id === shown);
   if (active && !recent.some((thread) => thread.id === active.id)) {
     recent.splice(2, 1, active);
   }
-  const listed = allOpen
+  const expandedList = searchOpen || allOpen;
+  const listed = expandedList
     ? (threads ?? []).filter((thread) =>
         nameOf(thread).toLowerCase().includes(wanted),
       )
     : recent;
-
-  async function create() {
-    try {
-      await createThread(botId);
-      setQuery("");
-      onPicked?.();
-    } catch (error) {
-      toast.error(text.createFailed, { description: errorMessage(error) });
-    }
-  }
+  const remaining = (threads?.length ?? 0) - recent.length;
 
   return (
     <section
       aria-label={text.title}
       className="mt-1 mb-2 ml-5 min-w-0 border-l border-sidebar-border pr-1 pl-2"
     >
-      <div className="flex min-h-7 items-center justify-between gap-1 px-2">
-        <h3 className="truncate text-meta font-medium text-muted-foreground">
-          {text.recent}
-        </h3>
-        <TooltipIconButton
-          label={text.newThread}
-          className="text-muted-foreground"
-          onClick={() => void create()}
-        >
-          <PlusIcon />
-        </TooltipIconButton>
+      <div id={searchId} hidden={!searchOpen}>
+        {searchOpen && (
+          <div className="mb-1">
+            <SidebarSearch
+              ref={input}
+              data-bot-thread-search
+              compact
+              value={query}
+              aria-label={text.search}
+              placeholder={text.search}
+              autoComplete="off"
+              onChange={(event) => onQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                onCloseSearch();
+              }}
+            />
+          </div>
+        )}
       </div>
-      {allOpen && (
-        <Input
-          value={query}
-          aria-label={text.search}
-          placeholder={text.search}
-          onChange={(event) => setQuery(event.target.value)}
-          className="mb-1 h-7 border-transparent bg-transparent px-2 text-nested shadow-none focus-visible:bg-muted/40"
-        />
-      )}
-      <div className={cn("min-h-0", allOpen && "max-h-72 overflow-y-auto")}>
+      <div
+        className={cn("min-h-0", expandedList && "max-h-72 overflow-y-auto")}
+      >
         {listed.length === 0 && wanted && (
           <p className="px-2 py-1 text-meta text-muted-foreground">
             {text.noMatch}
           </p>
         )}
         <ul
+          id={listId}
           role="list"
           aria-label={text.title}
           className="grid grid-cols-1 gap-0.5"
@@ -142,21 +152,20 @@ export function ThreadSidebar({
           ))}
         </ul>
       </div>
-      {(threads?.length ?? 0) > 0 && (
+      {!searchOpen && remaining > 0 && (
         <button
           type="button"
           aria-expanded={allOpen}
-          className="mt-1 flex min-h-6 w-full items-center gap-1 rounded-md px-2 text-left text-meta text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => {
-            setAllOpen(!allOpen);
-            setQuery("");
-          }}
+          aria-controls={listId}
+          title={allOpen ? text.fewer : text.all}
+          className="mt-0.5 ml-1 inline-flex h-6 items-center gap-1 rounded-sm px-1.5 text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setAllOpen((open) => !open)}
         >
           <CaretDownIcon
             aria-hidden="true"
             className={cn("size-3", allOpen && "rotate-180")}
           />
-          {allOpen ? text.fewer : text.all}
+          {allOpen ? text.less : text.more(remaining)}
         </button>
       )}
       {renaming && (

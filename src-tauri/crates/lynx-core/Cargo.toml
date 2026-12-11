@@ -1,0 +1,23 @@
+[package]
+name = "lynx-core"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[features]
+test-support = ["dep:tempfile"]
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+specta = { version = "=2.0.0-rc.25", features = ["derive"] }
+tempfile = { version = "3.27.0", optional = true }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1.1.5", features = ["fs"] }

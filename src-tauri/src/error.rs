@@ -1,5 +1,6 @@
 use std::io;
 
+use lynx_core::error::WorktreeError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -64,7 +65,7 @@ pub enum AppError {
     #[error(transparent)]
     Files(#[from] FilesError),
     #[error(transparent)]
-    CommitDraft(#[from] crate::changes::commit_message_draft::DraftError),
+    CommitDraft(#[from] lynx_core::changes::commit_message_draft::DraftError),
     #[error(transparent)]
     PullRequest(#[from] crate::pull_request::pull_request_lookup::PullRequestError),
     #[error(transparent)]
@@ -97,6 +98,23 @@ pub enum AppError {
     RemoteWorktree { kind: IpcErrorKind, message: String },
     #[error("background task failed: {0}")]
     TaskFailed(String),
+}
+
+impl From<WorktreeError> for AppError {
+    fn from(error: WorktreeError) -> Self {
+        match error {
+            WorktreeError::Git(error) => Self::Git(error),
+            WorktreeError::Files(error) => Self::Files(error),
+            WorktreeError::CommitDraft(error) => Self::CommitDraft(error),
+            WorktreeError::PullRequest(error) => Self::PullRequest(error),
+            WorktreeError::GitHubRemote(error) => Self::GitHubRemote(error),
+            WorktreeError::CreatePullRequest(error) => Self::CreatePullRequest(error),
+            WorktreeError::InvalidCommit(error) => Self::InvalidCommit(error),
+            WorktreeError::PushUnavailable(error) => Self::PushUnavailable(error),
+            WorktreeError::ChangeRefused(error) => Self::ChangeRefused(error),
+            WorktreeError::TaskFailed(error) => Self::TaskFailed(error),
+        }
+    }
 }
 
 /// Error as the frontend sees it: a stable `kind` to branch on and a message to show.

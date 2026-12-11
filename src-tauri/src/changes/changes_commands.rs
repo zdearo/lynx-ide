@@ -1,24 +1,20 @@
 use std::sync::Arc;
 
-use serde_json::json;
 use tauri::State;
 
-use crate::config::ConfigStore;
-use crate::error::{AppError, IpcError};
+use crate::error::IpcError;
 use crate::process::blocking_task::run_blocking;
-use crate::remote::{RemoteState, project};
+use crate::remote::RemoteState;
 use crate::workspace::workspace_service::WorkspaceService;
+use crate::workspace::worktree_target::WorktreeTarget;
 
-use super::branch_sync::{
-    BranchSync, PullKind, fetch, force_push_with_lease, pull, push, read as read_branch_sync,
-};
-use super::change_discard::discard;
-use super::change_staging::{stage, stage_many, unstage};
-use super::commit_changes::{CommitMode, build_message, commit, last_message};
-use super::commit_history::{CommitEntry, CommitFile, list as list_history, list_files};
-use super::commit_message_draft::{DraftedMessage, draft_message};
-use super::commit_message_prompt::style_text;
-use super::file_diff::{DiffSource, FileDiff, read_diff};
+use super::LastCommitMessage;
+use crate::config::ConfigStore;
+use lynx_core::changes::branch_sync::{BranchSync, PullKind};
+use lynx_core::changes::commit_history::{CommitEntry, CommitFile};
+use lynx_core::changes::commit_message_draft::DraftedMessage;
+use lynx_core::changes::commit_message_prompt::style_text;
+use lynx_core::changes::file_diff::{DiffSource, FileDiff};
 
 /// The two sides of one file's diff for a source: HEAD, the index, a commit or the base branch.
 /// `original_path` is the old path of a renamed file.
@@ -35,19 +31,11 @@ pub async fn read_file_diff(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "diff",
-                json!({ "path": relative_path, "originalPath": original_path, "source": source }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        read_diff(&root, &relative_path, original_path.as_deref(), &source)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.read_file_diff(
+            relative_path,
+            original_path,
+            source,
+        )
     })
     .await
 }
@@ -64,19 +52,7 @@ pub async fn stage_change(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "stage",
-                json!({ "paths": [relative_path] }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        stage(&root, &relative_path)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.stage_change(relative_path)
     })
     .await
 }
@@ -94,22 +70,8 @@ pub async fn unstage_change(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            let paths = std::iter::once(relative_path)
-                .chain(original_path)
-                .collect::<Vec<_>>();
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "unstage",
-                json!({ "paths": paths }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        unstage(&root, &relative_path, original_path.as_deref())
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?
+            .unstage_change(relative_path, original_path)
     })
     .await
 }
@@ -129,26 +91,13 @@ pub async fn commit_changes(
 ) -> Result<(), IpcError> {
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
-    let mode = if amend {
-        CommitMode::Amend { allow_pushed }
-    } else {
-        CommitMode::New
-    };
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            let message = build_message(&summary, &description)?;
-            return project::git(
-                &host.alias,
-                &entry.checkout,
-                "commit",
-                json!({ "message": message, "amend": amend, "allowPushed": allow_pushed }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        commit(&root, &summary, &description, mode)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.commit_changes(
+            summary,
+            description,
+            amend,
+            allow_pushed,
+        )
     })
     .await
 }
@@ -164,27 +113,9 @@ pub async fn get_last_commit_message(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(&host.alias, &entry.checkout, "lastMessage", json!({}));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        let (summary, description) = last_message(&root)?;
-        Ok(LastCommitMessage {
-            summary,
-            description,
-        })
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.get_last_commit_message()
     })
     .await
-}
-
-#[derive(serde::Serialize, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LastCommitMessage {
-    pub summary: String,
-    pub description: String,
 }
 
 /// A commit message written by the user's agent CLI from what is staged. Nothing is committed.
@@ -206,17 +137,8 @@ pub async fn draft_commit_message(
     )
     .to_owned();
     run_blocking(move || {
-        if remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-            .is_some()
-        {
-            return Err(AppError::ChangeRefused(
-                "Remote commit-message drafting is not available in Lynx yet.",
-            ));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        draft_message(&root, git.commit_message_agent, &style).map_err(crate::error::AppError::from)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?
+            .draft_commit_message(git.commit_message_agent, &style)
     })
     .await
 }
@@ -233,19 +155,7 @@ pub async fn stage_changes(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "stage",
-                json!({ "paths": relative_paths }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        stage_many(&root, &relative_paths)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.stage_changes(relative_paths)
     })
     .await
 }
@@ -261,14 +171,7 @@ pub async fn get_branch_sync(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(&host.alias, &entry.checkout, "branch", json!({}));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        read_branch_sync(&root)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.get_branch_sync()
     })
     .await
 }
@@ -284,14 +187,7 @@ pub async fn push_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(&host.alias, &entry.checkout, "push", json!({}));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        push(&root)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.push_branch()
     })
     .await
 }
@@ -308,19 +204,7 @@ pub async fn list_commits(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "history",
-                json!({ "limit": limit }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        list_history(&root, limit)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.list_commits(limit)
     })
     .await
 }
@@ -338,17 +222,8 @@ pub async fn discard_changes(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-            .is_some()
-        {
-            return Err(AppError::ChangeRefused(
-                "Discard through the terminal on the SSH host. Lynx did not alter these files.",
-            ));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        discard(&root, &relative_paths)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?
+            .discard_changes(relative_paths)
     })
     .await
 }
@@ -365,19 +240,7 @@ pub async fn list_commit_files(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::ui(
-                &host.alias,
-                &entry.checkout,
-                "commitFiles",
-                json!({ "hash": hash }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        list_files(&root, &hash)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.list_commit_files(hash)
     })
     .await
 }
@@ -393,14 +256,7 @@ pub async fn fetch_remote(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(&host.alias, &entry.checkout, "fetch", json!({}));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        fetch(&root)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.fetch_remote()
     })
     .await
 }
@@ -417,19 +273,7 @@ pub async fn pull_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(
-                &host.alias,
-                &entry.checkout,
-                "pull",
-                json!({ "kind": kind }),
-            );
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        pull(&root, kind)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.pull_branch(kind)
     })
     .await
 }
@@ -446,14 +290,7 @@ pub async fn force_push_branch(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || {
-        if let Some((host, entry)) = remote
-            .workspace_for_key(&worktree_path)
-            .map_err(AppError::TaskFailed)?
-        {
-            return project::git(&host.alias, &entry.checkout, "forcePush", json!({}));
-        }
-        let root = workspace.resolve_worktree(&worktree_path)?;
-        force_push_with_lease(&root)
+        WorktreeTarget::resolve(&workspace, &remote, &worktree_path)?.force_push_branch()
     })
     .await
 }

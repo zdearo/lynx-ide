@@ -5,9 +5,8 @@ use std::process::Command;
 
 use portable_pty::CommandBuilder;
 
-use crate::remote::{
-    RemoteState, persistent_terminal::PersistentTerminal, workspace_view::worktree_id_for_key,
-};
+use crate::remote::{RemoteState, persistent_terminal::PersistentTerminal};
+use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::{Shell, TerminalError};
 
@@ -31,21 +30,14 @@ pub(super) fn resolve(
     id: &str,
     local_shell: impl FnOnce() -> Shell,
 ) -> Result<LaunchTarget, TerminalError> {
-    if worktree_id_for_key(key)
+    match WorktreeTarget::from_key(remote, key, "SSH worktrees are not available")
         .map_err(TerminalError::Refused)?
-        .is_none()
     {
-        return Ok(LaunchTarget::Local(local_shell()));
+        WorktreeTarget::Local(_) => Ok(LaunchTarget::Local(local_shell())),
+        WorktreeTarget::Remote(host, saved) => PersistentTerminal::new(&host, &saved, id)
+            .map(LaunchTarget::Ssh)
+            .map_err(TerminalError::Refused),
     }
-
-    let (host, saved) = remote
-        .ok_or_else(|| TerminalError::Refused("SSH worktrees are not available".to_owned()))?
-        .workspace_for_key(key)
-        .map_err(TerminalError::Refused)?
-        .ok_or_else(|| TerminalError::Refused("The SSH worktree is not registered".to_owned()))?;
-    PersistentTerminal::new(&host, &saved, id)
-        .map(LaunchTarget::Ssh)
-        .map_err(TerminalError::Refused)
 }
 
 /// Keep the client's ability to find SSH, its known_hosts/config, and the local

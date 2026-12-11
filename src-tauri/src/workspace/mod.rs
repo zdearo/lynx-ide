@@ -9,6 +9,7 @@ pub mod workspace_commands;
 pub mod workspace_events;
 pub(crate) mod workspace_models;
 pub mod workspace_service;
+pub(crate) mod worktree_target;
 
 #[cfg(test)]
 mod workspace_service_tests;

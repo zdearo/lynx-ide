@@ -1,8 +1,7 @@
 //! The app's side of the orchestration: its terminals, worktrees, prompt files and settings, read
 //! from the managed services when a call needs them.
 
-use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -18,13 +17,12 @@ use crate::agents::launch_line::launch_line_with_effort;
 use crate::bots::bot_bridge::bot_of_session;
 use crate::bots::bot_chat::BotChat;
 use crate::bots::conversation_key::SessionKey;
-use crate::changes::turn_changes::{self, TurnChanges, TurnSnapshot, TurnWindow};
+use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
-use crate::git::git_command::git;
 use crate::remote::worker_stream::{Update, WorkerStreams};
-use crate::remote::workspace_view::{info as remote_worktree, worktree_id_for_key};
-use crate::remote::{RemoteState, RemoteWorkspace, hosts::RemoteHost, worker};
+use crate::remote::workspace_view::info as remote_worktree;
+use crate::remote::{RemoteState, worker};
 use crate::team::team_events::TeamChanged;
 use crate::team::team_model::Outcome;
 use crate::terminal::Shell;
@@ -34,6 +32,7 @@ use crate::terminal::terminal_manager::TerminalManager;
 use crate::terminal::terminal_session::TerminalInfo;
 use crate::workspace::workspace_events::WorktreeCreated;
 use crate::workspace::workspace_service::WorkspaceService;
+use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::service::{FirstPrompt, Orchestration, WorkerHost, quote_for_shell};
@@ -76,18 +75,6 @@ impl AppWorkers {
     }
 }
 
-fn remote_target(
-    app: &AppHandle,
-    worktree: &str,
-) -> Result<Option<(RemoteHost, RemoteWorkspace)>, String> {
-    if worktree_id_for_key(worktree)?.is_none() {
-        return Ok(None);
-    }
-    app.try_state::<Arc<RemoteState>>()
-        .ok_or_else(|| "SSH worktrees are unavailable.".to_owned())?
-        .workspace_for_key(worktree)
-}
-
 fn relay_worker(
     app: &AppHandle,
     sessions: &Mutex<HashMap<String, ConnectedWorker>>,
@@ -97,7 +84,9 @@ fn relay_worker(
 ) {
     use super::service::OrchestrationError;
 
-    let Ok(Some((host, workspace))) = remote_target(app, &connection.worktree) else {
+    let Ok(WorktreeTarget::Remote(host, workspace)) =
+        WorktreeTarget::for_app(app, &connection.worktree)
+    else {
         return;
     };
     if host.id != connection.host_id || host.alias != connection.alias {
@@ -125,11 +114,11 @@ fn relay_worker(
                     .info(session)
                     .is_ok_and(|info| info.worktree_path == connection.worktree)
                 && orchestration.owns_worker_session(session, &connection.worktree)
-                && remote_target(app, &connection.worktree).is_ok_and(|target| {
-                    target.is_some_and(|(host, _)| {
-                        host.id == connection.host_id && host.alias == connection.alias
-                    })
-                })
+                && matches!(
+                    WorktreeTarget::for_app(app, &connection.worktree),
+                    Ok(WorktreeTarget::Remote(host, _))
+                        if host.id == connection.host_id && host.alias == connection.alias
+                )
         };
         if !active() {
             break;
@@ -246,13 +235,13 @@ impl WorkerHost for AppWorkers {
 
     fn new_worktree(&self, from: &str, name: &str) -> Result<String, String> {
         let workspace = self.app.state::<WorkspaceService>();
-        if let Some((host, source)) = remote_target(&self.app, from)? {
+        if let WorktreeTarget::Remote(host, source) = WorktreeTarget::for_app(&self.app, from)? {
             let state = self.app.state::<Arc<RemoteState>>();
             let catalogs = workspace.list_repos().map_err(|err| err.to_string())?;
             let repo = state
                 .project_id_for_worktree(from, &catalogs)?
                 .ok_or("The SSH worktree no longer belongs to a registered project.")?;
-            let saved = state.create_worker_worktree(&host, source, name)?;
+            let saved = state.create_worker_worktree(&host, *source, name)?;
             let _ = WorktreeCreated { repo_id: repo }.emit(&self.app);
             return Ok(remote_worktree(&saved, &host, false).path);
         }
@@ -308,12 +297,12 @@ impl WorkerHost for AppWorkers {
     }
 
     fn allow_start(&self, coordinator: &str, worktree: &str) -> Result<(), String> {
-        let target = remote_target(&self.app, worktree)?;
+        let target = WorktreeTarget::for_app(&self.app, worktree)?;
         let Some(bot) = bot_of_session(coordinator) else {
             return Ok(());
         };
         let workspace = self.app.state::<WorkspaceService>();
-        let repo = if target.is_some() {
+        let repo = if let WorktreeTarget::Remote(..) = target {
             let local = workspace.list_repos().map_err(|err| err.to_string())?;
             self.app
                 .state::<Arc<RemoteState>>()
@@ -360,17 +349,11 @@ impl WorkerHost for AppWorkers {
     }
 
     fn land(&self, from: &str, into: &str) -> Result<String, String> {
-        match (remote_target(&self.app, from)?, remote_target(&self.app, into)?) {
-            (None, None) => land_branch(Path::new(from), Path::new(into)),
-            (Some((from_host, from)), Some((into_host, into))) if from_host.id == into_host.id => {
-                worker::land(&from_host.alias, &from.checkout, &into.checkout)
-            }
-            _ => Err("Land the worker on its own host and repository first. Lynx will not copy changes between hosts.".to_owned()),
-        }
+        WorktreeTarget::for_app(&self.app, from)?.land(WorktreeTarget::for_app(&self.app, into)?)
     }
 
     fn start(&self, member_id: &str, worktree: &str, command: &str) -> Result<String, String> {
-        if remote_target(&self.app, worktree)?.is_some() {
+        if let WorktreeTarget::Remote(..) = WorktreeTarget::for_app(&self.app, worktree)? {
             return Err("An SSH worker must have a registered host-side launch bundle.".to_owned());
         }
         self.terminals()
@@ -390,9 +373,7 @@ impl WorkerHost for AppWorkers {
         worktree: &str,
         harness: HarnessId,
     ) -> Result<Option<()>, String> {
-        remote_target(&self.app, worktree)?
-            .map(|(host, workspace)| worker::check(&host.alias, &workspace.checkout, harness))
-            .transpose()
+        WorktreeTarget::for_app(&self.app, worktree)?.remote_agent_available(harness)
     }
 
     fn start_remote(
@@ -401,7 +382,8 @@ impl WorkerHost for AppWorkers {
         worktree: &str,
         launch: worker::WorkerLaunch<'_>,
     ) -> Result<Option<String>, String> {
-        let Some((host, workspace)) = remote_target(&self.app, worktree)? else {
+        let WorktreeTarget::Remote(host, workspace) = WorktreeTarget::for_app(&self.app, worktree)?
+        else {
             return Ok(None);
         };
         let harness = launch.harness;
@@ -477,7 +459,9 @@ impl WorkerHost for AppWorkers {
         else {
             return;
         };
-        let Ok(Some((host, _))) = remote_target(&self.app, &info.worktree_path) else {
+        let Ok(WorktreeTarget::Remote(host, _)) =
+            WorktreeTarget::for_app(&self.app, &info.worktree_path)
+        else {
             return;
         };
         let latest = self
@@ -512,16 +496,12 @@ impl WorkerHost for AppWorkers {
 
     fn running(&self, session: &str) -> bool {
         self.terminals().info(session).is_ok_and(|info| {
-            info.running || (info.restorable && info.worktree_path.starts_with("lynx-ssh:"))
+            info.running || (info.restorable && WorktreeTarget::is_ssh_key(&info.worktree_path))
         })
     }
 
     fn begin_turn(&self, worktree: &str) -> Result<TurnSnapshot, String> {
-        if let Some((host, source)) = remote_target(&self.app, worktree)? {
-            return worker::begin_turn(&host.alias, &source.checkout);
-        }
-        turn_changes::capture(Path::new(worktree), &BTreeSet::new())
-            .map_err(|error| error.to_string())
+        WorktreeTarget::for_app(&self.app, worktree)?.begin_turn()
     }
 
     fn end_turn(
@@ -530,11 +510,7 @@ impl WorkerHost for AppWorkers {
         begin: &TurnSnapshot,
         window: TurnWindow,
     ) -> Result<TurnChanges, String> {
-        if let Some((host, source)) = remote_target(&self.app, worktree)? {
-            return worker::end_turn(&host.alias, &source.checkout, begin, window);
-        }
-        turn_changes::summarize(Path::new(worktree), begin, window)
-            .map_err(|error| error.to_string())
+        WorktreeTarget::for_app(&self.app, worktree)?.end_turn(begin, window)
     }
 
     fn status(&self, session: &str) -> Option<AgentStatus> {
@@ -561,7 +537,7 @@ impl WorkerHost for AppWorkers {
         let is_remote = self
             .terminals()
             .info(session)
-            .is_ok_and(|info| info.worktree_path.starts_with("lynx-ssh:"));
+            .is_ok_and(|info| WorktreeTarget::is_ssh_key(&info.worktree_path));
         // Closed, not only ended: the session leaves the list and the screen drops its tab.
         if let Err(error) = self.terminals().close_and_announce(session) {
             return if is_remote {
@@ -579,48 +555,6 @@ impl WorkerHost for AppWorkers {
             std::thread::spawn(move || worker::remove(&remote.alias, &remote.run));
         }
         Ok(())
-    }
-}
-
-/// Merges the branch checked out in `from` into the one in `into`. Both worktrees must be clean, so no work is lost
-/// or mixed in, and a merge that stops is aborted so `into` is left as it was.
-fn land_branch(from: &Path, into: &Path) -> Result<String, String> {
-    let ensure_clean = |path: &Path, who: &str| -> Result<(), String> {
-        let status = git(path)
-            .args(["status", "--porcelain"])
-            .run()
-            .map_err(|error| error.to_string())?;
-        if status.trim().is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "{who} has uncommitted changes: they must be committed before landing"
-            ))
-        }
-    };
-    ensure_clean(from, "the worker's worktree")?;
-    ensure_clean(into, "the team's worktree")?;
-    let branch = git(from)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .run()
-        .map_err(|error| error.to_string())?;
-    let branch = branch.trim();
-    if branch == "HEAD" {
-        return Err(
-            "the worker's worktree is not on a branch, so there is nothing to merge".to_owned(),
-        );
-    }
-    match git(into)
-        .args(["merge", "--no-ff", "--no-edit", branch])
-        .run()
-    {
-        Ok(_) => Ok(format!("merged {branch}")),
-        Err(error) => {
-            let _ = git(into).args(["merge", "--abort"]).run();
-            Err(format!(
-                "merging {branch} did not go cleanly and was undone: {error}"
-            ))
-        }
     }
 }
 
@@ -711,8 +645,9 @@ pub fn first_prompt_for(program: &str, path: &str, text: &str, windows: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{drawn_at_least, first_prompt_for, land_branch, visible_text};
+    use super::{drawn_at_least, first_prompt_for, visible_text};
     use crate::git::test_repository::{TestRepository, commit_file_in};
+    use lynx_core::git::land::land_branch;
 
     #[test]
     fn escape_sequences_are_dropped_and_the_text_kept() {
@@ -806,6 +741,7 @@ mod tests {
         assert!(
             land_branch(&side, &repo.path)
                 .expect_err("uncommitted work blocks landing")
+                .to_string()
                 .contains("uncommitted"),
         );
         std::fs::remove_file(side.join("dirty.txt")).expect("remove");
@@ -817,7 +753,7 @@ mod tests {
         commit_file_in(&side, "README.md", "worker\n", "worker edit");
         commit_file_in(&repo.path, "README.md", "lead\n", "lead edit");
         let error = land_branch(&side, &repo.path).expect_err("a conflict is refused");
-        assert!(error.contains("undone"), "{error}");
+        assert!(error.to_string().contains("undone"), "{error}");
         assert!(
             repo.git(&["status", "--porcelain"]).trim().is_empty(),
             "the team's worktree is left as it was"

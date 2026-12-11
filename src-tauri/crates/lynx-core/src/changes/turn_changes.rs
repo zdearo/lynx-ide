@@ -146,12 +146,12 @@ pub fn summarize(
 }
 
 impl TurnSnapshot {
-    pub(crate) fn watched_paths(&self) -> impl Iterator<Item = &str> {
+    pub fn watched_paths(&self) -> impl Iterator<Item = &str> {
         self.states.keys().map(String::as_str)
     }
 }
 
-pub(crate) fn summarize_snapshots(
+pub fn summarize_snapshots(
     begin: &TurnSnapshot,
     end: &TurnSnapshot,
     window: TurnWindow,

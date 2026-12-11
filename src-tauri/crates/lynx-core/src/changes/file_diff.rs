@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::files::file_content::{MAX_TEXT_BYTES, read_text};
 use crate::files::files_error::FilesError;
 use crate::files::path_inside_worktree::check_shape;
@@ -73,7 +73,7 @@ pub fn is_commit_hash(text: &str) -> bool {
 
 /// The text of `path` at a revision (`HEAD`, a hash, or empty for the index), `None` when the file
 /// does not exist there.
-fn show_text(root: &Path, revision: &str, path: &str) -> Result<Option<String>, AppError> {
+fn show_text(root: &Path, revision: &str, path: &str) -> Result<Option<String>, WorktreeError> {
     match git(root)
         .arg("show")
         .arg(format!("{revision}:{path}"))
@@ -85,7 +85,7 @@ fn show_text(root: &Path, revision: &str, path: &str) -> Result<Option<String>, 
     }
 }
 
-fn working_text(root: &Path, relative: &str) -> Result<Option<String>, AppError> {
+fn working_text(root: &Path, relative: &str) -> Result<Option<String>, WorktreeError> {
     match read_text(root, relative) {
         Ok(file) => Ok(Some(file.content)),
         Err(FilesError::NotFound(_)) => Ok(None),
@@ -94,10 +94,10 @@ fn working_text(root: &Path, relative: &str) -> Result<Option<String>, AppError>
 }
 
 /// The revision the branch forked from the remote's default branch, for the `Base` source.
-fn merge_base(root: &Path) -> Result<String, AppError> {
+fn merge_base(root: &Path) -> Result<String, WorktreeError> {
     let sync = branch_sync::read(root)?;
     let (Some(branch), Some(remote)) = (sync.branch, sync.remote) else {
-        return Err(AppError::ChangeRefused(
+        return Err(WorktreeError::ChangeRefused(
             "there is no remote branch to compare with",
         ));
     };
@@ -112,7 +112,7 @@ pub fn read_diff(
     relative: &str,
     original_path: Option<&str>,
     source: &DiffSource,
-) -> Result<FileDiff, AppError> {
+) -> Result<FileDiff, WorktreeError> {
     check_shape(root, relative)?;
     let before_path = original_path.unwrap_or(relative);
     check_shape(root, before_path)?;
@@ -136,7 +136,7 @@ pub fn read_diff(
         ),
         DiffSource::Commit { hash } => {
             if !is_commit_hash(hash) {
-                return Err(AppError::ChangeRefused("that is not a commit hash"));
+                return Err(WorktreeError::ChangeRefused("that is not a commit hash"));
             }
             (
                 show_text(root, &format!("{hash}^"), before_path)?,
@@ -217,7 +217,7 @@ mod tests {
 
         let error = read_diff(&repo.path, "blob.bin", None, &DiffSource::Head).expect_err("binary");
 
-        assert!(matches!(error, AppError::Files(FilesError::Binary(_))));
+        assert!(matches!(error, WorktreeError::Files(FilesError::Binary(_))));
     }
 
     #[test]
@@ -227,7 +227,10 @@ mod tests {
         let error =
             read_diff(&repo.path, "../secret", None, &DiffSource::Head).expect_err("outside");
 
-        assert!(matches!(error, AppError::Files(FilesError::InvalidPath(_))));
+        assert!(matches!(
+            error,
+            WorktreeError::Files(FilesError::InvalidPath(_))
+        ));
     }
 
     #[test]
@@ -289,7 +292,7 @@ mod tests {
         )
         .expect_err("not a hash");
 
-        assert!(matches!(error, AppError::ChangeRefused(_)));
+        assert!(matches!(error, WorktreeError::ChangeRefused(_)));
         assert!(is_commit_hash("abc1234"));
         assert!(!is_commit_hash("abc123"));
         assert!(!is_commit_hash("zzzzzzzz"));

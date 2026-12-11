@@ -11,7 +11,7 @@ edition = "2024"
 # and the message contract, but only the app is a default member: a plain `cargo build` never
 # needs the CEF runtime (see scripts/browser-engine.mjs).
 [workspace]
-members = [".", "crates/browser-protocol", "crates/browser-host", "crates/pty-daemon"]
+members = [".", "crates/browser-protocol", "crates/browser-host", "crates/pty-daemon", "crates/lynx-core"]
 default-members = ["."]
 
 [lib]
@@ -25,6 +25,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+lynx-core = { path = "crates/lynx-core" }
 tauri = { version = "2", features = ["specta"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -83,6 +84,7 @@ panic = "unwind"
 strip = false
 
 [dev-dependencies]
+lynx-core = { path = "crates/lynx-core", features = ["test-support"] }
 # The runtime without a window, to run real commands in tests.
 tauri = { version = "2", features = ["test"] }
 

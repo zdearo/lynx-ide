@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::changes::branch_sync;
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::git::git_command::git;
 use crate::process::app_image_environment;
 use crate::process::bounded_command::{BoundedError, run_bounded};
@@ -143,7 +143,7 @@ pub struct BaseInfo {
 }
 
 /// The remote's branches and its default one, skipping `head_branch` as the default.
-pub fn base_info(root: &Path, remote: &str, head_branch: &str) -> Result<BaseInfo, AppError> {
+pub fn base_info(root: &Path, remote: &str, head_branch: &str) -> Result<BaseInfo, WorktreeError> {
     let refs = git(root)
         .args([
             "for-each-ref",
@@ -172,13 +172,13 @@ pub fn base_info(root: &Path, remote: &str, head_branch: &str) -> Result<BaseInf
     })
 }
 
-pub fn form(root: &Path) -> Result<PullRequestForm, AppError> {
+pub fn form(root: &Path) -> Result<PullRequestForm, WorktreeError> {
     let sync = branch_sync::read(root)?;
     let Some(head_branch) = sync.branch.clone() else {
-        return Err(AppError::PushUnavailable("the branch is detached"));
+        return Err(WorktreeError::PushUnavailable("the branch is detached"));
     };
     let Some(remote) = sync.remote.clone() else {
-        return Err(AppError::PushUnavailable(
+        return Err(WorktreeError::PushUnavailable(
             "there is no remote to open a pull request on",
         ));
     };
@@ -270,7 +270,7 @@ pub fn classify_failure(stderr: &str) -> CreatePullRequestError {
 pub fn create(
     root: &Path,
     request: &CreatePullRequestRequest,
-) -> Result<CreatedPullRequest, AppError> {
+) -> Result<CreatedPullRequest, WorktreeError> {
     validate(request)?;
     let sync = branch_sync::read(root)?;
     if sync.upstream.is_none() || sync.ahead > 0 {

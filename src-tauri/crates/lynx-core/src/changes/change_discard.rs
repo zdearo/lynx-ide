@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 use crate::files::path_inside_worktree::check_shape;
 use crate::git::git_command::git;
 
@@ -14,7 +14,7 @@ const BATCH: usize = 100;
 
 /// A tracked file goes back to what the index holds (its staged version is kept); an untracked
 /// file is deleted. A path with no unstaged change is left alone, and a conflict is refused.
-pub fn discard(root: &Path, paths: &[String]) -> Result<(), AppError> {
+pub fn discard(root: &Path, paths: &[String]) -> Result<(), WorktreeError> {
     for path in paths {
         check_shape(root, path)?;
     }
@@ -27,7 +27,7 @@ pub fn discard(root: &Path, paths: &[String]) -> Result<(), AppError> {
         };
         match file.unstaged {
             Some(ChangeKind::Conflicted) => {
-                return Err(AppError::ChangeRefused(
+                return Err(WorktreeError::ChangeRefused(
                     "a file with a merge conflict cannot be discarded; resolve it first",
                 ));
             }
@@ -137,6 +137,6 @@ mod tests {
 
         let error = discard(&repo.path, &["README.md".to_owned()]).expect_err("conflict");
 
-        assert!(matches!(error, AppError::ChangeRefused(_)));
+        assert!(matches!(error, WorktreeError::ChangeRefused(_)));
     }
 }

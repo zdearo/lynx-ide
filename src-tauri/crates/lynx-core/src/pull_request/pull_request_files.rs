@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::error::AppError;
+use crate::error::WorktreeError;
 
 use super::github_remote::run_gh;
 use super::pull_request_lookup::{PullRequest, lookup};
@@ -32,9 +32,9 @@ pub struct PullRequestFilePage {
     pub next_page: Option<u32>,
 }
 
-fn endpoint(number: u32, page: u32) -> Result<String, AppError> {
+fn endpoint(number: u32, page: u32) -> Result<String, WorktreeError> {
     if number == 0 || !(1..=MAX_PAGE).contains(&page) {
-        return Err(AppError::ChangeRefused(
+        return Err(WorktreeError::ChangeRefused(
             "invalid pull request number or file page",
         ));
     }
@@ -47,9 +47,9 @@ fn matches(pr: Option<&PullRequest>, number: u32, head: &str) -> bool {
     !head.is_empty() && pr.is_some_and(|pr| pr.number == number && pr.head_sha == head)
 }
 
-pub(super) fn parse_page(json: &str, page: u32) -> Result<PullRequestFilePage, AppError> {
+pub fn parse_page(json: &str, page: u32) -> Result<PullRequestFilePage, WorktreeError> {
     let mut files: Vec<PullRequestFile> = serde_json::from_str(json).map_err(|_| {
-        AppError::ChangeRefused("GitHub returned an invalid pull request file list")
+        WorktreeError::ChangeRefused("GitHub returned an invalid pull request file list")
     })?;
     for file in &mut files {
         if file
@@ -64,19 +64,19 @@ pub(super) fn parse_page(json: &str, page: u32) -> Result<PullRequestFilePage, A
     Ok(PullRequestFilePage { files, next_page })
 }
 
-pub(super) fn read(
+pub fn read(
     root: &Path,
     number: u32,
     head: &str,
     page: u32,
-) -> Result<PullRequestFilePage, AppError> {
+) -> Result<PullRequestFilePage, WorktreeError> {
     let endpoint = endpoint(number, page)?;
     let verify_head = || {
-        let current = lookup(root).map_err(AppError::from)?;
+        let current = lookup(root).map_err(WorktreeError::from)?;
         if matches(current.as_ref(), number, head) {
             Ok(())
         } else {
-            Err(AppError::ChangeRefused(
+            Err(WorktreeError::ChangeRefused(
                 "the pull request changed; reload it to see its files",
             ))
         }

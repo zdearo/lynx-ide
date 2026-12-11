@@ -559,7 +559,7 @@ fn normal_worktree_views_use_ssh_and_conflicts_never_overwrite() {
 #[test]
 #[ignore = "requires the disposable two-host SSH fixture with --allow-git-write"]
 fn desktop_git_transport_commits_with_ssh_identity_and_publishes_one_branch() {
-    use crate::changes::branch_sync::BranchSync;
+    use lynx_core::changes::branch_sync::BranchSync;
     use serde_json::{Value, json};
 
     let fixture_file = std::env::var_os("LYNX_REMOTE_SSH_FIXTURE").expect("fixture path");

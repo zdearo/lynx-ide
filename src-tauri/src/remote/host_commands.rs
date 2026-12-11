@@ -30,7 +30,7 @@ fn shell_invocation(alias: &str, host_id: &str) -> Result<RemoteTerminalInvocati
         "none",
         "--",
         alias,
-        &start,
+        start,
     ]);
     let executable = command
         .get_program()

@@ -4,6 +4,10 @@
 //! Not here yet: a token, history on disk, reattaching sessions after a daemon restart.
 
 pub mod client;
+#[cfg(feature = "history")]
+pub mod history;
+#[cfg(not(feature = "history"))]
+#[path = "history_disabled.rs"]
 pub mod history;
 pub mod message;
 #[cfg(unix)]

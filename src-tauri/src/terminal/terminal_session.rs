@@ -190,6 +190,7 @@ impl TerminalSession {
     }
 
     /// Runs the same session and PTY UI around a process the host's PTY daemon runs.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_ssh(
         id: String,
         worktree: &str,

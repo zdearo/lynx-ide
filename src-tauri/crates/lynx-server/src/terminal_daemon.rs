@@ -41,17 +41,10 @@ fn connect(dir: &Path) -> Result<Client, String> {
 
 fn exchange(client: &mut Client, request: &DaemonRequest) -> Result<Message, String> {
     client.send(request).map_err(|error| error.to_string())?;
-    let deadline = Instant::now() + ANSWER_WAIT;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("the terminal daemon did not answer".to_owned());
-        }
-        match client.next(remaining) {
-            Some(Message::Error { message }) => return Err(message),
-            Some(message) => return Ok(message),
-            None => return Err("the terminal daemon did not answer".to_owned()),
-        }
+    match client.next(ANSWER_WAIT) {
+        Some(Message::Error { message }) => Err(message),
+        Some(message) => Ok(message),
+        None => Err("the terminal daemon did not answer".to_owned()),
     }
 }
 

@@ -275,7 +275,7 @@ impl Server {
     /// Runs a database call. The database being unavailable is an error for the caller, not a crash.
     fn with_history<T>(
         &self,
-        call: impl FnOnce(&History) -> rusqlite::Result<T>,
+        call: impl FnOnce(&History) -> crate::history::Result<T>,
     ) -> Result<T, String> {
         let history = self
             .history

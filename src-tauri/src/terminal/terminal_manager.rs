@@ -397,6 +397,7 @@ impl TerminalManager {
         Ok(info)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_over_ssh(
         &self,
         id: &str,
@@ -541,7 +542,7 @@ impl TerminalManager {
                 }
             }
         }
-        for (_host_id, records) in &by_host {
+        for records in by_host.values() {
             let Some(record) = records.first() else {
                 continue;
             };

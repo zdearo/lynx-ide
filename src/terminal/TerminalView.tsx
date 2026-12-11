@@ -7,7 +7,7 @@ import {
   useRef,
 } from "react";
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal, type IMarker } from "@xterm/xterm";
+import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { commands, type TerminalConfig } from "@/bindings";
 import {
@@ -32,15 +32,11 @@ import { useTerminalStore } from "@/terminal/terminal-store";
 import { terminalExitHub } from "@/terminal/terminal-event-hub";
 import { attachTerminalOutput } from "@/terminal/terminal-output-stream";
 import { TerminalStreamGate } from "@/terminal/terminal-stream-gate";
-import {
-  nextTerminalWriteFrame,
-  TerminalWriteQueue,
-} from "@/terminal/terminal-write-queue";
+import { TerminalWriteQueue } from "@/terminal/terminal-write-queue";
 import {
   queueTerminalFrame,
   wakeTerminalFrames,
 } from "@/terminal/terminal-frame-queue";
-import { holdTerminalResizeFrame } from "@/terminal/terminal-resize-frame";
 import { TerminalViewport } from "@/terminal/terminal-viewport";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
 import { terminalReveal } from "@/terminal/terminal-reveal";
@@ -57,19 +53,17 @@ interface TerminalViewProps {
   focused?: boolean;
   /** Whether the terminal is on the team's screen now. Coming back asks for its GPU renderer again, so it counts as seen. */
   inView?: boolean;
-  /** A node is being dragged to a new size. */
+  /** During a drag the terminal keeps its size and the card clips it; the size is fitted and sent once on release, because each resize reallocates the WebGL canvas and makes the agent redraw. */
   resizeLive?: boolean;
   onExit?: (exitCode: number | null) => void;
   className?: string;
 }
 
-const LIVE_RESIZE_MS = 120;
-
 interface Mounted {
   terminal: Terminal;
   /** Fits the screen to its box and tells the process the size, even when it did not change. */
   refit: () => void;
-  /** Marks an interactive resize and commits the last size when it ends. */
+  /** During a drag the terminal keeps its size and the card clips it; on release the size is fitted and sent once, because each resize reallocates the WebGL canvas and makes the agent redraw. */
   setResizing: (resizing: boolean) => void;
   /** WebGL is attached only while this terminal is the visible one. */
   webgl: WebglRendererSlot;
@@ -139,9 +133,7 @@ function mountTerminal(
   // Shown on the screen now: only a shown terminal follows the window, and the others fit when they are shown again.
   let shown = false;
   // The screen's cell is measured differently by each renderer: a renderer change refits, so the columns match it.
-  let resizeFrame: ReturnType<typeof holdTerminalResizeFrame>;
   const webgl = webglBudget.slotFor(terminal, terminalId, () => {
-    resizeFrame?.dispose();
     lastSize = null;
     if (!disposed && shown) requestFit(true);
   });
@@ -159,56 +151,8 @@ function mountTerminal(
   };
   syncSurface();
   let resizing = false;
-  let resizeTop: IMarker | undefined;
-  let followAfterResize = false;
-  let viewportFrame: number | undefined;
-  const cancelViewportScroll = () => {
-    if (viewportFrame === undefined) return;
-    cancelAnimationFrame(viewportFrame);
-    viewportFrame = undefined;
-  };
-  const scrollResizeViewport = (target: () => number) => {
-    const buffer = terminal.buffer.active;
-    const line = Math.min(target(), buffer.baseY);
-    if (buffer.type !== "normal" || line < 0 || buffer.viewportY === line)
-      return;
-    terminal.scrollToLine(line);
-    // The first scroll can still use the scrollbar position from before the resize.
-    if (buffer.viewportY !== line) terminal.scrollToLine(line);
-    if (buffer.viewportY === line) return;
-    // xterm updates the scrollbar's range with its next render.
-    viewportFrame = requestAnimationFrame(() => {
-      viewportFrame = undefined;
-      if (terminal.buffer.active.type === "normal" && target() >= 0)
-        terminal.scrollToLine(target());
-      terminal.refresh(0, terminal.rows - 1);
-    });
-  };
-  const releaseResizeTop = (preserveTop = false) => {
-    cancelViewportScroll();
-    const top = resizeTop?.line;
-    resizeTop?.dispose();
-    resizeTop = undefined;
-    if (followAfterResize)
-      scrollResizeViewport(() => terminal.buffer.active.baseY);
-    else if (preserveTop && top !== undefined) scrollResizeViewport(() => top);
-    followAfterResize = false;
-  };
-  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   const sendScreenSize = () => {
-    const send = () => sendSize({ cols: terminal.cols, rows: terminal.rows });
-    if (!resizing) send();
-    else
-      resizeTimer ??= setTimeout(() => {
-        resizeTimer = null;
-        send();
-      }, LIVE_RESIZE_MS);
-  };
-
-  const cancelResizeSend = () => {
-    if (resizeTimer === null) return;
-    clearTimeout(resizeTimer);
-    resizeTimer = null;
+    sendSize({ cols: terminal.cols, rows: terminal.rows });
   };
 
   // `attaching` is the first fit of a session: the session gets the screen's size even when it is the size it has.
@@ -234,74 +178,32 @@ function mountTerminal(
       lastSize = { width, height };
       if (firstFit && !sentToProcess) sendSize.forget();
       firstFit = false;
-      if (resizing) {
-        const size = fit.proposeDimensions();
-        if (size) {
-          const buffer = terminal.buffer.active;
-          const heightOnly = size.cols === terminal.cols;
-          const hasHistory =
-            buffer.type === "normal" && terminal.options.scrollback;
-          if (!heightOnly || !hasHistory) {
-            releaseResizeTop();
-            // Without history, shrinking would drop the top rows. The card
-            // clips the bottom until the application gets its final size.
-            if (heightOnly && size.rows < terminal.rows) return;
-          } else if (size.rows < terminal.rows && !resizeTop) {
-            // Track the first visible line even if xterm trims older history.
-            resizeTop = terminal.registerMarker(
-              buffer.viewportY - buffer.baseY - buffer.cursorY,
-            );
-            followAfterResize = buffer.viewportY === buffer.baseY;
-          }
-          // Keep the old paint available while xterm adopts the new dimensions.
-          terminal.resize(size.cols, size.rows);
-          if (resizeTop) {
-            cancelViewportScroll();
-            const marker = resizeTop;
-            scrollResizeViewport(() => marker.line);
-          }
-        }
-      } else {
-        fit.fit();
-        releaseResizeTop(true);
-        resizeFrame?.finish();
-      }
+      fit.fit();
       sendScreenSize();
     }
   };
 
-  const queueFitTask = () => {
-    // Resizing clears the canvas. Run between frames so xterm can redraw it before the next paint.
-    const task = setTimeout(() => {
-      pendingFit = null;
-      const force = forceFit;
-      forceFit = false;
-      fitIfVisible(force);
-    }, 0);
-    pendingFit = () => clearTimeout(task);
+  const cancelFit = () => {
+    pendingFit?.();
+    pendingFit = null;
+    forceFit = false;
   };
 
   const requestFit = (force = false) => {
     if (!shown || !sized || disposed) return;
-    if (resizing && webgl.attached && !resizeFrame?.ready) {
-      resizeFrame ??= holdTerminalResizeFrame(
-        terminal,
-        () => requestFit(),
-        () => {
-          resizeFrame = undefined;
-        },
-        () => viewportFrame === undefined,
-      );
+    if (resizing) {
+      cancelFit();
       return;
     }
     forceFit ||= force;
     if (pendingFit) return;
-    if (resizing) {
-      queueFitTask();
-      return;
-    }
     pendingFit = queueTerminalFrame(
-      queueFitTask,
+      () => {
+        pendingFit = null;
+        const force = forceFit;
+        forceFit = false;
+        fitIfVisible(force);
+      },
       () =>
         handlers.hasInputPriority()
           ? "input"
@@ -311,18 +213,12 @@ function mountTerminal(
       () => handlers.canPrepare(),
     );
   };
-  const cancelFit = () => {
-    pendingFit?.();
-    pendingFit = null;
-    forceFit = false;
-  };
 
   let disposed = false;
 
   // Everything written to the terminal goes through this queue, in order: the replay, the live output, the exit line.
   const output = new TerminalWriteQueue(
     (data, done) => terminal.write(data, done),
-    nextTerminalWriteFrame,
     inTeam
       ? (run) =>
           queueTerminalFrame(run, () =>
@@ -435,13 +331,9 @@ function mountTerminal(
     setResizing: (next) => {
       if (next === resizing) return;
       resizing = next;
-      cancelFit();
       if (resizing) {
-        cancelViewportScroll();
-        resizeFrame?.resume();
-        requestFit();
+        cancelFit();
       } else {
-        cancelResizeSend();
         requestFit(true);
       }
     },
@@ -453,9 +345,6 @@ function mountTerminal(
       shown = next;
       if (!shown) {
         cancelFit();
-        resizeFrame?.dispose();
-        cancelResizeSend();
-        releaseResizeTop();
         return;
       }
       requestFit();
@@ -467,11 +356,7 @@ function mountTerminal(
       disposed = true;
       cancelAttach?.();
       cancelFit();
-      cancelViewportScroll();
-      resizeTop?.dispose();
       output.clear();
-      resizeFrame?.dispose();
-      cancelResizeSend();
       observer.disconnect();
       releaseInputGuard();
       input.dispose();

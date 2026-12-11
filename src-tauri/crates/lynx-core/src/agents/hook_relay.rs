@@ -336,9 +336,9 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::agents::agent_monitor::AgentInput;
     use crate::agents::harness::HarnessId;
     use crate::agents::hook_hub::HookHub;
+    use crate::agents::hook_hub::HookReport;
     use crate::agents::hub_address::address_in;
     use crate::agents::hub_link::Endpoint;
 
@@ -361,7 +361,7 @@ mod tests {
         ));
 
         match inbox.recv_timeout(Duration::from_secs(2)) {
-            Ok(AgentInput::Hook { harness, payload }) => {
+            Ok(HookReport { harness, payload }) => {
                 assert_eq!(harness, HarnessId::Claude);
                 assert_eq!(payload["hook_event_name"], "UserPromptSubmit");
             }
@@ -395,7 +395,7 @@ mod tests {
         ));
         assert!(matches!(
             inbox.recv_timeout(Duration::from_secs(2)),
-            Ok(AgentInput::Hook { .. })
+            Ok(HookReport { .. })
         ));
 
         // The folder's token is replaced: the old token is refused, the new variables are accepted.
@@ -420,7 +420,7 @@ mod tests {
         ));
         assert!(matches!(
             inbox.recv_timeout(Duration::from_secs(2)),
-            Ok(AgentInput::Hook { .. })
+            Ok(HookReport { .. })
         ));
     }
 
@@ -447,7 +447,7 @@ mod tests {
 
         assert!(matches!(
             inbox.recv_timeout(Duration::from_secs(2)),
-            Ok(AgentInput::Hook { .. })
+            Ok(HookReport { .. })
         ));
     }
 

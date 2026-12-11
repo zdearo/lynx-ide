@@ -52,19 +52,3 @@ pub(super) fn call<T: DeserializeOwned>(
         })
         .map_err(|error| error.to_string())
 }
-
-pub(super) fn worker_worktree(
-    host: &RemoteHost,
-    checkout: &RemoteCheckout,
-    name: &str,
-) -> Result<RemoteCheckout, String> {
-    let path = Path::new(&checkout.path).parent().unwrap().join(name);
-    call(
-        host,
-        checkout,
-        Operation::CreateWorktree {
-            path: path.to_str().unwrap().into(),
-            branch: name.into(),
-        },
-    )
-}

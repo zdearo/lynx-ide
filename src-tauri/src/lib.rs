@@ -15,7 +15,7 @@ mod links;
 mod orchestration;
 mod performance;
 mod persistence;
-mod private_file;
+use lynx_core::private_file;
 mod process;
 mod pull_request;
 mod remote;

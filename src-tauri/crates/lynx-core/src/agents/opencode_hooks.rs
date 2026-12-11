@@ -153,7 +153,6 @@ mod tests {
     use super::*;
     use crate::agents::activity::{AgentActivity, AgentStatus};
     use crate::agents::hook_install::HookInstallState;
-    use crate::orchestration::agent_wake::free_to_type;
 
     const EXE: &str = "/opt/lynx/lynx-ide";
 
@@ -207,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_worker_can_take_new_input_only_after_confirmed_idle() {
+    fn the_session_tracks_confirmed_and_unknown_status() {
         let mut activity = AgentActivity::default();
         let mut on_status = |status: &str| {
             let event = json!({
@@ -218,16 +217,12 @@ mod tests {
         };
         let busy = on_status("busy");
         assert_eq!(busy, Some(AgentStatus::Working));
-        assert!(!free_to_type(busy, false));
         let done = on_status("idle");
         assert_eq!(done, Some(AgentStatus::Done));
-        assert!(free_to_type(done, false));
-        assert!(!free_to_type(done, true));
         assert_eq!(
             activity.on_hook(HookEvent::Unconfirmed),
             Some(AgentStatus::Unknown)
         );
-        assert!(!free_to_type(Some(AgentStatus::Unknown), false));
     }
 
     #[test]

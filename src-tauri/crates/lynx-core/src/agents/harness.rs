@@ -85,6 +85,8 @@ fn program_name(path: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+pub const CODEX_TUI_FLAG: &str = "--codex-tui";
+
 /// Programs that run a script, so the script is what names the agent: `node .../claude`.
 const RUNTIMES: &[&str] = &[
     "node", "nodejs", "bun", "deno", "python", "python3", "sh", "bash", "zsh", "dash",
@@ -95,10 +97,7 @@ const RUNTIMES: &[&str] = &[
 pub fn harness_of_job(argv: &[String]) -> Option<HarnessId> {
     let program = argv.first()?;
     // The local App Server and TUI run under Lynx's foreground terminal job.
-    if argv
-        .get(1)
-        .is_some_and(|arg| arg == super::codex_app_server::FLAG)
-    {
+    if argv.get(1).is_some_and(|arg| arg == CODEX_TUI_FLAG) {
         return Some(HarnessId::Codex);
     }
     if let Some(harness) = harness_of_program(program) {

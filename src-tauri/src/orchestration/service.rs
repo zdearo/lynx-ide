@@ -84,6 +84,7 @@ pub struct FirstPrompt {
     pub argument: String,
     pub shown: String,
     pub echoed: bool,
+    pub windows: bool,
 }
 
 /// What the rules need from the rest of the app.
@@ -103,12 +104,14 @@ pub trait WorkerHost: Send + Sync + 'static {
             argument: quote_for_shell(&instruction, cfg!(windows)),
             shown: instruction,
             echoed: true,
+            windows: cfg!(windows),
         }
     }
-    /// The line that starts an agent, with the launch mode and arguments Settings hold for it, and the effort the
+    /// The line that starts an agent in the target worktree, with its launch mode and the effort the
     /// call names. `unattended` says nobody watches its terminal, so it must not stop to ask for permissions.
     fn launch_line(
         &self,
+        worktree: &str,
         harness: HarnessId,
         unattended: bool,
         effort: Option<AgentEffort>,
@@ -122,31 +125,14 @@ pub trait WorkerHost: Send + Sync + 'static {
     fn agent_on(&self, _harness: HarnessId) -> bool {
         true
     }
-    /// Validates a remote harness on the selected host. None is a local worktree.
-    fn remote_agent_available(
-        &self,
-        _worktree: &str,
-        _harness: HarnessId,
-    ) -> Result<Option<()>, String> {
-        Ok(None)
+    /// Ensures hooks and CLI tools are available where the agent will run.
+    fn ensure_agent(&self, _worktree: &str, harness: HarnessId) -> Result<bool, String> {
+        Ok(self.agent_on(harness))
     }
-    /// Starts a remote interactive worker without creating a local prompt file/shell.
-    fn start_remote(
-        &self,
-        _member_id: &str,
-        _worktree: &str,
-        _launch: crate::remote::worker::WorkerLaunch<'_>,
-    ) -> Result<Option<String>, String> {
-        Ok(None)
-    }
-    /// Starts consuming worker signals after its Team row and initial snapshot are registered.
-    fn worker_connected(&self, _session: &str) {}
-    /// Reattaches a known worker's event relay, not its process or initial prompt.
-    fn restore_remote_worker(
-        &self,
-        _session: &crate::terminal::terminal_session::TerminalInfo,
-        _harness: HarnessId,
-    ) {
+    /// Prepares the first prompt in the worker's own environment.
+    fn prepare_prompt(&self, _worktree: &str, text: &str) -> Result<FirstPrompt, String> {
+        let path = self.prompt_file(text)?;
+        Ok(self.first_prompt(&path, text))
     }
     /// Types `text` into the session and presses Enter, to answer an agent that waits.
     fn send(&self, _session: &str, _text: &str) -> Result<(), String> {
@@ -765,18 +751,18 @@ impl Orchestration {
         self.host
             .allow_start(caller, worktree)
             .map_err(OrchestrationError::Host)?;
+        if let Some(model) = model {
+            check_model(harness, model)?;
+        }
         // A worker reports through Lynx's tools, which come with the agent's hooks: without them it cannot finish.
-        let remote = self
+        if !self
             .host
-            .remote_agent_available(worktree, harness)
-            .map_err(OrchestrationError::Host)?;
-        if remote.is_none() && !self.host.agent_on(harness) {
+            .ensure_agent(worktree, harness)
+            .map_err(OrchestrationError::Host)?
+        {
             return Err(OrchestrationError::AgentOff(
                 harness_name(harness).to_owned(),
             ));
-        }
-        if let Some(model) = model {
-            check_model(harness, model)?;
         }
         Ok(())
     }
@@ -821,76 +807,25 @@ impl Orchestration {
         self.host
             .allow_start(caller, &execution)
             .map_err(OrchestrationError::Host)?;
-        let remote = crate::remote::workspace_view::worktree_id_for_key(&execution)
-            .map_err(OrchestrationError::Host)?
-            .is_some();
-        if remote {
-            let text = sanitize(&role.as_deref().map_or_else(
-                || task.clone(),
-                |role| format!("Your role:\n{role}\n\n{task}"),
-            ));
-            // Capture before the host starts: a fast worker can edit files before
-            // the terminal is returned. Start the relay only after Team binds it.
-            let turn = self.capture_turn(member, &execution);
-            let session = self
-                .host
-                .start_remote(
-                    &member.id,
-                    &execution,
-                    crate::remote::worker::WorkerLaunch {
-                        harness,
-
-                        unattended,
-                        effort: setup.effort,
-                        model: setup.model.as_deref(),
-                        prompt: &text,
-                    },
-                )
-                .map_err(OrchestrationError::Host)?
-                .ok_or_else(|| {
-                    OrchestrationError::Host("The host cannot start an SSH worker.".to_owned())
-                })?;
-            if let Err(error) = self
-                .team
-                .start_worker(&member.id, harness, &session, &execution, caller)
-            {
-                self.host.stop(&session);
-                return Err(error.into());
-            }
-            self.turns
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(member.id.clone(), turn);
-            self.new_task(&member.id);
-            self.host.worker_connected(&session);
-            if harness == HarnessId::Opencode {
-                self.host.submit_when_shown(&session, &text, false);
-            }
-            self.host.changed();
-            return Ok(WorkerStart {
-                member_id: member.id.clone(),
-                harness,
-                session_id: session,
-                worktree_path: execution,
-            });
-        }
         let text = worker_prompt(harness, role.as_deref(), &task);
-        let prompt = self
+        let first = self
             .host
-            .prompt_file(&text)
+            .prepare_prompt(&execution, &text)
             .map_err(OrchestrationError::Host)?;
         // A bot does not watch its workers' terminals, so they never stop to ask for permissions.
-        let line = self.host.launch_line(harness, unattended, setup.effort);
+        let line = self
+            .host
+            .launch_line(&execution, harness, unattended, setup.effort);
         // Nobody answers an unattended worker's first-run prompts, so its settings turn them off.
         let line = match unattended_settings(harness) {
             Some(settings) if unattended => format!(
                 "{line} --settings {}",
-                quote_for_shell(settings, cfg!(windows))
+                quote_for_shell(settings, first.windows)
             ),
             _ => line,
         };
-        let first = self.host.first_prompt(&prompt, &text);
         let command = agent_command(harness, &line, &first.argument, setup.model.as_deref());
+        let turn = self.capture_turn(member, &execution);
         let session = self
             .host
             .start(&member.id, &execution, &command)
@@ -907,7 +842,10 @@ impl Orchestration {
             self.host
                 .submit_when_shown(&session, &first.shown, first.echoed);
         }
-        self.open_turn(member, &execution);
+        self.turns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(member.id.clone(), turn);
         self.new_task(&member.id);
         self.host.changed();
         Ok(WorkerStart {
@@ -968,25 +906,10 @@ impl Orchestration {
             .execution_worktree
             .as_deref()
             .unwrap_or(&member.worktree);
-        let remote = crate::remote::workspace_view::worktree_id_for_key(worktree)
-            .map_err(OrchestrationError::Host)?
-            .is_some();
-        let text = if remote {
-            let body = role.as_deref().map_or(task_for_worker.clone(), |role| {
-                format!("Your role:\n{role}\n\n{task_for_worker}")
-            });
-            sanitize(&format!(
-                "{body}\n\n{}",
-                crate::remote::worker::REPORT_INSTRUCTIONS
-            ))
-        } else {
-            worker_prompt(harness, role.as_deref(), &task_for_worker)
-        };
-        if remote {
-            self.host
-                .allow_start(caller, worktree)
-                .map_err(OrchestrationError::Host)?;
-        }
+        let text = worker_prompt(harness, role.as_deref(), &task_for_worker);
+        self.host
+            .allow_start(caller, worktree)
+            .map_err(OrchestrationError::Host)?;
         self.wait_until_ready(session)?;
         self.host
             .send_pasted(session, &text)
@@ -1203,28 +1126,6 @@ impl Orchestration {
         outcome: Outcome,
         summary: &str,
     ) -> Result<(), OrchestrationError> {
-        self.report_inner(worker_session, outcome, summary, None)
-    }
-
-    pub(crate) fn report_ssh_worker(
-        &self,
-        session: &str,
-        outcome: Outcome,
-        summary: &str,
-        event: u64,
-    ) -> Result<(), OrchestrationError> {
-        let identity = format!("lynx/ssh-worker/report/{session}/{event}");
-        let key = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, identity.as_bytes()).to_string();
-        self.report_inner(session, outcome, summary, Some(key))
-    }
-
-    fn report_inner(
-        &self,
-        worker_session: &str,
-        outcome: Outcome,
-        summary: &str,
-        dedup_key: Option<String>,
-    ) -> Result<(), OrchestrationError> {
         self.ensure_enabled()?;
         let worker = self
             .team
@@ -1238,38 +1139,16 @@ impl Orchestration {
         if worker.dispatch_state != Some(DispatchState::Running) {
             return Err(OrchestrationError::WorkerStopped);
         }
-        if dedup_key.is_some()
-            && !worker.execution_worktree.as_deref().is_some_and(|key| {
-                crate::remote::workspace_view::worktree_id_for_key(key)
-                    .is_ok_and(|ssh| ssh.is_some())
-            })
-        {
-            return Err(OrchestrationError::NotAWorker);
-        }
         let summary = summary.trim();
         if summary.is_empty() || summary.chars().count() > MAX_REPORT_CHARS {
             return Err(OrchestrationError::InvalidText(format!(
                 "a report needs a summary of 1 to {MAX_REPORT_CHARS} characters"
             )));
         }
-        if let Some(key) = &dedup_key
-            && self
-                .team
-                .messages_of(&worker.id)?
-                .iter()
-                .any(|message| &message.id == key)
-        {
-            return Ok(());
-        }
         let waiting = self.team.waiting_queries_of(&worker.id)?;
         if let Some(query) = member_queries::answered_by(&waiting, summary) {
             let id = query.id.clone();
             return self.answer_question(&worker, &id, summary);
-        }
-        // Retrying a confirmed question answer after a connection came back
-        // must not record it as the result of a newer assignment.
-        if dedup_key.is_some() && summary.starts_with("[q-") {
-            return Ok(());
         }
         if worker.task_state != Some(TaskState::Running) {
             return Err(OrchestrationError::AlreadyReported(
@@ -1286,7 +1165,7 @@ impl Orchestration {
         };
         let changes = self.close_turn(&worker.id);
         let message = TeamMessage {
-            id: dedup_key.unwrap_or_else(new_id),
+            id: new_id(),
             member_id: worker.id.clone(),
             kind: outcome.message_kind(),
             body: followed_by(summary, &held),
@@ -1604,14 +1483,7 @@ impl Orchestration {
                 );
             }
             (None, Some(AgentStatus::Done)) if self.host.ready_for_input(session) => {
-                let mut reminder = report_request(&waiting);
-                if worker
-                    .execution_worktree
-                    .as_deref()
-                    .is_some_and(|key| key.starts_with("lynx-ssh:"))
-                {
-                    reminder.push_str(" On this host use the shell command `lynx-report done 'answer'` instead of the local lynx_report tool.");
-                }
+                let reminder = report_request(&waiting);
                 if let Err(error) = self.host.send_pasted(session, &reminder) {
                     // Nothing was typed, so the reminder is not spent: the next check tries again.
                     log::error!("could not remind {} of its answers: {error}", worker.id);
@@ -2318,72 +2190,6 @@ impl Orchestration {
             Some(worker) => self.notice_worker(worker),
             None => Ok(()),
         }
-    }
-
-    pub(crate) fn owns_worker_session(&self, session: &str, worktree: &str) -> bool {
-        self.team.members().is_ok_and(|members| {
-            members.iter().any(|member| {
-                member.session_id.as_deref() == Some(session)
-                    && member.execution_worktree.as_deref() == Some(worktree)
-                    && member.parent_id.is_some()
-                    && member.dispatch_state == Some(DispatchState::Running)
-            })
-        })
-    }
-
-    pub(crate) fn remote_terminal_attached(
-        &self,
-        session: &crate::terminal::terminal_session::TerminalInfo,
-    ) {
-        let Ok(members) = self.team.members() else {
-            return;
-        };
-        if let Some(harness) = members
-            .iter()
-            .find(|member| {
-                member.session_id.as_deref() == Some(session.id.as_str())
-                    && member.execution_worktree.as_deref() == Some(session.worktree_path.as_str())
-                    && member.parent_id.is_some()
-                    && member.dispatch_state == Some(DispatchState::Running)
-            })
-            .and_then(|member| member.harness)
-        {
-            self.host.restore_remote_worker(session, harness);
-        }
-    }
-
-    pub(crate) fn remote_worker_exited(
-        &self,
-        session: &str,
-        code: i32,
-    ) -> Result<(), OrchestrationError> {
-        let _noticing = self.noticing.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(worker) = self.team.members()?.into_iter().find(|member| {
-            member.session_id.as_deref() == Some(session)
-                && member.parent_id.is_some()
-                && member.dispatch_state == Some(DispatchState::Running)
-        }) else {
-            return Ok(());
-        };
-        self.team
-            .set_dispatch_state(&worker.id, DispatchState::Stopped)?;
-        if worker.task_state == Some(TaskState::Running) {
-            self.team.set_task_state(&worker.id, TaskState::Failed)?;
-            let changes = self.close_turn(&worker.id);
-            let text = format!(
-                "The SSH worker's agent exited ({code}) without a task report. Its terminal output is still available."
-            );
-            let note = self.note(
-                &worker,
-                MessageKind::NoReport,
-                &followed_by(&text, &self.held_back_by(&worker)?),
-            )?;
-            self.attach_changes(&note, changes);
-        }
-        let waiting = self.team.waiting_queries_of(&worker.id)?;
-        self.end_questions(&waiting, "its SSH worker exited")?;
-        self.host.changed();
-        Ok(())
     }
 
     /// Says what a running worker shows: it waits for an answer, it ended, or its turn ended without a report. A wait

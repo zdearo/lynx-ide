@@ -2763,6 +2763,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ignore",
+ "log",
+ "lynx-pty-daemon",
  "notify",
  "rustix",
  "serde",
@@ -2771,6 +2773,8 @@ dependencies = [
  "specta",
  "tempfile",
  "thiserror 2.0.21",
+ "toml_edit 0.25.17+spec-1.1.0",
+ "uuid",
 ]
 
 [[package]]

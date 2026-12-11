@@ -1,12 +1,17 @@
+use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
+use lynx_core::agents::hook_hub::HookHub;
+use lynx_core::changes::turn_changes;
 use lynx_core::changes::{branch_sync, change_staging, commit_changes, commit_history, file_diff};
 use lynx_core::error::WorktreeError;
 use lynx_core::files::{
     directory_listing, file_content, file_image, file_navigation, files_error::FilesError,
 };
+use lynx_core::git::GitError;
 use lynx_core::git::git_command::git;
+use lynx_core::git::land::land_branch_with;
 use lynx_core::pull_request::{
     github_remote::GitHubRemoteError, pull_request_actions, pull_request_create,
     pull_request_discussion, pull_request_files, pull_request_logs, pull_request_lookup,
@@ -15,11 +20,11 @@ use lynx_core::watching;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{FailureKind as Kind, Operation, Request, RpcFailure};
+use super::{FailureKind as Kind, Operation, RemoteCheckout, Request, RpcFailure};
 use crate::checkout::{self, CheckoutError};
 use crate::terminal_daemon;
 
-pub(crate) fn dispatch(request: Request) -> Result<Value, RpcFailure> {
+pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFailure> {
     match request {
         Request::Inspect { path } => value(checkout::inspect(&path)?),
         Request::Clone { origin } => value(checkout::acquire(&origin, None, None, None)?),
@@ -37,19 +42,33 @@ pub(crate) fn dispatch(request: Request) -> Result<Value, RpcFailure> {
         Request::Worktree {
             checkout,
             operation,
-        } => worktree(checkout::bound(&checkout)?, operation),
+        } => worktree(&checkout, operation),
         Request::TerminalCreate {
             session,
             cwd,
             program,
             args,
-            env,
+            mut env,
             cols,
             rows,
         } => {
             if cols == 0 || rows == 0 {
                 return Err(refused("Terminal size must be above zero."));
             }
+            env.retain(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "LYNX_SESSION_ID"
+                        | "LYNX_HOOK_SOCKET"
+                        | "LYNX_HOOK_TOKEN"
+                        | lynx_pty_daemon::client::DIR_ENV
+                )
+            });
+            env.extend(hub.session_env(&session));
+            env.push((
+                lynx_pty_daemon::client::DIR_ENV.to_owned(),
+                terminal_daemon::dir().to_string_lossy().into_owned(),
+            ));
             let pid = terminal_daemon::create(&session, &cwd, &program, &args, &env, cols, rows)
                 .map_err(internal)?;
             Ok(json!({ "pid": pid }))
@@ -59,6 +78,19 @@ pub(crate) fn dispatch(request: Request) -> Result<Value, RpcFailure> {
             Ok(Value::Null)
         }
         Request::TerminalList => value(terminal_daemon::list().map_err(internal)?),
+        Request::EnsureAgent { harness } => {
+            if !hub.status().listening {
+                return Err(internal(hub.status().reason.unwrap_or_else(|| {
+                    "Agent hooks are unavailable on the host.".into()
+                })));
+            }
+            super::agent::ensure(harness).map_err(|error| refused(&error))?;
+            Ok(Value::Null)
+        }
+        Request::PreparePrompt { text } => {
+            let path = super::agent::write_prompt(&text).map_err(internal)?;
+            Ok(json!({ "path": path, "shell": terminal_daemon::host_shell() }))
+        }
     }
 }
 
@@ -69,8 +101,14 @@ fn internal(message: String) -> RpcFailure {
     }
 }
 
-fn worktree(root: &Path, operation: Operation) -> Result<Value, RpcFailure> {
+fn worktree(checkout: &RemoteCheckout, operation: Operation) -> Result<Value, RpcFailure> {
+    let root = checkout::bound(checkout)?;
     match operation {
+        Operation::Land { from } => value(land(&from, checkout, root)?),
+        Operation::BeginTurn => value(turn_changes::capture(root, &BTreeSet::new())?),
+        Operation::EndTurn { begin, window } => {
+            value(turn_changes::summarize(root, &begin, window)?)
+        }
         Operation::CreateWorktree { path, branch } => {
             value(checkout::create(root, &path, &branch)?)
         }
@@ -349,7 +387,55 @@ fn push_current(root: &Path, force: bool) -> Result<(), RpcFailure> {
     Ok(())
 }
 
-fn check_pull(root: &Path) -> Result<(), RpcFailure> {
+fn land(from: &RemoteCheckout, into: &RemoteCheckout, target: &Path) -> Result<String, RpcFailure> {
+    let source = checkout::bound(from)?;
+    if from.git_identity != into.git_identity
+        || from.git_common_dir != into.git_common_dir
+        || source == target
+    {
+        return Err(refused(
+            "Landing requires two distinct worktrees in the same repository.",
+        ));
+    }
+    for root in [source, target] {
+        require_idle_git(root)?;
+    }
+    match git(target)
+        .args([
+            "config",
+            "--name-only",
+            "--get-regexp",
+            r"^merge\..*\.driver$",
+        ])
+        .run()
+    {
+        Ok(_) => {
+            return Err(refused(
+                "This worktree has a custom merge driver. Land the worker from its SSH terminal.",
+            ));
+        }
+        Err(GitError::Failed { stderr, .. }) if stderr.is_empty() => {}
+        Err(error) => return Err(error.into()),
+    }
+    let source_options = checkout::worktree_git_options(source)?;
+    let target_options = checkout::worktree_git_options(target)?;
+    land_branch_with(source, target, |path, args| {
+        let options = if path == source {
+            &source_options
+        } else {
+            &target_options
+        };
+        git(path)
+            .args(options)
+            .args(["-c", "protocol.allow=never", "-c", "merge.autoStash=false"])
+            .args(args)
+            .timeout(std::time::Duration::from_secs(35))
+            .run()
+    })
+    .map_err(|error| refused(&error.to_string()))
+}
+
+fn require_idle_git(root: &Path) -> Result<(), RpcFailure> {
     for marker in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -358,12 +444,17 @@ fn check_pull(root: &Path) -> Result<(), RpcFailure> {
         "rebase-merge",
     ] {
         let marker = git(root).args(["rev-parse", "--git-path", marker]).run()?;
-        if root.join(marker).exists() {
+        if root.join(marker).symlink_metadata().is_ok() {
             return Err(refused(
-                "Finish the existing Git operation on the host before pulling.",
+                "Finish the existing Git operation on the host first.",
             ));
         }
     }
+    Ok(())
+}
+
+fn check_pull(root: &Path) -> Result<(), RpcFailure> {
+    require_idle_git(root)?;
     if !watching::read_changes(root)?.0.is_empty() {
         return Err(refused(
             "Commit or stash the remote worktree's changes before pulling.",

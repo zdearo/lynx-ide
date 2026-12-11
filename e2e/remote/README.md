@@ -25,8 +25,6 @@ python3 e2e/remote/ssh-fixture.py --dir "$fixture/hosts" --allow-dev-servers --a
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
 # Aguarde a criação de "$fixture/hosts/fixture.json".
-install -m 755 e2e/remote/fixture-worker.py "$fixture/hosts/bin/claude"
-install -m 755 e2e/remote/fixture-worker.py "$fixture/hosts/bin/codex"
 export PATH="$fixture/hosts/bin:$PATH"
 export LYNX_REMOTE_FIXTURE="$fixture/hosts/fixture.json"
 export LYNX_REMOTE_SSH_FIXTURE="$LYNX_REMOTE_FIXTURE"
@@ -34,7 +32,7 @@ export CHROME_PATH=/caminho/chromium
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib remote:: -- --ignored --test-threads=1 --nocapture
 ```
 
-Os testes mutam e desconectam os hosts temporários, então devem rodar em série. O origin local aceita leitura por padrão; `--allow-git-write` permite testar commit e push nesse origin descartável. Os executáveis de teste emitem os eventos locais de Claude e Codex sem acessar APIs nem contas reais.
+Os testes mutam e desconectam os hosts temporários, então devem rodar em série. O origin local aceita leitura por padrão; `--allow-git-write` permite testar commit e push nesse origin descartável.
 O caso Vite navega por dois túneis reais, salva um arquivo via SSH e verifica
 que a página certa recebe a atualização via WebSocket sem recarregar. Depois,
 derruba só um SSH e confirma que o túnel retoma no mesmo endereço, preserva
@@ -82,28 +80,12 @@ saídas perdidas pelo número de sequência. Em produção não há tmux.
 
 ### Workers do Team
 
-Com os executáveis de teste instalados conforme o primeiro bloco, rode apenas a
-integração do worker ou a bateria do orquestrador:
+O caso stdio usa um Codex simulado com os hooks realmente instalados no perfil descartável. Confere o status, `lynx_report` e `browser_snapshot` pelo canal, a resposta na CLI, o resumo de mudanças e o Land. A bateria da orquestração cobre o lançamento e o relatório pelo caminho comum.
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib \
-  remote::worker::tests -- --ignored --test-threads=1
+cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-server --test stdio   stdio_worker_uses_installed_codex_hooks_and_the_normal_cli
 cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib orchestration::service_tests
 ```
-
-O teste SSH usa CLIs simulados em terminais persistentes. Confere que dois
-workers no mesmo host usam uma conexão de eventos, que um consumidor atrasado
-não bloqueia o outro, que outro host continua recebendo eventos durante a queda
-e que os relatórios produzidos offline chegam depois da reconexão. As
-confirmações só são enviadas após o processamento e o orquestrador deduplica
-relatórios reentregues. Um segundo teste cobre um worker aberto antes do novo
-protocolo.
-
-O relay espera notificações de uma fila local (FIFO), sem abrir porta adicional.
-Há uma varredura local infrequente de recuperação caso o processo grave no
-SQLite e caia antes de sinalizar. Workers criados na versão anterior não
-sinalizam; até serem reiniciados, só esses workers são verificados localmente
-pelo relay, pelo mesmo canal SSH.
 
 ## Preparação inicial de hosts
 

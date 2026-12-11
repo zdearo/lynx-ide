@@ -66,7 +66,14 @@ fn real_host_terminal_survives_the_server_dying() {
     let (alias, host) = real_host();
     let endpoint = server_fixture::endpoint(&host).unwrap();
     let id = format!("real-host-{}", uuid::Uuid::new_v4().simple());
-    let mut process = remote_pty::spawn(&endpoint, &id, "/tmp", 80, 24, &[]).unwrap();
+    let mut process = remote_pty::spawn(
+        &endpoint,
+        &id,
+        "/tmp",
+        (80, 24),
+        &crate::agents::hook_hub::HookHub::disabled(),
+    )
+    .unwrap();
     // The typed line is echoed too: build the marker in the shell so only the output has it whole.
     process
         .writer

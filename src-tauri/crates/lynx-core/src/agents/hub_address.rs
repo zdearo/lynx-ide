@@ -5,11 +5,11 @@
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 
-#[cfg(all(windows, test))]
+#[cfg(all(windows, any(test, feature = "test-support")))]
 use super::hook_hub::PORT_ENV;
 #[cfg(unix)]
 use super::hook_hub::SOCKET_ENV;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, test, feature = "test-support"))]
 use super::hook_hub::TOKEN_ENV;
 #[cfg(windows)]
 use super::hub_file;
@@ -40,7 +40,7 @@ pub fn current() -> Option<HubAddress> {
 }
 
 /// The address a session's variables name. Empty values count as missing.
-#[cfg(any(unix, test))]
+#[cfg(any(unix, test, feature = "test-support"))]
 pub fn from_variables(find: impl Fn(&str) -> Option<String>) -> Option<HubAddress> {
     let token = find(TOKEN_ENV).filter(|token| !token.is_empty())?;
     #[cfg(unix)]
@@ -73,7 +73,7 @@ pub fn token_for(home: &Path) -> String {
 }
 
 /// Lets a test read the address a session was given, the same way a relay does.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn address_in(env: &[(String, String)]) -> HubAddress {
     from_variables(|name| {
         env.iter()

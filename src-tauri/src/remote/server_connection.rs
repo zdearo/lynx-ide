@@ -88,6 +88,7 @@ impl Servers {
         Ok(Arc::clone(endpoints.entry(host.id.clone()).or_insert_with(
             || {
                 Arc::new(Endpoint {
+                    id: host.id.clone(),
                     alias: host.alias.clone(),
                     directory: host.server_directory.clone(),
                     resources: self.resources.clone(),
@@ -136,6 +137,7 @@ struct Slot {
 }
 
 pub(crate) struct Endpoint {
+    id: String,
     alias: String,
     directory: Option<String>,
     resources: PathBuf,
@@ -248,7 +250,7 @@ impl Endpoint {
 
     fn open(&self, slot: &mut Slot) -> Result<Connection, ConnectionError> {
         if let Some(path) = &slot.installed {
-            match Connection::start(&self.alias, path, &self.status) {
+            match Connection::start(&self.alias, path, &self.id, &self.status) {
                 Ok(connection) => return Ok(connection),
                 Err(error @ ConnectionError::Protocol(ProtocolError::Version { .. })) => {
                     return Err(error);
@@ -261,7 +263,7 @@ impl Endpoint {
             self.directory.as_deref(),
             Path::new(&self.resources),
         )?;
-        let connection = Connection::start(&self.alias, &path, &self.status)?;
+        let connection = Connection::start(&self.alias, &path, &self.id, &self.status)?;
         slot.installed = Some(path);
         Ok(connection)
     }
@@ -342,11 +344,13 @@ impl Connection {
     fn start(
         alias: &str,
         path: &str,
+        host_id: &str,
         status: &Arc<Mutex<Status>>,
     ) -> Result<Self, ConnectionError> {
         let launch = format!(
-            "exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GH_REPO -u GH_HOST -u GH_DEBUG -u GH_FORCE_TTY -u GH_PAGER -u PAGER {} --stdio",
+            "exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS -u GH_REPO -u GH_HOST -u GH_DEBUG -u GH_FORCE_TTY -u GH_PAGER -u PAGER {} --stdio {}",
             ssh::shell_word(path),
+            ssh::shell_word(host_id),
         );
         let mut child = SshChild(
             server_install::server_command(alias, &launch)
@@ -566,13 +570,9 @@ impl Connection {
                                 }
                             }
                             (channel, Message::Event(event)) if channel != 0 => {
-                                match pending.streams.get(&channel) {
-                                    // A full queue drops the event: watch bursts coalesce, and a
-                                    // terminal supervisor drains into an unbounded reader.
-                                    Some(events) => {
-                                        let _ = events.try_send(event);
-                                    }
-                                    None => break,
+                                // A late event can arrive after its stream was detached.
+                                if let Some(events) = pending.streams.get(&channel) {
+                                    let _ = events.try_send(event);
                                 }
                             }
                             _ => break,

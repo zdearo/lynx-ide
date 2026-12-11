@@ -12,9 +12,11 @@ Exemplo: PR aberto ou atualizado para `main`, label `review`: “Leia os arquivo
 
 ## Campos de webhook personalizado
 
-Com uma conexão **Webhook**, abra **Webhook payload**. Em **Filters**, todas as condições precisam combinar: Equals e Does not equal comparam valores tipados sem converter texto em número ou booleano; campo ausente não combina com nenhum deles. Exists inclui campos presentes mesmo se forem `null`, objetos ou arrays. Em **Context**, marque separadamente apenas os campos escalares que o bot deve receber. Usar um campo no filtro não o inclui no contexto.
+Com uma conexão **Webhook**, abra **Webhook payload**. Em **Example**, cole um JSON de exemplo para selecionar os campos pelo nome. **Continue without example** permite digitar caminhos JSON Pointer, como `/deploy/status`, em vez de escolher da lista. O exemplo não é salvo nem enviado.
 
-Em **Preview**, cole um JSON de exemplo, volte aos filtros ou contexto para escolher os campos da lista e confira se o gatilho rodaria e quais dados iria receber. O JSON de exemplo não é salvo nem enviado. O bot recebe os escalares como dados do evento, separados da instrução do dono; eles não concedem acesso a ferramentas nem a projetos. O relay atualizado avalia o payload assinado sem armazenar o corpo cru. Gatilhos sem campos configurados continuam funcionando com relay antigo.
+Em **Filters**, todas as condições precisam combinar: Equals e Does not equal comparam valores tipados sem converter texto em número ou booleano; campo ausente não combina com nenhum deles. Exists inclui campos presentes mesmo se forem `null`, objetos ou arrays. Em **Context**, selecione apenas os campos escalares que o bot deve receber. Usar um campo no filtro não o inclui no contexto. Ao trocar o exemplo, os campos que já foram selecionados ficam visíveis, mesmo quando o novo JSON não os contém.
+
+Em **Preview**, veja separadamente se o gatilho rodaria e o que o bot receberia. No modo manual, você pode colar um exemplo aqui só para testar, sem mudar o modo de edição. O bot recebe os escalares como dados do evento, separados da instrução do dono; eles não concedem acesso a ferramentas nem a projetos. O relay atualizado avalia o payload assinado sem armazenar o corpo cru. Gatilhos sem campos configurados continuam funcionando com relay antigo.
 
 Se o relay estiver fora do ar ao pausar ou editar, o bot para de aceitar novos eventos daquela revisão imediatamente. O Lynx avisa que a limpeza remota está pendente, tenta de novo e não reprocessa entregas retidas após reabilitar.
 

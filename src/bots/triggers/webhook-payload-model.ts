@@ -140,6 +140,16 @@ export function webhookSamplePaths(
   return paths;
 }
 
+export function guidedContextFields(
+  discovered: readonly string[],
+  selected: readonly string[],
+) {
+  const found = new Set(discovered);
+  return [
+    ...new Set([...selected.filter((path) => !found.has(path)), ...discovered]),
+  ].map((path) => ({ path, present: found.has(path) }));
+}
+
 export function previewWebhookPayload(
   payload: Record<string, unknown>,
   config: WebhookPayloadConfig | null | undefined,

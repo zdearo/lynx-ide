@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { WebhookPayloadConfig } from "@/bindings";
 import {
+  guidedContextFields,
   parseWebhookSample,
   pathInExampleLabel,
   previewWebhookPayload,
@@ -123,5 +124,18 @@ describe("generic webhook payload preview", () => {
         contextPaths: ["/duplicate", "/duplicate"],
       }),
     ).toBe(false);
+  });
+  it("keeps saved selections when an example omits them without duplicating choices", () => {
+    const discovered = webhookSamplePaths(
+      { deploy: { status: "failed", service: "api", metadata: {} } },
+      true,
+    );
+    expect(
+      guidedContextFields(discovered, ["/deploy/version", "/deploy/service"]),
+    ).toEqual([
+      { path: "/deploy/version", present: false },
+      { path: "/deploy/status", present: true },
+      { path: "/deploy/service", present: true },
+    ]);
   });
 });

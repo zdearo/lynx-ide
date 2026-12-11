@@ -15,7 +15,7 @@ import {
 import { toast } from "sonner";
 
 import type { BotSummary, ChannelSummary } from "@/bindings";
-import { BotInspectorSplitter } from "@/bots/BotInspectorSplitter";
+import { BotInspectorDock } from "@/bots/BotInspectorDock";
 import { BotAvatar } from "@/bots/BotAvatar";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { useWorkAttention } from "@/bots/activity/bot-work-store";
@@ -101,7 +101,10 @@ export function BotTopBar({
   menuRef?: React.Ref<HTMLButtonElement>;
 }) {
   return (
-    <header className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-2.5">
+    <header
+      data-bot-top-bar
+      className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-2.5"
+    >
       <TooltipIconButton
         label={copy.sidebar.toggle}
         shortcut={shortcutLabel("toggleSidebar")}
@@ -266,7 +269,7 @@ export function BotWorkspace({
     }
   }
 
-  const panel = open && (
+  const panel = (
     <>
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -318,25 +321,21 @@ export function BotWorkspace({
   );
 
   return (
-    <div
-      ref={scope}
-      data-bot-workspace
-      className="flex min-h-0 min-w-0 flex-1 flex-col"
-    >
-      <BotTopBar
-        bot={bot}
-        channel={channel}
-        threadTitle={threadTitle}
-        panelId={panelId}
-        open={open}
-        needs={needs}
-        onToggleSidebar={onToggleSidebar}
-        onToggleInspector={() => useBotInspector.getState().toggle()}
-        onSettings={() => setSettingsFor(subject)}
-        followRef={followRef}
-        menuRef={menuRef}
-      />
-      <div className="flex min-h-0 min-w-0 flex-1">
+    <div ref={scope} data-bot-workspace className="flex min-h-0 min-w-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <BotTopBar
+          bot={bot}
+          channel={channel}
+          threadTitle={threadTitle}
+          panelId={panelId}
+          open={open}
+          needs={needs}
+          onToggleSidebar={onToggleSidebar}
+          onToggleInspector={() => useBotInspector.getState().toggle()}
+          onSettings={() => setSettingsFor(subject)}
+          followRef={followRef}
+          menuRef={menuRef}
+        />
         <div data-bot-chat-area className="relative min-h-0 min-w-0 flex-1">
           {channel ? (
             <Suspense fallback={null}>
@@ -369,23 +368,17 @@ export function BotWorkspace({
             </div>
           )}
         </div>
-        {geometry.docked && open && (
-          <aside
-            id={panelId}
-            aria-label={text.tab}
-            data-bot-inspector="docked"
-            className="relative flex min-h-0 shrink-0 flex-col border-l border-sidebar-border bg-sidebar text-sidebar-foreground"
-            style={{ width: geometry.width }}
-          >
-            <BotInspectorSplitter
-              id={panelId}
-              width={geometry.width}
-              max={geometry.max}
-            />
-            {panel}
-          </aside>
-        )}
       </div>
+      {geometry.docked && available && (
+        <BotInspectorDock
+          id={panelId}
+          open={open}
+          width={geometry.width}
+          max={geometry.max}
+        >
+          {panel}
+        </BotInspectorDock>
+      )}
       <Sheet
         open={!geometry.docked && open}
         onOpenChange={(next) =>
@@ -393,7 +386,7 @@ export function BotWorkspace({
         }
       >
         <SheetContent
-          id={panelId}
+          id={geometry.docked ? undefined : panelId}
           side="right"
           data-bot-inspector="overlay"
           aria-describedby={undefined}

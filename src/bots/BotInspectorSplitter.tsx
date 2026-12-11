@@ -11,10 +11,12 @@ export function BotInspectorSplitter({
   id,
   width,
   max,
+  onDragChange,
 }: {
   id: string;
   width: number;
   max: number;
+  onDragChange: (dragging: boolean) => void;
 }) {
   const drag = useRef<{ x: number; width: number; current: number } | null>(
     null,
@@ -35,13 +37,17 @@ export function BotInspectorSplitter({
         if (event.button !== 0) return;
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { x: event.clientX, width, current: width };
+        onDragChange(true);
       }}
       onPointerMove={(event) => {
         const start = drag.current;
         if (start) {
           start.current = Math.min(
             max,
-            Math.max(start.width + start.x - event.clientX),
+            Math.max(
+              BOT_INSPECTOR_MIN_WIDTH,
+              start.width + start.x - event.clientX,
+            ),
           );
           useBotInspector.getState().resize(start.current, false);
         }
@@ -50,6 +56,7 @@ export function BotInspectorSplitter({
         if (drag.current)
           useBotInspector.getState().resize(drag.current.current, true);
         drag.current = null;
+        onDragChange(false);
       }}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 40 : 12;

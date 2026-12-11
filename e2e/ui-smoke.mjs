@@ -6757,19 +6757,85 @@ await session("?mock=full", 1440, 840, async (p) => {
   const dock = p.locator('[data-bot-inspector="docked"]');
   const drawer = p.getByRole("dialog", { name: "Activity", exact: true });
   await composer.fill("Draft kept across layouts");
-  const beforeDock = await area.boundingBox();
+  const measureDuringNextClick = async () =>
+    p.evaluate(() => {
+      window.dockMotion = new Promise((resolve) => {
+        const chat = document.querySelector("[data-bot-chat-area]");
+        const header = document.querySelector("[data-bot-top-bar]");
+        const track = document.querySelector("[data-bot-dock-track]");
+        document.addEventListener(
+          "click",
+          () => {
+            const measure = () => ({
+              header: header.getBoundingClientRect().width,
+              chat: chat.getBoundingClientRect().width,
+              track: track.getBoundingClientRect().width,
+            });
+            const sizes = [measure()];
+            const from = performance.now();
+            const loop = () => {
+              sizes.push(measure());
+              if (performance.now() - from < 310) requestAnimationFrame(loop);
+              else resolve(sizes);
+            };
+            requestAnimationFrame(loop);
+          },
+          { capture: true, once: true },
+        );
+      });
+    });
+
+  await measureDuringNextClick();
   await followWork(p).click();
   await dock.waitFor();
-  const opened = await area.boundingBox();
+  const opening = await p.evaluate(() => window.dockMotion);
+  const initial = opening[0],
+    final = opening.at(-1);
+  const dockBox = await dock.boundingBox();
   check(
-    "wide Bots places conversations on the left and docks Activity flush right",
+    "wide Bots puts conversations left and docks Activity flush with both the top and right edge",
     (await left.getByRole("list", { name: "Conversations" }).isVisible()) &&
-      opened.width >= 500 &&
-      opened.width < beforeDock.width &&
+      final.chat >= 500 &&
+      final.chat < initial.chat &&
       (await dock.evaluate(
         (el) => Math.abs(el.getBoundingClientRect().right - innerWidth) < 1,
-      )),
+      )) &&
+      dockBox.y === 0,
+    JSON.stringify({ initial, final, dockBox }),
   );
+  check(
+    "the chat and its top bar move together through intermediate widths when Activity opens",
+    opening.some(
+      ({ chat, track }) =>
+        chat > final.chat + 8 && chat < initial.chat - 8 && track > 1,
+    ) && opening.every(({ chat, header }) => Math.abs(chat - header) < 1),
+    JSON.stringify(opening),
+  );
+
+  await measureDuringNextClick();
+  await followWork(p).click();
+  const closing = await p.evaluate(() => window.dockMotion);
+  check(
+    "closing Activity grows the same chat smoothly and restores its original width",
+    closing.some(
+      ({ chat }) => chat > final.chat + 8 && chat < initial.chat - 8,
+    ) &&
+      Math.abs(closing.at(-1).chat - initial.chat) < 1 &&
+      (await composer.inputValue()) === "Draft kept across layouts",
+    JSON.stringify(closing),
+  );
+
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  await followWork(p).click();
+  await dock.waitFor();
+  check(
+    "reduced motion opens the dock with no layout transition",
+    (await p
+      .locator("[data-bot-dock-track]")
+      .evaluate((track) => getComputedStyle(track).transitionProperty)) ===
+      "none",
+  );
+  await p.emulateMedia({ reducedMotion: "no-preference" });
 
   const separator = p.getByRole("separator", { name: "Resize work panel" });
   const before = Number(await separator.getAttribute("aria-valuenow"));
@@ -6779,11 +6845,18 @@ await session("?mock=full", 1440, 840, async (p) => {
     Number(await separator.getAttribute("aria-valuenow")) > before &&
       (await composer.inputValue()) === "Draft kept across layouts",
   );
+  await untilAnimationsEnd(p);
   const split = await separator.boundingBox();
   await p.mouse.move(split.x + split.width / 2, split.y + split.height / 2);
   await p.mouse.down();
   await p.mouse.move(split.x - 39, split.y + split.height / 2);
+  const dragTracksPointer =
+    (await p
+      .locator("[data-bot-dock-track]")
+      .evaluate((track) => getComputedStyle(track).transitionProperty)) ===
+    "none";
   await p.mouse.up();
+  check("dragging the divider is immediate, not animated", dragTracksPointer);
   check(
     "pointer resizing respects the readable chat width",
     (await area.boundingBox()).width >= 500,
@@ -6889,6 +6962,7 @@ for (const width of [760, 1600]) {
     await panel
       .getByRole("button", { name: "Close work panel", exact: true })
       .click();
+    await untilAnimationsEnd(p);
     await settle(p, 300);
     check(
       `closing the ${width}px window's bot panel restores the reply width`,

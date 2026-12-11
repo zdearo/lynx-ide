@@ -151,9 +151,7 @@ export function WorktreeRow({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               {worktree.destination && (
-                <DropdownMenuItem
-                  onSelect={() => askWorktreePreview(worktree)}
-                >
+                <DropdownMenuItem onSelect={() => askWorktreePreview(worktree)}>
                   <PreviewWorktreeItem worktree={worktree} />
                 </DropdownMenuItem>
               )}

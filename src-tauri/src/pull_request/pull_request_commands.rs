@@ -79,9 +79,7 @@ pub async fn get_github_account(
     let workspace = workspace.inner().clone();
     let remote = Arc::clone(remote.inner());
     run_blocking(move || match &worktree_path {
-        Some(path) => {
-            WorktreeTarget::resolve(&workspace, &remote, path)?.get_github_account()
-        }
+        Some(path) => WorktreeTarget::resolve(&workspace, &remote, path)?.get_github_account(),
         None => account().map_err(AppError::from),
     })
     .await

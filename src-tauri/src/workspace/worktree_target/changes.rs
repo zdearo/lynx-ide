@@ -216,11 +216,9 @@ impl WorktreeTarget {
                     .get("path")
                     .and_then(|path| path.as_str())
                     .map(str::to_owned)
-                    .ok_or_else(|| {
-                        AppError::RemoteWorktree {
-                            kind: crate::error::IpcErrorKind::Internal,
-                            message: "The host did not return a prompt path".to_owned(),
-                        }
+                    .ok_or_else(|| AppError::RemoteWorktree {
+                        kind: crate::error::IpcErrorKind::Internal,
+                        message: "The host did not return a prompt path".to_owned(),
                     })
             }
         }

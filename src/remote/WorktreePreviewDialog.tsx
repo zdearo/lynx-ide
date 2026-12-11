@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BrowserIcon } from "@phosphor-icons/react";
 
 import { commands } from "@/bindings";
@@ -30,20 +30,24 @@ export function WorktreePreviewDialog() {
   const [error, setError] = useState<string | undefined>(undefined);
   const [opening, setOpening] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!worktree) return;
-    setError(undefined);
-    try {
-      setPorts(await unwrapRemote(commands.remoteWorktreePorts(worktree.path)));
-    } catch (caught) {
-      setPorts([]);
-      setError(errorMessage(caught));
-    }
-  }, [worktree]);
+  const path = worktree?.path;
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!path) return;
+    let current = true;
+    unwrapRemote(commands.remoteWorktreePorts(path)).then(
+      (found) => current && setPorts(found),
+      (caught: unknown) => {
+        if (!current) return;
+        setPorts([]);
+        setError(errorMessage(caught));
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [path, attempt]);
 
   if (!worktree) return null;
   const label = worktreeLabel(worktree).text;
@@ -114,7 +118,10 @@ export function WorktreePreviewDialog() {
           <Button
             type="button"
             variant="outline"
-            onClick={() => void load()}
+            onClick={() => {
+              setError(undefined);
+              setAttempt((n) => n + 1);
+            }}
             disabled={ports === null}
           >
             {copy.worktreePreviewRefresh}

@@ -100,7 +100,9 @@ function RemoveWorktreeBody({
             : copy.removeWorktree.title(label)}
         </AlertDialogTitle>
         <AlertDialogDescription>
-          {needsForce ? copy.removeWorktree.changesBody : copy.removeWorktree.body}
+          {needsForce
+            ? copy.removeWorktree.changesBody
+            : copy.removeWorktree.body}
         </AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>

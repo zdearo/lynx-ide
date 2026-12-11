@@ -3759,12 +3759,11 @@ export function installMockTauri(scenario: string): void {
           mockRemotePreviews.delete(String(args.id));
           return null;
         case "remote_worktree_ports":
-          return String(args.worktreePath).startsWith("lynx-ssh:") ? [5173] : [];
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? [5173]
+            : [];
         case "remote_worktree_preview_open": {
-          const preview = mockStartPreview(
-            MOCK_HOST_ID,
-            Number(args.port),
-          );
+          const preview = mockStartPreview(MOCK_HOST_ID, Number(args.port));
           const page: BrowserPageInfo = {
             id: mockPages.reduce((max, item) => Math.max(max, item.id), 0) + 1,
             owner: {

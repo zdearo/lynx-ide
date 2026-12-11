@@ -20,7 +20,7 @@ struct LoopbackOpener {
 }
 
 impl LoopbackOpener {
-    fn new(body: &'static str) -> (Arc<dyn TunnelOpener>, Arc<AtomicBool>) {
+    fn serving(body: &'static str) -> (Arc<dyn TunnelOpener>, Arc<AtomicBool>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let host_port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
@@ -107,23 +107,32 @@ impl TunnelOpener for LoopbackOpener {
 #[test]
 fn rejects_an_invalid_port_before_registering_a_preview() {
     let previews = RemotePreviews::default();
-    let (opener, _) = LoopbackOpener::new("alpha");
-    assert!(previews.start(host("alpha", "test-alpha"), opener, 0).is_err());
+    let (opener, _) = LoopbackOpener::serving("alpha");
+    assert!(
+        previews
+            .start(host("alpha", "test-alpha"), opener, 0)
+            .is_err()
+    );
     assert!(previews.list().is_empty());
 }
 
 #[test]
 fn two_previews_are_isolated_across_disconnect_and_recovery() {
     let previews = RemotePreviews::default();
-    let (opener_a, online_a) = LoopbackOpener::new("alpha");
-    let (opener_b, _) = LoopbackOpener::new("beta");
+    let (opener_a, online_a) = LoopbackOpener::serving("alpha");
+    let (opener_b, _) = LoopbackOpener::serving("beta");
     let a = host("alpha", "test-alpha");
     let b = host("beta", "test-beta");
-    let alpha = previews.start(a.clone(), Arc::clone(&opener_a), 5173).unwrap();
+    let alpha = previews
+        .start(a.clone(), Arc::clone(&opener_a), 5173)
+        .unwrap();
     let beta = previews.start(b.clone(), opener_b, 5173).unwrap();
     assert_ne!(alpha.local_port, beta.local_port);
     assert_eq!(
-        previews.start(a.clone(), Arc::clone(&opener_a), 5173).unwrap().id,
+        previews
+            .start(a.clone(), Arc::clone(&opener_a), 5173)
+            .unwrap()
+            .id,
         alpha.id
     );
     until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
@@ -155,7 +164,9 @@ fn two_previews_are_isolated_across_disconnect_and_recovery() {
         result => panic!("offline socket was not promptly closed: {result:?}"),
     }
     online_a.store(true, Ordering::Release);
-    let resumed = previews.start(a.clone(), Arc::clone(&opener_a), 5173).unwrap();
+    let resumed = previews
+        .start(a.clone(), Arc::clone(&opener_a), 5173)
+        .unwrap();
     assert_eq!(resumed.id, alpha.id);
     assert_eq!(resumed.local_port, alpha.local_port);
     assert_eq!(resumed.url, alpha.url);
@@ -251,7 +262,13 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
     let alpha = previews.start(a.clone(), fixture_opener(&a), port).unwrap();
     let beta = previews.start(b.clone(), fixture_opener(&b), port).unwrap();
     assert_ne!(alpha.local_port, beta.local_port);
-    assert_eq!(previews.start(a.clone(), fixture_opener(&a), port).unwrap().id, alpha.id);
+    assert_eq!(
+        previews
+            .start(a.clone(), fixture_opener(&a), port)
+            .unwrap()
+            .id,
+        alpha.id
+    );
     until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
     until(|| previews.get(&beta.id).unwrap().state == RemotePreviewState::Ready);
     assert_eq!(body(&alpha), "alpha");

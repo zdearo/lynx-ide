@@ -82,11 +82,9 @@ impl WorktreeTarget {
     ) -> Result<(), AppError> {
         match self {
             Self::Local(root) => create_remote(root, &request).map_err(AppError::from),
-            Self::Remote(_, entry, endpoint) => rpc(
-                endpoint,
-                entry,
-                Operation::CreateGithubRemote { request },
-            ),
+            Self::Remote(_, entry, endpoint) => {
+                rpc(endpoint, entry, Operation::CreateGithubRemote { request })
+            }
         }
     }
 
@@ -94,9 +92,7 @@ impl WorktreeTarget {
     pub(crate) fn get_github_account(&self) -> Result<GitHubAccount, AppError> {
         match self {
             Self::Local(_) => account().map_err(AppError::from),
-            Self::Remote(_, entry, endpoint) => {
-                rpc(endpoint, entry, Operation::GithubAccount)
-            }
+            Self::Remote(_, entry, endpoint) => rpc(endpoint, entry, Operation::GithubAccount),
         }
     }
 

@@ -32,7 +32,7 @@ pub(super) fn server_command(alias: &str, remote_command: &str) -> Result<Comman
 }
 
 fn asset(target: &str, resources: &Path) -> Result<PathBuf, InstallError> {
-    let bundled = resources.join("lynx-server").join(target);
+    let bundled = resources.join("remote-server").join(target);
     if bundled.is_file() {
         return Ok(bundled);
     }

@@ -57,6 +57,12 @@ impl TestRepository {
     }
 }
 
+impl Default for TestRepository {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Git writes reflogs, merges and rebases with an identity, not only commits. A CI runner has no
 /// global one, so each test repository carries its own.
 pub fn set_identity(dir: &Path) {

@@ -16,5 +16,5 @@ pub use lynx_core::agents::{
 
 pub mod tool_cli;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub use lynx_core::agents::{hub_address, hub_link};

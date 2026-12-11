@@ -948,6 +948,15 @@ impl AppDatabase {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// A reattached session is running again without losing any saved input draft.
+    pub fn mark_terminal_reattached(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE terminal_sessions SET open_at_quit = 0 WHERE id = ?1 AND ended_at IS NULL",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     /// A restored session runs again under its id: it is open, and no longer waits to be restored.
     pub fn reopen_terminal_session(&self, id: &str) -> Result<(), DatabaseError> {
         self.lock().execute(

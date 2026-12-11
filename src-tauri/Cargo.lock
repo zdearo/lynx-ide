@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-ide"
-version = "0.9.12"
+version = "0.9.13"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2815,6 +2815,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "socket2",
  "specta",
  "specta-typescript",
  "sysinfo",
@@ -2856,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "lynx-server"
-version = "0.9.12"
+version = "0.9.13"
 dependencies = [
  "lynx-core",
  "lynx-pty-daemon",

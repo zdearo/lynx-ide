@@ -1,11 +1,15 @@
 use super::*;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::process::{Child, Stdio};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(unix)]
 struct ChildGuard(Child);
 
+#[cfg(unix)]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -193,6 +197,7 @@ fn host(id: &str, alias: &str) -> RemoteHost {
     }
 }
 
+#[track_caller]
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready() {
@@ -240,6 +245,28 @@ fn body(preview: &RemotePreview) -> String {
     String::from_utf8(body).unwrap()
 }
 
+fn fixture_host(metadata: &serde_json::Value) -> RemoteHost {
+    let alias = metadata["alias"].as_str().expect("fixture SSH alias");
+    host(&Uuid::new_v4().to_string(), alias)
+}
+
+#[track_caller]
+fn wait_for_fixture_preview(previews: &RemotePreviews, preview: &RemotePreview) {
+    // The first connection may need to install the server before opening stdio.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let snapshot = previews.get(&preview.id).unwrap();
+        if snapshot.state == RemotePreviewState::Ready {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture preview did not become ready: {snapshot:?}"
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
 /// The opener a real fixture host needs: its multiplexed server connection.
 #[cfg(all(test, unix))]
 fn fixture_opener(host: &RemoteHost) -> Arc<dyn TunnelOpener> {
@@ -248,6 +275,7 @@ fn fixture_opener(host: &RemoteHost) -> Arc<dyn TunnelOpener> {
     ))
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires the authenticated, disposable e2e/remote SSH fixture"]
 fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
@@ -255,22 +283,30 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
     let directory = fixture.parent().expect("fixture directory");
     let meta: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&fixture).unwrap()).unwrap();
-    let a = host("alpha", meta["hosts"]["alpha"]["alias"].as_str().unwrap());
-    let b = host("beta", meta["hosts"]["beta"]["alias"].as_str().unwrap());
-    let port = u16::try_from(meta["remotePort"].as_u64().unwrap()).unwrap();
+    let a = fixture_host(&meta["hosts"]["alpha"]);
+    let b = fixture_host(&meta["hosts"]["beta"]);
+    let [alpha_port, beta_port] = ["alpha", "beta"].map(|name| {
+        serde_json::from_value::<u16>(meta["hosts"][name]["httpPort"].clone())
+            .expect("fixture HTTP port")
+    });
+    assert_ne!(alpha_port, beta_port);
     let previews = RemotePreviews::default();
-    let alpha = previews.start(a.clone(), fixture_opener(&a), port).unwrap();
-    let beta = previews.start(b.clone(), fixture_opener(&b), port).unwrap();
+    let alpha = previews
+        .start(a.clone(), fixture_opener(&a), alpha_port)
+        .unwrap();
+    let beta = previews
+        .start(b.clone(), fixture_opener(&b), beta_port)
+        .unwrap();
     assert_ne!(alpha.local_port, beta.local_port);
     assert_eq!(
         previews
-            .start(a.clone(), fixture_opener(&a), port)
+            .start(a.clone(), fixture_opener(&a), alpha_port)
             .unwrap()
             .id,
         alpha.id
     );
-    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
-    until(|| previews.get(&beta.id).unwrap().state == RemotePreviewState::Ready);
+    wait_for_fixture_preview(&previews, &alpha);
+    wait_for_fixture_preview(&previews, &beta);
     assert_eq!(body(&alpha), "alpha");
     assert_eq!(body(&beta), "beta");
     for _ in 0..8 {
@@ -303,11 +339,13 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
             .trim()
             == "online"
     });
-    let resumed = previews.start(a.clone(), fixture_opener(&a), port).unwrap();
+    let resumed = previews
+        .start(a.clone(), fixture_opener(&a), alpha_port)
+        .unwrap();
     assert_eq!(resumed.id, alpha.id);
     assert_eq!(resumed.local_port, alpha.local_port);
     assert_eq!(resumed.url, alpha.url);
-    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
+    wait_for_fixture_preview(&previews, &alpha);
     assert_eq!(body(&alpha), "alpha");
     assert_eq!(body(&beta), "beta");
 
@@ -319,6 +357,7 @@ fn two_authenticated_previews_are_isolated_across_disconnect_and_recovery() {
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, beta.local_port)).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 #[ignore = "requires the SSH fixture with --allow-dev-servers, Node, and Chromium"]
 fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
@@ -330,15 +369,8 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
     let meta: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&fixture).unwrap()).unwrap();
     let alpha_meta = &meta["hosts"]["alpha"];
-    let a = host("alpha", alpha_meta["alias"].as_str().unwrap());
-    let b = host("beta", meta["hosts"]["beta"]["alias"].as_str().unwrap());
-    let port = u16::try_from(meta["remotePort"].as_u64().unwrap()).unwrap();
-    let previews = RemotePreviews::default();
-    let alpha = previews.start(a.clone(), fixture_opener(&a), port).unwrap();
-    let beta = previews.start(b.clone(), fixture_opener(&b), port).unwrap();
-    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
-    until(|| previews.get(&beta.id).unwrap().state == RemotePreviewState::Ready);
-
+    let a = fixture_host(alpha_meta);
+    let b = fixture_host(&meta["hosts"]["beta"]);
     let script = std::env::var_os("LYNX_HMR_SCRIPT").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../e2e/remote/vite-hmr.mjs"),
         PathBuf::from,
@@ -347,7 +379,7 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
         std::process::Command::new("node")
             .arg(script)
             .arg(&fixture)
-            .args([&alpha.url, &beta.url])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .expect("start Vite/Chromium test"),
@@ -361,6 +393,25 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
             }
         }
     });
+    let ports = receive
+        .recv_timeout(Duration::from_secs(30))
+        .expect("both Vite servers listening");
+    let [alpha_port, beta_port]: [u16; 2] = serde_json::from_str(&ports).expect("Vite ports");
+    assert_ne!(alpha_port, beta_port);
+    let previews = RemotePreviews::default();
+    let alpha = previews
+        .start(a.clone(), fixture_opener(&a), alpha_port)
+        .unwrap();
+    let beta = previews
+        .start(b.clone(), fixture_opener(&b), beta_port)
+        .unwrap();
+    wait_for_fixture_preview(&previews, &alpha);
+    wait_for_fixture_preview(&previews, &beta);
+
+    let mut stdin = node.0.stdin.take().unwrap();
+    serde_json::to_writer(&mut stdin, &[&alpha.url, &beta.url]).unwrap();
+    writeln!(stdin).unwrap();
+    drop(stdin);
     let ready = receive
         .recv_timeout(Duration::from_secs(30))
         .expect("both HMR sockets ready");
@@ -410,9 +461,11 @@ fn actual_vite_hmr_goes_to_the_edited_host_without_reloading_the_other() {
             .trim()
             == "online"
     });
-    let resumed = previews.start(a.clone(), fixture_opener(&a), port).unwrap();
+    let resumed = previews
+        .start(a.clone(), fixture_opener(&a), alpha_port)
+        .unwrap();
     assert_eq!((&resumed.id, &resumed.url), (&alpha.id, &alpha.url));
-    until(|| previews.get(&alpha.id).unwrap().state == RemotePreviewState::Ready);
+    wait_for_fixture_preview(&previews, &alpha);
     assert_eq!(
         receive.recv_timeout(Duration::from_secs(22)).unwrap(),
         "READY_FOR_SECOND_SSH_EDIT"

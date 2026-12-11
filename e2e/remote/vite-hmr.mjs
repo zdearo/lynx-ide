@@ -2,11 +2,16 @@
 import assert from "node:assert/strict";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
-const [fixturePath, alphaUrl, betaUrl] = process.argv.slice(2);
-const { hosts } = JSON.parse(await readFile(fixturePath, "utf8"));
+const [fixturePath] = process.argv.slice(2);
+const { hosts, allowDevServers } = JSON.parse(
+  await readFile(fixturePath, "utf8"),
+);
+assert.ok(allowDevServers, "Start the SSH fixture with --allow-dev-servers");
+const ports = [];
 const running = [];
 const temporaryFiles = [];
 let browser;
@@ -39,11 +44,20 @@ try {
     });
     running.push(vite);
     await vite.listen();
-    const forward = join(dirname(fixturePath), `${name}.forward`);
-    await writeFile(forward, String(vite.httpServer.address().port), {
-      flag: "wx",
-    });
-    temporaryFiles.push(forward);
+    ports.push(vite.httpServer.address().port);
+  }
+
+  // Keep both listening sockets bound while Rust opens previews for their ports.
+  const input = createInterface({ input: process.stdin });
+  const lines = input[Symbol.asyncIterator]();
+  process.stdout.write(JSON.stringify(ports) + "\n");
+  let alphaUrl, betaUrl;
+  try {
+    const { value } = await lines.next();
+    assert.ok(value, "Expected the two preview URLs from the Rust test");
+    [alphaUrl, betaUrl] = JSON.parse(value);
+  } finally {
+    input.close();
   }
 
   browser = await chromium.launch({
@@ -51,12 +65,18 @@ try {
     headless: true,
     args: ["--no-sandbox"],
   });
+  const directSockets = [];
   const pages = await Promise.all(
     [
       ["alpha", alphaUrl],
       ["beta", betaUrl],
     ].map(async ([name, url]) => {
       const page = await browser.newPage();
+      page.on("websocket", (socket) => {
+        if (new URL(socket.url()).host !== new URL(url).host) {
+          directSockets.push(name);
+        }
+      });
       await page.addInitScript(() => {
         sessionStorage.loads = Number(sessionStorage.loads || 0) + 1;
       });
@@ -115,6 +135,11 @@ try {
   await alpha.getByText("alpha-recovered", { exact: true }).waitFor();
   assert.equal(await beta.locator("#app").textContent(), "beta-before");
   assert.equal(await beta.evaluate(() => sessionStorage.loads), "1");
+  assert.deepEqual(
+    directSockets,
+    [],
+    "Vite WebSockets must use their previews",
+  );
   process.stdout.write(
     "RECOVERED: same origin, nested URL and storage; HMR resumed; beta unaffected\n",
   );

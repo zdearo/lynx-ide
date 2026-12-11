@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use lynx_core::changes::change_list::ChangedFile;
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
-use lynx_server::protocol::{self, Frame, Message, ProtocolError, ServerEvent, VERSION};
+use lynx_server::protocol::{
+    self, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent, VERSION,
+};
 use lynx_server::rpc::{Operation, RemoteCheckout, Request};
 use serde::de::DeserializeOwned;
 
@@ -60,8 +62,28 @@ impl Server {
         }
     }
 
-    fn reply(&mut self) -> Frame {
+    fn receive(&mut self) -> Frame {
         protocol::read(&mut self.output).unwrap().unwrap()
+    }
+
+    fn reply(&mut self) -> Frame {
+        loop {
+            let frame = self.receive();
+            match frame.body {
+                Message::TunnelCredit => self.ack = frame.seq,
+                Message::Event(ref event)
+                    if !matches!(
+                        event,
+                        ServerEvent::WatchChanged { .. } | ServerEvent::WatchError { .. }
+                    ) =>
+                {
+                    self.ack = frame.seq;
+                    self.send(frame.channel, Message::StreamCredit);
+                    return frame;
+                }
+                _ => return frame,
+            }
+        }
     }
 
     fn hello(&mut self) {
@@ -364,6 +386,58 @@ fn stdio_discards_changes_and_lists_the_worktrees_listening_ports() {
     assert!(!root.join("new.txt").exists());
     listener.kill().unwrap();
     listener.wait().unwrap();
+}
+
+#[test]
+fn stalled_tunnel_keeps_its_next_bytes_and_leaves_heartbeat_responsive() {
+    use std::io::Write;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let length = STREAM_WINDOW * 16 * 1024 * 2;
+    let source: Vec<_> = (0..length).map(|index| (index % 251) as u8).collect();
+    let bytes = source.clone();
+    let upstream = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        // The test aborts the stream once it verifies that credit resumes delivery.
+        let _ = socket.write_all(&bytes);
+    });
+
+    let journal = tempfile::tempdir().unwrap();
+    let mut server = Server::start(journal.path());
+    server.hello();
+    server.send(21, Message::TunnelOpen { port });
+    let mut received = Vec::new();
+    for _ in 0..STREAM_WINDOW {
+        let frame = server.receive();
+        assert_eq!(frame.channel, 21);
+        server.ack = frame.seq;
+        let Message::Event(ServerEvent::TunnelData { data }) = frame.body else {
+            panic!("expected tunnel data");
+        };
+        received.extend(data);
+    }
+
+    server.send(0, Message::Ping);
+    let pong = server.receive();
+    server.ack = pong.seq;
+    assert!(matches!(pong.body, Message::Pong));
+
+    server.send(21, Message::StreamCredit);
+    let frame = server.receive();
+    server.ack = frame.seq;
+    assert_eq!(frame.channel, 21);
+    let Message::Event(ServerEvent::TunnelData { data }) = frame.body else {
+        panic!("expected the next tunnel bytes");
+    };
+    received.extend(data);
+    assert_eq!(received, source[..received.len()]);
+    server.send(21, Message::StreamAbort);
+    upstream.join().unwrap();
 }
 
 #[test]

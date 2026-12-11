@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use lynx_server::protocol::{Message, ServerEvent};
+use lynx_server::protocol::{Message, STREAM_WINDOW, ServerEvent};
 use serde::Serialize;
+use socket2::SockRef;
 use specta::Type;
 use uuid::Uuid;
 
@@ -87,9 +88,9 @@ impl TunnelOpener for EndpointOpener {
             .0
             .connection(false)
             .map_err(|error| error.to_string())?;
-        let (events, incoming) = mpsc::sync_channel(256);
-        let channel = connection
-            .register_stream(events)
+        let (events, incoming) = mpsc::sync_channel(STREAM_WINDOW);
+        let (channel, upload_credit) = connection
+            .register_tunnel(events)
             .map_err(|error| error.to_string())?;
         if connection
             .send_on(channel, Message::TunnelOpen { port })
@@ -98,54 +99,64 @@ impl TunnelOpener for EndpointOpener {
             connection.unregister_stream(channel);
             return Err("The connection to the host was lost.".to_owned());
         }
-        let (to_host, upload) = mpsc::sync_channel(64);
+        let (to_host, upload) = mpsc::sync_channel::<Vec<u8>>(64);
         let (download, from_host) = mpsc::sync_channel(64);
-        {
-            let connection = Arc::clone(&connection);
-            thread::Builder::new()
-                .name("lynx-preview-tunnel-up".to_owned())
-                .spawn(move || {
-                    while let Ok(data) = upload.recv() {
-                        if connection
-                            .send_on(channel, Message::TunnelData { data })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    let _ = connection.send_on(channel, Message::TunnelClose);
-                    connection.unregister_stream(channel);
-                })
-                .map_err(|_| "Could not start the preview tunnel".to_owned())?;
-        }
-        thread::Builder::new()
-            .name("lynx-preview-tunnel-down".to_owned())
+        let upload_connection = Arc::clone(&connection);
+        if thread::Builder::new()
+            .name("lynx-preview-tunnel-up".to_owned())
             .spawn(move || {
-                let forward = |event: TunnelEvent| download.send(event).is_ok();
-                loop {
-                    match incoming.recv() {
-                        Ok(ServerEvent::TunnelData { data }) => {
-                            if !forward(TunnelEvent::Data(data)) {
-                                return;
-                            }
-                        }
-                        Ok(ServerEvent::TunnelClosed) => {
-                            let _ = forward(TunnelEvent::Closed);
-                            return;
-                        }
-                        Ok(ServerEvent::TunnelError { .. }) => {
-                            let _ = forward(TunnelEvent::Error);
-                            return;
-                        }
-                        Ok(_) => {}
-                        Err(_) => {
-                            let _ = forward(TunnelEvent::Error);
-                            return;
-                        }
+                while let Ok(data) = upload.recv() {
+                    if !upload_credit.take(Duration::from_secs(5))
+                        || upload_connection
+                            .send_on_wait(channel, || Message::TunnelData { data: data.clone() })
+                            .is_err()
+                    {
+                        upload_connection.close_stream(channel);
+                        return;
                     }
                 }
+                // EOF from the browser only closes the upload side.
+                if upload_connection
+                    .send_on_wait(channel, || Message::TunnelClose)
+                    .is_err()
+                {
+                    upload_connection.close_stream(channel);
+                }
             })
-            .map_err(|_| "Could not start the preview tunnel".to_owned())?;
+            .is_err()
+        {
+            connection.close_stream(channel);
+            return Err("Could not start the preview tunnel".to_owned());
+        }
+        let download_connection = Arc::clone(&connection);
+        if thread::Builder::new()
+            .name("lynx-preview-tunnel-down".to_owned())
+            .spawn(move || {
+                let end = loop {
+                    match incoming.recv() {
+                        Ok(ServerEvent::TunnelData { data }) => {
+                            if download.send(TunnelEvent::Data(data)).is_err()
+                                || download_connection
+                                    .send_on_wait(channel, || Message::StreamCredit)
+                                    .is_err()
+                            {
+                                break TunnelEvent::Error;
+                            }
+                        }
+                        Ok(ServerEvent::TunnelClosed) => break TunnelEvent::Closed,
+                        Ok(ServerEvent::TunnelError { .. }) | Err(_) => break TunnelEvent::Error,
+                        Ok(_) => {}
+                    }
+                };
+                download_connection.close_stream(channel);
+                let _ = download.send(end);
+            })
+            .is_err()
+        {
+            connection.close_stream(channel);
+            return Err("Could not start the preview tunnel".to_owned());
+        }
+
         Ok(TunnelStream { to_host, from_host })
     }
 }
@@ -386,6 +397,9 @@ impl Bridge {
             .map_err(|error| error.to_string())?;
         let mut upload_socket = socket.try_clone().map_err(|error| error.to_string())?;
         let mut download_socket = socket.try_clone().map_err(|error| error.to_string())?;
+        download_socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .map_err(|error| error.to_string())?;
         let TunnelStream { to_host, from_host } = opener.open(remote_port)?;
         let done = Arc::new(AtomicBool::new(false));
         thread::Builder::new()
@@ -412,18 +426,24 @@ impl Bridge {
         thread::Builder::new()
             .name("lynx-preview-downstream".to_owned())
             .spawn(move || {
-                loop {
+                let complete = loop {
                     match from_host.recv() {
                         Ok(TunnelEvent::Data(data)) => {
                             if download_socket.write_all(&data).is_err() {
-                                break;
+                                break false;
                             }
                         }
-                        Ok(TunnelEvent::Closed) | Ok(TunnelEvent::Error) => break,
-                        Err(_) => break,
+                        Ok(TunnelEvent::Closed) => break true,
+                        Ok(TunnelEvent::Error) | Err(_) => break false,
                     }
+                };
+                if complete {
+                    let _ = download_socket.shutdown(Shutdown::Both);
+                } else {
+                    // A reset tells the browser that a close-delimited response was truncated.
+                    let _ = SockRef::from(&download_socket).set_linger(Some(Duration::ZERO));
+                    let _ = download_socket.shutdown(Shutdown::Read);
                 }
-                let _ = download_socket.shutdown(Shutdown::Both);
                 download_done.store(true, Ordering::Release);
             })
             .map_err(|_| "Could not start the preview stream".to_owned())?;

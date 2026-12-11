@@ -15,7 +15,7 @@ use portable_pty::ChildKiller;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 use crate::history::History;
-use crate::message::{Message, OutsideSession, Request, SessionUsage};
+use crate::message::{CLIENT_LAGGED, Message, OutsideSession, Request, SessionUsage};
 #[cfg(unix)]
 #[cfg(unix)]
 use crate::process_group::{self, hang_up_and_reap};
@@ -31,7 +31,7 @@ pub const ADDRESS_FILE: &str = "address";
 /// The secret a client proves it may use the daemon with. Only the owner of the folder can read it.
 pub const TOKEN_FILE: &str = "token";
 pub const VERSION_FILE: &str = "version";
-const SOCKET_FILE: &str = "link.sock";
+pub const SOCKET_FILE: &str = "link.sock";
 const SCROLLBACK_BYTES: usize = 1024 * 1024;
 /// Recent output batches kept so a reattaching client can be replayed only what it missed.
 const RECENT_BATCHES: usize = 512;
@@ -176,32 +176,58 @@ fn take_lock(dir: &Path) -> Result<DaemonLock, DaemonError> {
     Ok(DaemonLock(file))
 }
 
-/// Where a connection's messages go. Its own thread writes them, so a client that stops reading
-/// only stalls itself.
-type Sink = SyncSender<Message>;
-
-/// False when the client has fallen behind or gone; the caller then drops it.
-fn send(sink: &Sink, message: Message) -> bool {
-    sink.try_send(message).is_ok()
+/// All clones share the sender so that saturation closes the writer's queue.
+#[derive(Clone)]
+struct Sink {
+    sender: Arc<Mutex<Option<SyncSender<Message>>>>,
+    lagged: Arc<std::sync::atomic::AtomicBool>,
 }
 
-fn spawn_writer(connection: Connection) -> Sink {
+impl Sink {
+    fn send(&self, message: Message) -> bool {
+        let mut sender = lock(&self.sender);
+        match sender.as_ref().map(|sender| sender.try_send(message)) {
+            Some(Ok(())) => return true,
+            Some(Err(std::sync::mpsc::TrySendError::Full(_))) => {
+                self.lagged.store(true, Ordering::Release);
+            }
+            _ => {}
+        }
+        sender.take();
+        false
+    }
+}
+
+fn spawn_writer(mut connection: Connection) -> Sink {
     let (sender, messages) = sync_channel(CLIENT_QUEUE);
+    let sink = Sink {
+        sender: Arc::new(Mutex::new(Some(sender))),
+        lagged: Arc::default(),
+    };
+    let lagged = Arc::clone(&sink.lagged);
     std::thread::spawn(move || {
-        let mut connection = connection;
+        #[cfg(unix)]
+        let _ = connection.set_send_timeout(Duration::from_secs(5));
+        let mut write = |message: &Message| -> io::Result<()> {
+            writeln!(connection, "{}", serde_json::to_string(message)?)?;
+            connection.flush()
+        };
         for message in messages {
-            let Ok(line) = serde_json::to_string(&message) else {
-                continue;
-            };
-            if writeln!(connection, "{line}")
-                .and_then(|()| connection.flush())
-                .is_err()
-            {
+            if write(&message).is_err() {
+                #[cfg(unix)]
+                let _ = connection.shutdown();
                 return;
             }
         }
+        if lagged.load(Ordering::Acquire) {
+            let _ = write(&Message::Error {
+                message: CLIENT_LAGGED.to_owned(),
+            });
+            #[cfg(unix)]
+            let _ = connection.shutdown();
+        }
     });
-    sender
+    sink
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -447,15 +473,14 @@ fn serve_connection(server: &Server, connection: Connection) {
         )
     );
     if !authorised {
-        send(
-            &sink,
-            Message::Error {
-                message: "not allowed: the token is missing or wrong".to_owned(),
-            },
-        );
+        sink.send(Message::Error {
+            message: "not allowed: the token is missing or wrong".to_owned(),
+        });
         return;
     }
-    send(&sink, Message::Ok);
+    if !sink.send(Message::Ok) {
+        return;
+    }
     for line in lines {
         let Ok(line) = line else { return };
         let reply = match serde_json::from_str::<Request>(&line) {
@@ -465,7 +490,7 @@ fn serve_connection(server: &Server, connection: Connection) {
             }),
         };
         if let Some(reply) = reply
-            && !send(&sink, reply)
+            && !sink.send(reply)
         {
             return;
         }
@@ -555,9 +580,7 @@ impl State {
     }
 
     fn broadcast(&mut self, message: &Message) {
-        // A client whose queue is full is dropped here, not waited for.
-        self.attached
-            .retain(|sink| sink.try_send(message.clone()).is_ok());
+        self.attached.retain(|sink| sink.send(message.clone()));
     }
 }
 
@@ -724,18 +747,15 @@ impl Session {
             })
             .collect();
         for message in missed {
-            if !send(sink, message) {
+            if !sink.send(message) {
                 return;
             }
         }
         if let Some(code) = state.exit {
-            send(
-                sink,
-                Message::Exit {
-                    id: self.id.clone(),
-                    code,
-                },
-            );
+            sink.send(Message::Exit {
+                id: self.id.clone(),
+                code,
+            });
             return;
         }
         state.attached.push(sink.clone());
@@ -752,17 +772,14 @@ impl Session {
         };
         // Under the lock, so no chunk falls between the snapshot and the stream after it. The
         // queue of a new client is empty, so this never waits on the client.
-        if !send(sink, snapshot) {
+        if !sink.send(snapshot) {
             return;
         }
         if let Some(code) = state.exit {
-            send(
-                sink,
-                Message::Exit {
-                    id: self.id.clone(),
-                    code,
-                },
-            );
+            sink.send(Message::Exit {
+                id: self.id.clone(),
+                code,
+            });
             return;
         }
         state.attached.push(sink.clone());
@@ -935,6 +952,43 @@ pub fn daemon_dir(home: &Path) -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_attachments_stop_receiving_and_retain_batches_for_replay() {
+        fn sink() -> (Sink, std::sync::mpsc::Receiver<Message>) {
+            let (sender, incoming) = sync_channel(1);
+            (
+                Sink {
+                    sender: Arc::new(Mutex::new(Some(sender))),
+                    lagged: Arc::default(),
+                },
+                incoming,
+            )
+        }
+
+        let (slow, incoming) = sink();
+        let (fast, ongoing) = sink();
+        let mut state = State::new();
+        state.attached.extend([slow.clone(), fast]);
+        for batch in ["first", "second"] {
+            state.pending.push_str(batch);
+            state.flush("terminal");
+            assert!(
+                matches!(ongoing.try_recv(), Ok(Message::Output { data, .. }) if data == batch)
+            );
+        }
+        assert!(slow.lagged.load(Ordering::Acquire));
+        assert!(matches!(
+            incoming.try_recv(),
+            Ok(Message::Output { seq: 1, data, .. }) if data == "first"
+        ));
+        assert!(matches!(
+            incoming.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+        assert_eq!(state.attached.len(), 1);
+        assert_eq!(state.recent.back(), Some(&(2, "second".to_owned())));
+    }
 
     #[test]
     fn daemon_unlocks_even_with_an_inherited_descriptor() {

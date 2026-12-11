@@ -3,12 +3,12 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use lynx_browser_protocol::transport::Connection;
 
-use crate::message::{Message, Request, SessionUsage};
+use crate::message::{CLIENT_LAGGED, Message, Request, SessionUsage};
 use crate::server::{ADDRESS_FILE, TOKEN_FILE};
 
 /// The variable a session's process gets with the folder of the daemon that runs it, so an agent's
@@ -24,18 +24,23 @@ pub fn write_request(writer: &mut impl Write, request: &Request) -> io::Result<(
 /// The daemon's messages, read on their own thread.
 pub fn receive(connection: Connection) -> Receiver<Message> {
     let (sender, messages) = channel();
+    read_messages(connection, move |message| sender.send(message).is_ok());
+    messages
+}
+
+fn read_messages(connection: Connection, send: impl Fn(Message) -> bool + Send + 'static) {
     std::thread::spawn(move || {
         for line in BufReader::new(connection).lines() {
             let Ok(line) = line else { return };
             let Ok(message) = serde_json::from_str::<Message>(&line) else {
                 continue;
             };
-            if sender.send(message).is_err() {
+            let lagged = matches!(&message, Message::Error { message } if message == CLIENT_LAGGED);
+            if !send(message) || lagged {
                 return;
             }
         }
     });
-    messages
 }
 
 /// Connects to the daemon running in `dir` and proves it may use it. An error when none runs, or
@@ -228,6 +233,8 @@ fn read_line(connection: &mut Connection) -> io::Result<String> {
 pub struct Client {
     writer: Connection,
     messages: Receiver<Message>,
+    #[cfg(unix)]
+    bounded: bool,
 }
 
 impl Client {
@@ -236,6 +243,25 @@ impl Client {
         Ok(Self {
             messages: receive(connection.clone()),
             writer: connection,
+            #[cfg(unix)]
+            bounded: false,
+        })
+    }
+
+    /// The streaming proxy bounds read-ahead so it can propagate backpressure to the daemon.
+    pub fn connect_bounded(dir: &Path, capacity: usize) -> io::Result<Self> {
+        let connection = connect(dir)?;
+        #[cfg(unix)]
+        connection.set_send_timeout(Duration::from_secs(5))?;
+        let (sender, messages) = sync_channel(capacity);
+        read_messages(connection.clone(), move |message| {
+            sender.send(message).is_ok()
+        });
+        Ok(Self {
+            writer: connection,
+            messages,
+            #[cfg(unix)]
+            bounded: true,
         })
     }
 
@@ -245,7 +271,20 @@ impl Client {
 
     /// The next message, or None when none came in time or the daemon went away.
     pub fn next(&self, within: Duration) -> Option<Message> {
-        self.messages.recv_timeout(within).ok()
+        self.recv_timeout(within).ok()
+    }
+
+    pub fn recv_timeout(&self, within: Duration) -> Result<Message, RecvTimeoutError> {
+        self.messages.recv_timeout(within)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Client {
+    fn drop(&mut self) {
+        if self.bounded {
+            let _ = self.writer.shutdown();
+        }
     }
 }
 

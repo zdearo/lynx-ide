@@ -436,6 +436,9 @@ export function BotAccountSetup({
           {officialAvailable && !useOwnApp && (
             <p className={hint}>{text.officialGitHubGrant}</p>
           )}
+          {provider === "github" && view && !officialAvailable && (
+            <p className={hint}>{text.officialGitHubUnavailable}</p>
+          )}
           {needClientId && (
             <label className="grid gap-1 text-nested">
               {text.clientId}

@@ -24,6 +24,11 @@ struct DeviceCode {
 }
 
 impl GitHubClient {
+    /// Check the local Client ID format without starting a device authorization.
+    pub fn is_device_flow_client_id(client_id: &str) -> bool {
+        validated_client_id(client_id).is_ok()
+    }
+
     pub async fn begin_device(
         &self,
         client_id: &str,

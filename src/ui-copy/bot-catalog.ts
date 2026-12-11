@@ -58,6 +58,8 @@ export const botCatalog = {
     },
     officialGitHubGrant:
       "Read pull requests, checks and workflows in the selected repository. Active GitHub PR triggers can post review comments as Lynx if you have repository write access. No approval, merge or push.",
+    officialGitHubUnavailable:
+      "The official Lynx GitHub service is not configured. You can still connect a read-only GitHub App here.",
     officialConnectionCode: "Connection code",
     officialConnectionCodeHint:
       "Sign in on GitHub, then paste the connection code shown in your browser.",

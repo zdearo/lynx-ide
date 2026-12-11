@@ -42,6 +42,9 @@ function renderFixture(
 describe("account permissions in bot setup", () => {
   it("distinguishes GitHub App public setup from the separate CI webhook", () => {
     const markup = renderFixture({ provider: "github" });
+    expect(markup).toContain(
+      "The official Lynx GitHub service is not configured.",
+    );
     expect(markup).toContain("GitHub App client ID");
     expect(markup).toContain("Do not enter a secret or access token.");
     expect(markup).toContain("Set up GitHub CI webhook");
@@ -61,6 +64,9 @@ describe("account permissions in bot setup", () => {
       },
     });
     expect(markup).toContain("review comments as Lynx");
+    expect(markup).not.toContain(
+      "The official Lynx GitHub service is not configured.",
+    );
     expect(markup).toContain("Use your own read-only GitHub App");
     expect(markup).not.toContain("GitHub App client ID");
   });

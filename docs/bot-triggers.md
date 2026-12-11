@@ -5,10 +5,18 @@ Gatilhos não são fluxos de revisão de PR. A conexão recebe um evento e o bot
 ## Configurar
 
 1. Em **Connections**, crie um **Signed custom webhook** ou **GitHub → Set up GitHub event webhook**. Teste e habilite a conexão. A opção antiga **Set up GitHub CI webhook** continua sendo só de avisos. Veja o [setup do relay](../services/bot-relay/README.md).
-2. Em **Bot → Configuration → Triggers**, crie um gatilho. Escolha fonte e eventos, acrescente filtros quando aplicáveis e escreva a instrução ou selecione uma skill habilitada. Salve e habilite o gatilho separadamente. Habilitar não reprocessa eventos anteriores. Editar pausa a regra até nova habilitação.
+2. Em **Bot → Configuration → Triggers**, crie um gatilho. Escolha o tipo de conexão e, se houver mais de uma fonte daquele tipo, selecione a fonte. Escolha eventos e filtros e escreva as instruções. Digite `/` ou `skill://` no prompt para citar até quatro skills habilitadas no bot, sem conceder novas permissões. As regras antigas mantêm a skill, que aparece como link ao editar. Salve e habilite o gatilho separadamente. Habilitar não reprocessa eventos anteriores. Editar pausa a regra até nova habilitação.
 3. Confira fila, andamento e conversa em **Activity**. Falha de retenção no relay pausa a regra e marca o motivo; a fila não presume que consumiu o intervalo perdido.
 
 Exemplo: PR aberto ou atualizado para `main`, label `review`: “Leia os arquivos alterados. Se houver problema de comportamento, explique o impacto e proponha comentário por linha. Não invente resultado de testes.” Um segundo gatilho pode receber somente falhas de CI e pedir ao mesmo bot um resumo na Activity. O webhook não escolhe o comando nem envia instruções para o bot.
+
+## Campos de webhook personalizado
+
+Com uma conexão **Webhook**, abra **Webhook payload**. Em **Filters**, todas as condições precisam combinar: Equals e Does not equal comparam valores tipados sem converter texto em número ou booleano; campo ausente não combina com nenhum deles. Exists inclui campos presentes mesmo se forem `null`, objetos ou arrays. Em **Context**, marque separadamente apenas os campos escalares que o bot deve receber. Usar um campo no filtro não o inclui no contexto.
+
+Em **Preview**, cole um JSON de exemplo, volte aos filtros ou contexto para escolher os campos da lista e confira se o gatilho rodaria e quais dados iria receber. O JSON de exemplo não é salvo nem enviado. O bot recebe os escalares como dados do evento, separados da instrução do dono; eles não concedem acesso a ferramentas nem a projetos. O relay atualizado avalia o payload assinado sem armazenar o corpo cru. Gatilhos sem campos configurados continuam funcionando com relay antigo.
+
+Se o relay estiver fora do ar ao pausar ou editar, o bot para de aceitar novos eventos daquela revisão imediatamente. O Lynx avisa que a limpeza remota está pendente, tenta de novo e não reprocessa entregas retidas após reabilitar.
 
 ## Escopo dos turnos
 

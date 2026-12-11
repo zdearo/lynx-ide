@@ -250,6 +250,7 @@ impl HeadlessBotRuntime {
         if enrollment.instance.parse()? != self.instance {
             return Err(HeadlessError::Assignment);
         }
+        let _ = triggers.flush_projection_cleanup();
         let rules: Vec<_> = triggers
             .active()
             .map_err(|_| HeadlessError::Store)?
@@ -314,7 +315,7 @@ impl HeadlessBotRuntime {
                 Some("The assigned bot is no longer available."),
             );
         };
-        // For a generic webhook, send no external labels, repository strings, or arbitrary data.
+        // Keep only the selected scalars from this enrolled rule, not repository metadata.
         let event = bot_triggers::TriggerEvent {
             id: job.event.id,
             at: job.event.at,
@@ -328,6 +329,7 @@ impl HeadlessBotRuntime {
             fork: false,
             labels: Vec::new(),
             run_id: None,
+            webhook_context: job.event.webhook_context.clone(),
         };
         let Ok(instruction) = bot_triggers::prompt(&job.config, &event, &dir) else {
             return (
@@ -402,7 +404,7 @@ impl HeadlessBotRuntime {
 fn report_rule(config: &TriggerConfig) -> bool {
     !config.allow_publish
         && config.check_profile.is_none()
-        && config.skill.is_none()
+        && config.skill_names().is_ok_and(|names| names.is_empty())
         && config.events == [TriggerEventKind::WebhookReceived]
 }
 

@@ -20,6 +20,8 @@ export const GITHUB_EVENTS = [
   "github.workflow_run.failed",
 ] as const;
 export const WEBHOOK_EVENTS = ["webhook.received"] as const;
+export const TRIGGER_PROVIDERS = ["githubEvents", "generic"] as const;
+export type TriggerProvider = (typeof TRIGGER_PROVIDERS)[number];
 
 export type TriggerApi = (
   botId: string,
@@ -36,6 +38,7 @@ export function blankTrigger(): TriggerConfig {
     ignoreDrafts: false,
     allowPublish: false,
     checkProfile: null,
+    webhookPayload: null,
     instructions: "",
     skill: null,
   };
@@ -81,7 +84,46 @@ export function selectSource(
     ignoreDrafts: false,
     allowPublish: false,
     checkProfile: null,
+    webhookPayload: null,
   };
+}
+
+export function sourcesForProvider(
+  sources: readonly TriggerSource[],
+  provider: TriggerProvider | undefined,
+) {
+  return sources.filter((row) => row.kind === provider);
+}
+
+export function initialTriggerProvider(
+  config: TriggerConfig | undefined,
+  sources: readonly TriggerSource[],
+): TriggerProvider | undefined {
+  if (config) {
+    const source = sources.find((row) => row.id === config.sourceId);
+    const exact = TRIGGER_PROVIDERS.find((kind) => kind === source?.kind);
+    if (exact) return exact;
+    // Keep a disconnected rule on its original connection type.
+    if (config.events.length) {
+      return config.events.includes("webhook.received")
+        ? "generic"
+        : "githubEvents";
+    }
+  }
+  const available = TRIGGER_PROVIDERS.filter((kind) =>
+    sources.some((row) => row.kind === kind),
+  );
+  return available.length === 1 ? available[0] : undefined;
+}
+
+export function selectTriggerProvider(
+  config: TriggerConfig,
+  sources: readonly TriggerSource[],
+  provider: TriggerProvider,
+): TriggerConfig {
+  const matching = sourcesForProvider(sources, provider);
+  if (matching.some((row) => row.id === config.sourceId)) return config;
+  return selectSource(config, matching.length === 1 ? matching[0] : undefined);
 }
 
 export function normalizeTrigger(config: TriggerConfig): TriggerConfig {
@@ -99,6 +141,9 @@ export function normalizeTrigger(config: TriggerConfig): TriggerConfig {
     ignoreDrafts: prFilters && config.ignoreDrafts,
     allowPublish: prFilters && config.allowPublish === true,
     checkProfile: prFilters ? optional(config.checkProfile ?? null) : null,
+    webhookPayload: config.events.includes("webhook.received")
+      ? (config.webhookPayload ?? null)
+      : null,
     skill: config.skill || null,
   };
 }
@@ -120,6 +165,22 @@ export function sourceName(source?: TriggerSource) {
   return source.active
     ? source.label
     : `${source.label} · ${botTriggers.sourcePaused}`;
+}
+
+export function sourceChoiceName(
+  source: TriggerSource,
+  choices: readonly TriggerSource[],
+) {
+  const duplicates = choices.filter(
+    (row) => row.label === source.label && row.id !== source.id,
+  );
+  if (duplicates.length === 0) return sourceName(source);
+
+  const suffix = source.id.slice(-8);
+  const id = duplicates.some((row) => row.id.endsWith(suffix))
+    ? source.id
+    : `…${suffix}`;
+  return sourceName({ ...source, label: `${source.label} · ${id}` });
 }
 
 export function threadFromRun(botId: string, conversation: string | null) {

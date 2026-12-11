@@ -4,7 +4,7 @@ A separate, self-hosted receiver for signed bot webhooks. Start it on a machine 
 
 ## Run the relay
 
-Python 3.10+ is sufficient; there are no third-party Python packages. Generate a random 32-byte key with `openssl rand -hex 32` and provide it as `LYNX_RELAY_ADMIN_TOKEN` to the relay's service account. Do not commit it, paste it in a conversation, or use it as a webhook signing secret.
+Python 3.10+ is sufficient; there are no third-party Python packages. Deploy `relay.py` and `webhook_projection.py` together. Generate a random 32-byte key with `openssl rand -hex 32` and provide it as `LYNX_RELAY_ADMIN_TOKEN` to the relay's service account. Do not commit it, paste it in a conversation, or use it as a webhook signing secret.
 
 ```sh
 python3 relay.py --listen 127.0.0.1 --port 8921 --database /var/lib/lynx-bot-relay/relay.sqlite
@@ -22,7 +22,7 @@ For real deliveries, forward an HTTPS origin to this listener through a reverse 
 
 Remove a connection before deleting its bot if you also want to delete the relay endpoint. Recreating a bot with the same name never inherits the old bot’s hook and never contacts the old endpoint.
 
-The relay does not store request bodies, PR descriptions/titles, workflow text, or supplied URLs. Typed events can include bounded Git refs and labels as matching data, never as instructions. Treat the relay as part of your trusted setup. Use only your own relay or one you trust.
+The relay does not store raw request bodies, PR descriptions/titles, workflow text, or GitHub-supplied URLs. A generic hook can opt in to retaining named, bounded scalar fields in a trigger's own projection. Typed event fields are data, never instructions. Treat the relay as part of your trusted setup. Use only your own relay or one you trust.
 
 ## Event feed
 
@@ -30,11 +30,21 @@ The existing `GET /v1/hooks/{id}` receipt endpoint is unchanged and can include 
 
 `GET /v1/hooks/{id}/events?after=<last processed ID>` requires `Authorization: Bearer <control token>` for that specific hook. Neither the admin token nor the signing secret can read the feed. Results have `events`, `replayFloor`, and `latestId`. Events are in ascending numeric ID order, and IDs may skip because they are shared across hooks. Each event includes `id`, `at` (Unix seconds), `event`, `repositoryId`, `repository`, `branch`, `pullRequest`, `headSha`, `draft`, `fork`, `labels`, and `runId`.
 
-- A signed generic sender produces `webhook.received`, without any body-derived fields. A `github_events` hook produces `github.pull_request.<action>` or `github.workflow_run.failed`. The original `github` CI-only hook does not produce trigger events. Tests and paused deliveries never enter the trigger feed.
+- A signed generic sender produces `webhook.received`, without any body-derived fields in its default feed. A `github_events` hook produces `github.pull_request.<action>` or `github.workflow_run.failed`. The original `github` CI-only hook does not produce trigger events. Tests and paused deliveries never enter the trigger feed.
 - A PR event's branch is its base branch; a workflow event's branch is its head branch. Refs are capped at 200 UTF-8 bytes and at most 32 labels of up to 120 UTF-8 bytes are retained. GitHub events with unknown head repository identity are treated as fork events. A PR with an unknown draft state is treated as a draft. Fork/head and draft information are routing facts, not permissions.
 - Each hook keeps its newest 200 events and 1,000 fingerprints. Deduplication uses signed body bytes for generic and PR events and signed run ID and attempt for workflow failures. This is bounded deduplication, not a permanent replay ledger. The `X-GitHub-Delivery` header is not trusted for deduplication.
 - Start with `after=0`, then persist the last processed event ID as the next cursor. Pages are limited to 96 KiB. `latestId` is the feed head at the time of the read, even if events are on subsequent pages; use it to enable a rule from now rather than replaying history. `replayFloor` is the highest ID pruned for that hook (zero until pruning). If the cursor is below that floor, a gap occurred; earlier events cannot be recovered from the relay. Pause rule processing and surface the gap before choosing to resume from the floor. Nonconsecutive IDs alone do not mean a gap.
 - Rotating a hook invalidates the old signature immediately without clearing its history or cursor. Removing a hook removes receipts, events, deduplication fingerprints, and replay state together.
+
+### Optional per-rule generic webhook payload
+
+Update the relay and Lynx together before enabling a trigger that uses payload fields. Rules without field selections keep using the original feed and still work with older relays. Enabling a projected rule on an older relay fails closed; it does not fall back to an unfiltered rule.
+
+Lynx registers **only** selected paths, filter comparisons, and the rule's activation revision through the hook's authenticated control API. The relay verifies the signature before reading JSON, evaluates every filter, and for matching deliveries keeps only explicitly selected scalar values for that rule and revision. Another rule on the same hook never reads those values, and the default feed is unchanged. Filter-only values from events are not retained. Historic deliveries are not projected on registration; signed retries still deduplicate across revisions.
+
+Paths are JSON Pointers (such as `/deploy/status` or `/items/0/id`); the client can derive them from a local JSON example. Each rule supports at most 8 filters and 12 context paths, each up to 160 UTF-8 bytes and 10 segments. Comparisons are typed; a missing or nonscalar value matches neither Equals nor Does not equal, while Exists also matches explicit null, arrays and objects. Context omits missing values, nested objects and arrays, strings larger than 512 UTF-8 bytes, and numbers outside JavaScript's safe numeric range. Do not select credentials or private data unnecessarily.
+
+Pausing, editing or removing a rule stops new local runs immediately. Lynx then revokes the precise projection revision and the relay removes its retained context. During a relay outage the UI shows pending cleanup and Lynx retries; until acknowledged, the remote projection may still receive selected fields, but a locally paused revision cannot consume them. This does not erase past runs already saved on Lynx or after provider delivery.
 
 ## Tests
 

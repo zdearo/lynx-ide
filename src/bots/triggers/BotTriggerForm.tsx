@@ -14,13 +14,24 @@ import {
   allowsPrFilters,
   blankTrigger,
   eventOptions,
+  initialTriggerProvider,
   normalizeTrigger,
   selectSource,
-  sourceName,
+  selectTriggerProvider,
+  sourceChoiceName,
+  sourcesForProvider,
+  TRIGGER_PROVIDERS,
   triggerTooLong,
 } from "@/bots/triggers/trigger-model";
 import { Button } from "@/components/ui/button";
 import { TriggerDisclosure } from "@/bots/triggers/TriggerDisclosure";
+import { TriggerInstructions } from "@/bots/triggers/TriggerInstructions";
+import { WebhookPayloadSettings } from "@/bots/triggers/WebhookPayloadSettings";
+import { validWebhookPayload } from "@/bots/triggers/webhook-payload-model";
+import {
+  editableTriggerInstructions,
+  triggerSkillLinks,
+} from "@/bots/triggers/trigger-skill-links";
 import {
   Select,
   SelectContent,
@@ -31,14 +42,12 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { unwrap } from "@/lib/ipc-result";
 import { botTriggers as text } from "@/ui-copy/bot-triggers";
 
 const hint = "text-meta leading-relaxed text-muted-foreground";
 const labelClass = "grid min-w-0 gap-1.5 text-nested font-medium";
 const selectClass = "w-full min-w-0 bg-background text-ui";
-const NONE_SKILL = "lynx:none";
 
 export function BotTriggerForm({
   botId,
@@ -67,6 +76,9 @@ export function BotTriggerForm({
   });
   const [skills, setSkills] = useState<ManagedBotSkill[] | null>(null);
   const [skillError, setSkillError] = useState(false);
+  const [instructions, setInstructions] = useState(() =>
+    editableTriggerInstructions(initial?.config),
+  );
   useEffect(() => {
     let active = true;
     void unwrap(commands.botsSkillsInventory(botId)).then(
@@ -82,23 +94,45 @@ export function BotTriggerForm({
     };
   }, [botId]);
 
-  const source = sources.find((row) => row.id === config.sourceId);
+  const [provider, setProvider] = useState(() =>
+    initialTriggerProvider(initial?.config, sources),
+  );
+  const providerSources = sourcesForProvider(sources, provider);
+  const source = providerSources.find((row) => row.id === config.sourceId);
+  const disconnected = !!config.sourceId && !source;
+  const soleSource = providerSources.length === 1 ? providerSources[0] : null;
+  const duplicateLabels =
+    new Set(providerSources.map((row) => row.label)).size !==
+    providerSources.length;
   const choices = eventOptions(source);
   const branchFilters = allowsBranch(config.events);
   const prFilters = allowsPrFilters(config.events);
-  const invalidSkill =
-    config.skill !== null &&
-    !skills?.some((skill) => skill.name === config.skill);
-  const outgoing = normalizeTrigger(config);
+  const references = triggerSkillLinks(instructions);
+  const missingSkill = references.names.find(
+    (name) => !skills?.some((skill) => skill.name === name),
+  );
+  const skillProblem = references.invalid
+    ? text.invalidSkillLink
+    : references.names.length > 4
+      ? text.tooManySkillLinks
+      : missingSkill !== undefined
+        ? skillError
+          ? text.skillError
+          : skills
+            ? text.unavailableSkillLink(missingSkill)
+            : text.loadingSkills
+        : "";
+  const outgoing = normalizeTrigger({ ...config, instructions, skill: null });
   const tooLong = triggerTooLong(outgoing);
   const valid =
     !!outgoing.name &&
-    (!!outgoing.instructions || !!outgoing.skill) &&
+    !!outgoing.instructions &&
     !tooLong &&
     !!source &&
     config.events.length > 0 &&
     config.events.every((event) => choices.includes(event)) &&
-    !invalidSkill;
+    validWebhookPayload(outgoing.webhookPayload) &&
+    !skillProblem;
   const set = <K extends keyof TriggerConfig>(
     key: K,
     value: TriggerConfig[K],
@@ -160,38 +194,95 @@ export function BotTriggerForm({
               />
             </label>
             <div className={labelClass}>
-              <label id={`${field}-source`}>{text.source}</label>
+              <label id={`${field}-connection`}>{text.connection}</label>
               <Select
-                value={config.sourceId}
+                value={provider ?? ""}
                 disabled={busy}
-                onValueChange={(id) => {
-                  const next = sources.find((row) => row.id === id);
-                  setConfig((old) => selectSource(old, next));
+                onValueChange={(value) => {
+                  const next = TRIGGER_PROVIDERS.find((kind) => kind === value);
+                  if (!next) return;
+                  setProvider(next);
+                  setConfig((old) => selectTriggerProvider(old, sources, next));
                 }}
               >
                 <SelectTrigger
                   className={selectClass}
-                  aria-labelledby={`${field}-source`}
+                  aria-labelledby={`${field}-connection`}
                 >
-                  <SelectValue placeholder={text.chooseSource} />
+                  <SelectValue placeholder={text.chooseConnection} />
                 </SelectTrigger>
                 <SelectContent position="popper" align="start">
-                  {!source && config.sourceId && (
-                    <SelectItem value={config.sourceId} disabled>
-                      {text.sourceUnavailable}
-                    </SelectItem>
-                  )}
-                  {sources.map((row) => (
-                    <SelectItem value={row.id} key={row.id}>
-                      {sourceName(row)}
+                  {TRIGGER_PROVIDERS.map((kind) => (
+                    <SelectItem value={kind} key={kind}>
+                      {text.connectionKinds[kind]}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
           </div>
-          {source && !source.active && (
-            <p className={hint}>{text.selectedSourcePaused}</p>
+          {provider && (
+            <div className="grid min-w-0 gap-1.5">
+              {disconnected && (
+                <p className={hint}>{text.disconnectedSource}</p>
+              )}
+              {providerSources.length > 1 ? (
+                <div className={labelClass}>
+                  <label id={`${field}-source`}>{text.source}</label>
+                  <Select
+                    value={source?.id ?? ""}
+                    disabled={busy}
+                    onValueChange={(id) => {
+                      const next = providerSources.find((row) => row.id === id);
+                      if (next) setConfig((old) => selectSource(old, next));
+                    }}
+                  >
+                    <SelectTrigger
+                      className={selectClass}
+                      aria-labelledby={`${field}-source`}
+                      aria-describedby={
+                        duplicateLabels ? `${field}-source-id` : undefined
+                      }
+                    >
+                      <SelectValue placeholder={text.chooseSource} />
+                    </SelectTrigger>
+                    <SelectContent position="popper" align="start">
+                      {providerSources.map((row) => (
+                        <SelectItem value={row.id} key={row.id}>
+                          {sourceChoiceName(row, providerSources)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {duplicateLabels && (
+                    <p className={hint} id={`${field}-source-id`}>
+                      {text.sourceIdHint}
+                    </p>
+                  )}
+                </div>
+              ) : source ? (
+                <p className={cn(hint, "break-all")}>
+                  {text.usingSource(source.label)}
+                </p>
+              ) : soleSource ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-auto min-h-8 max-w-full justify-self-start text-left break-all whitespace-normal"
+                  onClick={() =>
+                    setConfig((old) => selectSource(old, soleSource))
+                  }
+                >
+                  {text.replaceSource(soleSource.label)}
+                </Button>
+              ) : (
+                <p className={hint}>{text.connectSource[provider]}</p>
+              )}
+              {source && !source.active && (
+                <p className={hint}>{text.selectedSourcePaused}</p>
+              )}
+            </div>
           )}
           {choices.length > 0 && (
             <section
@@ -238,6 +329,13 @@ export function BotTriggerForm({
               </div>
             </section>
           )}
+          {source?.kind === "generic" && (
+            <WebhookPayloadSettings
+              key={source.id}
+              value={config.webhookPayload}
+              onChange={(payload) => set("webhookPayload", payload)}
+            />
+          )}
           <section
             aria-labelledby={`${field}-behavior`}
             className="grid min-w-0 gap-2.5 border-t border-border pt-3"
@@ -245,63 +343,13 @@ export function BotTriggerForm({
             <h3 id={`${field}-behavior`} className="text-nested font-medium">
               {text.behavior}
             </h3>
-            <label className={labelClass}>
-              <span className="text-meta text-muted-foreground">
-                {text.instructions}
-              </span>
-              <Textarea
-                className="min-h-22"
-                value={config.instructions}
-                rows={3}
-                required={!config.skill}
-                placeholder={text.instructionsPlaceholder}
-                onChange={(event) =>
-                  set("instructions", event.currentTarget.value)
-                }
-              />
-            </label>
-            <div className="grid min-w-0 items-center gap-1.5 sm:grid-cols-[8rem_minmax(0,1fr)]">
-              <label
-                id={`${field}-skill`}
-                className="text-meta text-muted-foreground"
-              >
-                {text.skill}
-              </label>
-              <Select
-                value={config.skill ?? NONE_SKILL}
-                disabled={busy}
-                onValueChange={(name) =>
-                  set("skill", name === NONE_SKILL ? null : name)
-                }
-              >
-                <SelectTrigger
-                  className={selectClass}
-                  aria-labelledby={`${field}-skill`}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper" align="start">
-                  <SelectItem value={NONE_SKILL}>{text.noneSkill}</SelectItem>
-                  {invalidSkill && config.skill && (
-                    <SelectItem value={config.skill} disabled>
-                      {config.skill} · {text.unavailableSkill}
-                    </SelectItem>
-                  )}
-                  {skills?.map((skill) => (
-                    <SelectItem key={skill.name} value={skill.name}>
-                      {skill.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {skillError ? (
-              <p className={hint}>{text.skillError}</p>
-            ) : !skills ? (
-              <p className={hint}>{text.loadingSkills}</p>
-            ) : invalidSkill ? (
-              <p className={hint}>{text.selectedSkillHint}</p>
-            ) : null}
+            <TriggerInstructions
+              value={instructions}
+              onChange={setInstructions}
+              skills={skills}
+              skillError={skillError}
+              problem={skillProblem}
+            />
           </section>
           {branchFilters && (
             <div className="min-w-0 divide-y divide-border rounded-md border border-border">

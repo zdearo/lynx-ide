@@ -77,7 +77,7 @@ export const commands = {
 	/**  The recent executions and the traces for messages in the visible page. */
 	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
 	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
-	botsTriggers: (botId: string, request: TriggerRequest) => typedError<BotTriggerView, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
+	botsTriggers: (botId: string, request: TriggerRequest_Deserialize) => typedError<BotTriggerView_Serialize, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -891,10 +891,20 @@ export type BotSummary = {
 	team: string | null,
 };
 
-export type BotTriggerView = {
-	triggers: TriggerView[],
+export type BotTriggerView = BotTriggerView_Serialize | BotTriggerView_Deserialize;
+
+export type BotTriggerView_Deserialize = {
+	triggers: TriggerView_Deserialize[],
 	sources: TriggerSource[],
 	runs: TriggerRunView[],
+	projectionCleanupPending: boolean | null,
+};
+
+export type BotTriggerView_Serialize = {
+	triggers: TriggerView_Serialize[],
+	sources: TriggerSource[],
+	runs: TriggerRunView[],
+	projectionCleanupPending?: boolean | null,
 };
 
 /**
@@ -2324,7 +2334,9 @@ export type ThreadSummary = {
 	updatedAt: UnixSecs,
 };
 
-export type TriggerConfig = {
+export type TriggerConfig = TriggerConfig_Serialize | TriggerConfig_Deserialize;
+
+export type TriggerConfig_Deserialize = {
 	name: string,
 	sourceId: string,
 	events: TriggerEventKind[],
@@ -2335,11 +2347,30 @@ export type TriggerConfig = {
 	skill: string | null,
 	allowPublish?: boolean,
 	checkProfile?: string | null,
+	webhookPayload?: WebhookPayloadConfig | null,
+};
+
+export type TriggerConfig_Serialize = {
+	name: string,
+	sourceId: string,
+	events: TriggerEventKind[],
+	targetBranch: string | null,
+	label: string | null,
+	ignoreDrafts: boolean,
+	instructions: string,
+	skill: string | null,
+	allowPublish: boolean,
+	checkProfile: string | null,
+	webhookPayload?: WebhookPayloadConfig | null,
 };
 
 export type TriggerEventKind = "github.pull_request.opened" | "github.pull_request.reopened" | "github.pull_request.synchronize" | "github.pull_request.ready_for_review" | "github.workflow_run.failed" | "webhook.received";
 
-export type TriggerRequest = { action: "list" } | { action: "save"; id: string | null; config: TriggerConfig } | { action: "enable"; id: string; enabled: boolean } | { action: "remove"; id: string };
+export type TriggerRequest = TriggerRequest_Serialize | TriggerRequest_Deserialize;
+
+export type TriggerRequest_Deserialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Deserialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
+
+export type TriggerRequest_Serialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Serialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
 
 export type TriggerRunView = {
 	id: string,
@@ -2360,10 +2391,18 @@ export type TriggerSource = {
 
 export type TriggerStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted" | "skipped";
 
-export type TriggerView = {
+export type TriggerView = TriggerView_Serialize | TriggerView_Deserialize;
+
+export type TriggerView_Deserialize = {
 	id: string,
 	enabled: boolean,
-	config: TriggerConfig,
+	config: TriggerConfig_Deserialize,
+};
+
+export type TriggerView_Serialize = {
+	id: string,
+	enabled: boolean,
+	config: TriggerConfig_Serialize,
 };
 
 export type TurnChangeKind = "added" | "modified" | 
@@ -2479,6 +2518,21 @@ export type UsageDisplay = "used" | "remaining";
 
 /**  How much of each plan the footer shows: a percentage per plan, or every window with its bar. */
 export type UsageLayout = "compact" | "detailed";
+
+export type WebhookFilter = {
+	path: string,
+	op: WebhookFilterOp,
+	value?: WebhookScalar | null,
+};
+
+export type WebhookFilterOp = "equals" | "notEquals" | "exists";
+
+export type WebhookPayloadConfig = {
+	filters: WebhookFilter[],
+	contextPaths: string[],
+};
+
+export type WebhookScalar = { kind: "string"; value: string } | { kind: "number"; value: number | null } | { kind: "boolean"; value: boolean } | { kind: "null" };
 
 export type WindowKind = "session" | "weekly" | "monthly" | 
 /**  A window of a length Lynx does not name; the minutes still say how long it is. */

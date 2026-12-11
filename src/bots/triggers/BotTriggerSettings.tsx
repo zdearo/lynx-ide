@@ -207,6 +207,11 @@ export function BotTriggerSettings({
             </p>
           ) : (
             <>
+              {view.projectionCleanupPending && (
+                <p role="status" className={hint}>
+                  {text.projectionCleanupPending}
+                </p>
+              )}
               {view.triggers.length === 0 ? (
                 <div className="grid justify-items-center gap-1.5 rounded-lg border border-dashed border-border px-4 py-6 text-center">
                   <FlashlightIcon

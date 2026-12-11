@@ -67,6 +67,7 @@ pub mod model_catalog;
 mod trigger_checks;
 #[cfg(target_os = "linux")]
 pub(crate) mod trigger_headless;
+mod trigger_webhook_payload;
 pub mod turn_note;
 pub mod worktree_command;
 

@@ -611,6 +611,11 @@ export function BotWorkspace({
           onEscapeKeyDown={(event) => {
             if (showingTriggers) {
               event.preventDefault();
+              if (
+                event.target instanceof Element &&
+                event.target.closest("[data-trigger-skill-menu-open]")
+              )
+                return;
               backFromTriggers();
             }
           }}

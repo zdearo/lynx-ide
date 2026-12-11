@@ -12,8 +12,11 @@ import sqlite3
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from webhook_projection import project, valid_configuration
+
 MAX_BODY = 256 * 1024
 MAX_HOOKS = 128
+MAX_PROJECTIONS_PER_HOOK = 24
 KEEP_EVENTS = 200
 KEEP_EVENT_FINGERPRINTS = 1000
 # Stay below the desktop's 128 KiB cap even for pages of large Unicode labels.
@@ -40,9 +43,13 @@ class RequestError(Exception):
         self.status = status
 
 
+def invalid_json_constant(_name):
+    raise ValueError("not a JSON constant")
+
+
 def json_object(body):
     try:
-        obj = json.loads(body)
+        obj = json.loads(body, parse_constant=invalid_json_constant)
     except (ValueError, RecursionError):
         raise RequestError(400) from None
     require(isinstance(obj, dict), 400)
@@ -191,12 +198,25 @@ class Relay:
                     hook TEXT PRIMARY KEY REFERENCES hooks ON DELETE CASCADE,
                     floor INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS webhook_projections (
+                    hook TEXT NOT NULL REFERENCES hooks ON DELETE CASCADE,
+                    rule TEXT NOT NULL, revision TEXT NOT NULL, configuration TEXT NOT NULL,
+                    PRIMARY KEY(hook, rule), UNIQUE(hook, rule, revision)
+                );
+                CREATE TABLE IF NOT EXISTS webhook_contexts (
+                    hook TEXT NOT NULL, rule TEXT NOT NULL, revision TEXT NOT NULL,
+                    event_id INTEGER NOT NULL REFERENCES trigger_events ON DELETE CASCADE,
+                    context TEXT NOT NULL, PRIMARY KEY(hook, rule, revision, event_id),
+                    FOREIGN KEY(hook, rule, revision) REFERENCES webhook_projections(hook,rule,revision) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS webhook_contexts_by_event ON webhook_contexts(event_id);
             """)
 
     def db(self):
         con = sqlite3.connect(self.file, timeout=2)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA secure_delete = ON")
         return con
 
     def create(self, con, auth, body):
@@ -235,19 +255,59 @@ class Relay:
         """, (hook["id"], hook["id"], KEEP_EVENTS))
         return 202, {"status": kind}
 
-    def events(self, con, hook, after):
+    def configure_projection(self, con, hook, body):
+        req = json_object(body)
+        require(hook["kind"] == "generic" and set(req) == {"rule", "revision", "configuration"}, 400)
+        rule, revision, config = req["rule"], req["revision"], req["configuration"]
+        require(isinstance(rule, str) and re.fullmatch(ID, rule)
+                and isinstance(revision, str) and re.fullmatch(ID, revision), 400)
+        if config is None:
+            con.execute("DELETE FROM webhook_projections WHERE hook=? AND rule=? AND revision=?",
+                        (hook["id"], rule, revision))
+        else:
+            require(hook["enabled"] and hook["tested"], 409)
+            require(valid_configuration(config), 400)
+            size = con.execute(
+                "SELECT count(*) FROM webhook_projections WHERE hook=? AND rule<>?",
+                (hook["id"], rule)).fetchone()[0]
+            require(size < MAX_PROJECTIONS_PER_HOOK, 409)
+            # A repeated/changed setup starts at a new retention boundary; old context is dropped.
+            con.execute("DELETE FROM webhook_projections WHERE hook=? AND rule=?", (hook["id"], rule))
+            con.execute("INSERT INTO webhook_projections VALUES(?,?,?,?)",
+                        (hook["id"], rule, revision, json_bytes(config).decode()))
+        return 200, {"latestId": self.event_bounds(con, hook)[1]}
+
+    def event_bounds(self, con, hook):
         stored_floor = con.execute("SELECT floor FROM trigger_replay WHERE hook = ?", (hook["id"],)).fetchone()
         floor = stored_floor["floor"] if stored_floor is not None else 0
         latest = con.execute("SELECT id FROM trigger_events WHERE hook = ? ORDER BY id DESC LIMIT 1",
                              (hook["id"],)).fetchone()
-        page = {"events": [], "replayFloor": floor, "latestId": latest["id"] if latest is not None else floor}
+        return floor, latest["id"] if latest is not None else floor
+
+    def events(self, con, hook, after, projection=None):
+        floor, latest = self.event_bounds(con, hook)
+        page = {"events": [], "replayFloor": floor, "latestId": latest}
         remaining = MAX_EVENT_PAGE_BYTES - len(json_bytes(page))
-        result = con.execute("""
-            SELECT id, at, fact FROM trigger_events WHERE hook = ? AND id > ?
-            ORDER BY id LIMIT ?
-        """, (hook["id"], after, KEEP_EVENTS))
+        if projection is None:
+            result = con.execute("""
+                SELECT id, at, fact, NULL AS context FROM trigger_events WHERE hook = ? AND id > ?
+                ORDER BY id LIMIT ?
+            """, (hook["id"], after, KEEP_EVENTS))
+        else:
+            require(hook["kind"] == "generic" and con.execute("""
+                SELECT 1 FROM webhook_projections WHERE hook=? AND rule=? AND revision=?
+            """, (hook["id"], *projection)).fetchone(), 404)
+            # Include metadata for nonmatches so the client can move its replay cursor.
+            result = con.execute("""
+                SELECT e.id, e.at, e.fact, p.context FROM trigger_events e
+                LEFT JOIN webhook_contexts p ON p.event_id=e.id AND p.hook=e.hook
+                    AND p.rule=? AND p.revision=?
+                WHERE e.hook=? AND e.id>? ORDER BY e.id LIMIT ?
+            """, (*projection, hook["id"], after, KEEP_EVENTS))
         for row in result:
             event = {"id": row["id"], "at": row["at"], **json.loads(row["fact"])}
+            if row["context"] is not None:
+                event["webhookContext"] = json.loads(row["context"])
             size = len(json_bytes(event)) + 1  # Includes the potential array comma.
             if size > remaining:
                 break
@@ -255,7 +315,7 @@ class Relay:
             remaining -= size
         return 200, page
 
-    def insert_event(self, con, hook, fingerprint, fact):
+    def insert_event(self, con, hook, fingerprint, fact, payload=None):
         if con.execute("""
             SELECT 1 FROM trigger_event_fingerprints WHERE hook = ? AND fingerprint = ?
         """, (hook["id"], fingerprint)).fetchone():
@@ -264,6 +324,15 @@ class Relay:
                              (hook["id"], int(time.time()), json_bytes(fact).decode()))
         con.execute("INSERT INTO trigger_event_fingerprints(event_id,hook,fingerprint) VALUES(?,?,?)",
                     (cursor.lastrowid, hook["id"], fingerprint))
+        if payload is not None:
+            rows = con.execute("SELECT rule,revision,configuration FROM webhook_projections WHERE hook=?",
+                               (hook["id"],))
+            for row in rows:
+                context = project(payload, json.loads(row["configuration"]))
+                if context is not None:
+                    con.execute("INSERT INTO webhook_contexts VALUES(?,?,?,?,?)",
+                                (hook["id"], row["rule"], row["revision"], cursor.lastrowid,
+                                 json_bytes(context).decode()))
         trim = con.execute("""
             SELECT id FROM trigger_events WHERE hook = ? ORDER BY id DESC LIMIT 1 OFFSET ?
         """, (hook["id"], KEEP_EVENTS)).fetchone()
@@ -309,8 +378,9 @@ class Relay:
             run_id = fact["runId"]
         elif hook["kind"] == "generic":
             fact = event_fact("webhook.received")
-        # Store no body, action instructions, sender-supplied URL or headers. Dedup uses the
-        # signed body (not a mutable delivery ID) or a canonical workflow identity in that body.
+        # Never persist the raw body or headers. A generic delivery may retain explicitly
+        # selected scalars in its rule-specific projection. Dedup uses the signed body
+        # (not a mutable delivery ID) or the workflow identity in that body.
         fingerprint = hashlib.sha256(body).hexdigest()
         if fact is not None and not synthetic:
             # Generic histories can predate the typed feed. A retry of one of those receipts
@@ -318,7 +388,8 @@ class Relay:
             if con.execute("SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
                            (hook["id"], fingerprint)).fetchone():
                 return 200, {"status": "duplicate"}
-            if not self.insert_event(con, hook, fact_fingerprint or digest(f"body:{fingerprint}"), fact):
+            if not self.insert_event(con, hook, fact_fingerprint or digest(f"body:{fingerprint}"), fact,
+                                     obj if hook["kind"] == "generic" else None):
                 return 200, {"status": "duplicate"}
         return self.insert(con, hook, fingerprint, "test" if synthetic else "received", run_id)
 
@@ -334,18 +405,24 @@ class Relay:
                 hook = con.execute("SELECT * FROM hooks WHERE id = ?", (match[1],)).fetchone()
                 require(hook is not None, 404)
                 return self.accept(con, hook, headers, body)
-            match = re.fullmatch(rf"/v1/hooks/({ID})(?:/(test|state|remove|rotate|events))?(?:\?after=([0-9]{{1,16}}))?", url)
+            match = re.fullmatch(
+                rf"/v1/hooks/({ID})(?:/(test|state|remove|rotate|events|projection))?"
+                rf"(?:/({ID})/({ID}))?(?:\?after=([0-9]{{1,16}}))?", url)
             require(match is not None, 404)
             hook = con.execute("SELECT * FROM hooks WHERE id = ?", (match[1],)).fetchone()
             require(hook is not None, 404)
             require(hmac.compare_digest(digest(auth), hook["credential"]), 401)
+            require(match[3] is None or method == "GET" and match[2] == "events", 404)
             if method == "GET" and match[2] in (None, "events"):
-                after = int(match[3] or 0)
+                after = int(match[5] or 0)
                 require(after <= MAX_EVENT_ID, 400)
                 if match[2] == "events":
                     require(auth_header.startswith("Bearer "), 401)
-                    return self.events(con, hook, after)
+                    return self.events(con, hook, after, (match[3], match[4]) if match[3] else None)
                 return self.inspect(con, hook, after)
+            if method == "POST" and match[2] == "projection":
+                require(auth_header.startswith("Bearer ") and match[5] is None, 401)
+                return self.configure_projection(con, hook, body)
             if method == "POST" and match[2] == "test":
                 # Make a genuine signed receipt locally, through the same parser used by GitHub.
                 test_body = json.dumps({

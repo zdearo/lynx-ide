@@ -8,9 +8,13 @@ import {
   blankTrigger,
   eventOptions,
   GITHUB_EVENTS,
+  initialTriggerProvider,
   normalizeTrigger,
   PR_EVENTS,
   selectSource,
+  selectTriggerProvider,
+  sourceChoiceName,
+  sourcesForProvider,
   threadFromRun,
   triggerTooLong,
 } from "@/bots/triggers/trigger-model";
@@ -55,6 +59,82 @@ describe("bot trigger draft", () => {
     });
   });
 
+  it("groups selectable sources by type and ignores CI-alert-only connections", () => {
+    const git = source("githubEvents");
+    const webhook = source("generic");
+    const ciOnly = source("github");
+    const rows = [git, webhook, ciOnly];
+    expect(sourcesForProvider(rows, "githubEvents")).toEqual([git]);
+    expect(sourcesForProvider(rows, "generic")).toEqual([webhook]);
+    expect(sourcesForProvider(rows, undefined)).toEqual([]);
+    expect(initialTriggerProvider(undefined, rows)).toBeUndefined();
+    expect(initialTriggerProvider(undefined, [webhook, ciOnly])).toBe(
+      "generic",
+    );
+    expect(initialTriggerProvider(undefined, [ciOnly])).toBeUndefined();
+  });
+
+  it("automatically uses the only source, including a paused one, but not the first of several", () => {
+    const webhook = { ...source("generic"), active: false };
+    const rows = [source("githubEvents"), webhook];
+    expect(
+      selectTriggerProvider(blankTrigger(), rows, "generic"),
+    ).toMatchObject({
+      sourceId: webhook.id,
+      events: ["webhook.received"],
+    });
+    expect(selectTriggerProvider(blankTrigger(), [], "generic")).toMatchObject({
+      sourceId: "",
+      events: [],
+    });
+    const two = [...rows, { ...webhook, id: "also-generic", active: true }];
+    expect(selectTriggerProvider(blankTrigger(), two, "generic")).toMatchObject(
+      {
+        sourceId: "",
+        events: [],
+      },
+    );
+  });
+
+  it("preserves existing exact selections and recognizes disconnected rules", () => {
+    const config = {
+      ...blankTrigger(),
+      sourceId: "older-github",
+      events: ["github.pull_request.opened"] as [(typeof PR_EVENTS)[0]],
+      targetBranch: "stable",
+      label: "ready",
+      allowPublish: true,
+    };
+    const rows = [source("generic"), source("githubEvents")];
+    expect(initialTriggerProvider(config, rows)).toBe("githubEvents");
+    expect(config.sourceId).toBe("older-github");
+    const exact = [...rows, { ...source("githubEvents"), id: config.sourceId }];
+    expect(selectTriggerProvider(config, exact, "githubEvents")).toBe(config);
+    expect(selectTriggerProvider(config, exact, "generic")).toMatchObject({
+      sourceId: "generic",
+      events: ["webhook.received"],
+      targetBranch: null,
+      label: null,
+      allowPublish: false,
+    });
+    expect(
+      initialTriggerProvider({ ...config, events: ["webhook.received"] }, rows),
+    ).toBe("generic");
+  });
+
+  it("distinguishes same-named sources without showing a full webhook URL", () => {
+    const a = { ...source("generic"), id: "aa00000001" };
+    const b = { ...source("generic"), id: "bb00000002", active: false };
+    expect(sourceChoiceName(a, [a])).toBe("Fixture");
+    expect(sourceChoiceName(a, [a, b])).toBe("Fixture · …00000001");
+    expect(sourceChoiceName(b, [a, b])).toBe(
+      "Fixture · …00000002 · Source paused",
+    );
+    expect(sourceChoiceName(a, [a, { ...b, id: "bb00000001" }])).toBe(
+      "Fixture · aa00000001",
+    );
+  });
+
   it("keeps branch but not PR labels or draft matching on mixed PR/workflow runs", () => {
     expect(allowsBranch(GITHUB_EVENTS)).toBe(true);
     expect(allowsPrFilters(PR_EVENTS)).toBe(true);
@@ -85,7 +165,7 @@ describe("bot trigger draft", () => {
     });
   });
 
-  it("has no filter controls or forwarded values for a custom webhook", () => {
+  it("never forwards GitHub filter values for a custom webhook", () => {
     expect(allowsBranch(["webhook.received"])).toBe(false);
     expect(allowsPrFilters(["webhook.received"])).toBe(false);
     expect(
@@ -97,6 +177,29 @@ describe("bot trigger draft", () => {
         ignoreDrafts: true,
       }),
     ).toMatchObject({ targetBranch: null, label: null, ignoreDrafts: false });
+  });
+
+  it("keeps webhook data selection on that webhook only", () => {
+    const selected = {
+      ...blankTrigger(),
+      sourceId: "generic",
+      events: ["webhook.received"] as const,
+      webhookPayload: {
+        filters: [],
+        contextPaths: ["/deploy/service"],
+      },
+    };
+    const config = { ...selected, events: [...selected.events] };
+    expect(normalizeTrigger(config).webhookPayload).toEqual(
+      selected.webhookPayload,
+    );
+    expect(
+      normalizeTrigger({ ...config, events: [...PR_EVENTS] }).webhookPayload,
+    ).toBeNull();
+    expect(
+      selectSource(config, { ...source("generic"), id: "another" })
+        .webhookPayload,
+    ).toBeNull();
   });
 
   it("only carries explicitly opted-in capabilities when every event is a pull request", () => {

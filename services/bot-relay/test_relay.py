@@ -157,6 +157,111 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(list(history["deliveries"][0]), ["id", "at", "kind", "runId"])
         self.assertNotIn(b"untrusted action", Path(self.db).read_bytes())
 
+    def test_generic_payload_filters_isolate_rules_and_keep_only_opted_in_context(self):
+        hook = self.hook(repo="", kind="generic")
+        other = self.hook(repo="", kind="generic")
+        github = self.hook(kind="github_events")
+        self.enable(hook)
+        self.enable(other)
+        self.enable(github)
+        base = {"deploy": {"status": "secret-filter-value", "environment": "production",
+                           "service": "opted-in-service", "metrics": [None, 42],
+                           "job/name": "other-selection", "token": "FORBIDDEN_RAW_TOKEN",
+                           "long": "é" * 300, "object": {"secret": "FORBIDDEN_RAW_OBJECT"}},
+                "instruction": "FORBIDDEN_SENDER_INSTRUCTION"}
+        self.assertEqual(self.delivery(hook, {**base, "id": "before-enable"})[0], 202)
+        before = self.event_feed(hook)["latestId"]
+        shared_rule = {"path": "/deploy/status", "op": "equals",
+                       "value": {"kind": "string", "value": "secret-filter-value"}}
+        rule_a = {"rule": "1" * 32, "revision": "a" * 32, "configuration": {
+            "filters": [shared_rule, {"path": "/deploy/environment", "op": "notEquals",
+                         "value": {"kind": "string", "value": "development"}},
+                        {"path": "/deploy/metrics/0", "op": "exists"}],
+            "contextPaths": ["/deploy/service", "/deploy/metrics/1", "/deploy/metrics/0",
+                             "/deploy/missing", "/deploy/long", "/deploy/object"]}}
+        rule_b = {"rule": "2" * 32, "revision": "b" * 32, "configuration": {
+            "filters": [shared_rule], "contextPaths": ["/deploy/job~1name"]}}
+
+        def get_projection(rule, after=0):
+            return self.control(hook, "/events/{rule}/{revision}?after={after}".format(after=after, **rule))
+
+        self.assertEqual(self.control(github, "/projection", rule_a)[0], 400)
+        path = "/v1/hooks/" + hook["id"] + "/projection"
+        self.assertEqual(self.request(path, rule_a, other["controlToken"])[0], 401)
+        self.assertEqual(self.request(path, rule_a, hook["signingSecret"])[0], 401)
+        self.assertEqual(self.control(hook, "/projection", rule_a), (200, {"latestId": before}))
+        self.assertEqual(self.control(hook, "/projection", rule_b), (200, {"latestId": before}))
+        self.assertNotIn("webhookContext", get_projection(rule_a)[1]["events"][0])
+        self.assertEqual(self.delivery(hook, base, secret="b" * 64)[0], 401)
+        self.assertEqual(self.delivery(hook, base)[1]["status"], "received")
+        self.assertEqual(self.delivery(hook, base)[1]["status"], "duplicate")
+        for data in [
+            {"status": "success", "environment": "production", "metrics": [None]},
+            {"status": "secret-filter-value", "environment": "development", "metrics": [None]},
+            {"status": "secret-filter-value", "metrics": [None]},
+        ]:
+            self.assertEqual(self.delivery(hook, {"deploy": data})[0], 202)
+        after_a = get_projection(rule_a, before)[1]["events"]
+        after_b = get_projection(rule_b, before)[1]["events"]
+        self.assertEqual(after_a[0]["webhookContext"],
+                         {"/deploy/service": "opted-in-service", "/deploy/metrics/1": 42,
+                          "/deploy/metrics/0": None})
+        self.assertEqual(after_b[0]["webhookContext"], {"/deploy/job~1name": "other-selection"})
+        self.assertTrue(all("webhookContext" not in event for event in after_a[1:]))
+        self.assertTrue(all("webhookContext" not in event for event in self.event_feed(hook)["events"]))
+        self.assertNotIn("opted-in-service", json.dumps(after_b))
+        self.assertNotIn("other-selection", json.dumps(after_a))
+        self.assertNotIn("secret-filter-value", json.dumps(after_a))
+        persisted = Path(self.db).read_bytes()
+        for excluded in [b"FORBIDDEN_RAW_TOKEN", b"FORBIDDEN_RAW_OBJECT", b"FORBIDDEN_SENDER_INSTRUCTION"]:
+            self.assertNotIn(excluded, persisted)
+        self.assertIn(b"opted-in-service", persisted)
+
+        self.server.relay = Relay(self.db, "a" * 64)
+        self.assertEqual(get_projection(rule_a, before)[1]["events"], after_a)
+        self.assertEqual(self.control(hook, "/projection", {**rule_a, "configuration": None})[0], 200)
+        self.assertEqual(get_projection(rule_a)[0], 404)
+        self.assertNotIn(b"opted-in-service", Path(self.db).read_bytes())
+        new_rule = {**rule_a, "revision": "c" * 32}
+        cutoff = self.control(hook, "/projection", new_rule)[1]["latestId"]
+        self.assertEqual(self.control(hook, "/projection", {**rule_a, "configuration": None})[0], 200)
+        self.assertEqual(get_projection(new_rule, cutoff)[1]["events"], [])
+        self.assertEqual(self.delivery(hook, base)[1]["status"], "duplicate")
+        self.assertEqual(self.delivery(hook, {**base, "id": "new-revision"})[0], 202)
+        self.assertEqual(len(get_projection(new_rule, cutoff)[1]["events"]), 1)
+        self.assertEqual(self.control(hook, "/remove", {})[0], 200)
+        self.assertEqual(get_projection(new_rule)[0], 404)
+        self.assertNotIn(b"opted-in-service", Path(self.db).read_bytes())
+
+    def test_projection_configuration_is_bounded_and_migrates_existing_hook_database(self):
+        hook = self.hook(repo="", kind="generic")
+        self.enable(hook)
+        self.assertEqual(self.delivery(hook, {"secret": "migration-does-not-replay"})[0], 202)
+        with sqlite3.connect(self.db) as old:
+            old.execute("DROP TABLE webhook_contexts")
+            old.execute("DROP TABLE webhook_projections")
+        self.server.relay = Relay(self.db, "a" * 64)
+        selection = {"rule": "1" * 32, "revision": "2" * 32}
+        for invalid in [
+            {"filters": [], "contextPaths": []},
+            {"filters": [], "contextPaths": ["/duplicate", "/duplicate"]},
+            {"filters": [], "contextPaths": ["/bad~2"]},
+            {"filters": [], "contextPaths": ["/" + str(i) for i in range(13)]},
+            {"filters": [{"path": "/data", "op": "equals"}], "contextPaths": []},
+            {"filters": [{"path": "/data", "op": "exists", "value": {"kind": "null"}}], "contextPaths": []},
+            {"filters": [{"path": "/data", "op": "equals",
+                          "value": {"kind": "boolean", "value": 1}}], "contextPaths": []},
+        ]:
+            self.assertEqual(self.control(hook, "/projection", {**selection, "configuration": invalid})[0], 400)
+        options = {"filters": [{"path": "/secret", "op": "exists"}], "contextPaths": []}
+        cutoff = self.control(hook, "/projection", {**selection, "configuration": options})[1]["latestId"]
+        self.assertGreater(cutoff, 0)
+        endpoint = "/events/{rule}/{revision}?after=0".format(**selection)
+        self.assertNotIn("webhookContext", self.control(hook, endpoint)[1]["events"][0])
+        self.assertEqual(self.delivery(hook, {"secret": "new-unselected-do-not-store"})[0], 202)
+        self.assertEqual(self.control(hook, endpoint)[1]["events"][-1]["webhookContext"], {})
+        self.assertNotIn(b"new-unselected-do-not-store", Path(self.db).read_bytes())
+
     def test_pull_request_matching_projection_and_auth(self):
         hook = self.hook(kind="github_events")
         other = self.hook(repo="different/repo", kind="github_events")

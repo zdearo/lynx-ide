@@ -106,6 +106,7 @@ impl TriggerRuntime {
         }
         let mut rotation = 0usize;
         loop {
+            let _ = self.triggers.flush_projection_cleanup();
             if let Ok(rules) = self.triggers.active()
                 && !rules.is_empty()
             {

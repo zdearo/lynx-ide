@@ -15,6 +15,7 @@ use url::Url;
 
 use super::bot_folder::{BotFolder, BotsRoot};
 use super::bot_triggers::{TriggerEvent, TriggerSource};
+use super::trigger_webhook_payload::WebhookPayloadConfig;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
@@ -24,6 +25,11 @@ const MAX_STORE: u64 = 512 * 1024;
 const RESPONSE_LIMIT: u64 = 128 * 1024;
 const INCARNATION_FILE: &str = ".connections-owner";
 const INCARNATION_LEN: usize = 32;
+const MISSING_CONNECTION: AppError = AppError::ChangeRefused("Connection not found.");
+const MISSING_RELAY_HOOK: AppError =
+    AppError::ChangeRefused("The connection does not exist on this relay.");
+const PROJECTION_RELAY: AppError =
+    AppError::ChangeRefused("Update the webhook relay to use payload fields, then try again.");
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +60,18 @@ pub(super) struct Feed {
 impl Feed {
     pub(super) fn latest(&self) -> i64 {
         self.latest_id
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ProjectionKey<'a> {
+    pub rule: &'a str,
+    pub revision: &'a str,
+}
+
+impl ProjectionKey<'_> {
+    fn valid(self) -> bool {
+        valid_hex(self.rule, 32) && valid_hex(self.revision, 32)
     }
 }
 
@@ -271,11 +289,7 @@ impl BotConnections {
                     "Relay rejected the supplied credential.",
                 ));
             }
-            404 => {
-                return Err(AppError::ChangeRefused(
-                    "The connection does not exist on this relay.",
-                ));
-            }
+            404 => return Err(MISSING_RELAY_HOOK),
             409 => {
                 return Err(AppError::ChangeRefused(
                     "The relay cannot apply this change. Test the connection first and check its limits.",
@@ -305,7 +319,7 @@ impl BotConnections {
         self.load()?
             .into_iter()
             .find(|row| row.matches_bot(bot, incarnation) && row.view.id == id)
-            .ok_or(AppError::ChangeRefused("Connection not found."))
+            .ok_or(MISSING_CONNECTION)
     }
 
     pub(super) fn trigger_sources(
@@ -341,6 +355,17 @@ impl BotConnections {
         id: &str,
         after: i64,
     ) -> Result<Feed, AppError> {
+        self.trigger_feed_for(bot, owner, id, after, None)
+    }
+
+    pub(super) fn trigger_feed_for(
+        &self,
+        bot: &str,
+        owner: &str,
+        id: &str,
+        after: i64,
+        projection: Option<ProjectionKey<'_>>,
+    ) -> Result<Feed, AppError> {
         let unavailable = AppError::ChangeRefused(
             "Enable the signed connection before using it as a trigger source.",
         );
@@ -348,11 +373,14 @@ impl BotConnections {
         if !row.view.enabled || !row.view.tested || row.view.kind == ConnectionKind::Github {
             return Err(unavailable);
         }
-        let feed: Feed = self.call(
-            &endpoint(&row, &format!("events?after={after}")),
-            &row.token,
-            None,
-        )?;
+        let route = match projection {
+            Some(key) if key.valid() && row.view.kind == ConnectionKind::Generic => {
+                format!("events/{}/{}?after={after}", key.rule, key.revision)
+            }
+            Some(_) => return Err(FORMAT),
+            None => format!("events?after={after}"),
+        };
+        let feed: Feed = self.call(&endpoint(&row, &route), &row.token, None)?;
         let current = self.get(bot, owner, id)?;
         if !current.view.enabled
             || !current.view.tested
@@ -374,6 +402,7 @@ impl BotConnections {
         }
         for event in &feed.events {
             if !event.event.supports_source(row.view.kind)
+                || (projection.is_none() && event.webhook_context.is_some())
                 || (row.view.kind == ConnectionKind::GithubEvents
                     && !event
                         .repository
@@ -385,6 +414,54 @@ impl BotConnections {
             event.validate()?;
         }
         Ok(feed)
+    }
+
+    pub(super) fn configure_projection(
+        &self,
+        bot: &str,
+        owner: &str,
+        id: &str,
+        key: ProjectionKey<'_>,
+        config: Option<&WebhookPayloadConfig>,
+    ) -> Result<i64, AppError> {
+        if !key.valid() {
+            return Err(FORMAT);
+        }
+        let row = match self.get(bot, owner, id) {
+            Err(AppError::ChangeRefused("Connection not found.")) if config.is_none() => {
+                return Ok(0);
+            }
+            other => other?,
+        };
+        if row.view.kind != ConnectionKind::Generic {
+            return Err(FORMAT);
+        }
+        if let Some(config) = config {
+            if !row.view.enabled || !row.view.tested {
+                return Err(AppError::ChangeRefused(
+                    "Enable the signed connection before using it as a trigger source.",
+                ));
+            }
+            config.validate()?;
+        }
+        let reply: Value = match self.call(
+            &endpoint(&row, "projection"),
+            &row.token,
+            Some(json!({"rule": key.rule, "revision": key.revision, "configuration": config})),
+        ) {
+            Err(AppError::ChangeRefused("The connection does not exist on this relay.")) => {
+                return if config.is_some() {
+                    Err(PROJECTION_RELAY)
+                } else {
+                    Ok(0)
+                };
+            }
+            other => other?,
+        };
+        reply["latestId"]
+            .as_i64()
+            .filter(|id| *id >= 0)
+            .ok_or(FORMAT)
     }
 
     fn refresh(&self, selected: &Connection) -> Result<(), AppError> {
@@ -993,5 +1070,253 @@ mod tests {
             .mutate("ada", TEST_MARKER, ConnectionAction::Refresh { id })
             .unwrap();
         assert_eq!(observed.connections[0].recent.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "runs a disposable signed webhook relay over loopback"]
+    fn projected_webhooks_are_isolated_and_pause_survives_relay_outage_and_restart() {
+        use super::super::bot_triggers::{self, BotTriggers, TriggerRequest, TriggerStatus};
+        use ring::hmac;
+        use rusqlite::Connection as Sqlite;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+
+        struct ChildRelay(Child);
+        impl Drop for ChildRelay {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let admin = "b".repeat(64);
+        let remote = root.path().join("relay.sqlite");
+        let local = root.path().join("bot-triggers.sqlite");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../services/bot-relay/relay.py");
+        let start = |port: u16| {
+            let mut child = ChildRelay(
+                Command::new("python3")
+                    .arg(&script)
+                    .args(["--port", &port.to_string(), "--database"])
+                    .arg(&remote)
+                    .env("LYNX_RELAY_ADMIN_TOKEN", &admin)
+                    .env("PYTHONDONTWRITEBYTECODE", "1")
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
+            let mut address = String::new();
+            BufReader::new(child.0.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            let port: u16 = address.split_whitespace().last().unwrap().parse().unwrap();
+            (child, port)
+        };
+        let (relay, port) = start(0);
+        let bots = root.path().join("bots");
+        let bot_folder = BotFolder::open(&bots, "ada").unwrap();
+        let owner = create_incarnation(bot_folder.dir()).unwrap();
+        let connections = Arc::new(BotConnections::new(root.path().join("links.json")));
+        let triggers = BotTriggers::new(bots.clone(), Arc::clone(&connections));
+        let created = connections
+            .mutate(
+                "ada",
+                &owner,
+                ConnectionAction::Create {
+                    relay: format!("http://127.0.0.1:{port}"),
+                    token: admin.clone(),
+                    kind: ConnectionKind::Generic,
+                    repo: String::new(),
+                },
+            )
+            .unwrap();
+        let source = &created.connections[0];
+        let key = hmac::Key::new(
+            hmac::HMAC_SHA256,
+            created.signing_secret.as_ref().unwrap().as_bytes(),
+        );
+        connections
+            .mutate(
+                "ada",
+                &owner,
+                ConnectionAction::Test {
+                    id: source.id.clone(),
+                },
+            )
+            .unwrap();
+        connections
+            .mutate(
+                "ada",
+                &owner,
+                ConnectionAction::SetEnabled {
+                    id: source.id.clone(),
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        let deliver = |delivery: u32, status: &str| {
+            let json = json!({"id":delivery,"status":status, "service":"API_SELECTED",
+                "worker":"WORKER_SELECTED","token":"DO_NOT_KEEP_TOKEN", "instruction":"DO_NOT_KEEP_INSTRUCTION"}).to_string();
+            let signature: String = hmac::sign(&key, json.as_bytes())
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            connections
+                .agent
+                .post(&source.url)
+                .header("X-Hub-Signature-256", format!("sha256={signature}"))
+                .send(json)
+                .unwrap()
+                .status()
+                .as_u16()
+        };
+        let save = |name, status, fields| {
+            let view = triggers.handle("ada", TriggerRequest::Save {
+                id: None, config: serde_json::from_value(json!({
+                    "name":name,"sourceId":source.id,"events":["webhook.received"],
+                    "targetBranch":null,"label":null,"ignoreDrafts":false,"instructions":"Only report.","skill":null,
+                    "webhookPayload":{"filters":[{"path":"/status","op":"equals","value":{"kind":"string","value":status}}],
+                        "contextPaths": [fields]},
+                })).unwrap(),
+            }).unwrap();
+            serde_json::to_value(view).unwrap()["triggers"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(deliver(1, "authed"), 202);
+        let service_id = save("Service", "authed", "/service");
+        let worker_id = save("Worker", "authed", "/worker");
+        for id in [&service_id, &worker_id] {
+            triggers
+                .handle(
+                    "ada",
+                    TriggerRequest::Enable {
+                        id: id.clone(),
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+        }
+        let old_revision: String = Sqlite::open(&local)
+            .unwrap()
+            .query_row(
+                "SELECT revision FROM rules WHERE id=?1",
+                [&service_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deliver(2, "blocked"), 202);
+        assert_eq!(deliver(3, "authed"), 202);
+        assert_eq!(deliver(3, "authed"), 200);
+        for rule in triggers.active().unwrap() {
+            triggers.collect(&rule).unwrap();
+        }
+        let mut contexts = Vec::new();
+        for _ in 0..2 {
+            let job = triggers.claim().unwrap().unwrap();
+            let prompt = bot_triggers::prompt(&job.config, &job.event, bot_folder.dir()).unwrap();
+            let (field, excluded) = if job.config.name == "Service" {
+                ("API_SELECTED", "WORKER_SELECTED")
+            } else {
+                ("WORKER_SELECTED", "API_SELECTED")
+            };
+            assert!(prompt.contains(field));
+            for excluded in [
+                excluded,
+                "DO_NOT_KEEP_TOKEN",
+                "DO_NOT_KEEP_INSTRUCTION",
+                "\"authed\"",
+            ] {
+                assert!(!prompt.contains(excluded));
+            }
+            let stored: String = Sqlite::open(&local)
+                .unwrap()
+                .query_row("SELECT event FROM jobs WHERE id=?1", [&job.id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(
+                stored.contains(field)
+                    && !stored.contains(excluded)
+                    && !stored.contains("DO_NOT_KEEP")
+            );
+            contexts.push(field);
+            triggers
+                .finish(&job, TriggerStatus::Succeeded, None)
+                .unwrap();
+        }
+        assert_eq!(contexts, ["API_SELECTED", "WORKER_SELECTED"]);
+        assert!(triggers.claim().unwrap().is_none());
+        assert!(
+            !fs::read(&remote)
+                .unwrap()
+                .windows(11)
+                .any(|x| x == b"DO_NOT_KEEP")
+        );
+
+        drop(relay);
+        let paused = triggers
+            .handle(
+                "ada",
+                TriggerRequest::Enable {
+                    id: service_id.clone(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        let paused = serde_json::to_value(paused).unwrap();
+        assert_eq!(paused["projectionCleanupPending"], true);
+        assert_eq!(paused["triggers"][0]["enabled"], false);
+        triggers
+            .handle("ada", TriggerRequest::Remove { id: worker_id })
+            .unwrap();
+        triggers.flush_projection_cleanup().unwrap();
+        assert!(triggers.active().unwrap().is_empty());
+        drop(triggers);
+
+        let (_relay, _) = start(port);
+        let restarted = BotTriggers::new(bots, Arc::clone(&connections));
+        restarted.recover().unwrap();
+        assert!(restarted.claim().unwrap().is_none());
+        Sqlite::open(&local)
+            .unwrap()
+            .execute("UPDATE projection_cleanup SET retry_at=0", [])
+            .unwrap();
+        for _ in 0..2 {
+            restarted.flush_projection_cleanup().unwrap();
+        }
+        let view =
+            serde_json::to_value(restarted.handle("ada", TriggerRequest::List).unwrap()).unwrap();
+        assert_eq!(view["projectionCleanupPending"], Value::Null);
+        assert!(
+            connections
+                .trigger_feed_for(
+                    "ada",
+                    &owner,
+                    &source.id,
+                    0,
+                    Some(ProjectionKey {
+                        rule: &service_id,
+                        revision: &old_revision
+                    })
+                )
+                .is_err()
+        );
+        assert_eq!(deliver(4, "authed"), 202);
+        assert!(restarted.claim().unwrap().is_none());
+        assert!(
+            Sqlite::open(remote)
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM webhook_projections", [], |r| r
+                    .get::<_, i64>(0))
+                .is_ok_and(|count| count == 0)
+        );
     }
 }

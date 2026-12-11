@@ -192,7 +192,7 @@ pub(super) fn catalog_read(
         .iter()
         .find(|tool| tool["name"].as_str() == Some(operation))
         .ok_or("This read operation is not available for this account.")?;
-    if definition["annotations"]["readOnlyHint"].as_bool() == Some(false) {
+    if definition["annotations"]["readOnlyHint"].as_bool() != Some(true) {
         return Err("The service does not declare this operation read-only.".into());
     }
     let mut input = arguments.clone();
@@ -242,7 +242,7 @@ fn tool_content(mut result: Value, secret_text: &[String]) -> McpResult<String> 
         if result["isError"] == true {
             return Err("The MCP tool returned an error.".to_owned());
         }
-        return Ok(content.to_string());
+        return Ok(content.to_string().chars().take(22000).collect());
     }
     if text.is_empty() {
         text.push("The MCP tool returned no text.");
@@ -251,7 +251,7 @@ fn tool_content(mut result: Value, secret_text: &[String]) -> McpResult<String> 
     if result["isError"] == true {
         return Err(text.chars().take(6000).collect());
     }
-    Ok(text)
+    Ok(text.chars().take(22000).collect())
 }
 
 /// Keep connection metadata out of the request even when a misconfigured server reflects it
@@ -708,17 +708,17 @@ impl Http {
         deadline: Instant,
     ) -> McpResult<Option<Value>> {
         let mut response = self.post_to(&self.url, &payload, deadline)?;
-        if self.protocol.is_none() {
-            if let Some(session) = response.headers().get("mcp-session-id") {
-                let value = session.to_str().map_err(|_| PROTOCOL_ERROR.to_owned())?;
-                if value.is_empty()
-                    || value.len() > 256
-                    || !value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
-                {
-                    return Err(PROTOCOL_ERROR.to_owned());
-                }
-                self.session = Some(value.to_owned());
+        if self.protocol.is_none()
+            && let Some(session) = response.headers().get("mcp-session-id")
+        {
+            let value = session.to_str().map_err(|_| PROTOCOL_ERROR.to_owned())?;
+            if value.is_empty()
+                || value.len() > 256
+                || !value.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+            {
+                return Err(PROTOCOL_ERROR.to_owned());
             }
+            self.session = Some(value.to_owned());
         }
         let Some(id) = id else {
             return Ok(None);

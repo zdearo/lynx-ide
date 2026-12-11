@@ -46,6 +46,7 @@ import type {
   TriggerRunView,
   TriggerSource,
   TriggerView,
+  TriggerView_Serialize,
   TurnRecord,
   UpdateStatus,
   WorkerRow,
@@ -2891,7 +2892,8 @@ export function installMockTauri(scenario: string): void {
               triggers.push({
                 id: crypto.randomUUID(),
                 enabled: false,
-                config: request.config,
+                config: request.config as TriggerView_Serialize["config"],
+                lastError: null,
               });
             }
           } else if (request.action === "enable") {
@@ -3253,8 +3255,7 @@ export function installMockTauri(scenario: string): void {
               };
         }
         case "bots_mcp_review":
-        case "bots_mcp_add_reviewed":
-        case "bots_mcp_add": {
+        case "bots_mcp_add_reviewed": {
           const id = String(args.id);
           let parsed: {
             mcpServers?: Record<string, { command?: string; url?: string }>;

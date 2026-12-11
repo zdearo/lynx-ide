@@ -341,11 +341,7 @@ export function BotAccountSetup({
                 variant="outline"
                 className="w-fit"
                 onClick={() =>
-                  void unwrap(
-                    commands.openLink(
-                      "https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app",
-                    ),
-                  ).then(
+                  void unwrap(commands.openLink(text.githubAppDocsUrl)).then(
                     () => setGuideFailed(false),
                     () => setGuideFailed(true),
                   )

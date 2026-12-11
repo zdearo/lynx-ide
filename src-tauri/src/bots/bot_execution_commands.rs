@@ -19,6 +19,9 @@ pub struct ExecutionTask {
     host_id: String,
     worktree: String,
     access_granted: bool,
+    // Set when the worktree's registered SSH host is gone: the task stays visible so its
+    // one-time grant can still be revoked, instead of vanishing from the settings.
+    host_error: Option<String>,
 }
 
 #[derive(serde::Serialize, specta::Type)]
@@ -85,14 +88,19 @@ pub async fn bots_execution_settings(
                         Some(SessionKey::Thread { .. })
                     )
             })
-            .filter_map(|row| {
-                Some(ExecutionTask {
+            .map(|row| {
+                let (host_id, host_error) = match host_for(&remote, &row.execution_worktree) {
+                    Ok(host) => (host, None),
+                    Err(error) => (String::new(), Some(error)),
+                };
+                ExecutionTask {
                     access_granted: once.contains(&row.id),
-                    host_id: host_for(&remote, &row.execution_worktree).ok()?,
+                    host_id,
+                    host_error,
                     id: row.id,
                     title: row.task,
                     worktree: row.execution_worktree,
-                })
+                }
             })
             .collect();
         Ok(ExecutionSettings {
@@ -121,6 +129,7 @@ pub fn bots_execution_set_mode(
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub fn bots_execution_host_grant(
     window: WebviewWindow,
     bots: State<'_, Arc<BotsRoot>>,
@@ -159,10 +168,17 @@ pub fn bots_execution_host_grant(
                 "Only a task from a direct chat with this bot can use one-time host access.".into(),
             );
         }
+        // Revoking needs no live host: the grant is dropped by task id even when the
+        // registered SSH host is gone, so the caller's host id stands in for the check.
+        let host = if matches!(change, HostGrantChange::RevokeTask) {
+            host_id.clone()
+        } else {
+            host_for(&remote, &row.execution_worktree)?
+        };
         Some((
             id,
             Once {
-                host: host_for(&remote, &row.execution_worktree)?,
+                host,
                 origin,
                 member: row.member_id,
                 worktree: row.execution_worktree,

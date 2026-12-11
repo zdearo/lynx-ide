@@ -1,18 +1,15 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ArrowClockwiseIcon,
   ArrowLeftIcon,
-  ArrowUpRightIcon,
   CaretDownIcon,
   CaretRightIcon,
-  CopyIcon,
   DotsThreeIcon,
   GithubLogoIcon,
   PlugsConnectedIcon,
   PlusIcon,
   WebhooksLogoIcon,
 } from "@phosphor-icons/react";
-import { toast } from "sonner";
 
 import {
   commands,
@@ -23,6 +20,13 @@ import {
 import { BotAccountSetup } from "@/bots/connections/BotAccountSetup";
 import { BotConnectorCatalog } from "@/bots/connections/BotConnectorCatalog";
 import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
+import { DeliveryList } from "@/bots/connections/DeliveryList";
+import { GitHubLink } from "@/bots/connections/GitHubLink";
+import { SecretCopy } from "@/bots/connections/SecretCopy";
+import {
+  setBotConnections,
+  useBotConnections,
+} from "@/bots/connections/bot-connections-store";
 import type {
   AppProvider,
   CatalogEntry,
@@ -96,8 +100,7 @@ export function BotConnectionsPanel({ botId }: { botId: string }) {
 }
 
 function ConnectionWorkspace({ botId }: { botId: string }) {
-  const [connections, setConnections] = useState<ConnectionView[]>();
-  const [loadProblem, setLoadProblem] = useState(false);
+  const { connections, unavailable: loadProblem } = useBotConnections(botId);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<ConnectionKind | null>(null);
@@ -121,36 +124,8 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   }, [kind]);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const inFlight = useRef(false);
-  const refreshEpoch = useRef(0);
   const current = connections?.find((item) => item.id === selected);
   const showSetup = setupOpen || secret !== null;
-
-  useEffect(() => {
-    let active = true;
-    let running = false;
-    async function read() {
-      if (running || inFlight.current) return;
-      const epoch = refreshEpoch.current;
-      running = true;
-      try {
-        const next = await ask(botId, { action: "list" });
-        if (active && epoch === refreshEpoch.current) {
-          setConnections(next.connections);
-          setLoadProblem(false);
-        }
-      } catch {
-        if (active && epoch === refreshEpoch.current) setLoadProblem(true);
-      } finally {
-        running = false;
-      }
-    }
-    void read();
-    const id = window.setInterval(() => void read(), 5000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, [botId]);
 
   function openConnection(id: string) {
     setSelected(id);
@@ -178,13 +153,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   async function run(request: ConnectionAction) {
     if (inFlight.current) return;
     inFlight.current = true;
-    refreshEpoch.current += 1;
     setBusy(true);
     setProblem("");
     try {
       const result = await ask(botId, request);
-      setConnections(result.connections);
-      setLoadProblem(false);
+      setBotConnections(botId, result.connections);
       if (request.action === "create" || request.action === "createDirect") {
         const created = result.connections.filter(
           (item) => !connections?.some((old) => old.id === item.id),
@@ -794,162 +767,6 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
           </DialogContent>
         </Dialog>
       )}
-    </section>
-  );
-}
-
-function SecretCopy({
-  label,
-  copyLabel,
-  value,
-  privateValue,
-}: {
-  label: string;
-  copyLabel: string;
-  value: string;
-  privateValue?: boolean;
-}) {
-  const field = useId();
-  async function copyValue() {
-    try {
-      await navigator.clipboard.writeText(value);
-      toast.success(text.copied);
-    } catch {
-      toast.error(text.copyFailed);
-    }
-  }
-  return (
-    <div className="grid min-w-0 gap-1 text-meta">
-      <label htmlFor={field}>{label}</label>
-      <span className="flex min-w-0 items-center gap-1">
-        <Input
-          id={field}
-          type={privateValue ? "password" : "text"}
-          name={privateValue ? "webhook-secret" : "webhook-url"}
-          value={value}
-          onFocus={(event) => event.currentTarget.select()}
-          readOnly
-          className="min-w-0 font-mono"
-        />
-        <TooltipIconButton
-          label={copyLabel}
-          size="icon-sm"
-          onClick={() => void copyValue()}
-        >
-          <CopyIcon />
-        </TooltipIconButton>
-      </span>
-    </div>
-  );
-}
-
-function GitHubLink({ repo, page }: { repo: string; page: string }) {
-  const [owner, project] = repo.split("/");
-  if (!owner || !project) return null;
-  const path =
-    page === "settings"
-      ? "settings/hooks"
-      : `actions/runs/${encodeURIComponent(page)}`;
-  const url = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(project)}/${path}`;
-  return (
-    <Button
-      size="xs"
-      variant="ghost"
-      className="w-fit max-w-full"
-      onClick={() =>
-        void unwrap(commands.openLink(url)).catch(() =>
-          toast.error(text.githubOpenFailed),
-        )
-      }
-    >
-      <span className="truncate">
-        {page === "settings" ? text.openGitHub : text.openRun}
-      </span>
-      <ArrowUpRightIcon />
-    </Button>
-  );
-}
-
-function DeliveryList({
-  view,
-  notifyOnly,
-}: {
-  view: ConnectionView;
-  notifyOnly?: boolean;
-}) {
-  const deliveries = notifyOnly
-    ? view.recent.filter((delivery) => delivery.kind === "received").slice(0, 4)
-    : view.recent;
-  return (
-    <ul
-      className="divide-y divide-sidebar-border"
-      aria-label={view.repo || text.webhookDeliveries}
-    >
-      {deliveries.map((delivery) => (
-        <li key={delivery.id} className="grid min-w-0 gap-0.5 py-1.5">
-          <span className="break-words text-nested">
-            {delivery.kind === "test"
-              ? text.testReceived
-              : view.kind === "github"
-                ? text.workflowFailed
-                : view.kind === "githubEvents"
-                  ? githubEvents.delivery
-                  : text.webhookReceived}
-            {notifyOnly && view.repo ? ` · ${view.repo}` : ""}
-          </span>
-          <span className={hint}>
-            {delivery.kind !== "test" && delivery.runId
-              ? `${text.run(delivery.runId)} · `
-              : ""}
-            {new Date(delivery.at * 1000).toLocaleString()}
-          </span>
-          {delivery.kind === "received" &&
-            view.kind === "github" &&
-            delivery.runId && (
-              <GitHubLink repo={view.repo} page={delivery.runId} />
-            )}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** Read-only output of the connector's approved action, also reachable without opening setup. */
-export function BotConnectionActivity({ botId }: { botId: string }) {
-  const [receipts, setReceipts] = useState<ConnectionView[]>([]);
-  useEffect(() => {
-    let active = true;
-    async function fetchNotices() {
-      try {
-        const next = await ask(botId, { action: "list" });
-        if (active)
-          setReceipts(
-            next.connections.filter((view) =>
-              view.recent.some((item) => item.kind === "received"),
-            ),
-          );
-      } catch {
-        // Lack of an available receiver is not a work or conversation error.
-      }
-    }
-    void fetchNotices();
-    const id = window.setInterval(() => void fetchNotices(), 5000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, [botId]);
-  if (!receipts.length) return null;
-  return (
-    <section
-      className="border-b border-sidebar-border p-3"
-      aria-label={text.activity}
-      data-bot-connection-activity
-    >
-      <h3 className="text-nested font-semibold">{text.activity}</h3>
-      {receipts.map((view) => (
-        <DeliveryList view={view} key={view.id} notifyOnly />
-      ))}
     </section>
   );
 }

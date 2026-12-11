@@ -120,9 +120,15 @@ export function useWorkAttention(
       return sum + read.rows.filter((row) => row.status === "needsYou").length;
     }, 0),
   );
+  // Observe by the scope key, not the array identity: a caller that rebuilds
+  // the array each render would tear down and re-observe on every render.
+  const scopesKey = scopes
+    .map(([bot, origin]) => scopeOf(bot, origin))
+    .join("\0");
   useEffect(() => {
     const stops = scopes.map(([bot, origin]) => observe(bot, origin));
     return () => stops.forEach((stop) => stop());
-  }, [scopes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scopesKey carries the scopes' identity
+  }, [scopesKey]);
   return count;
 }

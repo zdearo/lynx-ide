@@ -46,6 +46,8 @@ export function createResizeSender(
   }
 
   const resize = ((size: TerminalSize) => {
+    // A collapsed (0x0) surface has no size to give the process.
+    if (size.cols <= 0 || size.rows <= 0) return;
     latest = size;
     if (!sending) void drain();
   }) as ResizeSender;

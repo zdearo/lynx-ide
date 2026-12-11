@@ -347,7 +347,7 @@ pub(super) fn insert_message(
     connection: &Connection,
     message: &TeamMessage,
 ) -> Result<(), DatabaseError> {
-    connection.execute(
+    let written = connection.execute(
         "INSERT INTO team_messages
             (id, member_id, kind, body, unread, created_at, work_item_id, report_origin, report_session)
          SELECT ?1, id, ?3, ?4, 1, ?5, COALESCE(work_item_id, id), notify_session, session_id
@@ -360,6 +360,20 @@ pub(super) fn insert_message(
             message.created_at
         ],
     )?;
+    // The SELECT writes nothing when the member was dismissed after the caller checked it existed.
+    if written != 1 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error {
+                code: rusqlite::ErrorCode::ConstraintViolation,
+                extended_code: 0,
+            },
+            Some(format!(
+                "team member {} no longer exists",
+                message.member_id
+            )),
+        )
+        .into());
+    }
     Ok(())
 }
 

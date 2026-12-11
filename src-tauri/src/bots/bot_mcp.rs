@@ -71,7 +71,9 @@ fn list_entries(entries: &Map<String, Value>) -> Vec<BotMcpServer> {
 }
 
 /// Adds the servers in `text`, a `{"mcpServers": {...}}` config. A server with a name the bot has
-/// already is replaced. Returns the bot's servers after the change.
+/// already is replaced. Returns the bot's servers after the change. No IPC command calls this
+/// since installs go through the digest review; test fixtures still seed bots with it.
+#[allow(dead_code)]
 pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
     let incoming = parse(text)?;
     let _guard = MUTATION.lock().unwrap_or_else(PoisonError::into_inner);

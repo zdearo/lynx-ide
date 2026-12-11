@@ -164,6 +164,22 @@ async fn handle(
         };
         let bytes = body.to_bytes();
         let id = id.to_owned();
+        // Refuse unknown ids and bad signatures from the connections cache before taking an
+        // admission slot, so unauthenticated requests cannot occupy one. The desktop
+        // receiver's precheck reaches the cache through the Linux accessor; elsewhere the
+        // same check runs inside the connections store after the slot is taken.
+        #[cfg(target_os = "linux")]
+        if let Some(triggers) = triggers.upgrade() {
+            use super::bot_connections::DirectPrecheck;
+            match triggers
+                .connections()
+                .verify_direct_cached(&id, &signature, &bytes)
+            {
+                DirectPrecheck::Unknown => return StatusCode::NOT_FOUND,
+                DirectPrecheck::BadSignature => return StatusCode::UNAUTHORIZED,
+                DirectPrecheck::Ready => {}
+            }
+        }
         let Ok(permit) = admissions.try_acquire_owned() else {
             return StatusCode::SERVICE_UNAVAILABLE;
         };

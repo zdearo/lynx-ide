@@ -34,7 +34,10 @@ pub fn inspect() -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 pub fn run(_: &Path, _: &[String]) -> Result<Output, String> {
     inspect()?;
-    unreachable!("unsupported Linux namespace on this platform")
+    Err(
+        "Worktree command isolation requires Linux and Bubblewrap on the computer running Lynx."
+            .into(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -163,9 +166,17 @@ mod linux {
         let safe_err = |_| "Could not verify the worktree contents.".to_owned();
         let mut pending = vec![root.to_path_buf()];
         let mut seen = 0;
+        // (device, inode) -> (links counted inside the tree, link count on disk).
+        let mut links: std::collections::HashMap<(u64, u64), (u64, u64)> =
+            std::collections::HashMap::new();
         while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(dir).map_err(safe_err)? {
+            for entry in fs::read_dir(&dir).map_err(safe_err)? {
                 let entry = entry.map_err(safe_err)?;
+                // `.git` is the host's own metadata (a local clone hard-links its objects
+                // there): it never enters the namespace as work, so it costs no budget.
+                if dir.as_path() == root && entry.file_name() == ".git" {
+                    continue;
+                }
                 seen += 1;
                 if seen > MAX_ENTRIES {
                     return Err(
@@ -175,12 +186,29 @@ mod linux {
                 let meta = fs::symlink_metadata(entry.path()).map_err(safe_err)?;
                 if meta.is_dir() {
                     pending.push(entry.path());
-                } else if !meta.file_type().is_symlink()
-                    && (!meta.is_file() || meta.st_nlink() != 1)
-                {
-                    return Err("The worktree contains a special file or a hard link; no command was started.".into());
+                } else if !meta.file_type().is_symlink() {
+                    if !meta.is_file() {
+                        return Err(
+                            "The worktree contains a special file; no command was started.".into(),
+                        );
+                    }
+                    let counted = links
+                        .entry((meta.st_dev(), meta.st_ino()))
+                        .or_insert((0, meta.st_nlink()));
+                    counted.0 += 1;
                 }
             }
+        }
+        // A hard link is safe only when every link is inside the tree: an outside link
+        // would let the sandboxed command write a host file through the shared inode.
+        if links
+            .values()
+            .any(|(inside, total)| *total > 1 && inside < total)
+        {
+            return Err(
+                "The worktree contains a hard link to a file outside it; no command was started."
+                    .into(),
+            );
         }
         Ok(())
     }

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
@@ -566,13 +566,24 @@ pub async fn bots_skill_remove(
     .await
 }
 
+/// MCP commands carry secrets, so only the main window may call them, like `bots_connections`.
+fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(AppError::ChangeRefused("Open the bot in Lynx to manage its MCP servers.").into())
+    }
+}
+
 /// The MCP servers a bot has, by name and where each runs. Their secrets are not listed.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_servers(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -581,30 +592,16 @@ pub async fn bots_mcp_servers(
     .await
 }
 
-/// Adds the MCP servers in a `{"mcpServers": {...}}` config to a bot. Returns the bot's servers after it.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_mcp_add(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-    config: String,
-) -> Result<Vec<BotMcpServer>, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || {
-        let dir = bot_folder::folder_of(&root.0, &id)?;
-        Ok::<_, AppError>(bot_mcp::add(&dir, &config)?)
-    })
-    .await
-}
-
 /// Reviews the configured endpoint(s) without launching anything or returning authentication data.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_review(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     config: String,
 ) -> Result<bot_mcp::BotMcpReview, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -616,11 +613,13 @@ pub async fn bots_mcp_review(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_add_reviewed(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     config: String,
     digest: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -640,10 +639,12 @@ pub enum BotMcpProbe {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_probe(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<BotMcpProbe, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -661,10 +662,12 @@ pub async fn bots_mcp_probe(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_remove(
+    window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<Vec<BotMcpServer>, IpcError> {
+    main_window(&window)?;
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -859,23 +862,30 @@ fn apply_access(
             let had_access = bot_folder::grants(root, id)?
                 .iter()
                 .any(|grant| grant.id == repo_id);
-            bot_folder::grant(
-                root,
-                id,
-                Grant {
-                    id: repo_id.clone(),
-                    name: name.clone(),
-                },
-            )?;
+            let entry = Grant {
+                id: repo_id.clone(),
+                name: name.clone(),
+            };
+            if matches!(asked.kind, RequestKind::Workers) {
+                bot_folder::grant_workers(root, id, entry)?;
+            } else {
+                bot_folder::grant(root, id, entry)?;
+            }
             if let Err(error) = ensure_bot_project_team(root, repos, team, id, &repo_id) {
                 if !had_access {
                     let _ = bot_folder::revoke(root, id, &repo_id);
                 }
                 return Err(error);
             }
-            format!(
-                "A pessoa aprovou seu acesso a {name}: você pode ler o projeto e coordenar workers nele. Retome a tarefa de onde parou."
-            )
+            if matches!(asked.kind, RequestKind::Workers) {
+                format!(
+                    "A pessoa aprovou que você coordene workers em {name}. Retome a tarefa de onde parou."
+                )
+            } else {
+                format!(
+                    "A pessoa aprovou seu acesso de leitura a {name}. Retome a tarefa de onde parou."
+                )
+            }
         }
         RequestKind::Commands => {
             command_permissions::allow(root, id, &asked.items)?;

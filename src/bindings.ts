@@ -209,8 +209,6 @@ export const commands = {
 	botsMcpAddReviewed: (id: string, config: string, digest: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add_reviewed", { id, config, digest })),
 	/**  Tests a saved server by initialization and tool discovery, not by calling the tools. */
 	botsMcpProbe: (id: string, name: string) => typedError<BotMcpProbe, IpcError>(__TAURI_INVOKE("bots_mcp_probe", { id, name })),
-	/**  Adds the MCP servers in a `{"mcpServers": {...}}` config to a bot. Returns the bot's servers after it. */
-	botsMcpAdd: (id: string, config: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_add", { id, config })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
 	botsMcpRemove: (id: string, name: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_remove", { id, name })),
 	botsMcpRules: (bot: string) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_rules", { bot })),
@@ -1094,6 +1092,7 @@ export type CatalogView = {
 	prompt: CatalogPrompt | null,
 	repositories: CatalogRepositoryView[],
 	githubConfigured: boolean,
+	remoteRevoked: boolean,
 };
 
 export type ChangeKind = "added" | "modified" | "deleted" | "renamed" | "copied" | "typeChanged" | "untracked" | "conflicted";
@@ -1507,6 +1506,7 @@ export type ExecutionTask = {
 	hostId: string,
 	worktree: string,
 	accessGranted: boolean,
+	hostError: string | null,
 };
 
 /**  A side that is `None` does not exist there: a new file has no original, a deleted one no modified. */
@@ -2083,11 +2083,11 @@ export type RepoVisibility = "private" | "public";
  *  items, and the person approves or refuses. Only what approving does depends on the kind.
  */
 export type RequestKind = 
-/**  Read a registered project and coordinate workers in its team. */
+/**  Read a registered project. Approving this never lets the bot launch workers there. */
 "project" | 
 /**  Run commands that match patterns like `minha-cli *`. */
 "commands" | 
-/**  Legacy request kind; old requests now grant the same full project access as `Project`. */
+/**  Launch workers in a project the bot already reads: its own grant, separate from reading. */
 "workers" | "configuration";
 
 export type RequirementState = "ready" | "missing" | "outdated" | "unavailable";
@@ -2419,12 +2419,14 @@ export type TriggerView_Deserialize = {
 	id: string,
 	enabled: boolean,
 	config: TriggerConfig_Deserialize,
+	lastError: string | null,
 };
 
 export type TriggerView_Serialize = {
 	id: string,
 	enabled: boolean,
 	config: TriggerConfig_Serialize,
+	lastError?: string | null,
 };
 
 export type TurnChangeKind = "added" | "modified" | 

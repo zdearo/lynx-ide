@@ -5,6 +5,7 @@ export const BOT_INSPECTOR_MIN_WIDTH = 272;
 export const BOT_INSPECTOR_MAX_WIDTH = 440;
 export const BOT_INSPECTOR_DEFAULT_WIDTH = 328;
 const OPEN_KEY = "lynx.bots.inspectorOpen";
+const LEGACY_OPEN_KEY = "lynx.bots.threadsOpen";
 const WIDTH_KEY = "lynx.bots.inspectorWidth";
 
 export function botInspectorGeometry(
@@ -38,6 +39,16 @@ function remember(key: string, value: string) {
   }
 }
 
+/** The inspector starts as the old threads column was left, inheriting it once. */
+function pinnedAtStart() {
+  const current = stored(OPEN_KEY);
+  if (current !== null) return current === "true";
+  const legacy = stored(LEGACY_OPEN_KEY);
+  if (legacy === null) return false;
+  remember(OPEN_KEY, legacy);
+  return legacy === "true";
+}
+
 const widthAtStart = Number(stored(WIDTH_KEY));
 type InspectorState = {
   workspaceWidth: number;
@@ -57,7 +68,7 @@ export const useBotInspector = create<InspectorState>((set, get) => ({
     widthAtStart <= BOT_INSPECTOR_MAX_WIDTH
       ? widthAtStart
       : BOT_INSPECTOR_DEFAULT_WIDTH,
-  pinned: stored(OPEN_KEY) === "true",
+  pinned: pinnedAtStart(),
   drawer: false,
   measure(workspaceWidth) {
     const { workspaceWidth: previous, preferredWidth } = get();

@@ -2,8 +2,8 @@
 
 use std::cell::RefCell;
 use std::fs::OpenOptions;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, params};
@@ -18,6 +18,8 @@ pub type ActivityNotify = Arc<dyn Fn(&str) + Send + Sync>;
 const FILE: &str = "activity.sqlite3";
 const STEPS_PER_RUN: u16 = 96;
 const READ_RUNS: u32 = 40;
+/// Runs kept per bot directory. The table is one row per run, updated in place.
+const KEPT_RUNS: u32 = 200;
 static PROCESS: OnceLock<String> = OnceLock::new();
 
 thread_local! {
@@ -99,7 +101,8 @@ pub struct ActivitySnapshot {
 
 #[derive(Clone)]
 struct TraceWriter {
-    dir: PathBuf,
+    // One connection for the whole run: each tool step used to reopen the file and rerun the DDL.
+    connection: Arc<Mutex<Connection>>,
     thread: String,
     id: String,
     notify: Option<ActivityNotify>,
@@ -250,14 +253,9 @@ impl TurnTrace {
         if confidential {
             return Self { writer: None };
         }
-        let writer = TraceWriter {
-            id: Uuid::new_v4().to_string(),
-            dir: dir.to_owned(),
-            thread,
-            notify,
-        };
+        let id = Uuid::new_v4().to_string();
         let run = ActivityRun {
-            id: writer.id.clone(),
+            id: id.clone(),
             reply_id,
             author: author.to_owned(),
             started_at_ms: now(),
@@ -266,21 +264,39 @@ impl TurnTrace {
             steps: vec![],
             omitted: 0,
         };
-        let insert = || -> ReadResult<()> {
-            let mut db = open(dir)?;
+        let insert = |db: &mut Connection| -> ReadResult<()> {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let seq = next_revision(&tx)?;
             tx.execute(
                 "INSERT INTO activity_runs(id, reply, owner, sequence, body) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![&run.id, &run.reply_id, process_id(), seq, serde_json::to_string(&run)?],
             )?;
+            // Runs that fell out of the kept window are gone for good; per-reply reads stay bounded.
+            tx.execute(
+                "DELETE FROM activity_runs WHERE id NOT IN
+                 (SELECT id FROM activity_runs ORDER BY sequence DESC LIMIT ?1)",
+                [KEPT_RUNS],
+            )?;
             tx.commit()?;
             Ok(())
         };
-        if let Err(error) = insert() {
+        let mut db = match open(dir) {
+            Ok(db) => db,
+            Err(error) => {
+                log::warn!("could not record bot activity: {error}");
+                return Self { writer: None };
+            }
+        };
+        if let Err(error) = insert(&mut db) {
             log::warn!("could not record bot activity: {error}");
             return Self { writer: None };
         }
+        let writer = TraceWriter {
+            connection: Arc::new(Mutex::new(db)),
+            id,
+            thread,
+            notify,
+        };
         writer.changed();
         Self {
             writer: Some(writer),
@@ -329,7 +345,11 @@ impl TraceWriter {
 
     fn change<T>(&self, edit: impl FnOnce(&mut ActivityRun) -> T) -> Option<T> {
         let change = || -> ReadResult<T> {
-            let mut db = open(&self.dir)?;
+            // The run's own connection, locked: a step is a transaction, not a reopen.
+            let mut db = self
+                .connection
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let body: String = tx.query_row(
                 "SELECT body FROM activity_runs WHERE id = ?1 AND owner = ?2",

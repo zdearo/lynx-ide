@@ -1,11 +1,12 @@
 //! A connection supplies data; a user-owned rule decides which data may wake a bot.
 //! Store the cursor and job in the same transaction, before admitting any model turn.
 
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper::StatusCode;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -37,6 +38,8 @@ const MISSING_SKILL: AppError =
     AppError::ChangeRefused("Every referenced skill must be enabled on this bot.");
 const MAX_RULES: u32 = 24;
 const MAX_OPEN: u32 = 160;
+const MAX_OPEN_PER_RULE: u32 = 16;
+const SCHEMA_VERSION: i32 = 1;
 const MAX_HISTORY: u32 = 200;
 const MAX_FEED: usize = 200;
 const MAX_CLEANUP_BACKLOG: u32 = 256;
@@ -245,6 +248,8 @@ struct TriggerView {
     id: String,
     enabled: bool,
     config: TriggerConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
@@ -362,6 +367,12 @@ pub(super) struct TriggerJob {
     owner: String,
 }
 
+struct CollectState {
+    next: Instant,
+    attempts: u32,
+    error: Option<String>,
+}
+
 pub struct BotTriggers {
     db_path: PathBuf,
     bots: PathBuf,
@@ -371,6 +382,7 @@ pub struct BotTriggers {
     receiver: Mutex<Option<Receiver>>,
     pending: Mutex<bool>,
     wake: Condvar,
+    collect_state: Mutex<HashMap<String, CollectState>>,
 }
 
 impl BotTriggers {
@@ -384,6 +396,7 @@ impl BotTriggers {
             receiver: Mutex::new(None),
             pending: Mutex::new(false),
             wake: Condvar::new(),
+            collect_state: Mutex::new(HashMap::new()),
         }
     }
 
@@ -416,8 +429,17 @@ impl BotTriggers {
         }
         let db = Connection::open(&self.db_path).map_err(|_| STORE)?;
         db.busy_timeout(Duration::from_secs(4)).map_err(|_| STORE)?;
-        db.execute_batch(
-            "PRAGMA foreign_keys=ON;
+        db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))
+            .map_err(|_| STORE)?;
+        let version: i32 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|_| STORE)?;
+        if version > SCHEMA_VERSION {
+            return Err(STORE);
+        }
+        if version < 1 {
+            db.execute_batch(
+                "PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS rules (
                 id TEXT PRIMARY KEY, bot TEXT NOT NULL, owner TEXT NOT NULL,
                 config TEXT NOT NULL, revision TEXT NOT NULL,
@@ -445,8 +467,11 @@ impl BotTriggers {
              CREATE INDEX IF NOT EXISTS direct_receipts_source ON direct_receipts(source,id);
              CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, at, id);
              CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(bot, owner, at);",
-        )
-        .map_err(|_| STORE)?;
+            )
+            .map_err(|_| STORE)?;
+            db.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|_| STORE)?;
+        }
         Ok(db)
     }
 
@@ -552,7 +577,8 @@ impl BotTriggers {
                         self.notify();
                         StatusCode::ACCEPTED
                     }
-                    Ok(false) => StatusCode::NO_CONTENT,
+                    // A duplicate is acknowledged so the sender stops retrying it.
+                    Ok(false) => StatusCode::OK,
                     Err(_) => StatusCode::SERVICE_UNAVAILABLE,
                 }
             })
@@ -596,7 +622,14 @@ impl BotTriggers {
             .map_err(|_| STORE)?;
         let mut rows = statement.query(params![bot, owner]).map_err(|_| STORE)?;
         while let Some(row) = rows.next().map_err(|_| STORE)? {
-            let cfg: TriggerConfig = decode(&row.get::<_, String>(2).map_err(|_| STORE)?)?;
+            let raw: String = row.get(2).map_err(|_| STORE)?;
+            let cfg: TriggerConfig = match decode(&raw) {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    log::warn!("skipping unreadable trigger rule while enqueuing a direct webhook");
+                    continue;
+                }
+            };
             if cfg.source_id != source || !admission(bot, owner, &cfg) {
                 continue;
             }
@@ -624,12 +657,24 @@ impl BotTriggers {
                 webhook_context,
             };
             if cfg.matches(&event) {
+                let rule_id: String = row.get(0).map_err(|_| STORE)?;
+                let rule_open: u32 = tx
+                    .query_row(
+                        "SELECT count(*) FROM jobs WHERE rule=?1 AND status IN ('queued','running')",
+                        params![rule_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| STORE)?;
+                if rule_open >= MAX_OPEN_PER_RULE {
+                    // A saturated rule must not block other rules on the same receipt.
+                    continue;
+                }
                 if open >= MAX_OPEN {
                     // Reject the whole delivery, including its receipt, so a sender can retry.
                     return Err(AppError::ChangeRefused("The bot trigger queue is full."));
                 }
                 let rule = ActiveRule {
-                    id: row.get(0).map_err(|_| STORE)?,
+                    id: rule_id,
                     revision: row.get(1).map_err(|_| STORE)?,
                     bot: bot.into(),
                     owner: owner.into(),
@@ -713,14 +758,27 @@ impl BotTriggers {
             .map_err(|_| STORE)?;
         view.projection_cleanup_pending = has_cleanup.then_some(true);
         let mut rules = db
-            .prepare("SELECT id,enabled,config FROM rules WHERE bot=?1 AND owner=?2 ORDER BY rowid")
+            .prepare("SELECT id,enabled,config,revision FROM rules WHERE bot=?1 AND owner=?2 ORDER BY rowid")
             .map_err(|_| STORE)?;
         let mut rows = rules.query(params![bot, owner]).map_err(|_| STORE)?;
         while let Some(r) = rows.next().map_err(|_| STORE)? {
+            let id: String = r.get(0).map_err(|_| STORE)?;
+            let enabled: bool = r.get(1).map_err(|_| STORE)?;
+            let raw: String = r.get(2).map_err(|_| STORE)?;
+            let revision: String = r.get(3).map_err(|_| STORE)?;
+            let config: TriggerConfig = match decode(&raw) {
+                Ok(config) => config,
+                Err(_) => {
+                    log::warn!("skipping unreadable trigger rule {id} in the trigger list");
+                    continue;
+                }
+            };
+            let last_error = self.last_collect_error(&id, &revision);
             view.triggers.push(TriggerView {
-                id: r.get(0).map_err(|_| STORE)?,
-                enabled: r.get(1).map_err(|_| STORE)?,
-                config: decode(&r.get::<_, String>(2).map_err(|_| STORE)?)?,
+                id,
+                enabled,
+                last_error,
+                config,
             });
         }
         let mut jobs = db
@@ -731,15 +789,35 @@ impl BotTriggers {
             .map_err(|_| STORE)?;
         let mut rows = jobs.query(params![bot, owner]).map_err(|_| STORE)?;
         while let Some(r) = rows.next().map_err(|_| STORE)? {
-            let e: TriggerEvent = decode(&r.get::<_, String>(2).map_err(|_| STORE)?)?;
+            let id: String = r.get(0).map_err(|_| STORE)?;
+            let trigger_id: String = r.get(1).map_err(|_| STORE)?;
+            let raw: String = r.get(2).map_err(|_| STORE)?;
+            let status_raw: String = r.get(3).map_err(|_| STORE)?;
+            let at: u32 = r.get(4).map_err(|_| STORE)?;
+            let conversation: Option<String> = r.get(5).map_err(|_| STORE)?;
+            let detail: Option<String> = r.get(6).map_err(|_| STORE)?;
+            let event: TriggerEvent = match decode(&raw) {
+                Ok(event) => event,
+                Err(_) => {
+                    log::warn!("skipping unreadable trigger run {id}");
+                    continue;
+                }
+            };
+            let status = match TriggerStatus::parse(&status_raw) {
+                Ok(status) => status,
+                Err(_) => {
+                    log::warn!("skipping trigger run {id} with an unknown status");
+                    continue;
+                }
+            };
             view.runs.push(TriggerRunView {
-                id: r.get(0).map_err(|_| STORE)?,
-                trigger_id: r.get(1).map_err(|_| STORE)?,
-                event: e.event,
-                status: TriggerStatus::parse(&r.get::<_, String>(3).map_err(|_| STORE)?)?,
-                at: r.get(4).map_err(|_| STORE)?,
-                conversation: r.get(5).map_err(|_| STORE)?,
-                detail: r.get(6).map_err(|_| STORE)?,
+                id,
+                trigger_id,
+                event: event.event,
+                status,
+                at,
+                conversation,
+                detail,
             });
         }
         Ok(view)
@@ -753,7 +831,7 @@ impl BotTriggers {
         let owner = owner.as_deref().ok_or(MISSING)?;
         let _management = self.management.lock().map_err(|_| STORE)?;
         match request {
-            TriggerRequest::List => unreachable!(),
+            TriggerRequest::List => return self.view(bot, Some(owner)),
             TriggerRequest::Save { id, config } => {
                 let source = self
                     .connections
@@ -1033,13 +1111,22 @@ impl BotTriggers {
         let mut active = Vec::new();
         let mut abandoned = Vec::new();
         while let Some(r) = rows.next().map_err(|_| STORE)? {
+            let id: String = r.get(0).map_err(|_| STORE)?;
+            let raw: String = r.get(5).map_err(|_| STORE)?;
+            let cfg: TriggerConfig = match decode(&raw) {
+                Ok(cfg) => cfg,
+                Err(_) => {
+                    log::warn!("skipping unreadable active trigger rule {id}");
+                    continue;
+                }
+            };
             let rule = ActiveRule {
-                id: r.get(0).map_err(|_| STORE)?,
+                id,
                 bot: r.get(1).map_err(|_| STORE)?,
                 owner: r.get(2).map_err(|_| STORE)?,
                 revision: r.get(3).map_err(|_| STORE)?,
                 cursor: r.get(4).map_err(|_| STORE)?,
-                cfg: decode(&r.get::<_, String>(5).map_err(|_| STORE)?)?,
+                cfg,
             };
             if self.owner(&rule.bot, false).ok().flatten().as_deref() == Some(rule.owner.as_str()) {
                 active.push(rule);
@@ -1067,6 +1154,13 @@ impl BotTriggers {
             }
             tx.commit().map_err(|_| STORE)?;
         }
+        if let Ok(mut state) = self.collect_state.lock() {
+            let live: HashSet<String> = active
+                .iter()
+                .map(|rule| format!("{}:{}", rule.id, rule.revision))
+                .collect();
+            state.retain(|key, _| live.contains(key));
+        }
         Ok(active)
     }
 
@@ -1091,6 +1185,53 @@ impl BotTriggers {
             projection,
         )?;
         self.ingest(rule, &feed)
+    }
+
+    fn last_collect_error(&self, id: &str, revision: &str) -> Option<String> {
+        let key = format!("{id}:{revision}");
+        self.collect_state.lock().ok()?.get(&key)?.error.clone()
+    }
+
+    // Collect only when due; record the outcome so failures surface in the trigger list.
+    pub(super) fn poll_relay_rule(&self, rule: &ActiveRule) -> Result<bool> {
+        let key = format!("{}:{}", rule.id, rule.revision);
+        let now = Instant::now();
+        {
+            let state = self.collect_state.lock().map_err(|_| STORE)?;
+            if state.get(&key).is_some_and(|entry| entry.next > now) {
+                return Ok(false);
+            }
+        }
+        match self.collect(rule) {
+            Ok(()) => {
+                let mut state = self.collect_state.lock().map_err(|_| STORE)?;
+                state.insert(
+                    key,
+                    CollectState {
+                        next: now + Duration::from_secs(3),
+                        attempts: 0,
+                        error: None,
+                    },
+                );
+                Ok(true)
+            }
+            Err(error) => {
+                let message: String = error.to_string().chars().take(200).collect();
+                log::warn!("trigger collect failed for rule {}: {}", rule.id, message);
+                let mut state = self.collect_state.lock().map_err(|_| STORE)?;
+                let attempts = state.get(&key).map_or(0, |entry| entry.attempts) + 1;
+                let backoff = Duration::from_secs((3u64 << attempts.min(4)).min(60));
+                state.insert(
+                    key,
+                    CollectState {
+                        next: now + backoff,
+                        attempts,
+                        error: Some(message),
+                    },
+                );
+                Err(error)
+            }
+        }
     }
 
     fn ingest(&self, rule: &ActiveRule, feed: &Feed) -> Result<()> {
@@ -1171,16 +1312,24 @@ impl BotTriggers {
                 |r| r.get(0),
             )
             .map_err(|_| STORE)?;
+        let mut rule_open: u32 = tx
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE rule=?1 AND status IN ('queued','running')",
+                params![rule.id],
+                |r| r.get(0),
+            )
+            .map_err(|_| STORE)?;
         for event in &feed.events {
             if event.id <= current {
                 continue;
             }
             if rule.cfg.matches(event) {
-                if open >= MAX_OPEN {
+                if open >= MAX_OPEN || rule_open >= MAX_OPEN_PER_RULE {
                     break;
                 }
                 insert_job(&tx, rule, event, TriggerStatus::Queued, None)?;
                 open += 1;
+                rule_open += 1;
             }
             current = event.id;
         }
@@ -1242,6 +1391,8 @@ impl BotTriggers {
             return Ok(None);
         };
         let config: TriggerConfig = decode(&cfg)?;
+        // Decode before marking running so a bad row cannot orphan the job.
+        let decoded_event: TriggerEvent = decode(&event)?;
         tx.execute("UPDATE jobs SET status='running' WHERE id=?1", [&id])
             .map_err(|_| STORE)?;
         tx.commit().map_err(|_| STORE)?;
@@ -1250,7 +1401,7 @@ impl BotTriggers {
             bot,
             source_id: config.source_id.clone(),
             config,
-            event: decode(&event)?,
+            event: decoded_event,
             rule_id,
             revision,
             owner,
@@ -1294,6 +1445,23 @@ impl BotTriggers {
                 ],
             )
             .map(|n| n == 1)
+            .map_err(|_| STORE)
+    }
+
+    // Release only this run's reservation after a definitive provider refusal.
+    pub(super) fn release_publication(
+        &self,
+        job: &TriggerJob,
+        repo: u64,
+        pr: u64,
+        head: &str,
+    ) -> Result<()> {
+        self.db()?
+            .execute(
+                "DELETE FROM publications WHERE owner=?1 AND repo=?2 AND pr=?3 AND head=?4 AND run=?5",
+                params![job.owner, repo.to_string(), pr.to_string(), head, job.id],
+            )
+            .map(|_| ())
             .map_err(|_| STORE)
     }
 
@@ -1683,13 +1851,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(
-            statuses
-                .iter()
-                .filter(|s| **s == StatusCode::NO_CONTENT)
-                .count(),
-            2
-        );
+        assert_eq!(statuses.iter().filter(|s| **s == StatusCode::OK).count(), 2);
         assert_eq!(
             f.service
                 .direct_recent(&f.rule.cfg.source_id)
@@ -1773,7 +1935,7 @@ mod tests {
         let restarted =
             BotTriggers::new(f.service.bots.clone(), Arc::clone(&f.service.connections));
         assert!(restarted.claim().unwrap().is_some());
-        assert_eq!(f.request(body, &f.secret), StatusCode::NO_CONTENT);
+        assert_eq!(f.request(body, &f.secret), StatusCode::OK);
     }
 
     fn pr(id: i64) -> TriggerEvent {

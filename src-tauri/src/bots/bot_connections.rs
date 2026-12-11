@@ -1,10 +1,11 @@
 //! Inbound connector rules owned by the person. Direct HTTP is separate from relay control.
 //! External payloads never become bot instructions or commands: the first action is a receipt in
 //! the bot's inbox. No tokens are passed to an agent or included in the bot's home.
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hyper::StatusCode;
@@ -192,9 +193,27 @@ pub struct ConnectionUpdate {
     pub signing_secret: Option<String>,
 }
 
+/// One direct webhook source as cached for signature checks: only its signing secret is
+/// needed to refuse unknown ids and bad signatures before the store is touched.
+#[derive(Clone)]
+struct DirectCached {
+    secret: String,
+}
+
+/// Outcome of checking a direct webhook signature against the in-memory cache, before any
+/// admission slot or the store lock is taken.
+pub(super) enum DirectPrecheck {
+    Unknown,
+    BadSignature,
+    Ready,
+}
+
 pub struct BotConnections {
     path: PathBuf,
     access: Mutex<()>,
+    // Direct sources by hook id, loaded from the store once and dropped on every save, so
+    // an unauthenticated request is answered from memory without touching the disk.
+    direct: Mutex<Option<HashMap<String, DirectCached>>>,
     agent: ureq::Agent,
     loopback: ureq::Agent,
 }
@@ -204,6 +223,7 @@ impl BotConnections {
         Self {
             path,
             access: Mutex::new(()),
+            direct: Mutex::new(None),
             loopback: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(5)))
                 .proxy(None)
@@ -277,7 +297,54 @@ impl BotConnections {
 
     fn save(&self, rows: &[Connection]) -> Result<(), AppError> {
         let bytes = serde_json::to_vec(rows).map_err(|_| STORE)?;
-        crate::private_file::write(&self.path, &bytes).map_err(|_| STORE)
+        crate::private_file::write(&self.path, &bytes).map_err(|_| STORE)?;
+        // Every change (create, rotate, enable, remove, refresh) goes through here, so the
+        // cached direct sources are stale from this moment on and reload on next use.
+        if let Ok(mut cache) = self.direct.lock() {
+            *cache = None;
+        }
+        Ok(())
+    }
+
+    /// The direct sources by hook id. The first caller after a save loads them from the
+    /// store under the access lock; later callers answer from memory only.
+    fn direct_snapshot(&self) -> HashMap<String, DirectCached> {
+        {
+            let cache = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = cache.as_ref() {
+                return cached.clone();
+            }
+        }
+        let Ok(_lock) = self.access.lock() else {
+            return HashMap::new();
+        };
+        let rows = self.load().unwrap_or_default();
+        let cached: HashMap<String, DirectCached> = rows
+            .into_iter()
+            .filter(|row| row.view.local_url.is_some() && row.view.kind == ConnectionKind::Generic)
+            .map(|row| (row.view.id.clone(), DirectCached { secret: row.token }))
+            .collect();
+        let mut cache = self.direct.lock().unwrap_or_else(PoisonError::into_inner);
+        *cache = Some(cached.clone());
+        cached
+    }
+
+    /// Checks a direct webhook signature against the cache alone: no disk, no store lock.
+    /// `Ready` is not acceptance; the caller still rechecks under the lock before dispatch.
+    pub(super) fn verify_direct_cached(
+        &self,
+        id: &str,
+        signed: &[u8; 32],
+        body: &[u8],
+    ) -> DirectPrecheck {
+        let snapshot = self.direct_snapshot();
+        let Some(entry) = snapshot.get(id) else {
+            return DirectPrecheck::Unknown;
+        };
+        if !receiver::verifies(&entry.secret, body, signed) {
+            return DirectPrecheck::BadSignature;
+        }
+        DirectPrecheck::Ready
     }
 
     fn call<T: DeserializeOwned>(
@@ -358,6 +425,12 @@ impl BotConnections {
         body: &[u8],
         dispatch: impl FnOnce(&str, &str, bool) -> StatusCode,
     ) -> StatusCode {
+        // Unknown ids and bad signatures are refused from the cache, before the store lock.
+        match self.verify_direct_cached(id, signed, body) {
+            DirectPrecheck::Unknown => return StatusCode::NOT_FOUND,
+            DirectPrecheck::BadSignature => return StatusCode::UNAUTHORIZED,
+            DirectPrecheck::Ready => {}
+        }
         // Serialize with disable/rotate/remove until the acceptance transaction has committed.
         let Ok(_lock) = self.access.lock() else {
             return StatusCode::SERVICE_UNAVAILABLE;
@@ -575,15 +648,22 @@ impl BotConnections {
             ConnectionKind::Generic => String::new(),
             ConnectionKind::Github | ConnectionKind::GithubEvents => repo_name(repo)?,
         };
-        let _lock = self.access.lock().map_err(|_| BUSY)?;
-        let mut rows = self.load()?;
-        // Do not connect to or reconfigure a retired bot's relay while creating a new owner's
-        // rule. Dropping stale same-slug metadata is local only.
-        rows.retain(|row| row.bot != bot || row.incarnation == incarnation);
-        if rows.len() >= MAX_CONNECTIONS {
-            return Err(AppError::ChangeRefused(
-                "Remove an existing connection before adding another.",
-            ));
+        // Validate capacity under the lock, call the relay without it (its 5 s timeout must
+        // not block other connection operations), then revalidate and commit under the lock.
+        {
+            let _lock = self.access.lock().map_err(|_| BUSY)?;
+            let rows = self.load()?;
+            // Do not connect to or reconfigure a retired bot's relay while creating a new owner's
+            // rule. Dropping stale same-slug metadata is local only.
+            let kept = rows
+                .iter()
+                .filter(|row| row.bot != bot || row.incarnation == incarnation)
+                .count();
+            if kept >= MAX_CONNECTIONS {
+                return Err(AppError::ChangeRefused(
+                    "Remove an existing connection before adding another.",
+                ));
+            }
         }
         let created: Created = self.call(
             &format!("{relay}/v1/hooks"),
@@ -596,29 +676,68 @@ impl BotConnections {
         {
             return Err(FORMAT);
         }
-        if rows.iter().any(|row| row.view.id == created.id) {
-            return Err(FORMAT);
-        }
-        let connection = Connection {
-            bot: bot.to_owned(),
-            incarnation: incarnation.to_owned(),
-            token: created.control_token,
-            generation: 0,
-            view: ConnectionView {
-                url: format!("{relay}/hooks/{}", created.id),
-                id: created.id,
-                local_url: None,
-                relay,
-                kind,
-                repo,
-                enabled: false,
-                tested: false,
-                recent: Vec::new(),
-            },
+        let hook_id = created.id.clone();
+        let control_token = created.control_token.clone();
+        let signing_secret = created.signing_secret;
+        let refusal = {
+            let _lock = self.access.lock().map_err(|_| BUSY)?;
+            let mut rows = self.load()?;
+            rows.retain(|row| row.bot != bot || row.incarnation == incarnation);
+            if rows.len() >= MAX_CONNECTIONS {
+                Some(AppError::ChangeRefused(
+                    "Remove an existing connection before adding another.",
+                ))
+            } else if rows.iter().any(|row| row.view.id == hook_id) {
+                Some(FORMAT)
+            } else {
+                rows.push(Connection {
+                    bot: bot.to_owned(),
+                    incarnation: incarnation.to_owned(),
+                    token: control_token.clone(),
+                    generation: 0,
+                    view: ConnectionView {
+                        url: format!("{relay}/hooks/{hook_id}"),
+                        id: hook_id.clone(),
+                        local_url: None,
+                        relay: relay.clone(),
+                        kind,
+                        repo,
+                        enabled: false,
+                        tested: false,
+                        recent: Vec::new(),
+                    },
+                });
+                self.save(&rows)?;
+                None
+            }
         };
-        rows.push(connection);
-        self.save(&rows)?;
-        Ok(created.signing_secret)
+        if let Some(error) = refusal {
+            // The relay created a hook Lynx is not keeping; do not leave it orphaned there.
+            self.delete_hook(&relay, &hook_id, &control_token);
+            return Err(error);
+        }
+        Ok(signing_secret)
+    }
+
+    /// Best-effort removal of a hook at the relay, by its control token. Tries DELETE first,
+    /// then the relay's remove action, which current relays implement.
+    fn delete_hook(&self, relay: &str, id: &str, control_token: &str) {
+        let auth = format!("Bearer {control_token}");
+        let removed = self
+            .agent
+            .delete(format!("{relay}/v1/hooks/{id}"))
+            .header("authorization", &auth)
+            .call()
+            .map(|response| response.status().is_success())
+            .unwrap_or(false);
+        if !removed {
+            let _ = self
+                .agent
+                .post(format!("{relay}/v1/hooks/{id}/remove"))
+                .header("authorization", &auth)
+                .header("content-type", "application/json")
+                .send("{}");
+        }
     }
 
     pub(super) fn create_direct(

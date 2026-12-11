@@ -273,16 +273,32 @@ fn read_all(bot_dir: &Path) -> Vec<ThreadSummary> {
 
 fn summary(id: &str, dir: &Path) -> Option<ThreadSummary> {
     let meta = read_meta(dir)?;
-    let updated = bot_conversation::updated_at(dir)
-        .ok()
-        .flatten()
-        .unwrap_or(meta.created_at);
+    // A failed read falls back to the folder's own time, never to the epoch: a thread whose
+    // meta has no creation time (0) would otherwise sort as the oldest forever.
+    let updated = match bot_conversation::updated_at(dir) {
+        Ok(Some(at)) => at,
+        Ok(None) => meta.created_at,
+        Err(error) => {
+            log::warn!("thread {id}: could not read its last activity: {error}");
+            folder_time(dir).unwrap_or(meta.created_at)
+        }
+    };
+    let updated = updated
+        .max(meta.created_at)
+        .max(folder_time(dir).unwrap_or(meta.created_at));
     Some(ThreadSummary {
         id: id.to_owned(),
         title: meta.title,
         created_at: meta.created_at,
-        updated_at: updated.max(meta.created_at),
+        updated_at: updated,
     })
+}
+
+fn folder_time(dir: &Path) -> Option<UnixSecs> {
+    fs::metadata(dir)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(UnixSecs::from_system_time)
 }
 
 fn read_meta(dir: &Path) -> Option<Meta> {

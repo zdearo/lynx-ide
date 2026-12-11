@@ -215,14 +215,13 @@ export function BotTopBar({
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button
+                <TooltipIconButton
                   ref={menuRef}
-                  variant="ghost"
                   size="icon-sm"
-                  aria-label={text.menu}
+                  label={text.menu}
                 >
                   <DotsThreeIcon aria-hidden="true" />
-                </Button>
+                </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 {bot &&
@@ -274,13 +273,19 @@ export function BotWorkspace({
     kind: "thread",
     id: threadId ?? "",
   });
+  // Scopes hang on the stable ids, not on the bot/channel objects: any bots
+  // load() replaces their identity, and re-observing would flicker the badge.
+  const botScopeId = bot?.id ?? null;
+  const channelScopeId = channel?.id ?? null;
+  const channelMembersKey = channel?.members.join("\n") ?? "";
   const scopes = useMemo(() => {
-    if (channel)
-      return channel.members.map(
-        (member) => [member, channelWorkOrigin(member, channel.id)] as const,
+    if (channelScopeId)
+      return (channelMembersKey ? channelMembersKey.split("\n") : []).map(
+        (member) =>
+          [member, channelWorkOrigin(member, channelScopeId)] as const,
       );
-    return bot ? [[bot.id, null] as const] : [];
-  }, [bot, channel]);
+    return botScopeId ? [[botScopeId, null] as const] : [];
+  }, [botScopeId, channelScopeId, channelMembersKey]);
   const workNeeds = useWorkAttention(scopes);
   const needs = decisions.length + mcp.waiting.length + workNeeds;
 

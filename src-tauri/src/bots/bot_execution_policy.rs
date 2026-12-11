@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -85,9 +85,7 @@ fn change<T>(
     bot: &str,
     apply: impl FnOnce(&mut BotPolicy) -> Result<T, String>,
 ) -> Result<T, String> {
-    let _lock = POLICY
-        .lock()
-        .map_err(|_| "Execution policy is unavailable.")?;
+    let _lock = POLICY.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = load(bots)?;
     let result = apply(all.entry(bot.to_owned()).or_default())?;
     let data = serde_json::to_vec(&all).map_err(|error| error.to_string())?;
@@ -107,6 +105,18 @@ pub fn initialize_new_bot(bots: &Path, bot: &str) -> Result<(), String> {
         };
         Ok(())
     })
+}
+
+/// Drops a bot's policy record, for a creation that did not finish writing its folder.
+pub fn remove_bot(bots: &Path, bot: &str) -> Result<(), String> {
+    let _lock = POLICY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = load(bots)?;
+    if all.remove(bot).is_none() {
+        return Ok(());
+    }
+    let data = serde_json::to_vec(&all).map_err(|error| error.to_string())?;
+    crate::private_file::write(&path(bots)?, &data)
+        .map_err(|error| format!("Cannot save execution policy: {error}"))
 }
 
 pub fn mode_for(bots: &Path, bot: &str) -> Result<ExecutionMode, String> {
@@ -235,9 +245,7 @@ pub fn one_task_sessions(bots: &Path) -> Result<BTreeSet<String>, String> {
 }
 
 pub fn set_one_task_session(bots: &Path, session: &str, active: bool) -> Result<(), String> {
-    let _lock = POLICY
-        .lock()
-        .map_err(|_| "Execution policy is unavailable.")?;
+    let _lock = POLICY.lock().unwrap_or_else(PoisonError::into_inner);
     let mut sessions = one_task_sessions(bots)?;
     let changed = if active {
         sessions.insert(session.to_owned())

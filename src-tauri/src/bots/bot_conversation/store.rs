@@ -1,507 +1,43 @@
-use std::fs::{self, OpenOptions};
-use std::io::ErrorKind;
-use std::path::Path;
+//! The conversation store, split by concern: `schema` (layout and the published rule),
+//! `legacy_import` (opening, the v1 migration and the JSON import), `paging` (reads) and
+//! `mutations` (writes). This file only re-exports what `bot_conversation` calls.
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+mod legacy_import;
+mod mutations;
+mod paging;
+mod schema;
 
-use crate::bots::bot_access::AccessState;
-use crate::unix_secs::UnixSecs;
-
-use super::{Author, BotError, ChatMessage, ConversationPage, LEGACY_CONVERSATION_FILE};
-
-const DATABASE_FILE: &str = "conversation.sqlite3";
-const SCHEMA_VERSION: u32 = 1;
-const MAX_PAGE: u32 = 100;
-const SCHEMA: &str = "
-    CREATE TABLE messages (
-        slot      INTEGER NOT NULL,
-        placement INTEGER NOT NULL,
-        id        TEXT NOT NULL UNIQUE,
-        body      TEXT NOT NULL,
-        pending   INTEGER NOT NULL,
-        visible   INTEGER NOT NULL,
-        PRIMARY KEY (slot, placement)
-    ) WITHOUT ROWID;
-    CREATE INDEX pending_messages ON messages (slot, placement) WHERE pending = 1;
-    CREATE INDEX visible_messages ON messages (slot, placement) WHERE visible = 1;
-    CREATE TABLE conversation_metadata (
-        id         INTEGER PRIMARY KEY CHECK (id = 1),
-        updated_at INTEGER NOT NULL
-    );";
-
-// Older decisions and requests outside a direct reply keep their existing behavior.
-// For pending requests attached to a reply, SQLite must see a completed answer before
-// they can enter a history page, a preview or the pending inbox.
-const PUBLISHED_REQUEST: &str = "(m.pending = 0
-    OR json_extract(m.body, '$.request.afterReply') IS NULL
-    OR EXISTS (
-        SELECT 1 FROM messages AS reply
-        WHERE reply.id = json_extract(m.body, '$.request.afterReply')
-          AND json_extract(reply.body, '$.author') = 'bot'
-          AND coalesce(json_extract(reply.body, '$.stopped'), 0) = 0
-          AND json_extract(reply.body, '$.request') IS NULL
-    ))";
-
-type Position = (i64, i64);
-
-fn connect(file: &Path) -> Result<Connection, BotError> {
-    Ok(Connection::open_with_flags(
-        file,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?)
-}
-
-/// The empty database file is private even before SQLite starts its first transaction.
-fn create_private(file: &Path) -> Result<(), BotError> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(file) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn legacy_time(dir: &Path) -> Result<Option<UnixSecs>, BotError> {
-    match fs::metadata(dir.join(LEGACY_CONVERSATION_FILE)) {
-        Ok(meta) => Ok(Some(UnixSecs::from_system_time(meta.modified()?))),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn open(dir: &Path, create: bool) -> Result<Option<Connection>, BotError> {
-    let file = dir.join(DATABASE_FILE);
-    if !file.try_exists()? {
-        if !create && !dir.join(LEGACY_CONVERSATION_FILE).try_exists()? {
-            return Ok(None);
-        }
-        if create {
-            fs::create_dir_all(dir)?;
-        }
-        create_private(&file)?;
-    }
-    let mut db = connect(&file)?;
-    if version(&db)? != SCHEMA_VERSION {
-        initialize(dir, &mut db)?;
-    }
-    Ok(Some(db))
-}
-
-fn version(db: &Connection) -> Result<u32, rusqlite::Error> {
-    db.pragma_query_value(None, "user_version", |row| row.get(0))
-}
-
-/// Import, schema version and timestamp become visible together. The JSON is never rewritten or replayed.
-fn initialize(dir: &Path, db: &mut Connection) -> Result<(), BotError> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match version(&tx)? {
-        SCHEMA_VERSION => {}
-        0 => {
-            let legacy = match fs::read_to_string(dir.join(LEGACY_CONVERSATION_FILE)) {
-                Ok(text) => serde_json::from_str::<Vec<ChatMessage>>(&text)?,
-                Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
-                Err(error) => return Err(error.into()),
-            };
-            tx.execute_batch(SCHEMA)?;
-            for (slot, message) in (1_i64..).zip(&legacy) {
-                insert(&tx, (slot, 0), message)?;
-            }
-            let time = legacy_time(dir)?.unwrap_or_default();
-            tx.execute(
-                "INSERT INTO conversation_metadata(id, updated_at) VALUES (1, ?1)",
-                [time.get()],
-            )?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        }
-        _ => return Err(BotError::ConversationVersion),
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-fn insert(
-    db: &Connection,
-    (slot, placement): Position,
-    message: &ChatMessage,
-) -> Result<(), BotError> {
-    let pending = message
-        .request
-        .as_ref()
-        .is_some_and(|request| request.state == AccessState::Pending);
-    let visible = message.author != Author::Error
-        && (!message.text.trim().is_empty() || message.image.is_some());
-    db.prepare_cached(
-        "INSERT INTO messages(slot, placement, id, body, pending, visible)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-    )?
-    .execute(params![
-        slot,
-        placement,
-        message.id,
-        serde_json::to_string(message)?,
-        pending,
-        visible
-    ])?;
-    Ok(())
-}
-
-fn touch(db: &Connection) -> Result<(), BotError> {
-    db.execute(
-        "UPDATE conversation_metadata SET updated_at = max(updated_at, ?1) WHERE id = 1",
-        [UnixSecs::now().get()],
-    )?;
-    Ok(())
-}
-
-fn next_slot(db: &Connection) -> Result<i64, BotError> {
-    Ok(db.query_row(
-        "SELECT coalesce(max(slot), 0) + 1 FROM messages",
-        [],
-        |row| row.get(0),
-    )?)
-}
-
-fn position_of(db: &Connection, id: &str) -> Result<Option<Position>, BotError> {
-    Ok(db
-        .query_row(
-            "SELECT slot, placement FROM messages WHERE id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?)
-}
-
-fn chat_rows(
-    db: &Connection,
-    sql: &str,
-    parameters: impl rusqlite::Params,
-) -> Result<Vec<ChatMessage>, BotError> {
-    let mut query = db.prepare_cached(sql)?;
-    query
-        .query_map(parameters, |row| row.get::<_, String>(0))?
-        .map(|row| Ok(serde_json::from_str(&row?)?))
-        .collect()
-}
-
-pub(super) fn read(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
-    let Some(db) = open(dir, false)? else {
-        return Ok(Vec::new());
-    };
-    chat_rows(
-        &db,
-        "SELECT body FROM messages ORDER BY slot, placement",
-        [],
-    )
-}
-
-pub(super) fn published_history(dir: &Path) -> Result<Vec<ChatMessage>, BotError> {
-    let Some(db) = open(dir, false)? else {
-        return Ok(Vec::new());
-    };
-    chat_rows(
-        &db,
-        &format!(
-            "SELECT m.body FROM messages AS m WHERE {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement"
-        ),
-        [],
-    )
-}
-
-/// Called only with no live answer, before a retry can reuse its reply ID. A request
-/// from an unfinished attempt must not attach itself to a later answer by that ID.
-pub(super) fn discard_unpublished_requests(dir: &Path) -> Result<(), BotError> {
-    // Restart recovery must not eagerly import every legacy history.
-    if !dir.join(DATABASE_FILE).try_exists()? {
-        return Ok(());
-    }
-    if let Some(db) = open(dir, false)? {
-        db.execute(
-            &format!("DELETE FROM messages AS m WHERE m.pending = 1 AND NOT {PUBLISHED_REQUEST}"),
-            [],
-        )?;
-    }
-    Ok(())
-}
-
-pub(super) fn page(
-    dir: &Path,
-    before: Option<&str>,
-    limit: u32,
-) -> Result<ConversationPage, BotError> {
-    let Some(mut db) = open(dir, false)? else {
-        if before.is_some() {
-            return Err(BotError::UnknownHistoryCursor);
-        }
-        return Ok(ConversationPage {
-            messages: Vec::new(),
-            older_cursor: None,
-            newer_cursor: None,
-            pending_requests: Vec::new(),
-        });
-    };
-    let tx = db.transaction()?;
-    let upper = before
-        .map(|id| position_of(&tx, id)?.ok_or(BotError::UnknownHistoryCursor))
-        .transpose()?
-        .unwrap_or((i64::MAX, i64::MAX));
-    let limit = limit.clamp(1, MAX_PAGE);
-    let mut rows = before_position(&tx, upper, limit + 1)?;
-    let has_older = rows.len() > limit as usize;
-    if has_older {
-        rows.pop();
-    }
-    rows.reverse();
-    let result = complete_page(&tx, rows, has_older, before.is_some())?;
-    tx.commit()?;
-    Ok(result)
-}
-
-fn before_position(
-    db: &Connection,
-    upper: Position,
-    limit: u32,
-) -> Result<Vec<ChatMessage>, BotError> {
-    chat_rows(
-        db,
-        &format!(
-            "SELECT m.body FROM messages AS m WHERE (m.slot, m.placement) < (?1, ?2)
-         AND {PUBLISHED_REQUEST} ORDER BY m.slot DESC, m.placement DESC LIMIT ?3"
-        ),
-        params![upper.0, upper.1, limit],
-    )
-}
-
-fn after_position(
-    db: &Connection,
-    lower: Position,
-    limit: u32,
-) -> Result<Vec<ChatMessage>, BotError> {
-    chat_rows(
-        db,
-        &format!(
-            "SELECT m.body FROM messages AS m WHERE (m.slot, m.placement) > (?1, ?2)
-         AND {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement LIMIT ?3"
-        ),
-        params![lower.0, lower.1, limit],
-    )
-}
-
-pub(super) fn page_after(
-    dir: &Path,
-    after: &str,
-    limit: u32,
-) -> Result<ConversationPage, BotError> {
-    let mut db = open(dir, false)?.ok_or(BotError::UnknownHistoryCursor)?;
-    let tx = db.transaction()?;
-    let cursor = position_of(&tx, after)?.ok_or(BotError::UnknownHistoryCursor)?;
-    let limit = limit.clamp(1, MAX_PAGE);
-    let mut rows = after_position(&tx, cursor, limit + 1)?;
-    let has_newer = rows.len() > limit as usize;
-    rows.truncate(limit as usize);
-    let result = complete_page(&tx, rows, true, has_newer)?;
-    tx.commit()?;
-    Ok(result)
-}
-
-pub(super) fn page_around(
-    dir: &Path,
-    message: &str,
-    limit: u32,
-) -> Result<ConversationPage, BotError> {
-    let mut db = open(dir, false)?.ok_or(BotError::UnknownHistoryCursor)?;
-    let tx = db.transaction()?;
-    let (slot, placement, body): (i64, i64, String) = tx
-        .query_row(
-            &format!(
-                "SELECT m.slot, m.placement, m.body FROM messages AS m
-                 WHERE m.id = ?1 AND {PUBLISHED_REQUEST}"
-            ),
-            [message],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?
-        .ok_or(BotError::UnknownHistoryCursor)?;
-    let limit = limit.clamp(1, MAX_PAGE);
-    let mut preceding = before_position(&tx, (slot, placement), limit)?;
-    let nominal_older = (limit / 2).min(preceding.len() as u32);
-    let space = limit - nominal_older - 1;
-    let mut following = after_position(&tx, (slot, placement), space + 1)?;
-    let has_newer = following.len() > space as usize;
-    following.truncate(space as usize);
-    let take_older = limit as usize - following.len() - 1;
-    let has_older = preceding.len() > take_older;
-    preceding.truncate(take_older);
-    preceding.reverse();
-    preceding.push(serde_json::from_str(&body)?);
-    preceding.extend(following);
-    let result = complete_page(&tx, preceding, has_older, has_newer)?;
-    tx.commit()?;
-    Ok(result)
-}
-
-fn complete_page(
-    db: &Connection,
-    rows: Vec<ChatMessage>,
-    has_older: bool,
-    has_newer: bool,
-) -> Result<ConversationPage, BotError> {
-    let older_cursor = if has_older {
-        rows.first().map(|row| row.id.clone())
-    } else {
-        None
-    };
-    let newer_cursor = has_newer
-        .then(|| rows.last().map(|row| row.id.clone()))
-        .flatten();
-    let pending_requests = chat_rows(
-        db,
-        &format!(
-            "SELECT m.body FROM messages AS m WHERE m.pending = 1
-         AND {PUBLISHED_REQUEST} ORDER BY m.slot, m.placement"
-        ),
-        [],
-    )?
-    .into_iter()
-    .filter(|request| !rows.iter().any(|row| row.id == request.id))
-    .collect();
-    Ok(ConversationPage {
-        messages: rows,
-        older_cursor,
-        newer_cursor,
-        pending_requests,
-    })
-}
-
-pub(super) fn latest_visible(dir: &Path) -> Result<Option<ChatMessage>, BotError> {
-    let Some(db) = open(dir, false)? else {
-        return Ok(None);
-    };
-    let body = db
-        .query_row(
-            &format!(
-                "SELECT m.body FROM messages AS m WHERE m.visible = 1
-         AND {PUBLISHED_REQUEST} ORDER BY m.slot DESC, m.placement DESC LIMIT 1"
-            ),
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    body.map(|body| Ok(serde_json::from_str(&body)?))
-        .transpose()
-}
-
-/// Listing threads does not create or migrate a database; opening its history does.
-pub(super) fn updated_at(dir: &Path) -> Result<Option<UnixSecs>, BotError> {
-    let file = dir.join(DATABASE_FILE);
-    if !file.try_exists()? {
-        return legacy_time(dir);
-    }
-    let db = connect(&file)?;
-    match version(&db)? {
-        0 => legacy_time(dir),
-        SCHEMA_VERSION => Ok(Some(UnixSecs::new(db.query_row(
-            "SELECT updated_at FROM conversation_metadata WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )?))),
-        _ => Err(BotError::ConversationVersion),
-    }
-}
-
-fn write_transaction(
-    dir: &Path,
-    change: impl FnOnce(&Connection) -> Result<bool, BotError>,
-) -> Result<(), BotError> {
-    let Some(mut db) = open(dir, true)? else {
-        return Err(BotError::Io(std::io::Error::other(
-            "missing conversation database",
-        )));
-    };
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if change(&tx)? {
-        touch(&tx)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
-pub(super) fn append(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
-    write_transaction(dir, |db| {
-        let mut slot = next_slot(db)?;
-        let mut changed = false;
-        for message in messages {
-            if position_of(db, &message.id)?.is_none() {
-                insert(db, (slot, 0), message)?;
-                slot += 1;
-                changed = true;
-            }
-        }
-        Ok(changed)
-    })
-}
-
-pub(super) fn write(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
-    write_transaction(dir, |db| {
-        db.execute("DELETE FROM messages", [])?;
-        for (slot, message) in (1_i64..).zip(messages) {
-            insert(db, (slot, 0), message)?;
-        }
-        Ok(true)
-    })
-}
-
-pub(super) fn insert_next_to(
-    dir: &Path,
-    target_id: &str,
-    message: &ChatMessage,
-    after: bool,
-) -> Result<(), BotError> {
-    write_transaction(dir, |db| {
-        if position_of(db, &message.id)?.is_some() {
-            return Ok(false);
-        }
-        let Some((slot, placement)) = position_of(db, target_id)? else {
-            insert(db, (next_slot(db)?, 0), message)?;
-            return Ok(true);
-        };
-        let insertion = placement + i64::from(after);
-        // Shift only the replies in this slot. The temporary negative positions avoid key collisions.
-        db.execute(
-            "UPDATE messages SET placement = -(placement + 1) WHERE slot = ?1 AND placement >= ?2",
-            params![slot, insertion],
-        )?;
-        db.execute(
-            "UPDATE messages SET placement = -placement WHERE slot = ?1 AND placement < 0",
-            [slot],
-        )?;
-        insert(db, (slot, insertion), message)?;
-        Ok(true)
-    })
-}
-
+pub(super) use mutations::{append, insert_next_to, write};
+pub(super) use paging::{
+    discard_unpublished_requests, latest_visible, page, page_after, page_around, published_history,
+    read, updated_at,
+};
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use tempfile::TempDir;
 
     use crate::bots::bot_access::{AccessRequest, AccessState};
+    use crate::bots::bot_folder::BotError;
     use crate::bots::bot_image::ChatImage;
     use crate::bots::confidential_ledger::{self, Ledger};
 
-    use super::super::{insert_after, insert_before};
-    use super::*;
+    use super::super::{
+        Author, ChatMessage, LEGACY_CONVERSATION_FILE, insert_after, insert_before,
+    };
+    use super::schema::{DATABASE_FILE, SCHEMA_VERSION, connect, create_private, version};
+    use super::{
+        append, discard_unpublished_requests, latest_visible, page, page_after, page_around, read,
+        updated_at, write,
+    };
 
     fn chat(id: usize) -> ChatMessage {
         ChatMessage::with_id(&format!("message-{id}"), Author::User, &id.to_string())
     }
 
     #[test]
-    fn only_completed_replies_publish_anchored_pending_requests() {
+    fn only_settled_replies_publish_anchored_pending_requests() {
         let dir = TempDir::new().expect("dir");
         let result = |name, author| ChatMessage::with_id(name, author, "answer");
         let request = |id, reply: Option<&str>| {
@@ -535,14 +71,22 @@ mod tests {
         append(dir.path(), &interrupted).expect("unpublished history");
 
         let page = page(dir.path(), None, 1).expect("last visible row");
-        assert_eq!(page.messages.as_slice(), std::slice::from_ref(&failed));
         assert_eq!(
-            page.pending_requests,
-            [confirmed_card.clone(), old_unanchored_card.clone()]
+            page.messages.as_slice(),
+            std::slice::from_ref(&interrupted[1])
         );
         assert_eq!(
+            page.pending_requests,
+            [
+                confirmed_card.clone(),
+                old_unanchored_card.clone(),
+                interrupted[0].clone()
+            ]
+        );
+        // A settled reply publishes its card, stopped or failed included.
+        assert_eq!(
             latest_visible(dir.path()).expect("preview"),
-            Some(stopped.clone())
+            Some(interrupted[1].clone())
         );
         assert!(matches!(
             page_around(dir.path(), &hidden.id, 20),
@@ -557,7 +101,9 @@ mod tests {
                 confirmed_card,
                 old_unanchored_card,
                 stopped,
-                failed
+                failed,
+                interrupted[0].clone(),
+                interrupted[1].clone()
             ]
         );
     }
@@ -608,7 +154,7 @@ mod tests {
         assert_eq!(updated_at(dir.path()).expect("clock"), before);
         assert_eq!(
             version(&connect(&file).expect("connect")).expect("version"),
-            1
+            SCHEMA_VERSION
         );
         append(dir.path(), &[chat(4), chat(3)]).expect("new write and duplicate");
         let mut expected = original.clone();
@@ -832,5 +378,92 @@ mod tests {
         )
         .expect("saved");
         assert_eq!(latest_visible(dir.path()).expect("preview"), Some(newest));
+    }
+
+    #[test]
+    fn a_repeated_id_in_the_legacy_json_is_skipped_not_fatal() {
+        let dir = TempDir::new().expect("dir");
+        let original = vec![chat(1), chat(1), chat(2)];
+        fs::write(
+            dir.path().join(LEGACY_CONVERSATION_FILE),
+            serde_json::to_vec(&original).expect("json"),
+        )
+        .expect("legacy");
+
+        assert_eq!(read(dir.path()).expect("import"), [chat(1), chat(2)]);
+    }
+
+    #[test]
+    fn a_v1_database_is_migrated_in_place_and_keeps_its_messages() {
+        let dir = TempDir::new().expect("dir");
+        let first = chat(1);
+        let card = chat(2).requesting(AccessRequest {
+            after_reply: Some(first.id.clone()),
+            ..AccessRequest::default()
+        });
+        append(dir.path(), &[first.clone(), card.clone()]).expect("saved");
+        // Backdate the file to v1 shape: drop the v2 columns' values by recreating v1 tables.
+        let file = dir.path().join(DATABASE_FILE);
+        let db = connect(&file).expect("database");
+        db.pragma_update(None, "user_version", 1).expect("v1");
+        drop(db);
+        // Rebuild a v1-shaped file from the stored JSON bodies.
+        let bodies: Vec<String> = {
+            let db = connect(&file).expect("database");
+            let mut query = db
+                .prepare("SELECT body FROM messages ORDER BY slot, placement")
+                .expect("query");
+            query
+                .query_map([], |row| row.get::<_, String>(0))
+                .expect("rows")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("bodies")
+        };
+        fs::remove_file(&file).expect("remove v2 file");
+        create_private(&file).expect("private DB");
+        let db = connect(&file).expect("database");
+        db.execute_batch(
+            "CREATE TABLE messages (
+                 slot INTEGER NOT NULL, placement INTEGER NOT NULL,
+                 id TEXT NOT NULL UNIQUE, body TEXT NOT NULL,
+                 pending INTEGER NOT NULL, visible INTEGER NOT NULL,
+                 PRIMARY KEY (slot, placement)
+             ) WITHOUT ROWID;
+             CREATE TABLE conversation_metadata (
+                 id INTEGER PRIMARY KEY CHECK (id = 1), updated_at INTEGER NOT NULL
+             );",
+        )
+        .expect("v1 schema");
+        for (slot, body) in (1_i64..).zip(&bodies) {
+            let message: ChatMessage = serde_json::from_str(body).expect("body");
+            let pending = message.request.is_some();
+            db.execute(
+                "INSERT INTO messages(slot, placement, id, body, pending, visible) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![slot, 0, message.id, body, pending, message.author != Author::Error],
+            )
+            .expect("v1 row");
+        }
+        db.execute(
+            "INSERT INTO conversation_metadata(id, updated_at) VALUES (1, 10)",
+            [],
+        )
+        .expect("metadata");
+        db.pragma_update(None, "user_version", 1).expect("v1");
+        drop(db);
+
+        assert_eq!(read(dir.path()).expect("migrated read"), [first, card]);
+        assert_eq!(
+            version(&connect(&file).expect("connect")).expect("version"),
+            SCHEMA_VERSION
+        );
+        let db = connect(&file).expect("database");
+        let count: u32 = db
+            .query_row(
+                "SELECT count(*) FROM messages WHERE has_request = 1 AND after_reply IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .expect("promoted columns");
+        assert_eq!(count, 1);
     }
 }

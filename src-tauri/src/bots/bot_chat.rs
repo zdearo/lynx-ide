@@ -1476,14 +1476,8 @@ pub(super) fn request_follows(message: &ChatMessage, reply: &str) -> bool {
 }
 
 fn request_has_completed_reply(request: &AccessRequest, history: &[ChatMessage]) -> bool {
-    request.after_reply.as_deref().is_none_or(|id| {
-        history.iter().any(|reply| {
-            reply.id == id
-                && reply.author == Author::Bot
-                && !reply.stopped
-                && reply.request.is_none()
-        })
-    })
+    // A stopped or failed reply still settles its card; only a reply that never landed hides it.
+    bot_conversation::reply_settles(request, history)
 }
 
 /// A reply, as it is kept: what the bot wrote, what it wrote before the person stopped it, or the

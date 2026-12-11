@@ -894,6 +894,31 @@ impl Orchestration {
         Ok(())
     }
 
+    /// Burns the one-task host grant only after the worker is bound and recorded.
+    /// If it expired or changed meanwhile, the launch is undone: session stopped
+    /// (which drops the binding) and the member back to a stopped, pending task.
+    fn consume_one_task(
+        &self,
+        caller: &str,
+        member: &TeamMember,
+        execution: &str,
+        session: &str,
+    ) -> Result<(), OrchestrationError> {
+        if let Err(error) = self
+            .host
+            .worker_access(caller, &member.id, execution, true)
+            .map_err(OrchestrationError::Host)
+        {
+            self.host.stop(session);
+            let _ = self
+                .team
+                .set_dispatch_state(&member.id, DispatchState::Stopped);
+            let _ = self.team.set_task_state(&member.id, TaskState::Pending);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// Opens a terminal for the member's worker and records it. `continuing` says another agent began the task.
     fn launch(
         &self,
@@ -941,9 +966,11 @@ impl Orchestration {
         self.host
             .allow_start(caller, &execution)
             .map_err(OrchestrationError::Host)?;
+        // Check only here: consuming the one-task grant now would burn it on a launch
+        // that fails later (prompt file, start, team row). It is consumed at the end.
         let one_task = self
             .host
-            .worker_access(caller, &member.id, &execution, true)
+            .worker_access(caller, &member.id, &execution, false)
             .map_err(OrchestrationError::Host)?;
         let remote = crate::remote::workspace_view::worktree_id_for_key(&execution)
             .map_err(OrchestrationError::Host)?
@@ -974,18 +1001,23 @@ impl Orchestration {
                 .ok_or_else(|| {
                     OrchestrationError::Host("The host cannot start an SSH worker.".to_owned())
                 })?;
+            // Bind right after the session exists, before the team row: the unbound
+            // window in which the worker runs without its one-task restriction shrinks
+            // to this line, and a bind failure leaves no team row behind.
+            if one_task && let Err(error) = self.host.bind_one_task_session(&session, caller) {
+                self.host.stop(&session);
+                return Err(OrchestrationError::Host(error));
+            }
             if let Err(error) = self
                 .team
                 .start_worker(&member.id, harness, &session, &execution, caller)
             {
+                // Stopping also drops the one-task binding.
                 self.host.stop(&session);
                 return Err(error.into());
             }
             if one_task {
-                if let Err(error) = self.host.bind_one_task_session(&session, caller) {
-                    self.host.stop(&session);
-                    return Err(OrchestrationError::Host(error));
-                }
+                self.consume_one_task(caller, member, &execution, &session)?;
             }
             self.turns
                 .lock()
@@ -1025,18 +1057,20 @@ impl Orchestration {
             .host
             .start(&member.id, &execution, &command)
             .map_err(OrchestrationError::Host)?;
+        if one_task && let Err(error) = self.host.bind_one_task_session(&session, caller) {
+            self.host.stop(&session);
+            return Err(OrchestrationError::Host(error));
+        }
         if let Err(error) = self
             .team
             .start_worker(&member.id, harness, &session, &execution, caller)
         {
+            // Stopping also drops the one-task binding.
             self.host.stop(&session);
             return Err(error.into());
         }
         if one_task {
-            if let Err(error) = self.host.bind_one_task_session(&session, caller) {
-                self.host.stop(&session);
-                return Err(OrchestrationError::Host(error));
-            }
+            self.consume_one_task(caller, member, &execution, &session)?;
         }
         if harness == HarnessId::Opencode {
             // OpenCode's --prompt only fills its input; Enter is sent once the prompt shows there.

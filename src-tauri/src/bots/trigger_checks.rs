@@ -338,8 +338,14 @@ mod linux {
             .spawn()
             .map_err(|_| "Could not read the exact commit using /usr/bin/git.")?;
         // These handles exist because the command above always creates both pipes.
-        let input = child.stdin.take().expect("piped Git stdin");
-        let output = BufReader::new(child.stdout.take().expect("piped Git stdout"));
+        let input = child.stdin.take();
+        let stdout = child.stdout.take();
+        let (Some(input), Some(stdout)) = (input, stdout) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Could not read the exact commit using /usr/bin/git.".into());
+        };
+        let output = BufReader::new(stdout);
         let (cancel, cancelled) = mpsc::channel();
         let monitor = thread::spawn(move || wait_git(child, deadline, cancelled));
         let result = read(input, output);

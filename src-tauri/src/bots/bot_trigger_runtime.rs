@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -109,14 +110,17 @@ impl TriggerRuntime {
         if std::thread::Builder::new()
             .name("lynx-trigger-relay".into())
             .spawn(move || {
-                let mut rotation = 0usize;
                 loop {
                     let _ = polling.flush_projection_cleanup();
                     if let Ok(mut rules) = polling.active() {
                         rules.retain(|rule| polling.uses_relay(rule));
-                        if !rules.is_empty() {
-                            let _ = polling.collect(&rules[rotation % rules.len()]);
-                            rotation = rotation.wrapping_add(1);
+                        let mut collected = false;
+                        for rule in &rules {
+                            if let Ok(true) = polling.poll_relay_rule(rule) {
+                                collected = true;
+                            }
+                        }
+                        if collected {
                             polling.notify();
                         }
                     }
@@ -143,7 +147,14 @@ impl TriggerRuntime {
                 if std::thread::Builder::new()
                     .name("lynx-trigger-turn".into())
                     .spawn(move || {
-                        let status = runtime.run(&work, &session);
+                        let status =
+                            match catch_unwind(AssertUnwindSafe(|| runtime.run(&work, &session))) {
+                                Ok(status) => status,
+                                Err(_) => (
+                                    TriggerStatus::Failed,
+                                    Some("The bot runner stopped unexpectedly."),
+                                ),
+                            };
                         if let Ok(mut used) = runtime.used_checks.lock() {
                             used.remove(&work.id);
                         }
@@ -335,7 +346,9 @@ impl TriggerRuntime {
 
     fn publish(&self, job: &Arc<TriggerJob>, args: Value) -> Result<String, String> {
         use super::catalog_github::GitHubClient;
-        use super::catalog_github_pr::{GitHubAppSigner, GitHubPrRevision, GitHubReviewDraft};
+        use super::catalog_github_pr::{
+            GitHubAppSigner, GitHubPrRevision, GitHubReviewDraft, GitHubReviewPublishError,
+        };
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Publish {
@@ -399,8 +412,20 @@ impl TriggerRuntime {
             }
             let result = publisher
                 .publish_comment_review(pull, &revision, input.review)
-                .await
-                .map_err(|e| e.to_string())?;
+                .await;
+            let result = match result {
+                Ok(result) => result,
+                Err(GitHubReviewPublishError::Refused(reason)) => {
+                    // Definitive refusal: release the reservation so a corrected retry can publish.
+                    let _ =
+                        triggers.release_publication(&job, repository, pull, &revision.head_sha);
+                    return Err(reason);
+                }
+                Err(GitHubReviewPublishError::Unconfirmed) => {
+                    // Uncertain outcome: keep the reservation so GitHub is not duplicated.
+                    return Err(GitHubReviewPublishError::Unconfirmed.to_string());
+                }
+            };
             serde_json::to_string(&result).map_err(|_| "Could not read the review receipt.".into())
         })
     }

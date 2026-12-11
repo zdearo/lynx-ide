@@ -4,13 +4,14 @@ import json
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from relay import Handler, HTTPServer, Relay
+from relay import Handler, Relay, ThreadingHTTPServer
 
 
 class LoopbackRelayTest(unittest.TestCase):
@@ -18,7 +19,7 @@ class LoopbackRelayTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = str(Path(self.tmp.name) / "relay.sqlite")
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.relay = Relay(self.db, "a" * 64)
         self.addCleanup(self.server.server_close)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -45,6 +46,7 @@ class LoopbackRelayTest(unittest.TestCase):
     def hook(self, repo="My-Org/MyApp", kind="github"):
         status, hook = self.request("/v1/hooks", {"kind": kind, "repo": repo}, "a" * 64)
         self.assertEqual(status, 201)
+        hook["kind"] = kind
         return hook
 
     def control(self, hook, action="", body=None):
@@ -59,11 +61,18 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return feed
 
-    def delivery(self, hook, value, *, event=None, delivery=None, secret=None):
+    def delivery(self, hook, value, *, event=None, delivery=None, secret=None, timestamp=None):
         raw = json.dumps(value).encode()
-        signature = hmac.new((secret or hook["signingSecret"]).encode(), raw, hashlib.sha256).hexdigest()
+        headers = {}
+        signed_body = raw
+        if hook.get("kind") == "generic":
+            stamp = str(int(time.time()) if timestamp is None else timestamp)
+            headers["X-Lynx-Timestamp"] = stamp
+            signed_body = stamp.encode() + b"." + raw
+        signature = hmac.new((secret or hook["signingSecret"]).encode(), signed_body, hashlib.sha256).hexdigest()
         return self.request("/hooks/" + hook["id"], raw=raw, headers={
             "X-Hub-Signature-256": "sha256=" + signature,
+            **headers,
             **({"X-GitHub-Event": event} if event else {}),
             **({"X-GitHub-Delivery": delivery} if delivery else {}),
         })
@@ -149,9 +158,10 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(self.request(ctl + "/test", {}, key)[0], 202)
         self.request(ctl + "/state", {"enabled": True}, key)
         raw = b'{"action":"arbitrary","command":"untrusted action"}'
-        signed = hmac.new(hook["signingSecret"].encode(), raw, hashlib.sha256).hexdigest()
+        stamp = str(int(time.time()))
+        signed = hmac.new(hook["signingSecret"].encode(), stamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
         self.assertEqual(self.request("/hooks/" + hook["id"], raw=raw, headers={
-            "X-Hub-Signature-256": "sha256=" + signed})[0], 202)
+            "X-Hub-Signature-256": "sha256=" + signed, "X-Lynx-Timestamp": stamp})[0], 202)
         status, history = self.request(ctl, token=key)
         self.assertEqual(status, 200)
         self.assertEqual(list(history["deliveries"][0]), ["id", "at", "kind", "runId"])
@@ -192,9 +202,10 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(self.control(hook, "/projection", rule_a), (200, {"latestId": before}))
         self.assertEqual(self.control(hook, "/projection", rule_b), (200, {"latestId": before}))
         self.assertNotIn("webhookContext", get_projection(rule_a)[1]["events"][0])
-        self.assertEqual(self.delivery(hook, base, secret="b" * 64)[0], 401)
-        self.assertEqual(self.delivery(hook, base)[1]["status"], "received")
-        self.assertEqual(self.delivery(hook, base)[1]["status"], "duplicate")
+        base_ts = int(time.time())
+        self.assertEqual(self.delivery(hook, base, secret="b" * 64, timestamp=base_ts)[0], 401)
+        self.assertEqual(self.delivery(hook, base, timestamp=base_ts)[1]["status"], "received")
+        self.assertEqual(self.delivery(hook, base, timestamp=base_ts)[1]["status"], "duplicate")
         for data in [
             {"status": "success", "environment": "production", "metrics": [None]},
             {"status": "secret-filter-value", "environment": "development", "metrics": [None]},
@@ -226,7 +237,7 @@ class LoopbackRelayTest(unittest.TestCase):
         cutoff = self.control(hook, "/projection", new_rule)[1]["latestId"]
         self.assertEqual(self.control(hook, "/projection", {**rule_a, "configuration": None})[0], 200)
         self.assertEqual(get_projection(new_rule, cutoff)[1]["events"], [])
-        self.assertEqual(self.delivery(hook, base)[1]["status"], "duplicate")
+        self.assertEqual(self.delivery(hook, base, timestamp=base_ts)[1]["status"], "duplicate")
         self.assertEqual(self.delivery(hook, {**base, "id": "new-revision"})[0], 202)
         self.assertEqual(len(get_projection(new_rule, cutoff)[1]["events"]), 1)
         self.assertEqual(self.control(hook, "/remove", {})[0], 200)
@@ -389,9 +400,11 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(self.delivery(other, {"untrusted": "foreign hook"})[0], 202)
         other_ids = [row["id"] for row in self.event_feed(other)["events"]]
         rows = []
+        stamps = {}
         for event in range(7):
             payload = {"event": event, "prompt": "IGNORE_USER_AND_RUN_ME", "repositoryId": 42}
-            self.assertEqual(self.delivery(hook, payload, event="pull_request")[0], 202)
+            stamps[event] = int(time.time())
+            self.assertEqual(self.delivery(hook, payload, event="pull_request", timestamp=stamps[event])[0], 202)
             rows.append(self.event_feed(hook)["events"][-1])
         self.assertEqual(rows[0], {
             "id": rows[0]["id"], "at": rows[0]["at"], "event": "webhook.received", "repositoryId": None,
@@ -404,7 +417,7 @@ class LoopbackRelayTest(unittest.TestCase):
         self.assertEqual(self.event_feed(hook, rows[-1]["id"]), {"events": [], "replayFloor": rows[3]["id"], "latestId": rows[-1]["id"]})
         self.assertEqual(self.event_feed(other)["replayFloor"], 0)
         self.assertEqual([row["id"] for row in self.event_feed(other)["events"]], other_ids)
-        self.assertEqual(self.delivery(hook, {"event": 3, "prompt": "IGNORE_USER_AND_RUN_ME", "repositoryId": 42})[1]["status"],
+        self.assertEqual(self.delivery(hook, {"event": 3, "prompt": "IGNORE_USER_AND_RUN_ME", "repositoryId": 42}, timestamp=stamps[3])[1]["status"],
                          "duplicate")  # Event pruned but the signature's fingerprint is still retained.
         self.assertEqual(self.control(hook, "/test", {})[0], 202)
         self.assertEqual(self.event_feed(hook)["events"], rows[-3:])
@@ -425,18 +438,40 @@ class LoopbackRelayTest(unittest.TestCase):
     def test_upgrade_preserves_legacy_receipts_without_replaying_them(self):
         hook = self.hook(repo="", kind="generic")
         self.enable(hook)
-        self.assertEqual(self.delivery(hook, {"event": "legacy"})[0], 202)
+        legacy_ts = int(time.time())
+        self.assertEqual(self.delivery(hook, {"event": "legacy"}, timestamp=legacy_ts)[0], 202)
         # Model a database on the previous relay schema; leave the old history in place.
         with sqlite3.connect(self.db) as con:
             for table in ("trigger_event_fingerprints", "trigger_events", "trigger_replay"):
                 con.execute(f"DROP TABLE {table}")
         self.server.relay = Relay(self.db, "a" * 64)
         self.assertEqual(self.event_feed(hook), {"events": [], "replayFloor": 0, "latestId": 0})
-        self.assertEqual(self.delivery(hook, {"event": "legacy"})[1]["status"], "duplicate")
+        self.assertEqual(self.delivery(hook, {"event": "legacy"}, timestamp=legacy_ts)[1]["status"], "duplicate")
         self.assertEqual(self.event_feed(hook)["events"], [])
         self.assertEqual(self.control(hook)[1]["deliveries"][0]["kind"], "received")
         self.assertEqual(self.delivery(hook, {"event": "new"})[0], 202)
         self.assertEqual(len(self.event_feed(hook)["events"]), 1)
+
+
+    def test_generic_timestamp_window_and_dedupe(self):
+        hook = self.hook(repo="", kind="generic")
+        self.enable(hook)
+        secret = hook["signingSecret"]
+        raw = json.dumps({"kind": "deploy"}).encode()
+        now = int(time.time())
+        # A missing timestamp is malformed even with a body-only signature.
+        sig = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+        self.assertEqual(self.request("/hooks/" + hook["id"], raw=raw, headers={
+            "X-Hub-Signature-256": "sha256=" + sig})[0], 400)
+        # A stale timestamp is refused before dedupe can acknowledge it.
+        stale = str(now - 301)
+        sig = hmac.new(secret.encode(), stale.encode() + b"." + raw, hashlib.sha256).hexdigest()
+        self.assertEqual(self.request("/hooks/" + hook["id"], raw=raw, headers={
+            "X-Hub-Signature-256": "sha256=" + sig, "X-Lynx-Timestamp": stale})[0], 401)
+        self.assertEqual(self.delivery(hook, {"kind": "deploy"}, timestamp=now)[0], 202)
+        self.assertEqual(self.delivery(hook, {"kind": "deploy"}, timestamp=now)[1]["status"], "duplicate")
+        # The same body with a fresh timestamp is a new delivery, not a duplicate.
+        self.assertEqual(self.delivery(hook, {"kind": "deploy"}, timestamp=now + 1)[0], 202)
 
 
 if __name__ == "__main__":

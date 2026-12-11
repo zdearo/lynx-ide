@@ -20,7 +20,10 @@ use crate::error::{IpcError, IpcErrorKind};
 
 use super::bot_connections::{create_incarnation, read_incarnation};
 use super::bot_folder::BotFolder;
-use super::catalog_github::{GitHubClient, GitHubCredentials, GitHubDevicePoll, GitHubRepository};
+use super::catalog_github::{
+    GitHubClient, GitHubCredentials, GitHubDevicePoll, GitHubRepository,
+    RefreshError as GitHubRefreshError,
+};
 use super::catalog_mcp_oauth::{self as oauth, CatalogApp, OAuthGrant};
 
 const FLOW_LIFETIME: Duration = Duration::from_secs(600);
@@ -28,6 +31,8 @@ const MAX_FLOWS: usize = 6;
 const STORE_LIMIT: u64 = 512 * 1024;
 const MISSING_GRANT: &str = "This bot has not been granted this connection.";
 const RECOVERY: &str = "The connection expired or was revoked. Disconnect it and sign in again.";
+const REFRESH_LATER: &str =
+    "The connection could not be refreshed right now. Try again in a moment.";
 const STORE_ERROR: &str = "The Lynx connector settings could not be read or saved.";
 const CHANGED: &str = "This connection changed. Open it again before continuing.";
 
@@ -114,6 +119,9 @@ pub struct CatalogView {
     prompt: Option<CatalogPrompt>,
     repositories: Vec<CatalogRepositoryView>,
     github_configured: bool,
+    // Only the Disconnect answer sets this: whether the provider accepted a revocation
+    // before the local token was deleted.
+    remote_revoked: bool,
 }
 
 #[derive(Serialize, Type)]
@@ -326,6 +334,7 @@ impl BotCatalog {
             repositories: Vec::new(),
             prompt: None,
             github_configured: configured_github().is_some(),
+            remote_revoked: false,
         })
     }
 
@@ -487,12 +496,21 @@ impl BotCatalog {
                 self.view(owner.as_deref())
             }
             CatalogRequest::Disconnect { account_id } => {
+                // Revoke at the provider first, while the token is still ours to present.
+                // A failed revocation never blocks the disconnect: the local token goes
+                // away either way, and the answer says whether the remote one did too.
+                let remote_revoked = match self.account(&account_id) {
+                    Ok(account) => self.revoke_remote(&account).await,
+                    Err(_) => false,
+                };
                 self.change(|s| {
                     s.accounts.retain(|a| a.id != account_id);
                     s.assignments.retain(|g| g.account_id != account_id);
                     Ok(())
                 })?;
-                self.view(owner.as_deref())
+                let mut view = self.view(owner.as_deref())?;
+                view.remote_revoked = remote_revoked;
+                Ok(view)
             }
         }
     }
@@ -598,6 +616,54 @@ impl BotCatalog {
         }
     }
 
+    /// Best-effort remote revocation before the local token is deleted. The returned
+    /// errors are fixed messages from the provider clients, never token material.
+    async fn revoke_remote(&self, account: &Account) -> bool {
+        let result = match &account.secret {
+            Secret::Github {
+                client_id,
+                access_token,
+                ..
+            } => match self.github() {
+                Ok(client) => client.revoke(client_id, access_token).await.map(|()| true),
+                Err(error) => Err(error),
+            },
+            Secret::OfficialMcp { grant } => oauth::revoke(grant).await,
+        };
+        match result {
+            Ok(revoked) => revoked,
+            Err(error) => {
+                log::error!(
+                    "could not revoke the {} token at the provider: {error}",
+                    account.provider.account_label()
+                );
+                false
+            }
+        }
+    }
+
+    /// Saves a refreshed secret before anything uses it. Refresh tokens can be single-use,
+    /// so a failed save is retried: the previously stored token may already be dead.
+    fn persist_secret(&self, id: &str, version: &str, secret: &Secret) -> Result<(), String> {
+        let mut last = STORE_ERROR.to_owned();
+        for _ in 0..3 {
+            match self.change(|s| {
+                let row = s
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.id == id && a.version == version)
+                    .ok_or(CHANGED)?;
+                row.secret = secret.clone();
+                row.version = unique_id();
+                Ok(())
+            }) {
+                Ok(()) => return Ok(()),
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+
     async fn live_secret(&self, id: &str) -> Result<Secret, String> {
         let _serial = self.refresh.lock().await;
         let account = self.account(id)?;
@@ -617,28 +683,25 @@ impl BotCatalog {
                     .github()?
                     .refresh(client_id, refresh_token)
                     .await
-                    .map_err(|_| RECOVERY)?;
+                    .map_err(|error| match error {
+                        GitHubRefreshError::Reconnect => RECOVERY.to_owned(),
+                        GitHubRefreshError::Transient(_) => REFRESH_LATER.to_owned(),
+                    })?;
                 github_secret(client_id.clone(), renewed)
             }
             Secret::OfficialMcp { grant }
                 if grant.expires_at.is_some_and(|end| end <= now() + 30) =>
             {
                 Secret::OfficialMcp {
-                    grant: oauth::refresh(grant).await.map_err(|_| RECOVERY)?,
+                    grant: oauth::refresh(grant).await.map_err(|error| match error {
+                        oauth::RefreshError::Reconnect => RECOVERY.to_owned(),
+                        oauth::RefreshError::Transient(_) => REFRESH_LATER.to_owned(),
+                    })?,
                 }
             }
             _ => return Ok(account.secret),
         };
-        self.change(|s| {
-            let row = s
-                .accounts
-                .iter_mut()
-                .find(|a| a.id == id && a.version == account.version)
-                .ok_or(CHANGED)?;
-            row.secret = next.clone();
-            row.version = unique_id();
-            Ok(())
-        })?;
+        self.persist_secret(id, &account.version, &next)?;
         Ok(next)
     }
 

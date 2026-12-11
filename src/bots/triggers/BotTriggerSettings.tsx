@@ -314,14 +314,13 @@ export function BotTriggerSettings({
                           />
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button
+                              <TooltipIconButton
                                 size="icon-sm"
-                                variant="ghost"
-                                aria-label={text.more}
+                                label={text.more}
                                 disabled={busy}
                               >
                                 <DotsThreeIcon />
-                              </Button>
+                              </TooltipIconButton>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
                               <DropdownMenuItem

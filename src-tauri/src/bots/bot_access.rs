@@ -84,12 +84,12 @@ pub enum AccessState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum RequestKind {
-    /// Read a registered project and coordinate workers in its team.
+    /// Read a registered project. Approving this never lets the bot launch workers there.
     #[default]
     Project,
     /// Run commands that match patterns like `minha-cli *`.
     Commands,
-    /// Legacy request kind; old requests now grant the same full project access as `Project`.
+    /// Launch workers in a project the bot already reads: its own grant, separate from reading.
     Workers,
     Configuration,
 }

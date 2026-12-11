@@ -19,6 +19,7 @@ function renderFixture(
             prompt: null,
             repositories: [],
             githubConfigured: false,
+            remoteRevoked: false,
           },
           busy: false,
           problem: "",
@@ -62,6 +63,7 @@ describe("account permissions in bot setup", () => {
         prompt: null,
         repositories: [],
         githubConfigured: false,
+        remoteRevoked: false,
       },
     });
     expect(markup).toContain("No access for this bot");
@@ -85,6 +87,7 @@ describe("account permissions in bot setup", () => {
         prompt: null,
         repositories: [],
         githubConfigured: false,
+        remoteRevoked: false,
       },
     });
     expect(markup).toContain("demo/api");

@@ -109,6 +109,8 @@ struct AuthorizationServer {
     token_endpoint: String,
     registration_endpoint: String,
     #[serde(default)]
+    revocation_endpoint: Option<String>,
+    #[serde(default)]
     scopes_supported: Vec<String>,
     code_challenge_methods_supported: Vec<String>,
     token_endpoint_auth_methods_supported: Vec<String>,
@@ -217,11 +219,94 @@ async fn finish_session(
     result
 }
 
+/// Why a refresh failed: the grant is dead (`Reconnect`, sign in again), or the attempt was
+/// transient (`Transient`: network, timeout or rate limit; the stored grant may still work).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshError {
+    Reconnect,
+    Transient(String),
+}
+
+impl std::fmt::Display for RefreshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Reconnect => f.write_str(RECONNECT),
+            Self::Transient(message) => f.write_str(message),
+        }
+    }
+}
+
+fn classify_refresh(error: String) -> RefreshError {
+    if error == RECONNECT {
+        RefreshError::Reconnect
+    } else {
+        RefreshError::Transient(error)
+    }
+}
+
 /// Refresh by app identity, never by a URL read from local storage. Callers serialize refreshes
 /// for a given grant and persist the returned grant before reusing it (refresh tokens can rotate).
-pub async fn refresh(grant: &OAuthGrant) -> Result<OAuthGrant, String> {
+pub async fn refresh(grant: &OAuthGrant) -> Result<OAuthGrant, RefreshError> {
     let grant = grant.clone();
-    blocking(move || refresh_grant(grant.app.provider(), grant)).await
+    blocking(move || refresh_grant(grant.app.provider(), grant))
+        .await
+        .map_err(classify_refresh)
+}
+
+/// Revokes the grant at the provider when its authorization-server metadata advertises a
+/// revocation endpoint on the pinned issuer host. Returns whether a revocation was accepted;
+/// `Ok(false)` means the provider advertises none. The token is only sent to that endpoint.
+pub async fn revoke(grant: &OAuthGrant) -> Result<bool, String> {
+    let grant = grant.clone();
+    blocking(move || revoke_grant(&grant)).await
+}
+
+fn revoke_grant(grant: &OAuthGrant) -> Result<bool, String> {
+    let provider = grant.app.provider();
+    let http = agent();
+    let auth: AuthorizationServer = read_response(
+        http.get(&format!(
+            "{}/.well-known/oauth-authorization-server",
+            provider.issuer
+        ))
+        .call(),
+    )?;
+    let Some(endpoint) = auth.revocation_endpoint else {
+        return Ok(false);
+    };
+    let url = Url::parse(&endpoint).map_err(|_| NETWORK_ERROR.to_owned())?;
+    let issuer = Url::parse(provider.issuer).map_err(|_| NETWORK_ERROR.to_owned())?;
+    if url.scheme() != "https"
+        || url.host_str() != issuer.host_str()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query().is_some()
+    {
+        return Err(NETWORK_ERROR.into());
+    }
+    let mut tokens: Vec<&str> = Vec::new();
+    if let Some(refresh) = grant.refresh_token.as_deref() {
+        tokens.push(refresh);
+    }
+    if !tokens.contains(&grant.access_token.as_str()) {
+        tokens.push(grant.access_token.as_str());
+    }
+    for token in tokens {
+        let response = http
+            .post(url.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .send_form([
+                ("token", token),
+                ("token_type_hint", "access_token"),
+                ("client_id", grant.client_id.as_str()),
+            ])
+            .map_err(|_| NETWORK_ERROR.to_owned())?;
+        if !response.status().is_success() {
+            return Err(NETWORK_ERROR.into());
+        }
+    }
+    Ok(true)
 }
 
 async fn blocking<T: Send + 'static>(

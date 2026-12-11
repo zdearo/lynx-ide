@@ -128,6 +128,20 @@ pub(super) fn discard_unpublished_requests(dir: &Path) -> Result<(), BotError> {
     store::discard_unpublished_requests(dir)
 }
 
+/// Whether the reply a request hangs below has settled, so the card may be shown and decided:
+/// any finished reply the turn wrote (the bot's, stopped or not, or the error placeholder),
+/// as long as that reply is not itself a request. A reply that never landed settles nothing.
+/// The store's SQL predicate (`PUBLISHED_REQUEST`) says the same over its columns.
+pub(super) fn reply_settles(request: &AccessRequest, history: &[ChatMessage]) -> bool {
+    request.after_reply.as_deref().is_none_or(|id| {
+        history.iter().any(|reply| {
+            reply.id == id
+                && matches!(reply.author, Author::Bot | Author::Error)
+                && reply.request.is_none()
+        })
+    })
+}
+
 /// Adds messages once, using their existing IDs when a caller retries.
 pub fn append(dir: &Path, messages: &[ChatMessage]) -> Result<(), BotError> {
     store::append(dir, messages)

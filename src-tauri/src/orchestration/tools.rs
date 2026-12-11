@@ -938,6 +938,7 @@ mod tests {
                 "lynx_member_add",
                 "lynx_member_dismiss",
                 "lynx_team_read",
+                "lynx_task_command",
                 "lynx_worker_start",
                 "lynx_worker_read",
                 "lynx_ask",

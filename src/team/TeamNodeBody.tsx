@@ -1,4 +1,3 @@
-import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
 import { memo, useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -9,6 +8,7 @@ import {
 import { botThread } from "@/bots/bot-chat-store";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
+import { McpApprovalList } from "@/bots/mcp-approval/McpApprovalList";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
 import type { TeamAgent, TeamMember } from "@/team/team-fixtures";
@@ -136,8 +136,8 @@ function ClosedAgentBody({ member }: { member: TeamAgent }) {
 }
 
 /**
- * A bot's conversation, in the same conversation view the Bots view uses.
- * without its own thread list. The node keeps its own conversation when Bots changes selection.
+ * A bot's conversation, in the same conversation view the Bots view uses, without its own thread list.
+ * The node keeps its own conversation when Bots changes selection.
  */
 const BotChatBody = memo(function BotChatBody({
   memberId,

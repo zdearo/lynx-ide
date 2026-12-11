@@ -66,6 +66,8 @@ export const botCatalog = {
       "Copy the public Client ID (not the App ID or a secret) into the field above.",
     ],
     githubDocs: "Open GitHub’s setup guide",
+    githubAppDocsUrl:
+      "https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app",
     loadRepositories: "Load available repositories",
     repository: "Repository",
     selectRepository: "Choose a repository",

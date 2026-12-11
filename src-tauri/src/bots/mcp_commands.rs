@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_specta::Event;
 
 use crate::error::{AppError, IpcError};
@@ -57,13 +57,24 @@ fn refusal(error: CommandError) -> AppError {
     })
 }
 
+/// MCP commands answer held calls and set rules, so only the main window may call them.
+fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err(AppError::ChangeRefused("Open the bot in Lynx to manage its MCP servers.").into())
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_rules(
+    window: WebviewWindow,
     policy: State<'_, Arc<McpPolicyStore>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
 ) -> Result<Vec<ServerRule>, IpcError> {
+    main_window(&window)?;
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || server_rules(&policy, &root.0, &bot).map_err(refusal)).await
@@ -74,6 +85,7 @@ pub async fn bots_mcp_rules(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_set_rule(
+    window: WebviewWindow,
     policy: State<'_, Arc<McpPolicyStore>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
@@ -81,6 +93,7 @@ pub async fn bots_mcp_set_rule(
     mode: RuleMode,
     tools: Vec<String>,
 ) -> Result<Vec<ServerRule>, IpcError> {
+    main_window(&window)?;
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
@@ -93,11 +106,13 @@ pub async fn bots_mcp_set_rule(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_pending(
+    window: WebviewWindow,
     gate: State<'_, Arc<McpGate>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
     conversation: ConversationRef,
 ) -> Result<Vec<PendingView>, IpcError> {
+    main_window(&window)?;
     let gate = Arc::clone(gate.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
@@ -117,7 +132,9 @@ pub async fn bots_mcp_pending(
 /// directly; other approvals let the bot retry the exact call once.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn bots_mcp_answer(
+    window: WebviewWindow,
     chat: State<'_, Arc<BotChat>>,
     tools: State<'_, Arc<BotTools>>,
     gate: State<'_, Arc<McpGate>>,
@@ -127,6 +144,7 @@ pub async fn bots_mcp_answer(
     id: String,
     decision: ApprovalDecision,
 ) -> Result<(), IpcError> {
+    main_window(&window)?;
     let chat = Arc::clone(chat.inner());
     let tools = Arc::clone(tools.inner());
     let gate = Arc::clone(gate.inner());

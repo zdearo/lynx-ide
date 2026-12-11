@@ -53,15 +53,16 @@ pub struct BotSettings {
     /// Optional routing context. This never gives the bot access to a project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_project_id: Option<String>,
-    /// The registered projects the person let this bot access, including reading and orchestration.
+    /// The registered projects the person let this bot read. Launching workers needs `workers` too.
     #[serde(default)]
     pub projects: Vec<Grant>,
     /// The command patterns the person let this bot run, like `minha-cli *`.
     pub commands: Vec<String>,
-    /// Old split grants are read once for migration, then omitted from future writes.
+    /// Old read grants are read once for migration, then omitted from future writes.
     #[serde(default, skip_serializing)]
     pub repos: Vec<Grant>,
-    #[serde(default, skip_serializing)]
+    /// The projects where the person let this bot launch workers, separate from reading them.
+    #[serde(default)]
     pub workers: Vec<Grant>,
 }
 
@@ -333,7 +334,12 @@ pub fn create(bots_dir: &Path, bot: NewBot) -> Result<BotSummary, BotError> {
         let _ = fs::remove_dir(&dir);
         return Err(io::Error::other(error).into());
     }
-    write_new(&dir, &settings, &bot.instructions)?;
+    // A half-written bot leaves no folder and no policy record behind.
+    if let Err(error) = write_new(&dir, &settings, &bot.instructions) {
+        let _ = fs::remove_dir_all(&dir);
+        let _ = super::bot_execution_policy::remove_bot(bots_dir, &id);
+        return Err(error);
+    }
     Ok(summary(id, settings))
 }
 
@@ -352,11 +358,19 @@ pub(super) fn create_for_request(
         return Ok(summary(id, folder.settings()?));
     }
     super::bot_execution_policy::initialize_new_bot(bots_dir, &id).map_err(io::Error::other)?;
-    let staging = tempfile::Builder::new()
-        .prefix(".new-bot-")
-        .tempdir_in(bots_dir)?;
-    write_new(staging.path(), &settings, &bot.instructions)?;
-    fs::rename(staging.path(), destination)?;
+    // The staging folder is dropped with its tempdir; the policy record must go with it.
+    let staged = (|| -> Result<(), BotError> {
+        let staging = tempfile::Builder::new()
+            .prefix(".new-bot-")
+            .tempdir_in(bots_dir)?;
+        write_new(staging.path(), &settings, &bot.instructions)?;
+        fs::rename(staging.path(), destination)?;
+        Ok(())
+    })();
+    if let Err(error) = staged {
+        let _ = super::bot_execution_policy::remove_bot(bots_dir, &id);
+        return Err(error);
+    }
     Ok(summary(id, settings))
 }
 
@@ -552,21 +566,34 @@ pub fn grant(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
     })
 }
 
-/// Takes back a repository a bot could read. A repository it never had changes nothing.
+/// Takes back a repository a bot could read. Its worker grant goes with it: a bot that
+/// cannot read a project cannot launch workers there either.
 pub fn revoke(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
     edit_settings(bots_dir, id, |settings| {
-        settings.projects.retain(|known| known.id != repo_id)
+        settings.projects.retain(|known| known.id != repo_id);
+        settings.workers.retain(|known| known.id != repo_id);
     })
 }
 
-/// The repositories where a bot may start agents.
-pub fn worker_grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
-    grants(bots_dir, id)
+/// Lets a bot start agents in a repository it already reads. Granting one it already has changes nothing.
+pub fn grant_workers(bots_dir: &Path, id: &str, grant: Grant) -> Result<(), BotError> {
+    edit_settings(bots_dir, id, |settings| {
+        if !settings.workers.iter().any(|known| known.id == grant.id) {
+            settings.workers.push(grant);
+        }
+    })
 }
 
-/// Takes back the right to start agents in a repository.
+/// The repositories where a bot may start agents, its own grant list, not the read list.
+pub fn worker_grants(bots_dir: &Path, id: &str) -> Result<Vec<Grant>, BotError> {
+    Ok(BotFolder::existing(bots_dir, id)?.settings()?.workers)
+}
+
+/// Takes back the right to start agents in a repository. Reading it stays as it was.
 pub fn revoke_workers(bots_dir: &Path, id: &str, repo_id: &str) -> Result<(), BotError> {
-    revoke(bots_dir, id, repo_id)
+    edit_settings(bots_dir, id, |settings| {
+        settings.workers.retain(|known| known.id != repo_id)
+    })
 }
 
 /// Changes a bot's `bot.json` in one step and keeps the rest of it as it was.
@@ -702,11 +729,19 @@ pub fn slug(name: &str) -> String {
 fn read_settings(path: &Path) -> io::Result<BotSettings> {
     let text = fs::read_to_string(path)?;
     let mut settings: BotSettings = serde_json::from_str(&text).map_err(io::Error::other)?;
-    for grant in settings.repos.drain(..).chain(settings.workers.drain(..)) {
+    // Only the old read list migrates into `projects`; `workers` keeps its own meaning.
+    for grant in settings.repos.drain(..) {
         if !settings.projects.iter().any(|known| known.id == grant.id) {
             settings.projects.push(grant);
         }
     }
+    let mut workers: Vec<Grant> = Vec::new();
+    for grant in settings.workers.drain(..) {
+        if !workers.iter().any(|known| known.id == grant.id) {
+            workers.push(grant);
+        }
+    }
+    settings.workers = workers;
     Ok(settings)
 }
 

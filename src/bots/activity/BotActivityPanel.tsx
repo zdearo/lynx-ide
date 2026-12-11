@@ -11,7 +11,7 @@ import { useDecisionNavigation } from "@/bots/activity/decision-navigation";
 import { BotWorkList } from "@/bots/activity/BotWorkList";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { CommandsList } from "@/bots/activity/BackgroundCommandList";
-import { BotConnectionActivity } from "@/bots/connections/BotConnectionsPanel";
+import { BotConnectionActivity } from "@/bots/connections/BotConnectionActivity";
 import { BotTriggerActivity } from "@/bots/triggers/BotTriggerActivity";
 import {
   selectedBotOf,

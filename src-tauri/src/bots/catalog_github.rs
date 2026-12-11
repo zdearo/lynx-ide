@@ -1,35 +1,35 @@
 //! A desktop GitHub App device grant. Nothing here installs an app, accesses Git CLI
-//! credentials or provides generic GitHub requests to a bot.
+//! credentials or provides generic GitHub requests to a bot. The device flow, the API
+//! reads and the token handling live in the sibling modules; this file keeps the shared
+//! client, types and rate-limit budget they build on.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use specta::Type;
 use std::{
-    collections::BTreeMap,
     fmt,
-    io::Read,
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use ureq::http::{HeaderMap, HeaderValue};
+
+use serde::Serialize;
+use specta::Type;
 
 pub(super) const GITHUB_WEB: &str = "https://github.com";
-const GITHUB_API: &str = "https://api.github.com";
-const VERIFICATION_URI: &str = "https://github.com/login/device";
-const API_VERSION: &str = "2026-03-10";
-const MIN_POLL_SECS: u32 = 5;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const READ_BUDGET: Duration = Duration::from_secs(20);
-const MAX_REQUESTS: usize = 24;
-const MAX_RESPONSE: usize = 2 * 1024 * 1024;
-const PAGE_SIZE: usize = 50;
-const MAX_REPOSITORIES: usize = 500;
-const MAX_INSTALLATIONS: usize = 100;
-const MAX_SAFE_ID: u64 = (1 << 53) - 1;
-const PULL_LIMIT: usize = 5;
-const WORKFLOW_LIMIT: usize = 5;
-const CHECK_LIMIT: usize = 10;
-const REPO_UNAVAILABLE: &str = "The reviewed GitHub repository is no longer available to this installation. Review its access in GitHub and select it again.";
-const PERMISSIONS: &str = "The installation needs read access to Actions, Checks, Pull requests, and Metadata. Use a dedicated GitHub App without write permissions.";
+pub(super) const GITHUB_API: &str = "https://api.github.com";
+pub(super) const VERIFICATION_URI: &str = "https://github.com/login/device";
+pub(super) const API_VERSION: &str = "2026-03-10";
+pub(super) const MIN_POLL_SECS: u32 = 5;
+pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const READ_BUDGET: Duration = Duration::from_secs(20);
+pub(super) const MAX_REQUESTS: usize = 24;
+pub(super) const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+pub(super) const PAGE_SIZE: usize = 50;
+pub(super) const MAX_REPOSITORIES: usize = 500;
+pub(super) const MAX_INSTALLATIONS: usize = 100;
+pub(super) const MAX_SAFE_ID: u64 = (1 << 53) - 1;
+pub(super) const PULL_LIMIT: usize = 5;
+pub(super) const WORKFLOW_LIMIT: usize = 5;
+pub(super) const CHECK_LIMIT: usize = 10;
+pub(super) const REPO_UNAVAILABLE: &str = "The reviewed GitHub repository is no longer available to this installation. Review its access in GitHub and select it again.";
+pub(super) const PERMISSIONS: &str = "The installation needs read access to Actions, Checks, Pull requests, and Metadata. Use a dedicated GitHub App without write permissions.";
 
 #[derive(Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -38,17 +38,6 @@ pub struct GitHubDevicePrompt {
     pub verification_uri: String,
     pub expires_in_secs: u32,
     pub interval_secs: u32,
-}
-
-/// Kept in one backend-owned login attempt. Dropping the attempt cancels polling.
-/// Deliberately not Debug, Serialize or Type.
-pub struct GitHubDeviceFlow {
-    client_id: String,
-    device_code: String,
-    expires_at: Instant,
-    next_poll: Instant,
-    interval_secs: u32,
-    ended: bool,
 }
 
 /// Consumed by the backend credential store only. Do not send over IPC.
@@ -127,12 +116,23 @@ pub struct GitHubSummary {
     pub checks_for_run_id: Option<u64>,
 }
 
+/// Kept in one backend-owned login attempt. Dropping the attempt cancels polling.
+/// Deliberately not Debug, Serialize or Type.
+pub struct GitHubDeviceFlow {
+    pub(super) client_id: String,
+    pub(super) device_code: String,
+    pub(super) expires_at: Instant,
+    pub(super) next_poll: Instant,
+    pub(super) interval_secs: u32,
+    pub(super) ended: bool,
+}
+
 #[derive(Clone)]
 pub struct GitHubClient {
-    agent: ureq::Agent,
-    api: String,
-    web: String,
-    retry_at: Arc<Mutex<Option<Instant>>>,
+    pub(super) agent: ureq::Agent,
+    pub(super) api: String,
+    pub(super) web: String,
+    pub(super) retry_at: Arc<Mutex<Option<Instant>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,114 +157,9 @@ impl fmt::Display for GitHubFailure {
 
 pub(super) type ProviderResult<T> = Result<T, GitHubFailure>;
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum DeviceResponse {
-    Refused { error: String },
-    Issued(DeviceCode),
-}
-
-#[derive(Deserialize)]
-struct DeviceCode {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    expires_in: u32,
-    interval: u32,
-}
-
-#[derive(Deserialize)]
-struct TokenResponse {
-    error: Option<String>,
-    interval: Option<u32>,
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    expires_in: Option<u64>,
-    refresh_token_expires_in: Option<u64>,
-    token_type: Option<String>,
-    scope: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct IdentityResponse {
-    id: u64,
-    login: String,
-}
-
-#[derive(Deserialize)]
-struct Installation {
-    id: u64,
-    // Only use installations whose current grant is explicitly read-only.
-    permissions: BTreeMap<String, String>,
-    suspended_at: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct InstallationPage {
-    total_count: usize,
-    installations: Vec<Installation>,
-}
-
-#[derive(Deserialize)]
-struct RepoResponse {
-    id: u64,
-    full_name: String,
-    private: bool,
-}
-
-#[derive(Deserialize)]
-struct RepoPage {
-    total_count: usize,
-    repositories: Vec<RepoResponse>,
-}
-
-#[derive(Deserialize)]
-struct ResourceId {
-    id: u64,
-}
-
-#[derive(Deserialize)]
-struct PullBase {
-    repo: ResourceId,
-}
-
-#[derive(Deserialize)]
-struct PullResponse {
-    number: u64,
-    title: String,
-    draft: bool,
-    updated_at: String,
-    base: PullBase,
-}
-
-#[derive(Deserialize)]
-struct WorkflowPage {
-    workflow_runs: Vec<WorkflowResponse>,
-}
-
-#[derive(Deserialize)]
-struct WorkflowResponse {
-    id: u64,
-    name: Option<String>,
-    status: String,
-    conclusion: Option<String>,
-    updated_at: String,
-    check_suite_id: Option<u64>,
-    repository: ResourceId,
-}
-
-#[derive(Deserialize)]
-struct CheckPage {
-    check_runs: Vec<CheckResponse>,
-}
-
-#[derive(Deserialize)]
-struct CheckResponse {
-    id: u64,
-    name: String,
-    status: String,
-    conclusion: Option<String>,
-    check_suite: ResourceId,
+pub(super) enum ReviewPostFailure {
+    Refused(GitHubFailure),
+    Unconfirmed,
 }
 
 pub(super) struct Budget {
@@ -280,7 +175,7 @@ impl Budget {
         }
     }
 
-    fn spend(&mut self) -> ProviderResult<Duration> {
+    pub(super) fn spend(&mut self) -> ProviderResult<Duration> {
         let time = self.deadline.saturating_duration_since(Instant::now());
         if self.remaining == 0 || time.is_zero() {
             return Err(GitHubFailure::Message(
@@ -313,144 +208,6 @@ impl GitHubClient {
         }
     }
 
-    pub async fn begin_device(
-        &self,
-        client_id: &str,
-    ) -> Result<(GitHubDeviceFlow, GitHubDevicePrompt), String> {
-        let client_id = validated_client_id(client_id)
-            .map_err(|error| error.to_string())?
-            .to_owned();
-        self.blocking(move |this| this.begin_device_sync(client_id))
-            .await
-    }
-
-    pub async fn poll_device(
-        &self,
-        flow: &mut GitHubDeviceFlow,
-    ) -> Result<GitHubDevicePoll, String> {
-        if flow.ended || Instant::now() >= flow.expires_at {
-            flow.ended = true;
-            return Err("This GitHub sign-in has expired or ended. Start a new sign-in.".into());
-        }
-        let remaining = seconds_until(flow.next_poll);
-        if remaining > 0 {
-            return Ok(GitHubDevicePoll::Pending {
-                retry_after_secs: remaining,
-            });
-        }
-
-        // Advance the clock before awaiting I/O, even if the caller cancels its future.
-        flow.next_poll = Instant::now() + Duration::from_secs(u64::from(flow.interval_secs));
-        let device_code = flow.device_code.clone();
-        let client_id = flow.client_id.clone();
-        let result = self
-            .blocking_result(move |this| {
-                this.token_request(&[
-                    ("client_id", &client_id),
-                    ("device_code", &device_code),
-                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-                ])
-            })
-            .await;
-        if Instant::now() >= flow.expires_at {
-            flow.ended = true;
-            return Err("This GitHub sign-in has expired. Start a new sign-in.".into());
-        }
-        match result {
-            Err(GitHubFailure::RateLimited(seconds)) => Ok(flow.reschedule(seconds)),
-            Err(error) => Err(error.to_string()),
-            Ok(response) => match response.error.as_deref() {
-                Some("authorization_pending") => Ok(flow.reschedule(flow.interval_secs)),
-                Some("slow_down") => {
-                    flow.interval_secs = flow
-                        .interval_secs
-                        .saturating_add(5)
-                        .max(response.interval.unwrap_or_default());
-                    Ok(flow.reschedule(flow.interval_secs))
-                }
-                Some(code) => {
-                    flow.ended = true;
-                    Err(oauth_error(code).to_string())
-                }
-                None => {
-                    flow.ended = true;
-                    credentials(response)
-                        .map(GitHubDevicePoll::Authorized)
-                        .map_err(|error| error.to_string())
-                }
-            },
-        }
-    }
-
-    pub async fn refresh(
-        &self,
-        client_id: &str,
-        refresh_token: &str,
-    ) -> Result<GitHubCredentials, String> {
-        let client_id = validated_client_id(client_id)
-            .map_err(|error| error.to_string())?
-            .to_owned();
-        validate_refresh_token(refresh_token).map_err(|error| error.to_string())?;
-        let refresh_token = refresh_token.to_owned();
-        self.blocking(move |this| {
-            let response = this.token_request(&[
-                ("client_id", &client_id),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &refresh_token),
-            ])?;
-            if let Some(code) = response.error.as_deref() {
-                return Err(oauth_error(code));
-            }
-            credentials(response)
-        })
-        .await
-    }
-
-    pub async fn identity(&self, token: &str) -> Result<GitHubIdentity, String> {
-        let token = token.to_owned();
-        self.blocking(move |this| {
-            let identity: IdentityResponse = this.get(&mut Budget::new(), &token, "/user")?;
-            if !valid_id(identity.id) || !valid_owner(&identity.login) {
-                return Err(invalid_reply());
-            }
-            Ok(GitHubIdentity {
-                id: identity.id,
-                login: identity.login,
-            })
-        })
-        .await
-    }
-
-    pub async fn repositories(&self, token: &str) -> Result<Vec<GitHubRepository>, String> {
-        let token = token.to_owned();
-        self.blocking(move |this| this.repositories_sync(&token))
-            .await
-    }
-
-    pub async fn repository(
-        &self,
-        token: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> Result<GitHubRepository, String> {
-        let token = token.to_owned();
-        self.blocking(move |this| {
-            this.repository_sync(&mut Budget::new(), &token, installation_id, repository_id)
-        })
-        .await
-    }
-
-    pub async fn summary(
-        &self,
-        token: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> Result<GitHubSummary, String> {
-        let token = token.to_owned();
-        self.blocking(move |this| this.summary_sync(&token, installation_id, repository_id))
-            .await
-    }
-
     pub(super) async fn blocking<T: Send + 'static>(
         &self,
         f: impl FnOnce(Self) -> ProviderResult<T> + Send + 'static,
@@ -460,7 +217,7 @@ impl GitHubClient {
             .map_err(|error| error.to_string())
     }
 
-    async fn blocking_result<T: Send + 'static>(
+    pub(super) async fn blocking_result<T: Send + 'static>(
         &self,
         f: impl FnOnce(Self) -> ProviderResult<T> + Send + 'static,
     ) -> ProviderResult<T> {
@@ -469,803 +226,21 @@ impl GitHubClient {
             .await
             .map_err(|_| GitHubFailure::Message("The GitHub request could not finish."))?
     }
-
-    fn begin_device_sync(
-        &self,
-        client_id: String,
-    ) -> ProviderResult<(GitHubDeviceFlow, GitHubDevicePrompt)> {
-        let reply: DeviceResponse = self.post_form(
-            "/login/device/code",
-            &[("client_id", &client_id), ("scope", "offline_access")],
-        )?;
-        let response = match reply {
-            DeviceResponse::Refused { error } => return Err(oauth_error(&error)),
-            DeviceResponse::Issued(code) => code,
-        };
-        if !(1..=1800).contains(&response.expires_in)
-            || !(1..=120).contains(&response.interval)
-            || response.verification_uri != VERIFICATION_URI
-            || !secret_shape(&response.device_code, 20)
-            || !valid_user_code(&response.user_code)
-        {
-            return Err(invalid_reply());
-        }
-        let now = Instant::now();
-        let interval_secs = response.interval.max(MIN_POLL_SECS);
-        Ok((
-            GitHubDeviceFlow {
-                client_id,
-                device_code: response.device_code,
-                expires_at: now + Duration::from_secs(u64::from(response.expires_in)),
-                next_poll: now + Duration::from_secs(u64::from(interval_secs)),
-                interval_secs,
-                ended: false,
-            },
-            GitHubDevicePrompt {
-                user_code: response.user_code,
-                verification_uri: VERIFICATION_URI.to_owned(),
-                expires_in_secs: response.expires_in,
-                interval_secs,
-            },
-        ))
-    }
-
-    fn token_request(&self, form: &[(&str, &str)]) -> ProviderResult<TokenResponse> {
-        self.post_form("/login/oauth/access_token", form)
-    }
-
-    fn post_form<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        form: &[(&str, &str)],
-    ) -> ProviderResult<T> {
-        self.check_rate_limit()?;
-        // The device/refresh credentials go in the request body, never the URL.
-        let body = url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(form)
-            .finish();
-        let response = self
-            .agent
-            .post(format!("{}{path}", self.web))
-            .header("user-agent", "Lynx-IDE GitHub connector")
-            .header("accept", "application/json")
-            .header("content-type", "application/x-www-form-urlencoded")
-            .send(body)
-            .map_err(|_| network_error())?;
-        self.decode(response, true)
-    }
-
-    pub(super) fn get<T: DeserializeOwned>(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        path: &str,
-    ) -> ProviderResult<T> {
-        validate_access_token(token)?;
-        self.get_authorized(budget, token, path)
-    }
-
-    pub(super) fn get_installation<T: DeserializeOwned>(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        path: &str,
-    ) -> ProviderResult<T> {
-        validate_installation_token(token)?;
-        self.get_authorized(budget, token, path)
-    }
-
-    fn get_authorized<T: DeserializeOwned>(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        path: &str,
-    ) -> ProviderResult<T> {
-        let timeout = budget.spend()?;
-        self.check_rate_limit()?;
-        let authorization = authorization(token)?;
-        let response = self
-            .agent
-            .get(format!("{}{path}", self.api))
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("user-agent", "Lynx-IDE GitHub connector")
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", API_VERSION)
-            .header("authorization", authorization)
-            .call()
-            .map_err(|_| network_error())?;
-        self.decode(response, false)
-    }
-
-    /// This is not a general publisher. The outer GitHub PR module validates the
-    /// exact PR/revision, inline anchors and sole repository of this installation
-    /// token, then sends one prepared COMMENT review. Never retry a lost response.
-    pub(super) fn post_installation_review<T: DeserializeOwned>(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        full_name: &str,
-        number: u64,
-        body: &impl Serialize,
-    ) -> Result<T, ReviewPostFailure> {
-        if !valid_full_name(full_name) || !valid_id(number) {
-            return Err(ReviewPostFailure::Refused(GitHubFailure::NotFound));
-        }
-        validate_installation_token(token).map_err(ReviewPostFailure::Refused)?;
-        let timeout = budget.spend().map_err(ReviewPostFailure::Refused)?;
-        self.check_rate_limit()
-            .map_err(ReviewPostFailure::Refused)?;
-        let authorization = authorization(token).map_err(ReviewPostFailure::Refused)?;
-        let json =
-            serde_json::to_vec(body).map_err(|_| ReviewPostFailure::Refused(invalid_reply()))?;
-        let response = self
-            .agent
-            .post(format!(
-                "{}/repos/{full_name}/pulls/{number}/reviews",
-                self.api
-            ))
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("user-agent", "Lynx-IDE GitHub connector")
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", API_VERSION)
-            .header("authorization", authorization)
-            .header("content-type", "application/json")
-            .send(json.as_slice())
-            .map_err(|_| ReviewPostFailure::Unconfirmed)?;
-        let known_refusal = matches!(
-            response.status().as_u16(),
-            400 | 401 | 403 | 404 | 409 | 422 | 429
-        );
-        self.decode(response, false).map_err(|error| {
-            if known_refusal {
-                ReviewPostFailure::Refused(error)
-            } else {
-                ReviewPostFailure::Unconfirmed
-            }
-        })
-    }
-
-    /// Use a GitHub App JWT to request exactly one repository and exactly the
-    /// permissions needed for supported review publication. No installation JWT
-    /// originates from GitHub's device flow or via model arguments.
-    pub(super) fn mint_installation_review_token<T: DeserializeOwned>(
-        &self,
-        budget: &mut Budget,
-        jwt: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> ProviderResult<T> {
-        if !valid_id(installation_id) || !valid_id(repository_id) {
-            return Err(GitHubFailure::NotFound);
-        }
-        let timeout = budget.spend()?;
-        self.check_rate_limit()?;
-        let authorization = authorization(jwt)?;
-        let requested = serde_json::json!({
-            "repository_ids": [repository_id],
-            "permissions": {"contents":"read", "pull_requests":"write"},
-        });
-        let response = self
-            .agent
-            .post(format!(
-                "{}/app/installations/{installation_id}/access_tokens",
-                self.api
-            ))
-            .config()
-            .timeout_global(Some(timeout))
-            .build()
-            .header("user-agent", "Lynx-IDE GitHub connector")
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", API_VERSION)
-            .header("authorization", authorization)
-            .header("content-type", "application/json")
-            .send(requested.to_string())
-            .map_err(|_| network_error())?;
-        self.decode(response, false)
-    }
-
-    fn decode<T: DeserializeOwned>(
-        &self,
-        mut response: ureq::http::Response<ureq::Body>,
-        oauth: bool,
-    ) -> ProviderResult<T> {
-        let status = response.status().as_u16();
-        let retry_secs = retry_after(status, response.headers());
-        if let Some(secs) = retry_secs {
-            return Err(self.rate_limit(secs)?);
-        }
-        if oauth && matches!(status, 400 | 401 | 403 | 422) {
-            #[derive(Deserialize)]
-            struct Refused {
-                error: String,
-            }
-            if let Ok(body) =
-                serde_json::from_reader::<_, Refused>(response.body_mut().as_reader().take(8192))
-            {
-                return Err(oauth_error(&body.error));
-            }
-            return Err(GitHubFailure::Message(
-                "GitHub did not accept this application or sign-in. Check the GitHub App settings.",
-            ));
-        }
-        match status {
-            200..=299 => {}
-            401 => {
-                return Err(GitHubFailure::Message(
-                    "GitHub authorization expired or was revoked. Reconnect GitHub.",
-                ));
-            }
-            403 => {
-                // GitHub occasionally omits Retry-After on a secondary rate limit.
-                // Read a bounded provider message for classification only; never display it.
-                #[derive(Deserialize)]
-                struct Forbidden {
-                    message: String,
-                }
-                let limited = response.body_mut().as_reader().take(8192);
-                if let Ok(body) = serde_json::from_reader::<_, Forbidden>(limited)
-                    && body.message.to_ascii_lowercase().contains("rate limit")
-                {
-                    return Err(self.rate_limit(60)?);
-                }
-                return Err(GitHubFailure::Message(
-                    "GitHub denied access. Check account access, organization restrictions, and the GitHub App installation.",
-                ));
-            }
-            404 => return Err(GitHubFailure::NotFound),
-            300..=399 => {
-                return Err(GitHubFailure::Message(
-                    "GitHub redirected this request. Review the repository or application configuration.",
-                ));
-            }
-            _ => {
-                return Err(GitHubFailure::Message(
-                    "GitHub could not complete this request. Check the application configuration and try again.",
-                ));
-            }
-        }
-        let mut bytes = Vec::new();
-        response
-            .body_mut()
-            .as_reader()
-            .take(MAX_RESPONSE as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| network_error())?;
-        if bytes.len() > MAX_RESPONSE {
-            return Err(GitHubFailure::Message(
-                "GitHub returned more data than the connector can safely read.",
-            ));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| invalid_reply())
-    }
-
-    fn check_rate_limit(&self) -> ProviderResult<()> {
-        let gate = self.retry_at.lock().map_err(|_| network_error())?;
-        if let Some(retry_at) = *gate {
-            let seconds = seconds_until(retry_at);
-            if seconds > 0 {
-                return Err(GitHubFailure::RateLimited(seconds));
-            }
-        }
-        Ok(())
-    }
-
-    fn rate_limit(&self, seconds: u32) -> ProviderResult<GitHubFailure> {
-        let mut gate = self.retry_at.lock().map_err(|_| network_error())?;
-        let proposed = Instant::now() + Duration::from_secs(u64::from(seconds));
-        *gate = Some(gate.map_or(proposed, |current| current.max(proposed)));
-        Ok(GitHubFailure::RateLimited(seconds_until(
-            gate.unwrap_or(proposed),
-        )))
-    }
-
-    fn repositories_sync(&self, token: &str) -> ProviderResult<Vec<GitHubRepository>> {
-        let mut budget = Budget::new();
-        let installations = self.installations(&mut budget, token)?;
-        let mut repositories = BTreeMap::new();
-        let mut eligible = false;
-        for installation in &installations {
-            if !eligible_installation(installation) {
-                continue;
-            }
-            eligible = true;
-            self.visit_repositories(&mut budget, token, installation.id, |repo| {
-                let key = (repo.installation_id, repo.id);
-                if repositories.len() >= MAX_REPOSITORIES && !repositories.contains_key(&key) {
-                    return Err(GitHubFailure::Message("Too many GitHub repositories are installed. Choose fewer repositories on the GitHub App installation."));
-                }
-                repositories.insert(key, repo);
-                Ok(false)
-            })?;
-        }
-        if !installations.is_empty() && !eligible {
-            return Err(GitHubFailure::Message(PERMISSIONS));
-        }
-        let mut repositories = repositories.into_values().collect::<Vec<_>>();
-        repositories.sort_by(|a, b| {
-            a.full_name
-                .cmp(&b.full_name)
-                .then(a.installation_id.cmp(&b.installation_id))
-        });
-        Ok(repositories)
-    }
-
-    fn installations(&self, budget: &mut Budget, token: &str) -> ProviderResult<Vec<Installation>> {
-        let mut result = Vec::new();
-        for page in 1..=MAX_INSTALLATIONS.div_ceil(PAGE_SIZE) {
-            let data: InstallationPage = self.get(
-                budget,
-                token,
-                &format!("/user/installations?per_page={PAGE_SIZE}&page={page}"),
-            )?;
-            if data.total_count > MAX_INSTALLATIONS {
-                return Err(GitHubFailure::Message(
-                    "Too many GitHub App installations are visible. Use a dedicated GitHub App for this connection.",
-                ));
-            }
-            let count = data.installations.len();
-            if count > PAGE_SIZE || result.len() + count > MAX_INSTALLATIONS {
-                return Err(invalid_reply());
-            }
-            result.extend(data.installations);
-            if page * PAGE_SIZE >= data.total_count {
-                return Ok(result);
-            }
-            if count < PAGE_SIZE {
-                return Err(invalid_reply());
-            }
-        }
-        Err(invalid_reply())
-    }
-
-    fn visit_repositories(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        installation_id: u64,
-        mut visitor: impl FnMut(GitHubRepository) -> ProviderResult<bool>,
-    ) -> ProviderResult<()> {
-        for page in 1..=MAX_REPOSITORIES.div_ceil(PAGE_SIZE) {
-            let path = format!(
-                "/user/installations/{installation_id}/repositories?per_page={PAGE_SIZE}&page={page}"
-            );
-            let data: RepoPage = self.get(budget, token, &path)?;
-            let count = data.repositories.len();
-            if count > PAGE_SIZE {
-                return Err(invalid_reply());
-            }
-            for repo in data.repositories {
-                if !valid_id(repo.id) || !valid_full_name(&repo.full_name) {
-                    return Err(invalid_reply());
-                }
-                if visitor(GitHubRepository {
-                    installation_id,
-                    id: repo.id,
-                    full_name: repo.full_name,
-                    private: repo.private,
-                })? {
-                    return Ok(());
-                }
-            }
-            if page * PAGE_SIZE >= data.total_count {
-                return Ok(());
-            }
-            if count < PAGE_SIZE {
-                return Err(invalid_reply());
-            }
-        }
-        Err(GitHubFailure::Message(
-            "Too many GitHub repositories are installed. Choose fewer repositories on the GitHub App installation.",
-        ))
-    }
-
-    pub(super) fn repository_sync(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> ProviderResult<GitHubRepository> {
-        if !valid_id(installation_id) || !valid_id(repository_id) {
-            return Err(GitHubFailure::NotFound);
-        }
-        let installation = self
-            .installations(budget, token)?
-            .into_iter()
-            .find(|row| row.id == installation_id)
-            .ok_or(GitHubFailure::NotFound)?;
-        if !eligible_installation(&installation) {
-            return Err(GitHubFailure::Message(PERMISSIONS));
-        }
-        self.find_repository(budget, token, installation_id, repository_id)
-    }
-
-    fn find_repository(
-        &self,
-        budget: &mut Budget,
-        token: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> ProviderResult<GitHubRepository> {
-        let mut found = None;
-        self.visit_repositories(budget, token, installation_id, |repo| {
-            if repo.id == repository_id {
-                found = Some(repo);
-            }
-            Ok(found.is_some())
-        })?;
-        found.ok_or(GitHubFailure::NotFound)
-    }
-
-    fn summary_sync(
-        &self,
-        token: &str,
-        installation_id: u64,
-        repository_id: u64,
-    ) -> ProviderResult<GitHubSummary> {
-        let mut budget = Budget::new();
-        let repository =
-            self.repository_sync(&mut budget, token, installation_id, repository_id)?;
-        let base = format!("/repos/{}", repository.full_name);
-        let link = format!("{GITHUB_WEB}/{}", repository.full_name);
-        let pulls: Vec<PullResponse> = self.get(
-            &mut budget,
-            token,
-            &format!("{base}/pulls?state=open&sort=updated&direction=desc&per_page={PULL_LIMIT}"),
-        )?;
-        let workflows: WorkflowPage = self.get(
-            &mut budget,
-            token,
-            &format!("{base}/actions/runs?exclude_pull_requests=true&per_page={WORKFLOW_LIMIT}"),
-        )?;
-
-        // The documented REST paths use owner/name. Bind every returned object to
-        // the reviewed ID or an exact validated workflow's check-suite ID; do not
-        // return a replacement repository's data if a name is transferred or reused.
-        if pulls.len() > PULL_LIMIT || workflows.workflow_runs.len() > WORKFLOW_LIMIT {
-            return Err(invalid_reply());
-        }
-        if pulls
-            .iter()
-            .any(|row| row.base.repo.id != repository_id || !valid_id(row.number))
-            || workflows
-                .workflow_runs
-                .iter()
-                .any(|row| row.repository.id != repository_id || !valid_id(row.id))
-        {
-            return Err(GitHubFailure::NotFound);
-        }
-        let latest_suite = workflows.workflow_runs.first().and_then(|row| {
-            row.check_suite_id
-                .filter(|&id| valid_id(id))
-                .map(|suite| (row.id, suite))
-        });
-        let (checks_for_run_id, checks) = if let Some((run_id, suite_id)) = latest_suite {
-            let check_page: CheckPage = self.get(
-                &mut budget,
-                token,
-                &format!(
-                    "{base}/check-suites/{suite_id}/check-runs?filter=latest&per_page={CHECK_LIMIT}"
-                ),
-            )?;
-            if check_page.check_runs.len() > CHECK_LIMIT {
-                return Err(invalid_reply());
-            }
-            if check_page
-                .check_runs
-                .iter()
-                .any(|row| row.check_suite.id != suite_id || !valid_id(row.id))
-            {
-                return Err(GitHubFailure::NotFound);
-            }
-            let checks = check_page
-                .check_runs
-                .into_iter()
-                .map(|row| GitHubCheck {
-                    id: row.id,
-                    name: display_name(&row.name, "Check"),
-                    status: display_name(&row.status, "unknown"),
-                    conclusion: row
-                        .conclusion
-                        .as_deref()
-                        .map(|value| display_name(value, "unknown")),
-                })
-                .collect();
-            (Some(run_id), checks)
-        } else {
-            (None, Vec::new())
-        };
-        let latest = self.repository_sync(&mut budget, token, installation_id, repository_id)?;
-        if latest.full_name != repository.full_name || latest.private != repository.private {
-            return Err(GitHubFailure::NotFound);
-        }
-
-        Ok(GitHubSummary {
-            repository,
-            pull_requests: pulls
-                .into_iter()
-                .map(|row| GitHubPullRequest {
-                    number: row.number,
-                    title: display_name(&row.title, "Pull request"),
-                    draft: row.draft,
-                    updated_at: display_timestamp(&row.updated_at),
-                    url: format!("{link}/pull/{}", row.number),
-                })
-                .collect(),
-            workflow_runs: workflows
-                .workflow_runs
-                .into_iter()
-                .map(|row| GitHubWorkflowRun {
-                    id: row.id,
-                    name: row.name.as_deref().map_or_else(
-                        || "Workflow".to_owned(),
-                        |name| display_name(name, "Workflow"),
-                    ),
-                    status: display_name(&row.status, "unknown"),
-                    conclusion: row
-                        .conclusion
-                        .as_deref()
-                        .map(|value| display_name(value, "unknown")),
-                    updated_at: display_timestamp(&row.updated_at),
-                    url: format!("{link}/actions/runs/{}", row.id),
-                })
-                .collect(),
-            checks,
-            checks_for_run_id,
-        })
-    }
 }
-
-impl GitHubDeviceFlow {
-    fn reschedule(&mut self, seconds: u32) -> GitHubDevicePoll {
-        let now = Instant::now();
-        self.next_poll = (now + Duration::from_secs(u64::from(self.interval_secs.max(seconds))))
-            .min(self.expires_at);
-        GitHubDevicePoll::Pending {
-            retry_after_secs: seconds_until(self.next_poll).max(1),
-        }
-    }
-}
-
-fn validated_client_id(value: &str) -> ProviderResult<&str> {
-    let value = value.trim();
-    // GitHub has issued both `Iv1.` followed by an identifier and `Iv`-prefixed
-    // alphanumeric IDs. Do not send a mistakenly pasted client secret or PAT.
-    let identifier = value
-        .strip_prefix("Iv1.")
-        .or_else(|| value.strip_prefix("Iv"));
-    if !identifier.is_some_and(|suffix| {
-        (10..=124).contains(&suffix.len())
-            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
-    }) {
-        return Err(GitHubFailure::Message(
-            "Enter the public Client ID from the GitHub App settings, not its App ID or a secret.",
-        ));
-    }
-    Ok(value)
-}
-
-fn secret_shape(value: &str, min_len: usize) -> bool {
+pub(super) fn secret_shape(value: &str, min_len: usize) -> bool {
     (min_len..=512).contains(&value.len())
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_user_code(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 9
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            if index == 4 {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_uppercase() || byte.is_ascii_digit()
-            }
-        })
-}
-
-fn validate_access_token(token: &str) -> ProviderResult<()> {
-    if !token.starts_with("ghu_") || !secret_shape(token, 24) {
-        return Err(GitHubFailure::Message(
-            "A GitHub App user token is required. Reconnect GitHub.",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_installation_token(token: &str) -> ProviderResult<()> {
-    // GitHub also issues stateless installation tokens (`ghs_APPID_JWT`).
-    // Syntax is not verification: the separate publisher proves one-repo
-    // installation scope through GitHub's installation-only API before writing.
-    if !token.starts_with("ghs_")
-        || !(24..=8192).contains(&token.len())
-        || !token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        return Err(GitHubFailure::Message(
-            "A scoped GitHub App installation credential is required to publish a review.",
-        ));
-    }
-    Ok(())
-}
-
-fn authorization(token: &str) -> ProviderResult<HeaderValue> {
-    let mut value =
-        HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid_reply())?;
-    value.set_sensitive(true);
-    Ok(value)
-}
-
-pub(super) enum ReviewPostFailure {
-    Refused(GitHubFailure),
-    Unconfirmed,
-}
-
-fn validate_refresh_token(token: &str) -> ProviderResult<()> {
-    if !token.starts_with("ghr_") || !secret_shape(token, 24) {
-        return Err(GitHubFailure::Message(
-            "The GitHub credential cannot be refreshed. Reconnect GitHub.",
-        ));
-    }
-    Ok(())
-}
-
-fn credentials(response: TokenResponse) -> ProviderResult<GitHubCredentials> {
-    let token = response.access_token.ok_or_else(invalid_reply)?;
-    validate_access_token(&token)?;
-    if !response
-        .token_type
-        .as_deref()
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("bearer"))
-        || response
-            .scope
-            .as_deref()
-            .is_some_and(|scope| !scope.is_empty())
-    {
-        return Err(invalid_reply());
-    }
-    // This client always requests offline_access. Never accept a non-expiring
-    // credential or accidentally substitute a different class of GitHub token.
-    validate_refresh_token(
-        response
-            .refresh_token
-            .as_deref()
-            .ok_or_else(invalid_reply)?,
-    )?;
-    if !response
-        .expires_in
-        .is_some_and(|value| (1..=28_800).contains(&value))
-        || !response
-            .refresh_token_expires_in
-            .is_some_and(|value| (1..=15_897_600).contains(&value))
-    {
-        return Err(invalid_reply());
-    }
-    Ok(GitHubCredentials {
-        access_token: token,
-        refresh_token: response.refresh_token,
-        expires_in_secs: response.expires_in,
-        refresh_expires_in_secs: response.refresh_token_expires_in,
-    })
-}
-
-fn oauth_error(code: &str) -> GitHubFailure {
-    GitHubFailure::Message(match code {
-        "expired_token" | "token_expired" => {
-            "This GitHub sign-in has expired. Start a new sign-in."
-        }
-        "access_denied" => "GitHub authorization was canceled. Nothing was connected.",
-        "incorrect_client_credentials" | "unauthorized_client" => {
-            "GitHub did not accept the GitHub App Client ID. Check the app configuration."
-        }
-        "device_flow_disabled" => {
-            "Turn on Device Flow for this GitHub App, then start sign-in again."
-        }
-        "incorrect_device_code" => "GitHub did not accept the device code. Start a new sign-in.",
-        "bad_refresh_token" | "incorrect_refresh_token" | "invalid_grant" => {
-            "GitHub authorization could not be refreshed. Reconnect GitHub."
-        }
-        _ => "GitHub did not authorize the connection. Check the GitHub App configuration.",
-    })
-}
-
-fn eligible_installation(row: &Installation) -> bool {
-    valid_id(row.id)
-        && row.suspended_at.is_none()
-        && row
-            .permissions
-            .values()
-            .all(|permission| matches!(permission.as_str(), "read" | "none"))
-        && ["metadata", "actions", "checks", "pull_requests"]
-            .iter()
-            .all(|required| {
-                row.permissions
-                    .get(*required)
-                    .is_some_and(|permission| permission == "read")
-            })
-}
-
-pub(super) fn valid_id(id: u64) -> bool {
-    (1..=MAX_SAFE_ID).contains(&id)
-}
-
-pub(super) fn valid_owner(value: &str) -> bool {
-    (1..=100).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-pub(super) fn valid_full_name(value: &str) -> bool {
-    value.split_once('/').is_some_and(|(owner, repo)| {
-        valid_owner(owner)
-            && (1..=100).contains(&repo.len())
-            && repo != "."
-            && repo != ".."
-            && repo
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    })
-}
-
-pub(super) fn display_name(value: &str, fallback: &str) -> String {
-    let trimmed = value
-        .trim()
-        .chars()
-        .filter(|ch| {
-            !ch.is_control() && !matches!(*ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-        .take(160)
-        .collect::<String>();
-    if trimmed.is_empty() {
-        fallback.to_string()
-    } else {
-        trimmed
-    }
-}
-
-pub(super) fn display_timestamp(value: &str) -> String {
-    if value.len() <= 40
-        && value.bytes().all(|byte| {
-            byte.is_ascii_digit() || matches!(byte, b'T' | b'Z' | b'-' | b'+' | b':' | b'.')
-        })
-    {
-        value.to_owned()
-    } else {
-        String::new()
-    }
-}
-
-fn retry_after(status: u16, headers: &HeaderMap) -> Option<u32> {
-    if !matches!(status, 403 | 429) {
-        return None;
-    }
-    let number = |name| headers.get(name)?.to_str().ok()?.parse::<u64>().ok();
-    let seconds = if let Some(after) = number("retry-after") {
-        after
-    } else if number("x-ratelimit-remaining") == Some(0) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        number("x-ratelimit-reset").map_or(60, |reset| reset.saturating_sub(now))
-    } else if status == 429 {
-        60
-    } else {
-        return None;
-    };
-    Some(seconds.clamp(5, 86_400) as u32)
-}
-
-fn seconds_until(at: Instant) -> u32 {
+pub(super) fn seconds_until(at: Instant) -> u32 {
     // Round up: callers must not poll early just because IPC took a fraction of a second.
     let duration = at.saturating_duration_since(Instant::now());
     (duration.as_secs() + u64::from(duration.subsec_nanos() > 0)).min(u64::from(u32::MAX)) as u32
 }
 
-fn network_error() -> GitHubFailure {
+pub(super) fn network_error() -> GitHubFailure {
     GitHubFailure::Message("Could not reach GitHub securely. Check your connection and try again.")
 }
 
@@ -1275,12 +250,20 @@ pub(super) fn invalid_reply() -> GitHubFailure {
     )
 }
 
+pub(super) use super::catalog_github_api::{
+    display_name, display_timestamp, valid_full_name, valid_id, valid_owner,
+};
+#[allow(unused_imports)]
+use super::catalog_github_tokens::validated_client_id;
+pub(super) use super::catalog_github_tokens::{RefreshError, validate_installation_token};
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::{
-        io::{BufRead, BufReader, Write},
+        collections::BTreeMap,
+        io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         thread,

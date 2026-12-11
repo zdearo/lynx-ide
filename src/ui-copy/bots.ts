@@ -315,7 +315,7 @@ export const botsCopy = {
     access: {
       kinds: {
         configuration: "Wants to change bot configuration",
-        project: "Wants access to this project and its team",
+        project: "Wants to read this project",
         commands: "Wants to run these commands",
         workers: "Wants access to this project's team to coordinate agents",
       },

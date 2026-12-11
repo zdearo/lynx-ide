@@ -99,7 +99,8 @@ pub struct HeadlessTurn<'a> {
     pub bot: &'a str,
     pub incarnation: Uuid,
     pub job: Uuid,
-    /// The owner's saved instruction, NOT a body, URL, command, or chat from an incoming event.
+    /// The owner's saved instruction, plus for webhook rules the owner's selected
+    /// event fields as data (see `bot_triggers::prompt`); never a raw body, URL, command, or chat.
     pub instruction: &'a str,
 }
 
@@ -245,7 +246,7 @@ impl HeadlessBotRuntime {
         ))
     }
 
-    fn scan_once(&self, triggers: &BotTriggers, rotation: &mut usize) -> Result<(), HeadlessError> {
+    fn scan_once(&self, triggers: &BotTriggers) -> Result<(), HeadlessError> {
         let enrollment = read_enrollment(&self.root, self.uid)?;
         if enrollment.instance.parse()? != self.instance {
             return Err(HeadlessError::Assignment);
@@ -269,11 +270,9 @@ impl HeadlessBotRuntime {
             .iter()
             .filter(|rule| triggers.uses_relay(rule))
             .collect();
-        if !relay.is_empty() {
-            let rule = relay[*rotation % relay.len()];
-            *rotation = rotation.wrapping_add(1);
-            // A temporary network failure must not discard already owned jobs.
-            let _ = triggers.collect(rule);
+        for rule in &relay {
+            // Temporary network failures are recorded per rule, not fatal to owned jobs.
+            let _ = triggers.poll_relay_rule(rule);
         }
         let allowed: Vec<&str> = rules.iter().map(|rule| rule.id()).collect();
         if let Some(job) = triggers
@@ -534,9 +533,17 @@ impl HeadlessBotRuntime {
         {
             self.listen(&triggers)?;
         }
-        let mut rotation = 0;
+        let mut backoff = INTERVAL;
         loop {
-            self.scan_once(&triggers, &mut rotation)?;
+            match self.scan_once(&triggers) {
+                Ok(()) => backoff = INTERVAL,
+                Err(error) => {
+                    log::error!("headless trigger scan failed: {error}; retrying after backoff");
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    continue;
+                }
+            }
             triggers.wait_for_work(INTERVAL);
         }
     }

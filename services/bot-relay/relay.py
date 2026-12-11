@@ -8,13 +8,16 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from webhook_projection import project, valid_configuration
 
 MAX_BODY = 256 * 1024
+TIMESTAMP_WINDOW = 300  # Seconds of clock skew allowed on X-Lynx-Timestamp.
+REQUEST_TIMEOUT = 10.0  # Total per-request budget in seconds, not per recv.
 MAX_HOOKS = 128
 MAX_PROJECTIONS_PER_HOOK = 24
 KEEP_EVENTS = 200
@@ -351,7 +354,15 @@ class Relay:
         return True
 
     def accept(self, con, hook, headers, body, *, synthetic=False):
-        signed = "sha256=" + hmac.new(hook["secret"].encode(), body, hashlib.sha256).hexdigest()
+        # Generic senders prove freshness with a timestamp inside the HMAC;
+        # GitHub cannot send one, so its hooks keep signing the body alone.
+        signed_body = body
+        if hook["kind"] == "generic" and not synthetic:
+            raw_ts = headers.get("X-Lynx-Timestamp", "")
+            require(isinstance(raw_ts, str) and raw_ts.isascii() and raw_ts.isdigit(), 400)
+            require(abs(int(time.time()) - int(raw_ts)) <= TIMESTAMP_WINDOW, 401)
+            signed_body = raw_ts.encode() + b"." + body
+        signed = "sha256=" + hmac.new(hook["secret"].encode(), signed_body, hashlib.sha256).hexdigest()
         signature = headers.get("X-Hub-Signature-256", "")
         require(isinstance(signature, str) and signature.isascii() and len(signature) == 71, 401)
         require(hmac.compare_digest(signed, signature), 401)
@@ -381,13 +392,17 @@ class Relay:
         # Never persist the raw body or headers. A generic delivery may retain explicitly
         # selected scalars in its rule-specific projection. Dedup uses the signed body
         # (not a mutable delivery ID) or the workflow identity in that body.
-        fingerprint = hashlib.sha256(body).hexdigest()
+        fingerprint = hashlib.sha256(signed_body).hexdigest()
         if fact is not None and not synthetic:
             # Generic histories can predate the typed feed. A retry of one of those receipts
             # must not create a live trigger retroactively.
             if con.execute("SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
                            (hook["id"], fingerprint)).fetchone():
                 return 200, {"status": "duplicate"}
+            if hook["kind"] == "generic" and con.execute(
+                    "SELECT 1 FROM deliveries WHERE hook = ? AND fingerprint = ?",
+                    (hook["id"], hashlib.sha256(body).hexdigest())).fetchone():
+                return 200, {"status": "duplicate"}  # Legacy body-only receipt.
             if not self.insert_event(con, hook, fact_fingerprint or digest(f"body:{fingerprint}"), fact,
                                      obj if hook["kind"] == "generic" else None):
                 return 200, {"status": "duplicate"}
@@ -456,26 +471,44 @@ class Relay:
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
-        self.connection.settimeout(5)
+        self.connection.settimeout(REQUEST_TIMEOUT)
 
     def log_message(self, *_):
         pass  # Do not record credential-bearing headers, routes or payloads.
 
+    def _read_body(self, length, deadline):
+        chunks, remaining = [], length
+        while remaining:
+            left = deadline - time.monotonic()
+            require(left > 0, 408)
+            self.connection.settimeout(left)
+            chunk = self.rfile.read(min(remaining, 65536))
+            require(chunk, 400)
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
     def serve(self):
+        deadline = time.monotonic() + REQUEST_TIMEOUT
         try:
             body = b""
             if self.command == "POST":
                 require(not self.headers.get("Transfer-Encoding"), 400)
-                try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                except ValueError:
-                    raise RequestError(400) from None
-                require(0 <= length <= MAX_BODY, 413)
-                body = self.rfile.read(length)
-                require(len(body) == length, 400)
+                raw_length = self.headers.get("Content-Length")
+                if raw_length is None:
+                    length = 0
+                else:
+                    # int() alone would accept "1_0" and "+5".
+                    require(raw_length.isascii() and raw_length.isdigit(), 400)
+                    length = int(raw_length)
+                require(length <= MAX_BODY, 413)
+                body = self._read_body(length, deadline)
+            require(time.monotonic() <= deadline, 408)
             status, obj = self.server.relay.dispatch(self.command, self.path, self.headers, body)
         except RequestError as error:
             status, obj = error.status, {"error": error.status}
+        except (TimeoutError, socket.timeout):
+            status, obj = 408, {"error": 408}
         except (OSError, sqlite3.Error, UnicodeError, ValueError, RecursionError):
             status, obj = 500, {"error": 500}
         reply = json_bytes(obj)
@@ -499,7 +532,7 @@ def main():
     if not re.fullmatch(r"[a-fA-F0-9]{64}", token):
         parser.error("LYNX_RELAY_ADMIN_TOKEN must be a random, 32-byte value encoded as 64 hex characters")
     os.umask(0o077)
-    with HTTPServer((args.listen, args.port), Handler) as server:
+    with ThreadingHTTPServer((args.listen, args.port), Handler) as server:
         server.relay = Relay(args.database, token)
         print(f"Lynx bot relay listening on {server.server_port}", flush=True)
         server.serve_forever()

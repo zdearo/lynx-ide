@@ -2,7 +2,7 @@
 //! the unmodified binary in the bot's folder, with the bot's instructions and no tools, and never
 //! reads its credentials.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -268,10 +268,10 @@ impl ClaudeCli {
                     .map(|name| (name.clone(), Protection::All))
                     .collect(),
             ),
-            ApprovalMode::Autonomous => self.policies.get().map_or_else(
-                || Policy::Rules(BTreeMap::new()),
-                |store| store.policy_of(bot),
-            ),
+            ApprovalMode::Autonomous => self
+                .policies
+                .get()
+                .map_or(Policy::Unreadable, |store| store.policy_of(bot)),
         }
     }
 
@@ -1213,6 +1213,9 @@ mod tests {
         )
         .unwrap();
         let cli = ClaudeCli::new(bots, temp.path().to_owned());
+        cli.attach_policy(Arc::new(McpPolicyStore::new(
+            temp.path().join("mcp-approvals.json"),
+        )));
         let commands = ["legacy-command *".to_owned()];
         let trigger = SessionKey::thread("reporter", "auto-102030405060708090a0b0c0d0e0f001");
         assert!(trigger.is_trigger_thread());

@@ -1,31 +1,23 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import {
-  CheckSquareIcon,
-  PlusIcon,
-  SquareIcon,
-  XIcon,
-} from "@phosphor-icons/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PlusIcon, XIcon } from "@phosphor-icons/react";
 
-import type {
-  WebhookFilter,
-  WebhookPayloadConfig,
-  WebhookScalar,
-} from "@/bindings";
+import type { WebhookFilter, WebhookPayloadConfig } from "@/bindings";
+import { ExampleJsonInput } from "@/bots/triggers/ExampleJsonInput";
+import { FilterOperand } from "@/bots/triggers/FilterOperand";
+import { GuidedContext } from "@/bots/triggers/GuidedContext";
+import { PayloadPathControl } from "@/bots/triggers/PayloadPathControl";
 import { TriggerDisclosure } from "@/bots/triggers/TriggerDisclosure";
 import {
   compactWebhookPayload,
   defaultFilterValue,
-  guidedContextFields,
   maxWebhookContextFields,
   maxWebhookFilters,
   parseWebhookSample,
-  pathInExampleLabel,
   previewWebhookPayload,
   validWebhookPayload,
   webhookSamplePaths,
 } from "@/bots/triggers/webhook-payload-model";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -33,7 +25,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { cn } from "@/lib/utils";
 import { webhookPayloadCopy as text } from "@/ui-copy/webhook-payload";
@@ -41,257 +32,9 @@ import { webhookPayloadCopy as text } from "@/ui-copy/webhook-payload";
 const empty: WebhookPayloadConfig = { filters: [], contextPaths: [] };
 const hint = "text-meta leading-relaxed text-muted-foreground";
 const select = "w-full min-w-0 bg-background text-nested";
-const pathInput = "min-w-0 font-mono text-nested";
 
 const steps = ["example", "filters", "context", "preview"] as const;
 type PayloadStep = (typeof steps)[number];
-
-function PayloadPathControl({
-  label,
-  paths,
-  placeholder,
-  value,
-  onChange,
-}: {
-  label: string;
-  paths?: readonly string[];
-  placeholder: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  if (paths) {
-    const missing = value && !paths.includes(value);
-    return (
-      <Select value={value} onValueChange={onChange}>
-        <SelectTrigger className={select} aria-label={label}>
-          <SelectValue placeholder={text.chooseFromExample} />
-        </SelectTrigger>
-        <SelectContent position="popper" align="start">
-          {missing && (
-            <SelectItem value={value} disabled>
-              {pathInExampleLabel(value)} · {text.notInExample}
-            </SelectItem>
-          )}
-          {paths.map((path) => (
-            <SelectItem key={path} value={path}>
-              {pathInExampleLabel(path)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    );
-  }
-  return (
-    <Input
-      aria-label={label}
-      className={pathInput}
-      autoComplete="off"
-      spellCheck={false}
-      placeholder={placeholder}
-      value={value}
-      onChange={(event) => onChange(event.currentTarget.value)}
-    />
-  );
-}
-
-function ExampleJsonInput({
-  value,
-  parsed,
-  help,
-  onChange,
-}: {
-  value: string;
-  parsed: Record<string, unknown> | undefined;
-  help: string;
-  onChange: (value: string) => void;
-}) {
-  const id = useId();
-  return (
-    <div className="grid min-w-0 gap-2">
-      <p id={id} className={hint}>
-        {help}
-      </p>
-      <Textarea
-        aria-label={text.sample}
-        aria-describedby={id}
-        aria-invalid={(!!value && !parsed) || undefined}
-        className="font-mono text-nested"
-        rows={4}
-        spellCheck={false}
-        placeholder={text.example}
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-      {value && !parsed && (
-        <p role="status" className="text-meta text-destructive">
-          {text.badSample}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function GuidedContext({
-  paths,
-  selected,
-  onChange,
-}: {
-  paths: readonly string[];
-  selected: string[];
-  onChange: (paths: string[]) => void;
-}) {
-  const [search, setSearch] = useState("");
-  const choices = guidedContextFields(paths, selected);
-  const query = search.trim().toLowerCase();
-  const matches = choices.filter(
-    ({ path }) =>
-      pathInExampleLabel(path).toLowerCase().includes(query) ||
-      path.toLowerCase().includes(query),
-  );
-  return (
-    <>
-      <div className="flex flex-wrap items-baseline justify-between gap-1.5">
-        <p className={hint}>{text.guidedContextHelp}</p>
-        <span className={hint}>{text.fieldsSelected(selected.length)}</span>
-      </div>
-      {choices.length > 6 && (
-        <Input
-          aria-label={text.searchFields}
-          placeholder={text.searchFields}
-          value={search}
-          onChange={(event) => setSearch(event.currentTarget.value)}
-        />
-      )}
-      {matches.length ? (
-        <ul
-          className="grid max-h-40 min-w-0 grid-cols-1 gap-1 overflow-y-auto p-0.5 sm:grid-cols-2"
-          aria-label={text.steps.context}
-        >
-          {matches.map(({ path, present }) => {
-            const checked = selected.includes(path);
-            const Icon = checked ? CheckSquareIcon : SquareIcon;
-            return (
-              <li className="min-w-0" key={path}>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={checked ? "secondary" : "outline"}
-                  aria-pressed={checked}
-                  disabled={
-                    !checked && selected.length >= maxWebhookContextFields
-                  }
-                  className="h-auto min-h-8 w-full justify-start gap-1.5 px-2 py-1.5 text-left"
-                  onClick={() =>
-                    onChange(
-                      checked
-                        ? selected.filter((item) => item !== path)
-                        : [...selected, path],
-                    )
-                  }
-                >
-                  <Icon
-                    aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground"
-                    weight={checked ? "fill" : "regular"}
-                  />
-                  <span className="grid min-w-0 gap-0.5">
-                    <span className="truncate text-nested" title={path}>
-                      {pathInExampleLabel(path)}
-                    </span>
-                    {!present && (
-                      <span className={hint}>{text.notInExample}</span>
-                    )}
-                  </span>
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className={hint}>
-          {query ? text.noMatchingFields : text.noContextFields}
-        </p>
-      )}
-    </>
-  );
-}
-
-function FilterOperand({
-  number,
-  value,
-  onChange,
-}: {
-  number: number;
-  value: WebhookScalar | null | undefined;
-  onChange: (value: WebhookScalar) => void;
-}) {
-  const kind = value?.kind ?? "string";
-  return (
-    <div className="grid min-w-0 grid-cols-[6rem_minmax(0,1fr)] items-start gap-2">
-      <Select
-        value={kind}
-        onValueChange={(kind) =>
-          onChange(defaultFilterValue(kind as WebhookScalar["kind"]))
-        }
-      >
-        <SelectTrigger
-          className={select}
-          aria-label={text.filterTypeName(number)}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {Object.entries(text.types).map(([key, label]) => (
-            <SelectItem key={key} value={key}>
-              {label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {value?.kind === "boolean" ? (
-        <Select
-          value={String(value.value)}
-          onValueChange={(next) =>
-            onChange({ kind: "boolean", value: next === "true" })
-          }
-        >
-          <SelectTrigger
-            className={select}
-            aria-label={text.filterValueName(number)}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="true">{text.trueValue}</SelectItem>
-            <SelectItem value="false">{text.falseValue}</SelectItem>
-          </SelectContent>
-        </Select>
-      ) : value?.kind === "number" ? (
-        <Input
-          aria-label={text.filterValueName(number)}
-          inputMode="decimal"
-          defaultValue={Number.isFinite(value.value) ? String(value.value) : ""}
-          onChange={(event) => {
-            const input = event.currentTarget.value.trim();
-            const valid = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(
-              input,
-            );
-            onChange({ kind: "number", value: valid ? Number(input) : NaN });
-          }}
-        />
-      ) : value?.kind === "null" ? null : (
-        <Input
-          aria-label={text.filterValueName(number)}
-          value={value?.value ?? ""}
-          placeholder={text.valuePlaceholder}
-          onChange={(event) =>
-            onChange({ kind: "string", value: event.currentTarget.value })
-          }
-        />
-      )}
-    </div>
-  );
-}
 
 export function WebhookPayloadSettings({
   value,

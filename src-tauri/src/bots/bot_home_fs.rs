@@ -164,7 +164,7 @@ impl Directory {
             handle.sync_all()?;
             drop(handle);
             if exclusive {
-                self.link(&tmp, name)
+                self.publish_new(&tmp, name)
             } else {
                 self.replace(&tmp, name)
             }
@@ -203,6 +203,53 @@ impl Directory {
     #[cfg(windows)]
     fn replace(&self, from: &str, to: &str) -> io::Result<()> {
         std::fs::rename(self.path.join(from), self.path.join(to))
+    }
+
+    // Linux: renameat2 with NOREPLACE is atomic and never shows the file with two links,
+    // unlike link-then-unlink, which a concurrent regular_file (nlink == 1) would refuse.
+    #[cfg(target_os = "linux")]
+    fn publish_new(&self, from: &str, to: &str) -> io::Result<()> {
+        use rustix::fs::{RenameFlags, renameat_with};
+        match renameat_with(&self.file, from, &self.file, to, RenameFlags::NOREPLACE) {
+            Ok(()) => Ok(()),
+            // Old kernel or filesystem without renameat2 flags: fall back below.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                self.link_or_rename_new(from, to)
+            }
+            Err(error) => Err(io::Error::from(error)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn link_or_rename_new(&self, from: &str, to: &str) -> io::Result<()> {
+        match self.link(from, to) {
+            Ok(()) => Ok(()),
+            // No hard links on this filesystem (EPERM, EXDEV, ENOSYS, EOPNOTSUPP):
+            // rename only when the destination is still absent (best effort, fallback only).
+            Err(error) if matches!(error.raw_os_error(), Some(1 | 18 | 38 | 95)) => {
+                use rustix::fs::{AtFlags, statat};
+                if statat(&self.file, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+                    return Err(io::ErrorKind::AlreadyExists.into());
+                }
+                self.replace(from, to)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    fn publish_new(&self, from: &str, to: &str) -> io::Result<()> {
+        self.link(from, to)
+    }
+
+    #[cfg(windows)]
+    fn publish_new(&self, from: &str, to: &str) -> io::Result<()> {
+        self.link(from, to)
     }
 
     #[cfg(unix)]

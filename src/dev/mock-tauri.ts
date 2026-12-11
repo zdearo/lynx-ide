@@ -673,14 +673,10 @@ export function installMockTauri(scenario: string): void {
     string,
     { name: string; kind: "command" | "url"; target: string }[]
   >();
-  // The approval rule of each server, and the confidential grants, of each bot.
+  // Each bot’s approval rules by server.
   const mockMcpRules = new Map<
     string,
     Map<string, { mode: "none" | "all" | "tools"; tools: string[] }>
-  >();
-  const mockMcpGrants = new Map<
-    string,
-    { server: string; tools: string[]; fingerprint: string; current: boolean }[]
   >();
   const mcpRulesOf = (bot: string) =>
     (mockMcp.get(bot) ?? []).map((server) => {
@@ -2958,46 +2954,6 @@ export function installMockTauri(scenario: string): void {
           });
           mockMcpRules.set(bot, rules);
           return structuredClone(mcpRulesOf(bot));
-        }
-        case "bots_mcp_grants":
-          return structuredClone(mockMcpGrants.get(String(args.bot)) ?? []);
-        case "bots_mcp_grant": {
-          const bot = String(args.bot);
-          const server = String(args.server);
-          const tools = [...(args.tools as string[])];
-          if (
-            !(mockMcp.get(bot) ?? []).some((known) => known.name === server)
-          ) {
-            throw {
-              kind: "unknownMcp",
-              message: "the bot has no MCP server with that name",
-            };
-          }
-          if (tools.length === 0) {
-            throw {
-              kind: "invalidBot",
-              message: "the approval rule is not valid: name at least one tool",
-            };
-          }
-          const kept = (mockMcpGrants.get(bot) ?? []).filter(
-            (grant) => grant.server !== server,
-          );
-          kept.push({
-            server,
-            tools,
-            fingerprint: "mock1234abcd",
-            current: true,
-          });
-          mockMcpGrants.set(bot, kept);
-          return structuredClone(kept);
-        }
-        case "bots_mcp_revoke_grant": {
-          const bot = String(args.bot);
-          const kept = (mockMcpGrants.get(bot) ?? []).filter(
-            (grant) => grant.server !== String(args.server),
-          );
-          mockMcpGrants.set(bot, kept);
-          return structuredClone(kept);
         }
         // The dev mock holds no request for a bot to wait on, so none is listed and no answer is needed.
         case "bots_mcp_pending":

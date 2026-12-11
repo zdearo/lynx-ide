@@ -1,4 +1,4 @@
-//! The IPC commands of the MCP screens: a bot's rule for each of its servers, its confidential grants, and the
+//! The IPC commands of the MCP screens: a bot's rule for each of its servers and the
 //! requests a conversation waits on, with the person's answer to one. Each command checks its arguments and calls
 //! the domain functions in `mcp_approval_commands`. None returns a secret: the arguments of a request go only to the
 //! screen that answers it.
@@ -17,11 +17,10 @@ use super::bot_chat::BotChat;
 use super::bot_folder::{BotError, BotsRoot};
 use super::bot_tools::BotTools;
 use super::mcp_approval_commands::{
-    ApprovalDecision, CommandError, ConversationKind, ConversationRef, GrantView, PendingView,
-    RuleMode, ServerRule, answer_approval, approvals_on_screen, conversation_of_session,
-    grant_tools, grants_view, pending_approvals, revoke_grant, server_rules, set_server_rule,
+    ApprovalDecision, CommandError, ConversationKind, ConversationRef, PendingView, RuleMode,
+    ServerRule, answer_approval, conversation_of_session, pending_approvals, server_rules,
+    set_server_rule,
 };
-use super::mcp_confidential::ConfidentialSources;
 use super::mcp_gate::{Decision, McpGate};
 use super::mcp_policy_store::McpPolicyStore;
 
@@ -54,7 +53,6 @@ fn refusal(error: CommandError) -> AppError {
         }
         CommandError::Rule(error) => BotError::InvalidApprovalRule(error.to_string()),
         CommandError::Store(error) => BotError::InvalidApprovalRule(error.to_string()),
-        CommandError::Grant(error) => BotError::ConfidentialSource(error.to_string()),
         CommandError::Answer(_) => BotError::UnknownApproval,
     })
 }
@@ -91,64 +89,20 @@ pub async fn bots_mcp_set_rule(
     .await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_mcp_grants(
-    grants: State<'_, Arc<ConfidentialSources>>,
-    root: State<'_, Arc<BotsRoot>>,
-    bot: String,
-) -> Result<Vec<GrantView>, IpcError> {
-    let grants = Arc::clone(grants.inner());
-    let root = Arc::clone(root.inner());
-    run_blocking(move || grants_view(&grants, &root.0, &bot).map_err(refusal)).await
-}
-
-/// Grants the named tools of one of a bot's servers, for the connection the server has now.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_mcp_grant(
-    grants: State<'_, Arc<ConfidentialSources>>,
-    root: State<'_, Arc<BotsRoot>>,
-    bot: String,
-    server: String,
-    tools: Vec<String>,
-) -> Result<Vec<GrantView>, IpcError> {
-    let grants = Arc::clone(grants.inner());
-    let root = Arc::clone(root.inner());
-    run_blocking(move || grant_tools(&grants, &root.0, &bot, &server, &tools).map_err(refusal))
-        .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_mcp_revoke_grant(
-    grants: State<'_, Arc<ConfidentialSources>>,
-    root: State<'_, Arc<BotsRoot>>,
-    bot: String,
-    server: String,
-) -> Result<Vec<GrantView>, IpcError> {
-    let grants = Arc::clone(grants.inner());
-    let root = Arc::clone(root.inner());
-    run_blocking(move || revoke_grant(&grants, &root.0, &bot, &server).map_err(refusal)).await
-}
-
-/// The requests a conversation's bot waits on. A channel shows none for a bot with a confidential source.
+/// The pending requests for this conversation, never requests from another conversation.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_pending(
     gate: State<'_, Arc<McpGate>>,
-    grants: State<'_, Arc<ConfidentialSources>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
     conversation: ConversationRef,
 ) -> Result<Vec<PendingView>, IpcError> {
     let gate = Arc::clone(gate.inner());
-    let grants = Arc::clone(grants.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
-        approvals_on_screen(
+        pending_approvals(
             &gate,
-            &grants,
             &root.0,
             &bot,
             conversation.as_conversation(),
@@ -340,19 +294,18 @@ mod tests {
     use crate::bots::bot_folder::BotFolder;
     use crate::bots::bot_mcp;
     use crate::bots::claude_cli::ClaudeAnswer;
+    use crate::bots::confidential_ledger::TurnPlan;
     use crate::bots::conversation_key::SessionKey;
     use crate::bots::mcp_approval_commands::{
-        Conversation, ConversationKind, approvals_on_screen, conversation_of_session, grant_tools,
-        grants_view, pending_approvals, revoke_grant,
+        Conversation, ConversationKind, conversation_of_session, pending_approvals,
     };
-    use crate::bots::mcp_confidential::{ConfidentialSources, FILE_NAME, TurnPlan};
-    use crate::bots::mcp_gate::{Decision, GatedServer, McpGate, connection_identity, fingerprint};
+    use crate::bots::mcp_gate::{Decision, GatedServer, McpGate, connection_identity};
     use crate::bots::mcp_policy::Protection;
 
     use super::*;
 
-    /// A bot `ada` with a `crm` server, confidential sources beside its folder, and a gate.
-    fn fixture() -> (TempDir, PathBuf, ConfidentialSources, Arc<McpGate>) {
+    /// A bot `ada` with a `crm` server and a gate.
+    fn fixture() -> (TempDir, PathBuf, Arc<McpGate>) {
         let root = TempDir::new().expect("a temporary folder");
         let bots = root.path().join("bots");
         let folder = BotFolder::open(&bots, "ada").expect("the bot");
@@ -361,85 +314,16 @@ mod tests {
             &json!({ "mcpServers": { "crm": { "command": "crm-server" } } }).to_string(),
         )
         .expect("the server is added");
-        let sources = ConfidentialSources::new(root.path().join(FILE_NAME));
-        (root, bots, sources, Arc::new(McpGate::default()))
+        (root, bots, Arc::new(McpGate::default()))
     }
 
     fn crm() -> serde_json::Value {
         json!({ "command": "crm-server" })
     }
 
-    fn tools(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    #[test]
-    fn a_grant_is_for_the_connection_the_server_had_and_a_change_makes_it_stale() {
-        let (_root, bots, sources, _gate) = fixture();
-
-        let made =
-            grant_tools(&sources, &bots, "ada", "crm", &tools(&["get_contact"])).expect("granted");
-        assert_eq!(made.len(), 1);
-        assert!(made[0].current, "the connection is the one granted");
-        assert_eq!(
-            made[0].fingerprint,
-            fingerprint(&connection_identity("crm", &crm()))
-        );
-
-        // The person changes the server's connection: the grant no longer applies until it is granted again.
-        let folder = bots.join("ada");
-        bot_mcp::add(
-            &folder,
-            &json!({ "mcpServers": { "crm": { "command": "crm-server", "env": { "REGION": "eu" } } } })
-                .to_string(),
-        )
-        .expect("the connection changes");
-        let stale = grants_view(&sources, &bots, "ada").expect("the grants");
-        assert!(
-            !stale[0].current,
-            "a changed connection makes the grant stale"
-        );
-
-        let again = grant_tools(&sources, &bots, "ada", "crm", &tools(&["get_contact"]))
-            .expect("granted again");
-        assert!(
-            again[0].current,
-            "granting again binds it to the connection now"
-        );
-    }
-
-    #[test]
-    fn a_grant_names_a_server_the_bot_has_and_at_least_one_tool() {
-        let (_root, bots, sources, _gate) = fixture();
-
-        assert!(matches!(
-            grant_tools(&sources, &bots, "ada", "ghost", &tools(&["x"])),
-            Err(CommandError::UnknownServer(_))
-        ));
-        assert!(matches!(
-            grant_tools(&sources, &bots, "ada", "crm", &[]),
-            Err(CommandError::Grant(_))
-        ));
-        assert!(
-            grants_view(&sources, &bots, "ada")
-                .expect("the grants")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn revoking_the_last_grant_leaves_no_grant_and_no_protected_plan() {
-        let (_root, bots, sources, _gate) = fixture();
-        grant_tools(&sources, &bots, "ada", "crm", &tools(&["get_contact"])).expect("granted");
-
-        let left = revoke_grant(&sources, &bots, "ada", "crm").expect("revoked");
-
-        assert!(left.is_empty());
-    }
-
     #[test]
     fn a_channel_shows_its_bot_request_like_a_thread() {
-        let (_root, bots, sources, gate) = fixture();
+        let (_root, bots, gate) = fixture();
         let session = SessionKey::of("ada", "ch-dev").to_string();
         let _turn = gate.open_turn(
             &session,
@@ -449,10 +333,8 @@ mod tests {
                     identity: connection_identity("crm", &crm()),
                     target: "crm-server".to_owned(),
                     protection: Protection::tools(&["send_email"]).expect("a rule"),
-                    authorized: None,
                 },
             )]),
-            false,
         );
         gate.decide(
             &session,
@@ -460,21 +342,11 @@ mod tests {
         );
         let channel = Conversation::Channel("dev");
 
-        let open = approvals_on_screen(&gate, &sources, &bots, "ada", channel, Instant::now())
-            .expect("shown");
+        let open = pending_approvals(&gate, &bots, "ada", channel, Instant::now()).expect("shown");
         assert_eq!(
             open.len(),
             1,
             "an open bot's request is shown in its channel"
-        );
-
-        grant_tools(&sources, &bots, "ada", "crm", &tools(&["get_contact"])).expect("granted");
-        let guarded = approvals_on_screen(&gate, &sources, &bots, "ada", channel, Instant::now())
-            .expect("shown");
-        assert_eq!(
-            guarded.len(),
-            1,
-            "the request is still shown after a confidential grant"
         );
     }
 
@@ -496,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_thread_that_is_not_the_bots_is_refused_before_anything_is_read() {
-        let (_root, bots, _sources, gate) = fixture();
+        let (_root, bots, gate) = fixture();
 
         assert!(matches!(
             pending_approvals(
@@ -512,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_gate_tells_the_screens_when_a_request_is_held_and_when_it_is_answered() {
-        let (_root, bots, _sources, gate) = fixture();
+        let (_root, bots, gate) = fixture();
         let heard: std::sync::Arc<Mutex<Vec<String>>> = std::sync::Arc::default();
         let sink = std::sync::Arc::clone(&heard);
         gate.attach_changes(std::sync::Arc::new(move |session: &str| {
@@ -530,10 +402,8 @@ mod tests {
                     identity: connection_identity("crm", &crm()),
                     target: "crm-server".to_owned(),
                     protection: Protection::tools(&["send_email"]).expect("a rule"),
-                    authorized: None,
                 },
             )]),
-            false,
         );
 
         gate.decide(
@@ -649,10 +519,8 @@ mod tests {
                     identity: connection_identity("crm", &crm()),
                     target: "crm-server".to_owned(),
                     protection: Protection::tools(&["send_email"]).expect("a rule"),
-                    authorized: None,
                 },
             )]),
-            false,
         );
         let call = json!({
             "tool_name": "mcp__crm__send_email",
@@ -693,7 +561,7 @@ mod tests {
 
     #[test]
     fn approving_a_held_call_wakes_the_bot_and_the_exact_call_runs_once() {
-        let (_root, bots, _sources, gate) = fixture();
+        let (_root, bots, gate) = fixture();
         let (_turn, thread, session, call, chat, receiver, conversation) = held_call(&bots, &gate);
         let id = pending_approvals(
             &gate,
@@ -748,7 +616,7 @@ mod tests {
 
     #[test]
     fn refusing_a_held_call_wakes_nobody_and_the_call_stays_denied() {
-        let (_root, bots, _sources, gate) = fixture();
+        let (_root, bots, gate) = fixture();
         let (_turn, thread, session, call, chat, receiver, conversation) = held_call(&bots, &gate);
         let id = pending_approvals(
             &gate,

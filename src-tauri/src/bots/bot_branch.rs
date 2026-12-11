@@ -9,7 +9,7 @@
 //!
 //! The copy is what a reader of the source would see as conversation: replies that did not come are left out,
 //! and access requests are taken off, since a card answered in the copy would be decided against the copy's
-//! thread. A bot with confidential sources cannot branch at all: the caller says so, and nothing is copied.
+//! thread. A history marked private cannot be branched: the caller checks, and nothing is copied.
 
 // shortcut: nothing calls this yet; the IPC command that starts a branch will, so drop this allow then.
 #![allow(dead_code)]
@@ -46,7 +46,7 @@ pub enum BranchError {
     AmbiguousMessage,
     #[error("only a message the person or the bot wrote can start a branch")]
     NotBranchable,
-    #[error("this bot has confidential sources, so its conversation cannot be copied")]
+    #[error("this conversation is marked private and cannot be copied")]
     Confidential,
     #[error("a branch request needs 1 to 64 characters: letters, digits and hyphens")]
     InvalidRequest,

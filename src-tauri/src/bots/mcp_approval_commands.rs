@@ -15,8 +15,7 @@ use super::bot_folder;
 use super::bot_mcp;
 use super::bot_thread;
 use super::conversation_key::{ConversationKey, SessionKey};
-use super::mcp_confidential::{ConfidentialError, ConfidentialSources};
-use super::mcp_gate::{DecideError, Decision, McpGate, connection_identity, fingerprint};
+use super::mcp_gate::{DecideError, Decision, McpGate, fingerprint};
 use super::mcp_policy::{Protection, RuleError};
 use super::mcp_policy_store::{McpPolicyStore, PolicyStoreError};
 
@@ -83,8 +82,6 @@ pub enum CommandError {
     Servers,
     #[error("there is no thread with that id")]
     UnknownThread,
-    #[error(transparent)]
-    Grant(#[from] ConfidentialError),
     #[error(transparent)]
     Rule(#[from] RuleError),
     #[error(transparent)]
@@ -261,82 +258,6 @@ pub fn conversation_of_session(session: &str) -> Option<(String, ConversationRef
     Some((session.bot().to_owned(), conversation))
 }
 
-/// The requests the screen of a conversation shows. A channel shows none for a bot that holds a confidential
-/// source: such a bot does not take part in channels.
-pub fn approvals_on_screen(
-    gate: &McpGate,
-    _grants: &ConfidentialSources,
-    bots_dir: &Path,
-    bot: &str,
-    conversation: Conversation<'_>,
-    now: Instant,
-) -> Result<Vec<PendingView>, CommandError> {
-    pending_approvals(gate, bots_dir, bot, conversation, now)
-}
-
-/// One confidential grant of a bot's server, as the grant screen shows it. `current` says whether the connection
-/// is still the one the grant was made for; a stale grant does nothing until the person grants again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct GrantView {
-    pub server: String,
-    pub tools: Vec<String>,
-    pub fingerprint: String,
-    pub current: bool,
-}
-
-/// The grants of a bot, by server.
-pub fn grants_view(
-    grants: &ConfidentialSources,
-    bots_dir: &Path,
-    bot: &str,
-) -> Result<Vec<GrantView>, CommandError> {
-    let folder = bot_folder::folder_of(bots_dir, bot).map_err(|_| CommandError::UnknownBot)?;
-    let servers = bot_mcp::servers(&folder).map_err(|_| CommandError::Servers)?;
-    Ok(grants
-        .grants_of(bot)?
-        .into_iter()
-        .map(|(server, granted)| GrantView {
-            current: servers
-                .get(&server)
-                .is_some_and(|entry| connection_identity(&server, entry) == granted.identity),
-            fingerprint: fingerprint(&granted.identity),
-            tools: granted.tools.into_iter().collect(),
-            server,
-        })
-        .collect())
-}
-
-/// Grants the named tools of one of a bot's servers, on the connection the server has now. The identity is read
-/// here, not sent by the screen, so a grant is always for the connection the person saw.
-pub fn grant_tools(
-    grants: &ConfidentialSources,
-    bots_dir: &Path,
-    bot: &str,
-    server: &str,
-    tools: &[String],
-) -> Result<Vec<GrantView>, CommandError> {
-    let folder = bot_folder::folder_of(bots_dir, bot).map_err(|_| CommandError::UnknownBot)?;
-    let servers = bot_mcp::servers(&folder).map_err(|_| CommandError::Servers)?;
-    let entry = servers
-        .get(server)
-        .ok_or_else(|| CommandError::UnknownServer(server.to_owned()))?;
-    grants.grant(bot, server, tools, &connection_identity(server, entry))?;
-    grants_view(grants, bots_dir, bot)
-}
-
-/// Removes one server's grant. The bot's turns are then run as they were before it.
-pub fn revoke_grant(
-    grants: &ConfidentialSources,
-    bots_dir: &Path,
-    bot: &str,
-    server: &str,
-) -> Result<Vec<GrantView>, CommandError> {
-    bot_folder::folder_of(bots_dir, bot).map_err(|_| CommandError::UnknownBot)?;
-    grants.revoke(bot, server)?;
-    grants_view(grants, bots_dir, bot)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -404,10 +325,8 @@ mod tests {
                     identity: connection_identity("crm", &entry()),
                     target: "crm-server".to_owned(),
                     protection: Protection::tools(&["send_email"]).expect("a rule"),
-                    authorized: None,
                 },
             )]),
-            false,
         )
     }
 

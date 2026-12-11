@@ -297,20 +297,13 @@ pub fn run() {
             app.manage(Arc::clone(&registered));
             // Decides a bot's calls to its protected MCP servers. The hub answers it and the bridge registers each turn.
             let mcp_gate = Arc::new(bots::mcp_gate::McpGate::default());
-            // The approval rules and the confidential grants sit beside the bots folder, where no bot's tool
-            // reaches them. The CLI decides each turn from them, and the screens change them through the state.
+            // Tool approvals remain independent of historical conversation privacy.
             let approval_rules = Arc::new(bots::mcp_policy_store::McpPolicyStore::new(
                 lynx_home(app.path().home_dir()?).join(bots::mcp_policy_store::FILE_NAME),
             ));
-            let grants = Arc::new(bots::mcp_confidential::ConfidentialSources::new(
-                lynx_home(app.path().home_dir()?).join(bots::mcp_confidential::FILE_NAME),
-            ));
             app.state::<Arc<bots::claude_cli::ClaudeCli>>()
                 .attach_policy(Arc::clone(&approval_rules));
-            app.state::<Arc<bots::claude_cli::ClaudeCli>>()
-                .attach_confidential(Arc::clone(&grants));
             app.manage(approval_rules);
-            app.manage(grants);
             // The screens that answer a held call reach the gate through the app's state.
             app.manage(Arc::clone(&mcp_gate));
             bots::mcp_commands::connect(app.handle(), &mcp_gate);

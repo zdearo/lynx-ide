@@ -310,26 +310,6 @@ impl TurnTrace {
             });
         }
     }
-
-    /// A channel refuses publishing activity if the provider moved onto confidential sources.
-    pub fn discard(mut self) {
-        if let Some(writer) = self.writer.take() {
-            let deleted = open(&writer.dir).and_then(|mut db| {
-                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-                let sequence = next_revision(&tx)?;
-                tx.execute(
-                    "UPDATE activity_runs SET body = '', sequence = ?1 WHERE id = ?2",
-                    params![sequence, &writer.id],
-                )?;
-                tx.commit()?;
-                Ok(())
-            });
-            if let Err(error) = deleted {
-                log::warn!("could not remove bot activity: {error}");
-            }
-            writer.changed();
-        }
-    }
 }
 
 impl Drop for TurnTrace {

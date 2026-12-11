@@ -57,7 +57,6 @@ pub mod jev_decider;
 pub mod jev_key;
 pub mod mcp_approval_commands;
 pub mod mcp_commands;
-pub mod mcp_confidential;
 pub mod mcp_gate;
 pub mod mcp_policy;
 pub mod mcp_policy_store;

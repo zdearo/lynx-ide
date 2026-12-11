@@ -45,14 +45,9 @@ impl BotBridge {
     }
 
     /// Registers a turn's gated servers with the gate until the guard drops, so the gate answers for its
-    /// calls only while the turn runs. `confidential` marks a turn that runs in protected mode.
-    pub fn open_turn(
-        &self,
-        session: &str,
-        servers: HashMap<String, GatedServer>,
-        confidential: bool,
-    ) -> TurnGuard {
-        self.gate.open_turn(session, servers, confidential)
+    /// calls only while the turn runs.
+    pub fn open_turn(&self, session: &str, servers: HashMap<String, GatedServer>) -> TurnGuard {
+        self.gate.open_turn(session, servers)
     }
 
     pub fn repos(&self) -> &dyn RegisteredRepos {
@@ -246,9 +241,8 @@ mod tests {
             identity: connection_identity("crm", &json!({"command": "test-server"})),
             target: "demo".to_owned(),
             protection: Protection::All,
-            authorized: None,
         };
-        let live = bridge.open_turn(session, HashMap::from([("crm".to_owned(), server)]), false);
+        let live = bridge.open_turn(session, HashMap::from([("crm".to_owned(), server)]));
         assert!(
             bridge
                 .check_mcp_function(session, "crm", "add_note", &arguments)
@@ -294,7 +288,6 @@ mod tests {
             identity: connection_identity("lynx-actions", &json!({"bot":"ada"})),
             target: "Lynx actions".to_owned(),
             protection: Protection::All,
-            authorized: None,
         };
         let bridge = BotBridge::new(hub, PathBuf::from("lynx"), Arc::new(Nothing), gate.clone());
         let session = "bot:ada:t1";
@@ -302,7 +295,6 @@ mod tests {
         let _turn = bridge.open_turn(
             session,
             HashMap::from([("lynx-actions".to_owned(), server)]),
-            false,
         );
         assert!(
             bridge

@@ -7,7 +7,7 @@
 //! The arguments of a held call are kept here, in memory, so the screen can show exactly what would run. They
 //! are never logged, never written to a conversation, and never given back to a bot.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -28,8 +28,6 @@ const NOT_A_GATED_TURN: &str = "Lynx has no approval check for this turn, so the
 const NOT_A_GATED_SERVER: &str =
     "Lynx has no approval check for this server in this turn, so the call did not run.";
 const NOT_AN_MCP_CALL: &str = "Lynx only checks MCP tool calls, so this call did not run.";
-const NOT_AUTHORIZED: &str =
-    "This tool is not authorized for this confidential source, so it did not run.";
 const NO_ARGUMENTS: &str =
     "The call has no arguments field, so Lynx cannot check it, and it did not run.";
 const TRUSTED_TOOL: &str = "The approval rules do not name this tool.";
@@ -38,27 +36,17 @@ const NEEDS_APPROVAL: &str = "This call needs the person's approval, so it did n
      them in this conversation. Do not retry it until they approve.";
 
 /// A connection the gate answers for: its identity, where it goes, and what needs approval in it.
-/// `authorized` is set only for a confidential source: the tools it lists are the only ones that may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GatedServer {
     pub identity: String,
     pub target: String,
     pub protection: Protection,
-    pub authorized: Option<BTreeSet<String>>,
 }
 
-/// One running turn: the servers the gate answers for, and whether the turn runs in protected mode.
+/// The servers the gate mediates for one running turn.
 #[derive(Debug, Clone, Default)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the conversation and the grant screens call it in the next window"
-    )
-)]
 struct Turn {
     servers: HashMap<String, GatedServer>,
-    confidential: bool,
 }
 
 /// The identity of a connection: its name and its whole configuration, secrets included. Only the hash is
@@ -162,18 +150,11 @@ impl McpGate {
         self: &Arc<Self>,
         session: &str,
         servers: HashMap<String, GatedServer>,
-        confidential: bool,
     ) -> TurnGuard {
         self.turns
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                session.to_owned(),
-                Turn {
-                    servers,
-                    confidential,
-                },
-            );
+            .insert(session.to_owned(), Turn { servers });
         TurnGuard {
             gate: Arc::clone(self),
             session: session.to_owned(),
@@ -221,22 +202,6 @@ impl McpGate {
         Ok(())
     }
 
-    /// Whether a running turn runs in protected mode. Set before the engine starts, and kept until the turn ends.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the conversation and the grant screens call it in the next window"
-        )
-    )]
-    pub fn turn_is_confidential(&self, session: &str) -> bool {
-        self.turns
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(session)
-            .is_some_and(|turn| turn.confidential)
-    }
-
     fn decide_at(&self, session: &str, payload: &Value, now: Instant) -> GateVerdict {
         match self.check(session, payload, now) {
             Ok(verdict) => verdict,
@@ -263,15 +228,6 @@ impl McpGate {
                 .cloned()
                 .ok_or(NOT_A_GATED_SERVER)?
         };
-        // A confidential source runs only what it lists. Checked before anything is held, so an unauthorized
-        // call never waits for an answer it could not be given.
-        if gated
-            .authorized
-            .as_ref()
-            .is_some_and(|tools| !tools.contains(tool))
-        {
-            return Ok(GateVerdict::deny(NOT_AUTHORIZED));
-        }
         if !gated.protection.covers(tool) {
             return Ok(GateVerdict::allow(TRUSTED_TOOL));
         }
@@ -389,14 +345,13 @@ mod tests {
             identity: connection_identity("crm", entry),
             target: "crm-server".to_owned(),
             protection: Protection::tools(&["send_email"]).expect("a rule"),
-            authorized: None,
         }
     }
 
     /// A gate with one running turn of `ada`: `crm`, whose `send_email` needs an answer.
     fn gate_with_turn(entry: &Value) -> (Arc<McpGate>, TurnGuard) {
         let gate = Arc::new(McpGate::default());
-        let turn = gate.open_turn(TURN, HashMap::from([("crm".to_owned(), crm(entry))]), false);
+        let turn = gate.open_turn(TURN, HashMap::from([("crm".to_owned(), crm(entry))]));
         (gate, turn)
     }
 
@@ -551,10 +506,9 @@ mod tests {
                     ),
                     target: "crm-server".to_owned(),
                     protection: Protection::tools(&["send_email"]).expect("a rule"),
-                    authorized: None,
+
                 },
             )]),
-            false,
         );
         assert!(
             !gate.decide_at(TURN, &shown, now).allow,
@@ -761,54 +715,9 @@ mod tests {
         assert_eq!(waiting(&gate, TURN).len(), MAX_PENDING);
     }
 
-    /// A gate with one running confidential turn of `ada`. Its `crm` server lists `get_contact` and
-    /// `send_email`; `dump_all` is not listed. `send_email` waits for an answer only when `needs_answer` is set.
-    fn confidential_gate(needs_answer: bool) -> (Arc<McpGate>, TurnGuard) {
-        let gate = Arc::new(McpGate::default());
-        let protection = if needs_answer {
-            Protection::tools(&["send_email"]).expect("a rule")
-        } else {
-            Protection::Trusted
-        };
-        let server = GatedServer {
-            identity: connection_identity("crm", &entry()),
-            target: "crm-server".to_owned(),
-            protection,
-            authorized: Some(BTreeSet::from([
-                "get_contact".to_owned(),
-                "send_email".to_owned(),
-            ])),
-        };
-        let turn = gate.open_turn(TURN, HashMap::from([("crm".to_owned(), server)]), true);
-        (gate, turn)
-    }
-
     #[test]
-    fn a_confidential_source_runs_only_the_tools_it_lists_and_asks_nobody_about_the_rest() {
-        let (gate, _turn) = confidential_gate(true);
-        let now = Instant::now();
-
-        assert_eq!(
-            gate.decide_at(TURN, &call("mcp__crm__dump_all", json!({})), now),
-            GateVerdict::deny(NOT_AUTHORIZED)
-        );
-        assert!(
-            waiting(&gate, TURN).is_empty(),
-            "an unlisted call is refused, not held for an answer"
-        );
-        assert_eq!(
-            gate.decide_at(
-                TURN,
-                &call("mcp__crm__get_contact", json!({ "id": 7 })),
-                now
-            ),
-            GateVerdict::allow(TRUSTED_TOOL)
-        );
-    }
-
-    #[test]
-    fn a_listed_tool_that_needs_an_answer_is_held_and_runs_once_when_approved() {
-        let (gate, _turn) = confidential_gate(true);
+    fn a_tool_that_needs_an_answer_is_held_and_runs_once_when_approved() {
+        let (gate, _turn) = gate_with_turn(&entry());
         let now = Instant::now();
         let send = call("mcp__crm__send_email", json!({ "to": "ana@example.com" }));
         gate.decide_at(TURN, &send, now);
@@ -826,24 +735,8 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_is_confidential_only_while_it_runs() {
-        let gate = Arc::new(McpGate::default());
-        let turn = gate.open_turn(TURN, HashMap::new(), true);
-        let ordinary = gate.open_turn("bot:ada:t2", HashMap::new(), false);
-
-        assert!(gate.turn_is_confidential(TURN));
-        assert!(!gate.turn_is_confidential("bot:ada:t2"));
-        drop(turn);
-        assert!(
-            !gate.turn_is_confidential(TURN),
-            "the mark ends with the turn"
-        );
-        drop(ordinary);
-    }
-
-    #[test]
     fn parallel_calls_waiting_for_one_answer_make_one_request() {
-        let (gate, _turn) = confidential_gate(true);
+        let (gate, _turn) = gate_with_turn(&entry());
         let send = call("mcp__crm__send_email", json!({ "to": "ana@example.com" }));
 
         std::thread::scope(|scope| {
@@ -861,7 +754,7 @@ mod tests {
 
     #[test]
     fn parallel_calls_of_one_approved_request_run_it_exactly_once() {
-        let (gate, _turn) = confidential_gate(true);
+        let (gate, _turn) = gate_with_turn(&entry());
         let send = call("mcp__crm__send_email", json!({ "to": "ana@example.com" }));
         gate.decide_at(TURN, &send, Instant::now());
         let id = waiting(&gate, TURN)[0].id.clone();

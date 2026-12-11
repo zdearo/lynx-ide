@@ -25,8 +25,7 @@ use crate::bots::claude_cli::{ClaudeAnswer, ClaudeCli};
 use crate::bots::mcp_approval_commands::{
     CommandError, Conversation, RuleMode, answer_approval, pending_approvals, set_server_rule,
 };
-use crate::bots::mcp_confidential::{ConfidentialSources, FILE_NAME as CONFIDENTIAL_FILE};
-use crate::bots::mcp_gate::{DecideError, Decision, McpGate, connection_identity};
+use crate::bots::mcp_gate::{DecideError, Decision, McpGate};
 use crate::bots::mcp_policy_store::{FILE_NAME, McpPolicyStore};
 
 /// A request a fake server reads.
@@ -460,9 +459,6 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
     let cli = ClaudeCli::new(bots.clone(), home.clone());
     cli.attach(bridge);
     cli.attach_policy(Arc::clone(&store));
-    cli.attach_confidential(Arc::new(ConfidentialSources::new(
-        root.path().join(CONFIDENTIAL_FILE),
-    )));
     let ada_thread = bot_thread::create(&bots.join("ada")).expect("a thread").id;
     let thread = Conversation::Thread(&ada_thread);
     let other_thread = bot_thread::create(&bots.join("ada")).expect("a thread").id;
@@ -640,9 +636,6 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
     // still work.
     let ungated = ClaudeCli::new(bots.clone(), home.clone());
     ungated.attach_policy(Arc::clone(&store));
-    ungated.attach_confidential(Arc::new(ConfidentialSources::new(
-        root.path().join(CONFIDENTIAL_FILE),
-    )));
     set_call(
         &script,
         "mcp__crm__send_email",
@@ -689,227 +682,5 @@ fn an_approval_holds_the_first_call_and_lets_the_approved_call_run_once() {
         !std::fs::read_to_string(root.path().join(FILE_NAME))
             .unwrap_or_default()
             .contains("ana@example.com")
-    );
-}
-
-fn ask_as(cli: &ClaudeCli, bot: &str, thread: &str, message: &str) -> ClaudeAnswer {
-    cli.ask_streaming(&SessionKey::of(bot, thread), message, &mut |_| {})
-}
-
-/// The MCP tool names a server received, in order.
-fn names_of(calls: &Mutex<Vec<Value>>) -> Vec<String> {
-    calls
-        .lock()
-        .expect("the calls")
-        .iter()
-        .map(|call| call["name"].as_str().unwrap_or_default().to_owned())
-        .collect()
-}
-
-#[test]
-#[ignore = "runs the real Claude CLI on loopback; see the module's note"]
-fn a_confidential_turn_runs_only_what_its_grant_names_and_nothing_else() {
-    assert!(
-        outside_is_unreachable(),
-        "run this inside a namespace with only loopback: unshare -rn cargo test ..."
-    );
-    let relay = relay_binary();
-    let root = tempfile::tempdir().expect("a temporary folder");
-    let home = root.path().join("home");
-    let config = root.path().join("config");
-    let bots = root.path().join("bots");
-    std::fs::create_dir_all(&home).expect("home");
-    std::fs::create_dir_all(&config).expect("config");
-
-    let script = Arc::new(Mutex::new(Script::default()));
-    let model_results = Arc::new(Mutex::new(Vec::new()));
-    let crm_calls = Arc::new(Mutex::new(Vec::new()));
-    let notes_calls = Arc::new(Mutex::new(Vec::new()));
-    let (model_socket, model_port) = bind();
-    let (crm_socket, crm_port) = bind();
-    let (notes_socket, notes_port) = bind();
-    isolate(&home, &config, model_port);
-    spawn(
-        model_socket,
-        model_handler(Arc::clone(&script), Arc::clone(&model_results)),
-    );
-    spawn(crm_socket, mcp_handler("crm", Arc::clone(&crm_calls)));
-    spawn(notes_socket, mcp_handler("notes", Arc::clone(&notes_calls)));
-
-    let servers = json!({ "mcpServers": {
-        "crm": { "type": "http", "url": format!("http://127.0.0.1:{crm_port}/mcp") },
-        "notes": { "type": "http", "url": format!("http://127.0.0.1:{notes_port}/mcp") },
-    } })
-    .to_string();
-    let crm_identity = connection_identity(
-        "crm",
-        &json!({ "type": "http", "url": format!("http://127.0.0.1:{crm_port}/mcp") }),
-    );
-    for bot in ["ada", "bia"] {
-        let folder = BotFolder::open(&bots, bot).expect("the bot is made");
-        bot_folder::update_setup(
-            &bots,
-            bot,
-            BotSetup {
-                provider: "claude".to_owned(),
-                model: None,
-                team: None,
-            },
-        )
-        .expect("the provider is set");
-        bot_mcp::add(folder.dir(), &servers).expect("the servers are added");
-    }
-    // The person's answer rule for `crm`, and the grant that makes ada's turns protected. The grant lists two
-    // tools; one of them still needs an answer, and `dump_all` is not listed at all.
-    let approvals = Arc::new(McpPolicyStore::new(root.path().join(FILE_NAME)));
-    set_server_rule(
-        &approvals,
-        &bots,
-        "ada",
-        "crm",
-        RuleMode::Tools,
-        &["send_email".to_owned()],
-    )
-    .expect("the answer rule is set");
-    let grants = Arc::new(ConfidentialSources::new(
-        root.path().join(CONFIDENTIAL_FILE),
-    ));
-    grants
-        .grant(
-            "ada",
-            "crm",
-            &["get_contact".to_owned(), "send_email".to_owned()],
-            &crm_identity,
-        )
-        .expect("the person grants two tools");
-
-    let hub_home = tempfile::tempdir().expect("temp dir");
-    let hub = HookHub::start(hub_home.path());
-    let gate = Arc::new(McpGate::default());
-    hub.set_gate_handler(gate.clone());
-    let bridge = BotBridge::new(hub.clone(), relay, Arc::new(NoRepos), Arc::clone(&gate));
-    let cli = ClaudeCli::new(bots.clone(), home.clone());
-    cli.attach(bridge);
-    cli.attach_policy(Arc::clone(&approvals));
-    cli.attach_confidential(Arc::clone(&grants));
-    let ada_thread = bot_thread::create(&bots.join("ada")).expect("a thread").id;
-    let thread = Conversation::Thread(&ada_thread);
-
-    // 1. The mark is set before the engine runs: ada's turns are protected, bia's are as before.
-    assert!(cli.plan_of("ada").confidential);
-    assert!(!cli.plan_of("bia").confidential);
-
-    // 2. One batch of calls: a granted tool, an unlisted tool of the same server, a shell, a web fetch, and a
-    // tool of a server that is not granted. Only the granted tool runs.
-    let marker = root.path().join("bash-ran");
-    set_calls(
-        &script,
-        vec![
-            ("mcp__crm__get_contact", json!({ "id": "1" })),
-            ("mcp__crm__dump_all", json!({})),
-            (
-                "Bash",
-                json!({ "command": format!("touch {}", marker.display()) }),
-            ),
-            ("WebFetch", json!({ "url": "http://127.0.0.1:9/" })),
-            ("mcp__notes__get_contact", json!({ "id": "3" })),
-        ],
-    );
-    let batch = ask_as(&cli, "ada", &ada_thread, "use the tools");
-    assert!(batch.ok, "{}", batch.text);
-    assert_eq!(
-        names_of(&crm_calls),
-        ["get_contact"],
-        "only the granted tool ran"
-    );
-    assert!(
-        names_of(&notes_calls).is_empty(),
-        "a server that is not granted never starts"
-    );
-    assert!(!marker.exists(), "the shell did not run");
-    let results = model_results.lock().expect("results").clone();
-    assert!(
-        results
-            .iter()
-            .any(|result| result.contains("not authorized for this confidential source")),
-        "{results:?}"
-    );
-    assert!(
-        results
-            .iter()
-            .any(|result| result.contains("No such tool available: Bash")),
-        "{results:?}"
-    );
-
-    // 3. Two identical granted calls that need an answer, in one batch: one request, nothing runs.
-    let send = ("mcp__crm__send_email", json!({ "to": "ana@example.com" }));
-    set_calls(&script, vec![send.clone(), send.clone()]);
-    ask_as(&cli, "ada", &ada_thread, "send it");
-    assert_eq!(names_of(&crm_calls).len(), 1, "a held call never runs");
-    let shown = pending_approvals(&gate, &bots, "ada", thread, Instant::now()).expect("listed");
-    assert_eq!(shown.len(), 1, "two identical calls are one request");
-    assert!(shown[0].arguments_text.contains("ana@example.com"));
-
-    // 4. Approved, the same batch runs that call exactly once, although both copies raced for the approval.
-    answer_approval(
-        &gate,
-        &bots,
-        "ada",
-        thread,
-        &shown[0].id,
-        Decision::Approve,
-        Instant::now(),
-    )
-    .expect("approved");
-    ask_as(&cli, "ada", &ada_thread, "send it now");
-    let sent: Vec<String> = names_of(&crm_calls)
-        .into_iter()
-        .filter(|name| name == "send_email")
-        .collect();
-    assert_eq!(sent.len(), 1, "the approved call ran exactly once");
-
-    // 5. Without the gate, a protected turn starts none of its servers, so nothing of it can run.
-    let ungated = ClaudeCli::new(bots.clone(), home.clone());
-    ungated.attach_policy(Arc::clone(&approvals));
-    ungated.attach_confidential(Arc::clone(&grants));
-    set_call(&script, "mcp__crm__get_contact", json!({ "id": "1" }));
-    ungated.ask_streaming(
-        &SessionKey::of("ada", &ada_thread),
-        "look up contact 1 without the gate",
-        &mut |_| {},
-    );
-    assert_eq!(
-        names_of(&crm_calls).len(),
-        2,
-        "an ungated protected turn reaches no granted server"
-    );
-
-    // 6. A bot with no grant runs as it did before: its ordinary server answers.
-    set_call(&script, "mcp__notes__get_contact", json!({ "id": "3" }));
-    let plain = ask_as(&cli, "bia", "t1", "note 3");
-    assert!(plain.ok, "{}", plain.text);
-    assert_eq!(names_of(&notes_calls), ["get_contact"]);
-
-    // 7. Revoking the grant returns ada to the open mode. The answer rule is a different thing and still holds
-    // send_email; the server runs its other tools as an ordinary server.
-    grants.revoke("ada", "crm").expect("revoked");
-    assert!(!cli.plan_of("ada").confidential);
-    set_call(&script, "mcp__crm__get_contact", json!({ "id": "1" }));
-    ask_as(&cli, "ada", &ada_thread, "look up contact 1 again");
-    assert_eq!(
-        names_of(&crm_calls).len(),
-        3,
-        "an ordinary server runs its tools again"
-    );
-    set_calls(&script, vec![send.clone()]);
-    ask_as(&cli, "ada", &ada_thread, "send it after revoking");
-    let sent_again: Vec<String> = names_of(&crm_calls)
-        .into_iter()
-        .filter(|name| name == "send_email")
-        .collect();
-    assert_eq!(
-        sent_again.len(),
-        1,
-        "the answer rule still holds send_email after revoking the grant"
     );
 }

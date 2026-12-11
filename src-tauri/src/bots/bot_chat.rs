@@ -27,9 +27,8 @@ use super::bot_topics;
 use super::bot_turn::{self, TurnRecord, TurnState};
 use super::claude_cli::{ClaudeAnswer, ClaudeCli};
 use super::command_permissions;
-use super::confidential_ledger::{self, Ledger};
+use super::confidential_ledger::{self, Ledger, TurnPlan, narrow};
 use super::conversation_key::SessionKey;
-use super::mcp_confidential::{TurnPlan, narrow};
 use super::turn_note;
 use crate::orchestration::reports::{ReportSource, Reports};
 
@@ -132,7 +131,8 @@ pub trait Engine: Send + Sync {
         if plan.confidential {
             return ClaudeAnswer {
                 ok: false,
-                text: "This bot's confidential sources cannot run in this engine.".to_owned(),
+                text: "This private turn cannot be restarted. Start a new chat to continue."
+                    .to_owned(),
                 stopped: false,
             };
         }
@@ -150,8 +150,8 @@ impl Engine for ClaudeCli {
         ClaudeCli::ask_streaming(self, session, message, on_text)
     }
 
-    fn plan_of(&self, bot: &str) -> TurnPlan {
-        ClaudeCli::plan_of(self, bot)
+    fn plan_of(&self, _bot: &str) -> TurnPlan {
+        TurnPlan::open()
     }
 
     fn ask_planned(
@@ -1040,11 +1040,16 @@ impl BotChat {
     ) -> Result<(TurnPlan, Ledger), BotError> {
         let _guard = self.lock();
         let mut ledger = confidential_ledger::read(dir)?;
-        let given = ledger.plan_of(turn).cloned().unwrap_or_else(TurnPlan::open);
+        let reply = bot_turn::reply_id(turn);
+        let given = if ledger.is_marked(turn) || ledger.is_marked(&reply) {
+            TurnPlan::sealed()
+        } else {
+            ledger.plan_of(turn).cloned().unwrap_or_else(TurnPlan::open)
+        };
         let plan = narrow(&given, &self.claude.plan_of(id));
         if plan.confidential {
             ledger.mark(turn);
-            ledger.mark(&bot_turn::reply_id(turn));
+            ledger.mark(&reply);
         }
         ledger.set_plan(turn, plan.clone());
         confidential_ledger::write(dir, &ledger)?;
@@ -2845,7 +2850,7 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_removed_later_keeps_protected_history_out_of_open_turns() {
+    fn old_private_messages_are_not_passed_to_an_open_turn() {
         let dir = TempDir::new().expect("a temporary folder");
         let (chat, engine, thread) = engine_chat(&dir);
         *engine.plan.lock().expect("plan") = TurnPlan::sealed();
@@ -2913,6 +2918,25 @@ mod tests {
         chat.send_turn("ada", &thread, "turno-1", "nova", &mut |_| {})
             .expect("answered");
         assert!(engine.asked.lock().expect("asked")[0].contains("antiga"));
+    }
+
+    #[test]
+    fn a_marked_queued_turn_cannot_become_open_after_losing_its_plan() {
+        let dir = TempDir::new().expect("a temporary folder");
+        let (chat, _, thread) = engine_chat(&dir);
+        let folder = chat.thread_dir("ada", &thread).expect("thread");
+        for message in ["old-question".to_owned(), bot_turn::reply_id("old-reply")] {
+            let mut ledger = confidential_ledger::read(&folder).expect("ledger");
+            ledger.mark(&message);
+            confidential_ledger::write(&folder, &ledger).expect("mark");
+        }
+
+        for turn in ["old-question", "old-reply"] {
+            let (plan, ledger) = chat.plan_for_turn("ada", &folder, turn).expect("plan");
+            assert_eq!(plan, TurnPlan::sealed());
+            assert!(ledger.is_marked(turn));
+            assert!(ledger.is_marked(&bot_turn::reply_id(turn)));
+        }
     }
 
     #[test]
@@ -3016,7 +3040,7 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_queued_before_its_grant_changed_still_runs_protected() {
+    fn a_queued_private_turn_never_becomes_open() {
         let dir = TempDir::new().expect("a temporary folder");
         let (chat, engine, thread) = engine_chat(&dir);
         let folder = watch_marks(&chat, &engine, &thread);

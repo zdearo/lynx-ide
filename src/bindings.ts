@@ -217,11 +217,7 @@ export const commands = {
 	 *  `tools` holds only the named ones.
 	 */
 	botsMcpSetRule: (bot: string, server: string, mode: RuleMode, tools: string[]) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_set_rule", { bot, server, mode, tools })),
-	botsMcpGrants: (bot: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grants", { bot })),
-	/**  Grants the named tools of one of a bot's servers, for the connection the server has now. */
-	botsMcpGrant: (bot: string, server: string, tools: string[]) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_grant", { bot, server, tools })),
-	botsMcpRevokeGrant: (bot: string, server: string) => typedError<GrantView[], IpcError>(__TAURI_INVOKE("bots_mcp_revoke_grant", { bot, server })),
-	/**  The requests a conversation's bot waits on. A channel shows none for a bot with a confidential source. */
+	/**  The pending requests for this conversation, never requests from another conversation. */
 	botsMcpPending: (bot: string, conversation: ConversationRef) => typedError<PendingView[], IpcError>(__TAURI_INVOKE("bots_mcp_pending", { bot, conversation })),
 	/**
 	 *  Answers a request in its own conversation. A literal configuration proposal is dispatched
@@ -1507,17 +1503,6 @@ export type GitHubAccount = {
 export type Grant = {
 	id: string,
 	name: string,
-};
-
-/**
- *  One confidential grant of a bot's server, as the grant screen shows it. `current` says whether the connection
- *  is still the one the grant was made for; a stale grant does nothing until the person grants again.
- */
-export type GrantView = {
-	server: string,
-	tools: string[],
-	fingerprint: string,
-	current: boolean,
 };
 
 export type HarnessId = "claude" | "codex" | "opencode" | "omp";

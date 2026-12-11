@@ -470,7 +470,7 @@ export const botsCopy = {
       accept: "Accept as new version",
       discard: "Discard draft",
       confidential:
-        "This bot uses confidential sources, so its replies cannot become artifacts or be revised.",
+        "This conversation is marked private, so its replies cannot become artifacts or be revised.",
       errors: {
         conflict:
           "The artifact changed since you read it. Reload to see the latest version.",
@@ -481,7 +481,7 @@ export const botsCopy = {
           "The bot did not write a revision. Nothing changed, and your comments are kept.",
         emptyRevision: "The bot answered with nothing. Nothing changed.",
         confidential:
-          "This bot uses confidential sources, so its replies cannot become artifacts or be revised.",
+          "This conversation is marked private, so its replies cannot become artifacts or be revised.",
         busy: "A revision of this artifact is already being written.",
         other: "Could not update the artifact.",
       },
@@ -495,8 +495,7 @@ export const botsCopy = {
       failed: "Could not start the branch",
       errorMessage:
         "This reply did not come, so there is nothing to branch from.",
-      confidential:
-        "This bot uses confidential sources, so its conversation cannot be copied.",
+      confidential: "This conversation is marked private and cannot be copied.",
     },
     skills: {
       title: "Skills",

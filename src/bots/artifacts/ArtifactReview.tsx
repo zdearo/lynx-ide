@@ -17,7 +17,7 @@ import { copy } from "@/ui-copy";
 type ArtifactReviewProps = {
   state: ArtifactState;
   actions: ArtifactActions;
-  /** The bot has confidential sources: nothing here can be sent to it or saved from it. */
+  /** This conversation is private: its replies cannot be exported or revised. */
   confidential: boolean;
 };
 

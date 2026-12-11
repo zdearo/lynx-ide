@@ -221,8 +221,6 @@ pub enum BotError {
     UnknownApproval,
     #[error("the approval rule is not valid: {0}")]
     InvalidApprovalRule(String),
-    #[error("the confidential source cannot be changed: {0}")]
-    ConfidentialSource(String),
     #[error("the key is empty, has spaces, or is longer than 512 characters")]
     InvalidKey,
     #[error("that command pattern is not allowed: {0}")]

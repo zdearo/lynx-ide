@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::{FailureKind as Kind, Operation, Request, RpcFailure};
 use crate::checkout::{self, CheckoutError};
+use crate::terminal_daemon;
 
 pub(crate) fn dispatch(request: Request) -> Result<Value, RpcFailure> {
     match request {
@@ -37,6 +38,34 @@ pub(crate) fn dispatch(request: Request) -> Result<Value, RpcFailure> {
             checkout,
             operation,
         } => worktree(checkout::bound(&checkout)?, operation),
+        Request::TerminalCreate {
+            session,
+            cwd,
+            program,
+            args,
+            env,
+            cols,
+            rows,
+        } => {
+            if cols == 0 || rows == 0 {
+                return Err(refused("Terminal size must be above zero."));
+            }
+            let pid = terminal_daemon::create(&session, &cwd, &program, &args, &env, cols, rows)
+                .map_err(internal)?;
+            Ok(json!({ "pid": pid }))
+        }
+        Request::TerminalKill { session } => {
+            terminal_daemon::kill(&session).map_err(internal)?;
+            Ok(Value::Null)
+        }
+        Request::TerminalList => value(terminal_daemon::list().map_err(internal)?),
+    }
+}
+
+fn internal(message: String) -> RpcFailure {
+    RpcFailure {
+        kind: Kind::Internal,
+        message,
     }
 }
 

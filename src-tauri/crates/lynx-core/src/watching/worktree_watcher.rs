@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use thiserror::Error;
 
+use super::WorktreeChange;
 use super::change_summary::ChangeSummary;
 use super::watched_directories::{MAX_WATCHED_DIRECTORIES, directories_below};
-use super::worktree_events::WorktreeChanged;
 
 /// How long the files must stay quiet before a burst is reported: an agent writing many files
 /// is one update, not hundreds.
@@ -31,7 +31,7 @@ pub enum WatchError {
     System(#[from] notify::Error),
 }
 
-pub type ChangeSink = Arc<dyn Fn(WorktreeChanged) + Send + Sync>;
+pub type ChangeSink = Arc<dyn Fn(WorktreeChange) + Send + Sync>;
 
 /// Watching stops when this is dropped.
 pub struct WorktreeWatcher {
@@ -187,7 +187,7 @@ mod tests {
     use super::*;
     use crate::git::test_repository::TestRepository;
 
-    type Seen = Arc<Mutex<Vec<WorktreeChanged>>>;
+    type Seen = Arc<Mutex<Vec<WorktreeChange>>>;
 
     fn watch(root: &Path) -> (WorktreeWatcher, Seen) {
         let seen: Seen = Arc::default();
@@ -200,7 +200,7 @@ mod tests {
     }
 
     /// Waits for an event that satisfies `wanted`, since the system delivers them a moment later.
-    fn wait_for(seen: &Seen, wanted: impl Fn(&WorktreeChanged) -> bool) -> bool {
+    fn wait_for(seen: &Seen, wanted: impl Fn(&WorktreeChange) -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if seen.lock().expect("seen").iter().any(&wanted) {

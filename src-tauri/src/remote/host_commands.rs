@@ -17,16 +17,11 @@ pub(super) fn shell_scope(host_id: &str) -> String {
 }
 
 fn shell_invocation(alias: &str, host_id: &str) -> Result<RemoteTerminalInvocation, String> {
-    let id = Uuid::parse_str(host_id)
-        .map_err(|_| "Invalid SSH host")?
-        .simple();
+    Uuid::parse_str(host_id).map_err(|_| "Invalid SSH host")?;
     let mut command = ssh::command(alias)?;
-    // The session name contains only validated RFC 4122 hexadecimal digits. No path,
-    // shell expansion, or display label provided by the renderer is interpolated.
-    // The new session starts at HOME, while attachment preserves an existing session.
-    let start = format!(
-        "exec sh -c 'command -v tmux >/dev/null 2>&1 || {{ printf \"%s\\n\" \"Install tmux on this host to use the remote terminal.\" >&2; exit 1; }}; cd \"$HOME\" || exit 1; exec tmux -L lynx-ide -f /dev/null new-session -A -s lynx-host-{id}'"
-    );
+    // A plain login shell at HOME on the host. Worktree terminals persist in the host's
+    // PTY daemon; this pane is just machine access and ends with its transport.
+    let start = "cd \"$HOME\" || exit 1; exec \"${SHELL:-/bin/sh}\" -l";
     command.args([
         "-o",
         "ClearAllForwardings=yes",
@@ -165,7 +160,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_shell_uses_home_and_its_own_stable_tmux_session() {
+    fn host_shell_uses_home_and_the_host_login_shell() {
         let id = "d822f255-49fe-4a5e-aae3-0f0adb85005d";
         let invocation = shell_invocation("gaming-pc", id).unwrap();
         assert!(invocation.args.iter().any(|arg| arg == "-tt"));
@@ -183,9 +178,7 @@ mod tests {
         );
         let remote = invocation.args.last().unwrap();
         assert!(remote.contains("cd \"$HOME\""));
-        assert!(remote.contains(
-            "-L lynx-ide -f /dev/null new-session -A -s lynx-host-d822f25549fe4a5eaae30f0adb85005d"
-        ));
+        assert!(remote.contains("\"${SHELL:-/bin/sh}\""));
         assert!(!remote.contains("git"));
         assert_ne!(shell_scope(id), id);
         assert!(shell_invocation("gaming-pc", "a;false").is_err());
@@ -194,7 +187,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn host_shell_bootstrap_starts_tmux_from_home_without_a_repository() {
+    fn host_shell_bootstrap_starts_the_login_shell_from_home_without_a_repository() {
         use std::fs;
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
@@ -202,16 +195,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home with spaces");
         fs::create_dir(&home).unwrap();
-        let tmux = root.path().join("tmux");
-        fs::write(&tmux, "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\"\n").unwrap();
-        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let fake_shell = root.path().join("fake-shell");
+        fs::write(
+            &fake_shell,
+            "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$1\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_shell, fs::Permissions::from_mode(0o700)).unwrap();
         let invocation =
             shell_invocation("build-pc", "d822f255-49fe-4a5e-aae3-0f0adb85005d").unwrap();
         let output = Command::new("sh")
             .arg("-c")
             .arg(invocation.args.last().unwrap())
             .env("HOME", &home)
-            .env("PATH", format!("{}:/usr/bin:/bin", root.path().display()))
+            .env("SHELL", &fake_shell)
             .current_dir(root.path())
             .output()
             .unwrap();
@@ -221,26 +218,12 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         let output = String::from_utf8(output.stdout).unwrap();
-        let mut lines = output.lines();
-        assert_eq!(lines.next(), home.to_str());
-        assert_eq!(
-            lines.collect::<Vec<_>>(),
-            [
-                "-L",
-                "lynx-ide",
-                "-f",
-                "/dev/null",
-                "new-session",
-                "-A",
-                "-s",
-                "lynx-host-d822f25549fe4a5eaae30f0adb85005d"
-            ]
-        );
+        assert_eq!(output.trim(), format!("{} -l", home.display()));
     }
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "requires the disposable two-host SSH fixture with --host-pty and tmux"]
+    #[ignore = "requires the disposable two-host SSH fixture with --host-pty"]
     fn host_shell_controls_the_machine_without_registering_a_checkout() {
         use std::{fs, sync::mpsc, time::Duration};
 
@@ -319,18 +302,17 @@ mod tests {
             format!("{home}/control")
         );
         terminals.close(&id).unwrap();
-        let (reattached, events) = open();
+        // The machine pane is a plain login shell: reopening starts a fresh one at HOME.
+        let (reopened, events) = open();
         terminals
-            .write(
-                &reattached,
-                "printf 'REATTACHED:%s:%s\\n' \"$PWD\" \"$$\"\r",
-            )
+            .write(&reopened, "printf 'REOPENED:%s\\n' \"$PWD\"\r")
             .unwrap();
         assert_eq!(
-            wait_for_marker(&terminals, &reattached, &events, "REATTACHED:"),
-            format!("{home}/control:{pid}")
+            wait_for_marker(&terminals, &reopened, &events, "REOPENED:"),
+            home
         );
-        terminals.close(&reattached).unwrap();
+        terminals.close(&reopened).unwrap();
+        let _ = pid;
     }
 
     #[test]

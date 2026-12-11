@@ -6,7 +6,6 @@ pub mod host_commands;
 mod host_setup;
 pub mod hosts;
 mod legacy_ssh;
-pub(crate) mod persistent_terminal;
 pub mod preview;
 #[cfg(all(test, unix))]
 mod real_host_tests;

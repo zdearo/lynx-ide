@@ -190,9 +190,8 @@ try {
         case "remote_host_setup_check":
         case "remote_host_setup_install": {
           const ready = {
-            tmux: "ready",
             git: "ready",
-            python3: "ready",
+            gh: "ready",
             manager: "apt",
             privilege: "sudo",
             result: "checked",
@@ -201,7 +200,7 @@ try {
             return {
               ...ready,
               privilege: "manual",
-              tmux: tests.manualReady ? "ready" : "missing",
+              gh: tests.manualReady ? "ready" : "missing",
             };
           }
           if (args.alias === "fedora-sudo") {
@@ -209,18 +208,18 @@ try {
               ...ready,
               manager: "dnf",
               privilege: "sudoPrompt",
-              tmux: tests.sudoReady ? "ready" : "missing",
+              gh: tests.sudoReady ? "ready" : "missing",
             };
           }
           if (args.alias === "debian-dev") {
             if (command.endsWith("_install")) {
-              if (JSON.stringify(args.packages) !== '["tmux","git"]')
+              if (JSON.stringify(args.packages) !== '["git","gh"]')
                 throw "Unexpected package list";
               if (tests.needsRetry) {
                 tests.needsRetry = false;
                 return {
                   ...ready,
-                  tmux: "missing",
+                  gh: "missing",
                   git: "outdated",
                   result: "installFailed",
                 };
@@ -229,7 +228,7 @@ try {
             }
             return {
               ...ready,
-              tmux: tests.installedTools ? "ready" : "missing",
+              gh: tests.installedTools ? "ready" : "missing",
               git: tests.installedTools ? "ready" : "outdated",
             };
           }
@@ -238,7 +237,7 @@ try {
         case "remote_host_setup_open_install":
           if (
             args.alias !== "fedora-sudo" ||
-            JSON.stringify(args.packages) !== '["tmux"]'
+            JSON.stringify(args.packages) !== '["gh"]'
           )
             throw "Wrong sudo install request";
           tests.setupChannel = args.onOutput;
@@ -582,7 +581,7 @@ try {
 
   await startAdd("Debian without sudo", "debian-manual");
   await dialog
-    .getByText("apt-get update && apt-get install tmux", { exact: true })
+    .getByText("apt-get update && apt-get install gh", { exact: true })
     .waitFor();
   assert.equal(await actionIn("Install required tools").count(), 0);
   await page.evaluate(() => {

@@ -2,7 +2,6 @@
 # Keep stdout limited to the setup result. Never consume credentials from stdin.
 LC_ALL=C
 export LC_ALL
-unset TMUX TMUX_TMPDIR
 
 check_version() {
     tool=$1
@@ -30,25 +29,12 @@ check_version() {
 
 inspect_tools() {
     git_state=$(check_version git 2 25 --version)
-    python_state=$(check_version python3 3 9 --version)
-    tmux_state=$(check_version tmux 3 3 -V)
-}
-
-check_tmux_socket() (
-    if ! scratch=$(mktemp -d /tmp/lynx-setup.XXXXXXXX 2>/dev/null); then
-        return 1
+    if command -v gh >/dev/null 2>&1; then
+        gh_state=ready
+    else
+        gh_state=missing
     fi
-    cleanup() {
-        tmux -S "$scratch/s" -N kill-server >/dev/null 2>&1 || :
-        # Do not follow or recursively remove anything on the host.
-        rm -f "$scratch/s" >/dev/null 2>&1 || :
-        rmdir "$scratch" >/dev/null 2>&1 || :
-    }
-    trap cleanup EXIT
-    SHELL=/bin/sh TERM=xterm-256color tmux -S "$scratch/s" -f /dev/null \
-        new-session -d -s lynx-check 'exec sleep 15' </dev/null >/dev/null 2>&1 &&
-        tmux -S "$scratch/s" -N has-session -t '=lynx-check' </dev/null >/dev/null 2>&1
-)
+}
 
 # Detect the native manager from os-release and expected system paths. Never
 # source this file, search a user-controlled PATH as root, or use an arbitrary
@@ -138,13 +124,11 @@ case $mode in
         for name do
             case $name in
                 git) current=$git_state ;;
-                python3) current=$python_state ;;
-                tmux) current=$tmux_state ;;
+                gh) current=$gh_state ;;
                 *) exit 2 ;;
             esac
             case $current in
                 missing|outdated)
-                    if [ "$manager" = pacman ] && [ "$name" = python3 ]; then name=python; fi
                     packages="$packages $name" ;;
             esac
         done
@@ -167,11 +151,8 @@ case $mode in
     *) exit 2 ;;
 esac
 
-if [ "$tmux_state" = ready ] && ! check_tmux_socket; then
-    tmux_state=unavailable
-fi
 if [ "$mode" = install_interactive ]; then
     case $result in install_failed|manual_required) exit 1 ;; *) exit 0 ;; esac
 fi
-printf '\nLYNX_HOST_SETUP_V2 %s %s %s %s %s %s\n' \
-    "$git_state" "$python_state" "$tmux_state" "$manager" "$privilege" "$result"
+printf '\nLYNX_HOST_SETUP_V3 %s %s %s %s %s\n' \
+    "$git_state" "$gh_state" "$manager" "$privilege" "$result"

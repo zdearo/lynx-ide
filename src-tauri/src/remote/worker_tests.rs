@@ -12,9 +12,8 @@ use crate::agents::hook_events;
 use crate::changes::turn_changes::TurnChangeKind;
 use crate::orchestration::service::quote_for_shell;
 use crate::remote::hosts::RemoteHost;
-use crate::remote::persistent_terminal::PersistentTerminal;
 use crate::remote::worker_stream::{Delivery, Subscription, Update, WorkerStreams};
-use crate::remote::{RemoteWorkspace, server_fixture, ssh};
+use crate::remote::{server_fixture, ssh};
 
 fn wait_for(description: &str, condition: impl Fn() -> bool) {
     let end = Instant::now() + Duration::from_secs(8);
@@ -116,29 +115,20 @@ fn subscribe(
         .unwrap()
 }
 
-fn start_worker(
-    host: &RemoteHost,
-    root: &RemoteCheckout,
-    worker: &RemoteWorker,
-) -> PersistentTerminal {
-    let term = PersistentTerminal::new(
-        host,
-        &RemoteWorkspace {
-            id: uuid::Uuid::new_v4().to_string(),
-            host_id: host.id.clone(),
-            checkout: root.clone(),
-            linked_repo_id: None,
-            scope_id: None,
-            display_name: None,
-        },
-        &uuid::Uuid::new_v4().to_string(),
-    )
-    .unwrap();
-    assert!(
-        term.create(80, 24, Some(&quote_for_shell(&worker.command, false)))
-            .is_ok()
-    );
-    term
+fn start_worker(host: &RemoteHost, root: &RemoteCheckout, worker: &RemoteWorker) -> String {
+    use std::io::Write;
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let endpoint = server_fixture::endpoint(host).unwrap();
+    let mut process =
+        crate::terminal::remote_pty::spawn(&endpoint, &id, &root.path, 80, 24, &[]).unwrap();
+    process
+        .writer
+        .write_all(format!("{}\r", quote_for_shell(&worker.command, false)).as_bytes())
+        .unwrap();
+    // The host daemon owns the session from here; the link lives on its own thread.
+    Box::leak(Box::new(process));
+    id
 }
 
 fn next(subscription: &Subscription) -> Delivery {
@@ -253,7 +243,7 @@ fn emit_report(host: &RemoteHost, worker: &RemoteWorker, summary: &str) {
 }
 
 #[test]
-#[ignore = "requires disposable SSH, tmux, and e2e/remote/fixture-worker.py installed as claude/codex"]
+#[ignore = "requires disposable SSH and e2e/remote/fixture-worker.py installed as claude/codex"]
 fn ssh_worker_event_stream_multiplexes_recovers_and_keeps_hosts_isolated() {
     let fixture = Fixture::load();
     let alpha = fixture.host("alpha");
@@ -315,7 +305,7 @@ fn ssh_worker_event_stream_multiplexes_recovers_and_keeps_hosts_isolated() {
     drop(beta_report);
     assert_eq!(streams.starts_for(&beta.id, &beta.alias), 1);
 
-    // Stop only the network transport. The real fixture CLIs in the tmux
+    // Stop only the network transport. The real fixture CLIs in the daemon session
     // sessions can finish and durably queue reports while alpha is offline.
     for checkout in [&checkout_a, &checkout_b] {
         fs::write(
@@ -389,8 +379,14 @@ fn ssh_worker_event_stream_multiplexes_recovers_and_keeps_hosts_isolated() {
     assert!(!fixture.home("alpha").join(".codex/config.toml").exists());
     assert!(!fixture.home("alpha").join(".claude/settings.json").exists());
 
-    assert!(term_a.close().is_ok());
-    assert!(term_b.close().is_ok());
+    for term in [&term_a, &term_b] {
+        let _: serde_json::Value = server_fixture::endpoint(&alpha)
+            .unwrap()
+            .call(lynx_server::rpc::Request::TerminalKill {
+                session: term.clone(),
+            })
+            .unwrap();
+    }
     drop(beta_events);
     for (host, worker) in [(&alpha, claude), (&alpha, codex), (&beta, beta_bundle)] {
         remove(&host.alias, &worker.run);

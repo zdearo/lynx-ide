@@ -17,8 +17,7 @@ enum Response<T> {
     Error(String),
 }
 
-/// Command spec for a local PTY attaching to one persistent tmux session on the approved host.
-/// Disconnecting the transport leaves the tmux session on that host.
+/// Command spec for a local PTY running one SSH command on the approved host.
 pub struct RemoteTerminalInvocation {
     pub executable: String,
     pub args: Vec<String>,

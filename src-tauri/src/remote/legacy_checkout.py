@@ -1,4 +1,4 @@
-"""Shared checkout binding for the existing terminal and worker transports."""
+"""Shared checkout binding for the existing worker transport."""
 
 import contextlib
 import errno
@@ -230,8 +230,6 @@ def git_status(root):
 
 def dispatch(request):
     operation = request["operation"]
-    if operation == "persistentTerminal":
-        return persistent_terminal_wire(request)
     if operation.startswith("worker"):
         return worker_dispatch(request)
     reject("Unknown remote operation.")

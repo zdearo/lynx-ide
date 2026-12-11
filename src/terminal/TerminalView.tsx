@@ -620,7 +620,7 @@ function TerminalViewBase({
 // A session that is gone from the list is gone for good: its terminal is disposed here, not by the view that showed it.
 useTerminalStore.subscribe((state) => {
   // On SSH reconnect the same session ID gets a genuinely new output
-  // channel, sequence space, and tmux redraw. Never reuse the ended xterm.
+  // channel, sequence space, and the remote redraw. Never reuse the ended xterm.
   terminalHosts.prune(
     new Set(
       state.sessions

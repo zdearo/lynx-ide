@@ -110,6 +110,15 @@ impl TerminalEventSink for TauriEventSink {
             reconnectable: false,
         }
         .emit(&self.app);
+        if let Some(orchestration) = self.app.try_state::<Arc<Orchestration>>() {
+            let orchestration = Arc::clone(&*orchestration);
+            let session = id.to_owned();
+            std::thread::spawn(move || {
+                if let Err(error) = orchestration.worker_status_changed(&session) {
+                    log::error!("could not notice the worker {session}: {error}");
+                }
+            });
+        }
     }
 
     fn disconnected(&self, id: &str, exit_code: Option<i32>) {
@@ -126,14 +135,6 @@ impl TerminalEventSink for TauriEventSink {
             session: session.clone(),
         }
         .emit(&self.app);
-        if session.running
-            && session.worktree_path.starts_with("lynx-ssh:")
-            && let Some(orchestration) = self.app.try_state::<Arc<Orchestration>>()
-        {
-            let orchestration = Arc::clone(&*orchestration);
-            let session = session.clone();
-            std::thread::spawn(move || orchestration.remote_terminal_attached(&session));
-        }
     }
 
     fn closed(&self, id: &str) {

@@ -332,7 +332,7 @@ pub(crate) fn info(workspace: &RemoteWorkspace, host: &RemoteHost, is_main: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote::legacy_ssh::RemoteCheckout;
+    use lynx_server::rpc::RemoteCheckout;
 
     fn entry(host: &RemoteHost, anchor: Option<&str>) -> RemoteWorkspace {
         RemoteWorkspace {

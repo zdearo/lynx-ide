@@ -5,12 +5,13 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Error;
+use lynx_core::agents::hook_hub::HookHub;
 use lynx_server::protocol::{Message, ServerEvent};
 use lynx_server::rpc::Request;
 use portable_pty::{ChildKiller, ExitStatus, MasterPty, PtySize};
@@ -37,14 +38,12 @@ pub fn spawn(
     endpoint: &Arc<Endpoint>,
     id: &str,
     cwd: &str,
-    cols: u16,
-    rows: u16,
-    env: &[(String, String)],
+    (cols, rows): (u16, u16),
+    hub: &HookHub,
 ) -> Result<PtyProcess, String> {
     let env: Vec<(String, String)> = SESSION_VARIABLES
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-        .chain(env.iter().cloned())
         .collect();
     let created: Created = endpoint
         .call(Request::TerminalCreate {
@@ -57,7 +56,7 @@ pub fn spawn(
             rows,
         })
         .map_err(|error| error.to_string())?;
-    attach(endpoint, id, cols, rows, created.pid)
+    attach(endpoint, id, (cols, rows), created.pid, hub)
 }
 
 /// Joins a session the host daemon already runs under `id`. Nothing is started: a session the
@@ -65,8 +64,8 @@ pub fn spawn(
 pub fn attach_existing(
     endpoint: &Arc<Endpoint>,
     id: &str,
-    cols: u16,
-    rows: u16,
+    size: (u16, u16),
+    hub: &HookHub,
 ) -> Result<PtyProcess, String> {
     let ids: Vec<String> = endpoint
         .call(Request::TerminalList)
@@ -74,20 +73,22 @@ pub fn attach_existing(
     if !ids.iter().any(|held| held == id) {
         return Err(format!("no session {id}"));
     }
-    attach(endpoint, id, cols, rows, None)
+    attach(endpoint, id, size, None, hub)
 }
 
 fn attach(
     endpoint: &Arc<Endpoint>,
     id: &str,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
     pid: Option<u32>,
+    hub: &HookHub,
 ) -> Result<PtyProcess, String> {
     let link = Arc::new(Link {
         id: id.to_owned(),
         endpoint: Arc::clone(endpoint),
         stopped: AtomicBool::new(false),
+        hub: hub.clone(),
+        tools: Arc::default(),
         shared: Mutex::new(Shared {
             attached: None,
             pending: VecDeque::new(),
@@ -143,6 +144,8 @@ struct Link {
     id: String,
     endpoint: Arc<Endpoint>,
     stopped: AtomicBool,
+    hub: HookHub,
+    tools: Arc<AtomicUsize>,
     shared: Mutex<Shared>,
 }
 
@@ -188,6 +191,48 @@ impl Link {
             let _ = connection.send_on(*channel, Message::TerminalKill);
         }
         Ok(())
+    }
+
+    fn call_tool(
+        &self,
+        connection: &Arc<crate::remote::server_connection::Connection>,
+        channel: u32,
+        id: uuid::Uuid,
+        tool: String,
+        arguments: serde_json::Value,
+    ) {
+        fn error(text: &str) -> serde_json::Value {
+            serde_json::json!({"isError": true, "content": [{"type": "text", "text": text}]})
+        }
+
+        const MAX_TOOLS: usize = 8;
+        if self.tools.fetch_add(1, Ordering::AcqRel) >= MAX_TOOLS {
+            self.tools.fetch_sub(1, Ordering::AcqRel);
+            let _ = connection.send_on(
+                channel,
+                Message::AgentToolReply {
+                    id,
+                    result: error("Too many Lynx tools are in progress."),
+                },
+            );
+            return;
+        }
+        let tools = Arc::clone(&self.tools);
+        let hub = self.hub.clone();
+        let session = self.id.clone();
+        let connection = Arc::downgrade(connection);
+        std::thread::spawn(move || {
+            let result = if tool.starts_with("lynx_") || tool.starts_with("browser_") {
+                hub.call_registered_tool(&session, &tool, arguments)
+                    .unwrap_or_else(error)
+            } else {
+                error("This tool is unavailable to agent terminals.")
+            };
+            tools.fetch_sub(1, Ordering::AcqRel);
+            if let Some(connection) = connection.upgrade() {
+                let _ = connection.send_on(channel, Message::AgentToolReply { id, result });
+            }
+        });
     }
 
     fn run(&self, output: Sender<Vec<u8>>, exit: Sender<Option<i32>>) {
@@ -247,6 +292,17 @@ impl Link {
             }
             loop {
                 match incoming.recv_timeout(POLL) {
+                    Ok(ServerEvent::AgentHook { session, report }) if session == self.id => {
+                        self.hub.deliver_hook(&self.id, report);
+                    }
+                    Ok(ServerEvent::AgentTool {
+                        session,
+                        id,
+                        tool,
+                        arguments,
+                    }) if session == self.id => {
+                        self.call_tool(&connection, channel, id, tool, arguments);
+                    }
                     Ok(ServerEvent::TerminalSnapshot { data, last_seq, .. }) => {
                         let mut shared = lock(&self.shared);
                         if last_seq > shared.last_seq {

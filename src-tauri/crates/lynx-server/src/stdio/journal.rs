@@ -7,6 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use lynx_core::agents::hook_hub::HookHub;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -30,7 +31,7 @@ enum JournalError {
 }
 
 pub(super) struct Journal {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     pub(super) id: Uuid,
 }
 pub(super) type Response = Result<Value, RpcFailure>;
@@ -89,11 +90,11 @@ impl Journal {
         Ok(Self { root: dir, id })
     }
 
-    pub(super) fn run(&self, id: Uuid, request: Request) -> (Response, bool) {
+    pub(super) fn run(&self, id: Uuid, request: Request, hub: &HookHub) -> (Response, bool) {
         if !request.mutates() {
-            return (dispatch::dispatch(request), false);
+            return (dispatch::dispatch(request, hub), false);
         }
-        match self.mutation(id, request) {
+        match self.mutation(id, request, hub) {
             Ok(response) => (response, true),
             Err(error) => (
                 Err(RpcFailure {
@@ -105,7 +106,12 @@ impl Journal {
         }
     }
 
-    fn mutation(&self, id: Uuid, request: Request) -> Result<Response, JournalError> {
+    fn mutation(
+        &self,
+        id: Uuid,
+        request: Request,
+        hub: &HookHub,
+    ) -> Result<Response, JournalError> {
         let stem = id.simple().to_string();
         let record = self.root.join(format!("{stem}.request"));
         let reply = self.root.join(format!("{stem}.reply"));
@@ -136,7 +142,7 @@ impl Journal {
         lock.write_all(fingerprint.as_bytes())?;
         lock.sync_all()?;
         File::open(&self.root)?.sync_all()?;
-        let result = dispatch::dispatch(request);
+        let result = dispatch::dispatch(request, hub);
         let pending = tempfile::NamedTempFile::new_in(&self.root)?;
         serde_json::to_writer(pending.as_file(), &result)?;
         pending.as_file().sync_all()?;

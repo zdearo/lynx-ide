@@ -231,17 +231,7 @@ impl TerminalManager {
         target: &RemoteTerminal,
         (cols, rows): (u16, u16),
     ) -> Result<TerminalInfo, TerminalError> {
-        let process = remote_pty::spawn(target.endpoint(), id, target.cwd(), cols, rows, &[])
-            .map_err(TerminalError::Refused)?;
-        self.launch_over_ssh(
-            id,
-            worktree_path,
-            command,
-            target,
-            process,
-            false,
-            (cols, rows),
-        )
+        self.launch_over_ssh(id, worktree_path, command, target, false, (cols, rows))
     }
 
     /// Gives the session to its member before its process starts, so a refused member starts nothing.
@@ -353,7 +343,7 @@ impl TerminalManager {
                 .input
                 .send(AgentInput::RestoreResume(thread.to_owned()));
         }
-        self.inner.hooks.register(id, monitor.input.clone());
+        agent_monitor::register_hooks(&self.inner.hooks, id, monitor.input.clone());
         let request = SpawnRequest {
             cwd: Path::new(worktree_path),
             shell,
@@ -397,14 +387,12 @@ impl TerminalManager {
         Ok(info)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn launch_over_ssh(
         &self,
         id: &str,
         worktree_path: &str,
         command: Option<&str>,
         target: &RemoteTerminal,
-        process: super::terminal_session::PtyProcess,
         attach_only: bool,
         (cols, rows): (u16, u16),
     ) -> Result<TerminalInfo, TerminalError> {
@@ -417,13 +405,47 @@ impl TerminalManager {
             command.and_then(harness_for_command),
             Arc::clone(&self.inner.sink),
         )?;
+        agent_monitor::register_hooks(&self.inner.hooks, id, monitor.input.clone());
+        self.inner.owners.set(
+            id,
+            PageOwner::Workspace {
+                worktree_path: worktree_path.to_owned(),
+            },
+        );
+        let process = if attach_only {
+            remote_pty::attach_existing(target.endpoint(), id, (cols, rows), &self.inner.hooks)
+        } else {
+            remote_pty::spawn(
+                target.endpoint(),
+                id,
+                target.cwd(),
+                (cols, rows),
+                &self.inner.hooks,
+            )
+        };
+        let process = process.map_err(|reason| {
+            self.inner.hooks.unregister(id);
+            self.inner.owners.remove(id);
+            TerminalError::Refused(reason)
+        })?;
+        let initial = command.map(|line| {
+            if harness_for_command(line).is_some() {
+                format!("exec {line}")
+            } else {
+                line.to_owned()
+            }
+        });
         let request = SpawnRequest {
             cwd: Path::new(worktree_path),
             shell: &shell,
             command,
             // A fresh shell gets the requested line typed into it (queued by the link until
             // it attaches); an attach never sends input, so a resumed process is untouched.
-            initial_input: if attach_only { None } else { command },
+            initial_input: if attach_only {
+                None
+            } else {
+                initial.as_deref()
+            },
             cols,
             rows,
             env: &[],
@@ -437,7 +459,14 @@ impl TerminalManager {
             process,
             target.clone(),
             self.ssh_lifecycle(id),
-        )?;
+        )
+        .inspect_err(|_| {
+            self.inner.hooks.unregister(id);
+            self.inner.owners.remove(id);
+            if !attach_only {
+                let _ = target.close(id);
+            }
+        })?;
         let info = session.info();
         self.sessions().insert(info.id.clone(), Arc::new(session));
         self.inner.sink.created(&info);
@@ -605,43 +634,16 @@ impl TerminalManager {
             LaunchTarget::Ssh(target) => target,
             LaunchTarget::Local(_) => return Err("the session is not a remote terminal".to_owned()),
         };
-        let process = remote_pty::attach_existing(target.endpoint(), &record.id, 80, 24)?;
-        let harness = record.harness.as_deref().and_then(harness_named);
-        let monitor = agent_monitor::start(&record.id, harness, Arc::clone(&self.inner.sink))
-            .map_err(|error| error.to_string())?;
-        self.inner.hooks.register(&record.id, monitor.input.clone());
-        self.inner.owners.set(
+        self.launch_over_ssh(
             &record.id,
-            PageOwner::Workspace {
-                worktree_path: record.worktree_path.clone(),
-            },
-        );
-        let shell = Shell {
-            program: record.shell.clone(),
-            args: Vec::new(),
-        };
-        let request = SpawnRequest {
-            cwd: Path::new(&record.worktree_path),
-            shell: &shell,
-            command: record.command.as_deref(),
-            initial_input: None,
-            cols: 80,
-            rows: 24,
-            env: &[],
-        };
-        let session = TerminalSession::spawn_ssh(
-            record.id.clone(),
             &record.worktree_path,
-            &request,
-            Arc::clone(&self.inner.sink),
-            monitor,
-            process,
-            target,
-            self.ssh_lifecycle(&record.id),
+            record.command.as_deref(),
+            &target,
+            true,
+            (80, 24),
         )
-        .map_err(|error| error.to_string())?;
-        self.sessions().insert(record.id.clone(), Arc::new(session));
-        Ok(())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
     }
 
     /// A daemon of another version cannot answer the questions this one asks. It keeps its sessions;
@@ -716,7 +718,7 @@ impl TerminalManager {
                 .input
                 .send(AgentInput::RestoreResume(thread.clone()));
         }
-        self.inner.hooks.register(&record.id, monitor.input.clone());
+        agent_monitor::register_hooks(&self.inner.hooks, &record.id, monitor.input.clone());
         // Events the daemon kept while no window was open reach the agent state first, in order.
         for event in daemon.take_events(&record.id) {
             deliver_stored(&monitor.input, &event);
@@ -803,14 +805,11 @@ impl TerminalManager {
                         (snapshot.cols, snapshot.rows)
                     })
                     .unwrap_or((80, 24));
-                let process = remote_pty::attach_existing(target.endpoint(), id, size.0, size.1)
-                    .map_err(TerminalError::Refused)?;
                 self.launch_over_ssh(
                     id,
                     &record.worktree_path,
                     record.command.as_deref(),
                     target,
-                    process,
                     true,
                     size,
                 )?
@@ -876,15 +875,6 @@ impl TerminalManager {
                         .any(|record| record.worktree_path == worktree)
                 })
             })
-    }
-
-    pub(crate) fn remote_agent_event(
-        &self,
-        id: &str,
-        harness: HarnessId,
-        payload: serde_json::Value,
-    ) -> Result<(), TerminalError> {
-        self.session(id)?.remote_agent_event(harness, payload)
     }
 
     /// Chooses what closing the app does with the daemon's sessions: left running, or ended.

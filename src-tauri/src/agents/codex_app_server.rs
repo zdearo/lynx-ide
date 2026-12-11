@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::orchestration::service::quote_for_shell;
 use crate::process::app_image_environment::clean_command;
 
-pub(super) const FLAG: &str = "--codex-tui";
+use super::harness::CODEX_TUI_FLAG as FLAG;
 pub const ENDPOINT_ENV: &str = "LYNX_CODEX_TITLE_ENDPOINT";
 const TOKEN_ENV: &str = "LYNX_CODEX_REMOTE_TOKEN";
 const STARTUP_WAIT: Duration = Duration::from_secs(5);

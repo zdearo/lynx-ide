@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::{legacy_ssh::run_capped, ssh};
+use super::{ssh, ssh_io::run_capped};
 
 const SCRIPT: &str = include_str!("server_install.sh");
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);

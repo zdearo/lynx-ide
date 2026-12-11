@@ -8,7 +8,6 @@ use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
-use super::agent_monitor::AgentInput;
 use super::harness::{HarnessId, harness_named};
 #[cfg(any(unix, test))]
 use super::hub_address;
@@ -98,9 +96,17 @@ pub struct HubStatus {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookReport {
+    pub harness: HarnessId,
+    pub payload: Value,
+}
+
+pub type HookSink = Arc<dyn Fn(HookReport) -> bool + Send + Sync>;
+
 struct Routes {
     token: String,
-    sessions: Mutex<HashMap<String, Sender<AgentInput>>>,
+    sessions: Mutex<HashMap<String, HookSink>>,
     tools: Mutex<Option<Arc<dyn ToolHandler>>>,
     gate: Mutex<Option<Arc<dyn GateHandler>>>,
     /// Browser tool calls running per session, so a session in the middle of one is not frozen.
@@ -186,7 +192,6 @@ impl HookHub {
         }
     }
 
-    #[cfg(test)]
     pub fn disabled() -> Self {
         Self {
             endpoint: None,
@@ -272,7 +277,7 @@ impl HookHub {
     }
 
     /// An in-process caller already owns the live session, so no socket token is involved.
-    pub(crate) fn call_registered_tool(
+    pub fn call_registered_tool(
         &self,
         session: &str,
         tool: &str,
@@ -290,15 +295,27 @@ impl HookHub {
             .unwrap_or_else(PoisonError::into_inner) = Some(handler);
     }
 
-    pub fn register(&self, session_id: &str, input: Sender<AgentInput>) {
-        self.sessions().insert(session_id.to_owned(), input);
+    pub fn register_sink(&self, session_id: &str, sink: HookSink) {
+        self.sessions().insert(session_id.to_owned(), sink);
+    }
+
+    #[cfg(test)]
+    pub fn register(&self, session_id: &str, input: std::sync::mpsc::Sender<HookReport>) {
+        self.register_sink(
+            session_id,
+            Arc::new(move |report| input.send(report).is_ok()),
+        );
+    }
+
+    pub fn deliver_hook(&self, session_id: &str, report: HookReport) -> bool {
+        deliver_hook(&self.routes, session_id, report)
     }
 
     pub fn unregister(&self, session_id: &str) {
         self.sessions().remove(session_id);
     }
 
-    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Sender<AgentInput>>> {
+    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, HookSink>> {
         self.routes
             .sessions
             .lock()
@@ -487,22 +504,25 @@ fn route_hook(body: &[u8], routes: &Routes) -> &'static str {
     let Some(harness) = harness_named(&envelope.harness) else {
         return "400 Bad Request";
     };
-    let sessions = routes
-        .sessions
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let Some(input) = sessions.get(&envelope.session_id) else {
-        return "404 Not Found";
-    };
-    let report = AgentInput::Hook {
+    let report = HookReport {
         harness,
         payload: envelope.payload,
     };
-    if input.send(report).is_ok() {
+    if deliver_hook(routes, &envelope.session_id, report) {
         "204 No Content"
     } else {
         "404 Not Found"
     }
+}
+
+fn deliver_hook(routes: &Routes, session: &str, report: HookReport) -> bool {
+    let sink = routes
+        .sessions
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(session)
+        .cloned();
+    sink.is_some_and(|sink| sink(report))
 }
 
 /// A tool call from a session's MCP process. Only a session that is open in Lynx may call.
@@ -669,7 +689,7 @@ mod tests {
 
         assert_eq!(status, "HTTP/1.1 204 No Content");
         match inbox.recv_timeout(Duration::from_secs(2)) {
-            Ok(AgentInput::Hook { harness, payload }) => {
+            Ok(HookReport { harness, payload }) => {
                 assert_eq!(harness, HarnessId::Claude);
                 assert_eq!(payload["hook_event_name"], "Stop");
             }

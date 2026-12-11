@@ -122,15 +122,15 @@ fn branch_name(root: &Path, branch: &str) -> Result<(), CheckoutError> {
     Ok(())
 }
 
-fn worktree_git(root: &Path) -> Result<GitCommand<'_>, CheckoutError> {
-    let mut command = git(root)
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-        ])
-        .timeout(Duration::from_secs(35));
+pub(crate) fn worktree_git_options(root: &Path) -> Result<Vec<String>, CheckoutError> {
+    let mut options = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let keys = match metadata_git(root)
         .args([
             "config",
@@ -151,9 +151,15 @@ fn worktree_git(root: &Path) -> Result<GitCommand<'_>, CheckoutError> {
         } else {
             ""
         };
-        command = command.args(["-c", &format!("{key}={value}")]);
+        options.extend(["-c".to_owned(), format!("{key}={value}")]);
     }
-    Ok(command)
+    Ok(options)
+}
+
+fn worktree_git(root: &Path) -> Result<GitCommand<'_>, CheckoutError> {
+    Ok(git(root)
+        .args(worktree_git_options(root)?)
+        .timeout(Duration::from_secs(35)))
 }
 
 pub(crate) fn create(

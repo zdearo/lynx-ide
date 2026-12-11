@@ -74,6 +74,15 @@ pub fn agent_skill(executable: &Path) -> String {
     )
 }
 
+pub fn remote_agent_skill(executable: &Path) -> String {
+    render(
+        executable,
+        "to follow Team workers and drive the desktop Lynx browser",
+        &tool_catalog::list(),
+        &format!("{}\n\n{WORKFLOW}", tool_catalog::instructions()),
+    )
+}
+
 fn local_bot_creation(executable: &Path) -> String {
     let exe = executable.display();
     format!(

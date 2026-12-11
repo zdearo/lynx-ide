@@ -12,6 +12,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "src-tauri/src/remote/server_install.sh"
+PROTOCOL_VERSION = 3
 
 
 class Server:
@@ -33,7 +34,7 @@ class Server:
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
         self.seq = 0
         self.ack = 0
-        hello = {"channel": 0, "seq": 0, "ack": 0, "body": {"type": "hello", "data": {"version": 1}}}
+        hello = {"channel": 0, "seq": 0, "ack": 0, "body": {"type": "hello", "data": {"version": PROTOCOL_VERSION}}}
         self.write(hello)
         answer = self.read()
         uuid.UUID(answer["body"]["data"].pop("journal"))

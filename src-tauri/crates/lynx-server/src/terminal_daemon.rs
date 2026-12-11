@@ -15,7 +15,11 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// Where this host's daemon keeps its sessions: under the server's own home.
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("HOME")
+    daemon_dir(&state_home())
+}
+
+pub(crate) fn state_home() -> PathBuf {
+    std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join(".lynx-server"))
         .or_else(|| {
@@ -23,12 +27,11 @@ pub fn dir() -> PathBuf {
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_path_buf))
         })
-        .unwrap_or_else(|| PathBuf::from("."));
-    daemon_dir(&base)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The account's own shell, as an SSH login would start it.
-fn host_shell() -> String {
+pub(crate) fn host_shell() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|shell| !shell.is_empty())

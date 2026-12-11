@@ -26,6 +26,14 @@ impl Server {
     }
 
     fn start_home(journal: &Path, home: Option<&Path>) -> Self {
+        Self::start_configured(journal, home, |_| {})
+    }
+
+    fn start_configured(
+        journal: &Path,
+        home: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         // The server refuses a journal other accounts can read; tempdir follows the umask.
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(journal, fs::Permissions::from_mode(0o700)).unwrap();
@@ -35,6 +43,7 @@ impl Server {
             fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
             command.env("HOME", home);
         }
+        configure(&mut command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -401,6 +410,232 @@ fn stdio_terminal_survives_disconnect_and_replays_only_missed_batches() {
         .join(".lynx-server")
         .join("daemon")
         .join(format!("pty-v{}", lynx_pty_daemon::server::PROTOCOL));
+    if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
+        let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
+    }
+}
+
+#[test]
+fn stdio_worker_uses_installed_codex_hooks_and_the_normal_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use lynx_core::agents::{activity::HookEvent, harness::HarnessId, hook_events};
+    use lynx_core::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
+    use serde_json::{Value, json};
+
+    let home = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().join("team");
+    let worker = workspace.path().join("worker");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Server Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgSign", "false"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "Initial"]);
+    let codex = home.path().join("codex");
+    let codex_home = home.path().join(".codex");
+    let executable = env!("CARGO_BIN_EXE_lynx-server");
+    let status = "UserPromptSubmit";
+    let text = "Make one edit.\nThen report it.";
+
+    fs::write(
+        &codex,
+        r#"#!/bin/sh
+set -eu
+if [ "${1:-}" = "--version" ]; then
+    printf 'codex-cli 0.140.0\n'
+    exit 0
+fi
+test "${1:-}" = "$(cat "$FIXTURE_PROMPT")"
+test -S "$LYNX_HOOK_SOCKET"
+test -n "$LYNX_HOOK_TOKEN"
+printf "worker edit\n" > worker.txt
+printf '%s\n' '{"hook_event_name":"UserPromptSubmit"}' | /bin/sh -c "$FIXTURE_HOOK"
+"$FIXTURE_SERVER" --cli list | grep -q browser_snapshot
+"$FIXTURE_SERVER" --cli lynx_report '{"outcome":"done","summary":"done from Codex"}'
+"$FIXTURE_SERVER" --cli browser_snapshot
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+        let path = std::iter::once(home.path().to_path_buf()).chain(
+            std::env::var_os("PATH")
+                .into_iter()
+                .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>()),
+        );
+        command
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("CODEX_HOME", &codex_home)
+            .env("SHELL", "/bin/sh");
+    });
+    server.hello();
+    let team: RemoteCheckout = server.rpc(Request::Inspect {
+        path: root.to_str().unwrap().into(),
+    });
+    let checkout: RemoteCheckout = server.rpc(Request::Worktree {
+        checkout: team.clone(),
+        operation: Operation::CreateWorktree {
+            path: worker.to_str().unwrap().into(),
+            branch: "worker".into(),
+        },
+    });
+    let worker_rpc = |operation| Request::Worktree {
+        checkout: checkout.clone(),
+        operation,
+    };
+    let begin: TurnSnapshot = server.rpc(worker_rpc(Operation::BeginTurn));
+    let () = server.rpc(Request::EnsureAgent {
+        harness: HarnessId::Codex,
+    });
+    let config = fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    assert!(config.contains("trusted_hash"));
+    assert!(
+        home.path()
+            .join(".lynx-server/hook-ownership.json")
+            .exists()
+    );
+    let skill = fs::read_to_string(home.path().join(".agents/skills/lynx/SKILL.md")).unwrap();
+    assert!(skill.contains(&format!("\"{executable}\" --cli")));
+    let hooks: Value =
+        serde_json::from_slice(&fs::read(codex_home.join("hooks.json")).unwrap()).unwrap();
+    let hook = hooks["hooks"][status][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let prompt: Value = server.rpc(Request::PreparePrompt {
+        text: text.to_owned(),
+    });
+    let prompt_path = prompt["path"].as_str().unwrap();
+    assert_eq!(fs::read_to_string(prompt_path).unwrap(), text);
+    assert_eq!(prompt["shell"], "/bin/sh");
+
+    let session = "codex-worker";
+    let created: Value = server.rpc(Request::TerminalCreate {
+        session: session.into(),
+        cwd: checkout.path.clone(),
+        program: String::new(),
+        args: Vec::new(),
+        env: vec![
+            ("FIXTURE_PROMPT".into(), prompt_path.into()),
+            ("FIXTURE_HOOK".into(), hook.into()),
+            ("FIXTURE_SERVER".into(), executable.into()),
+        ],
+        cols: 80,
+        rows: 24,
+    });
+    assert!(created["pid"].is_number());
+    server.send(
+        12,
+        Message::TerminalAttach {
+            session: session.into(),
+            after_seq: 0,
+            cols: 80,
+            rows: 24,
+        },
+    );
+
+    let mut contents = String::new();
+    let mut saw_hook = false;
+    let mut tools = Vec::new();
+    let mut started = false;
+    loop {
+        let frame = server.reply();
+        server.ack = frame.seq;
+        assert_eq!(frame.channel, 12);
+        match frame.body {
+            Message::Event(ServerEvent::TerminalSnapshot { data, .. }) => {
+                contents.push_str(&data);
+                assert!(!started);
+                started = true;
+                server.send(
+                    12,
+                    Message::TerminalWrite {
+                        data: "exec codex \"$(cat \"$FIXTURE_PROMPT\")\"\r".into(),
+                    },
+                );
+            }
+            Message::Event(ServerEvent::TerminalOutput { data, .. }) => contents.push_str(&data),
+            Message::Event(ServerEvent::AgentHook {
+                session: caller,
+                report,
+            }) => {
+                assert_eq!(caller, session);
+                assert_eq!(report.harness, HarnessId::Codex);
+                assert_eq!(
+                    hook_events::event_for(report.harness, &report.payload),
+                    Some(HookEvent::Working)
+                );
+                saw_hook = true;
+            }
+            Message::Event(ServerEvent::AgentTool {
+                session: caller,
+                id,
+                tool,
+                arguments,
+            }) => {
+                assert_eq!(caller, session);
+                let reply = match tool.as_str() {
+                    "lynx_report" => {
+                        assert_eq!(
+                            arguments,
+                            json!({"outcome":"done", "summary":"done from Codex"})
+                        );
+                        "report accepted"
+                    }
+                    "browser_snapshot" => {
+                        assert_eq!(arguments, json!({}));
+                        "browser replied"
+                    }
+                    _ => panic!("unexpected tool: {tool}"),
+                };
+                tools.push(tool);
+                server.send(
+                    12,
+                    Message::AgentToolReply {
+                        id,
+                        result: json!({"content":[{"type":"text","text":reply}]}),
+                    },
+                );
+            }
+            Message::Event(ServerEvent::TerminalExit { code, .. }) => {
+                assert_eq!(code, Some(0), "{contents}");
+                break;
+            }
+            Message::Event(ServerEvent::TerminalError { message, .. }) => panic!("{message}"),
+            _ => {}
+        }
+    }
+    assert!(saw_hook);
+    assert_eq!(tools, ["lynx_report", "browser_snapshot"]);
+    assert!(contents.contains("report accepted"), "{contents}");
+    assert!(contents.contains("browser replied"), "{contents}");
+
+    let changes: TurnChanges = server.rpc(worker_rpc(Operation::EndTurn {
+        begin,
+        window: TurnWindow {
+            started_at: 1,
+            ended_at: 2,
+            shared: false,
+        },
+    }));
+    assert!(changes.files.iter().any(|file| file.path == "worker.txt"));
+    git(&worker, &["add", "worker.txt"]);
+    git(&worker, &["commit", "-qm", "Worker task"]);
+    let message: String = server.rpc(Request::Worktree {
+        checkout: team,
+        operation: Operation::Land { from: checkout },
+    });
+    assert_eq!(message, "merged worker");
+    assert_eq!(
+        fs::read_to_string(root.join("worker.txt")).unwrap(),
+        "worker edit\n"
+    );
+
+    drop(server);
+    let daemon = lynx_pty_daemon::server::daemon_dir(&home.path().join(".lynx-server"));
     if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
         let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
     }

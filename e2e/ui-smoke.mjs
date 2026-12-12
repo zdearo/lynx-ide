@@ -220,8 +220,7 @@ const botConfig = (p) =>
   p.getByRole("dialog", { name: "Configuration", exact: true });
 const followWork = (p) => p.getByRole("button", { name: /^Follow work/ });
 const openBotConfig = async (p) => {
-  await p.getByRole("button", { name: "More options", exact: true }).click();
-  await p.getByRole("menuitem", { name: "Configuration", exact: true }).click();
+  await p.getByRole("button", { name: /^Configuration: / }).click();
   await botConfig(p).waitFor();
 };
 const closeBotConfig = async (p) => {

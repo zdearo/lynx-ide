@@ -262,6 +262,7 @@ export function BotWorkspace({
 
   const scope = useRef<HTMLDivElement>(null);
   const followRef = useRef<HTMLButtonElement>(null);
+  const triggersOpener = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
   const drawerHeading = useRef<HTMLHeadingElement>(null);
   const closeFocus = useRef<string | false | null>(null);
@@ -459,7 +460,14 @@ export function BotWorkspace({
               value="connections"
               className="min-h-0 overflow-y-auto"
             >
-              <BotConnections botId={bot.id} />
+              <BotConnections
+                botId={bot.id}
+                onTriggers={(button) => {
+                  triggersOpener.current = button;
+                  setSettingsFor(subject);
+                  setTriggersFor(subject);
+                }}
+              />
             </TabsContent>
           </Suspense>
         </Tabs>
@@ -596,7 +604,9 @@ export function BotWorkspace({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            menuRef.current?.focus();
+            const opener = triggersOpener.current;
+            triggersOpener.current = null;
+            (opener?.isConnected ? opener : menuRef.current)?.focus();
           }}
         >
           {showingTriggers && bot ? (

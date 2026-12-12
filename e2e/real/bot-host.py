@@ -2,18 +2,21 @@
 """Smoke-test the compiled Linux host mode with disposable loopback fixtures.
 
 Usage: python3 e2e/real/bot-host.py /absolute/path/to/lynx-ide
-No real relay, provider account, network service, or desktop profile is touched.
+No provider account, network service, or desktop profile is touched.
 """
-import http.server
+import hashlib
+import hmac
 import json
 import os
 import pathlib
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
-import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 
 if not sys.platform.startswith("linux") or os.geteuid() == 0:
@@ -66,29 +69,16 @@ print(json.dumps({'type':'stream_event','event':{'delta':{'type':'text_delta','t
 print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':'System report completed.'}))
 """)
     fake.chmod(0o700)
-    requests = []
-    class Relay(http.server.BaseHTTPRequestHandler):
-        def log_message(self, *_): pass
-        def do_GET(self):
-            prefix = f"/v1/hooks/{source}/events?after="
-            assert self.path.startswith(prefix), self.path
-            assert self.headers["Authorization"] == "Bearer " + "a" * 64
-            offset = int(self.path[len(prefix):])
-            requests.append(offset)
-            payload = json.dumps({
-                "replayFloor": 0, "latestId": 1, "events": [] if offset else [{
-                    "id":1, "at":int(time.time()), "event":"webhook.received",
-                    "draft":False,"fork":False, "labels":[], "fixturePrivate":"must-not-reach-provider"
-                }]
-            }).encode()
-            self.send_response(200); self.send_header("Content-Length", str(len(payload))); self.end_headers()
-            self.wfile.write(payload)
-    relay = http.server.HTTPServer(("127.0.0.1", 0), Relay)
-    thread = threading.Thread(target=relay.serve_forever, daemon=True); thread.start()
-    relay_url = f"http://127.0.0.1:{relay.server_port}"
+    secret = "a" * 64
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    local_url = f"http://127.0.0.1:{port}/hooks/{source}"
     private("bot-connections.json", [{
-        "bot":"reporter", "incarnation":owner, "token":"a"*64, "generation":0,
-        "view":{"id":source, "relay":relay_url, "url":f"{relay_url}/hooks/{source}", "kind":"generic", "repo":"", "enabled":True, "tested":True,"recent":[]},
+        "bot":"reporter", "incarnation":owner, "token":secret, "generation":0,
+        "view":{"id":source, "relay":"", "url":local_url, "localUrl":local_url,
+            "kind":"generic", "repo":"", "signingVersion":2,
+            "enabled":True, "tested":True,"recent":[]},
     }])
     db = root / "bot-triggers.sqlite"
     with sqlite3.connect(db) as c:
@@ -128,10 +118,39 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
             (unsupported_job, unsupported_rule, "reporter", owner, revision, json.dumps(event)),
         )
     db.chmod(0o600)
-    env = dict(os.environ, DISPLAY="unused", SSH_AUTH_SOCK=tmp + "/do-not-inherit")
+    env = dict(os.environ, DISPLAY="unused", SSH_AUTH_SOCK=tmp + "/do-not-inherit", LYNX_BOT_WEBHOOK_PORT=str(port))
     cmd = [str(exe), "--bot-host", "serve", "--profile", str(root), "--claude",str(fake)]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     try:
+        for _ in range(100):
+            if p.poll() is not None:
+                raise AssertionError(f"Host exited early: {p.communicate(timeout=1)!r}")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.05):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            raise AssertionError("Host never opened its local receiver")
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        def send(obj, timestamp):
+            data = json.dumps(obj).encode()
+            signed = str(timestamp).encode() + b"." + data
+            signature = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+            req = urllib.request.Request(local_url, data=data, headers={
+                "Content-Type": "application/json",
+                "X-Lynx-Timestamp": str(timestamp),
+                "X-Hub-Signature-256": "sha256=" + signature,
+            })
+            try:
+                with client.open(req, timeout=2) as response:
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+        stamp = int(time.time())
+        delivery = {"event_id": "host-1", "note": "must-not-reach-provider"}
+        assert send(delivery, stamp) == 202
+        assert send(delivery, stamp + 1) == 200, "the same delivery must not run twice"
         done = None
         for _ in range(100):
             time.sleep(.1)
@@ -142,25 +161,19 @@ print(json.dumps({'type':'result','subtype':'success','is_error':False,'result':
                     "SELECT status, conversation, detail FROM jobs WHERE rule = ?",
                     (registered,),
                 ).fetchone()
-            if done and done[0] != "running": break
+            if done and done[0] not in ("queued", "running"): break
         assert done and done[0] == "succeeded" and done[1].startswith("bot:reporter:auto-"), done
         assert (home / "call-count").read_text().splitlines() == ["called"]
         duplicate = subprocess.run(cmd, stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env,timeout=5)
         assert duplicate.returncode == 1 and b"already has a running bot service" in duplicate.stderr, duplicate
-        deadline = time.monotonic() + 8
-        while 1 not in requests and time.monotonic() < deadline:
-            time.sleep(.1)
-        assert 1 in requests, "The host did not advance its persisted relay cursor."
         with sqlite3.connect(db) as c:
             assert c.execute("SELECT count(*) FROM jobs").fetchone() == (2,)
             assert c.execute(
                 "SELECT status, conversation FROM jobs WHERE id = ?", (unsupported_job,)
             ).fetchone() == ("queued", None), "The host claimed work requiring unsupported capabilities."
         assert (home / "call-count").read_text().splitlines() == ["called"]
-        print("CLI host passed: durable job, saved conversation, deduplication, exclusive runner, and unsupported queue isolation.")
+        print("CLI host passed: locally signed webhook, durable job, saved conversation, deduplication, exclusive runner, and unsupported queue isolation.")
     finally:
         if p.poll() is None:
             p.terminate()
             p.wait(timeout=5)
-        relay.shutdown()
-        relay.server_close()

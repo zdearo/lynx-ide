@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { commands, events, type ConnectionView } from "@/bindings";
+import { commands, events, type ConnectionView_Serialize } from "@/bindings";
 import {
   observeBotConnections,
   setBotConnections,
@@ -21,7 +21,7 @@ const disposers = new Set<() => void>();
 let page: EventTarget & { hidden: boolean };
 
 function result(id: string, direct = true) {
-  const view: ConnectionView = {
+  const view: ConnectionView_Serialize = {
     id,
     kind: "generic",
     relay: direct ? "" : "https://relay.example.test",
@@ -144,21 +144,22 @@ describe("connection refresh", () => {
     expect(state("alpha").connections?.[0].id).toBe("visible");
   });
 
-  it("falls back more slowly for healthy direct sources and keeps identical rows stable", async () => {
-    list.mockImplementation(async (bot) => result(bot, bot === "direct"));
-    observe("direct");
-    observe("relay");
+  it("falls back slowly for healthy local sources and keeps identical rows stable", async () => {
+    list.mockImplementation(async (bot) => result(bot));
+    observe("alpha");
+    observe("beta");
     await advance();
-    const relayState = state("relay");
+    const betaState = state("beta");
     await advance(5_000);
-    expect(list.mock.calls.map(([bot]) => bot)).toEqual([
-      "direct",
-      "relay",
-      "relay",
-    ]);
-    expect(state("relay")).toBe(relayState);
+    expect(list.mock.calls.map(([bot]) => bot)).toEqual(["alpha", "beta"]);
     await advance(25_000);
-    expect(list.mock.calls.filter(([bot]) => bot === "direct")).toHaveLength(2);
+    expect(list.mock.calls.map(([bot]) => bot)).toEqual([
+      "alpha",
+      "beta",
+      "alpha",
+      "beta",
+    ]);
+    expect(state("beta")).toBe(betaState);
   });
 
   it("unsubscribes even if listener registration finishes after unmount", async () => {

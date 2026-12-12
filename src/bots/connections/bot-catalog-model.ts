@@ -6,12 +6,33 @@ export type AppProvider = (typeof appProviders)[number];
 export const connectionCatalog = [...appProviders, "webhook"] as const;
 export type CatalogEntry = (typeof connectionCatalog)[number];
 
-export function findConnections(query: string): CatalogEntry[] {
+function matches(
+  query: string,
+  entry: { label: string; summary: string; aliases: string },
+) {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return connectionCatalog.filter((entry) => {
-    const { label, summary, aliases } = botCatalog.providers[entry];
-    const searchable = `${label} ${summary} ${aliases}`.toLowerCase();
-    return words.every((word) => searchable.includes(word));
+  const { label, summary, aliases } = entry;
+  const searchable = `${label} ${summary} ${aliases}`.toLowerCase();
+  return words.every((word) => searchable.includes(word));
+}
+
+export function findConnections(query: string): CatalogEntry[] {
+  return connectionCatalog.filter((entry) =>
+    matches(query, botCatalog.providers[entry]),
+  );
+}
+
+const receivers = ["githubEvents", "github", "generic"] as const;
+export function findReceivers(query: string) {
+  return receivers.filter((kind) => {
+    const entry =
+      kind === "generic"
+        ? botCatalog.providers.webhook
+        : botCatalog.receivers[kind];
+    return matches(query, {
+      ...entry,
+      aliases: entry.aliases + " webhook webhooks",
+    });
   });
 }
 

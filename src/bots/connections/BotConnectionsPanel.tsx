@@ -23,15 +23,18 @@ import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import { DeliveryList } from "@/bots/connections/DeliveryList";
 import { GitHubRepositoryPicker } from "@/bots/connections/GitHubRepositoryPicker";
 import { GitHubLink } from "@/bots/connections/GitHubLink";
+import {
+  loadPublicOrigin,
+  normalizePublicOrigin,
+  publicCopyUrl,
+  savePublicOrigin,
+} from "@/bots/connections/public-origin";
 import { SecretCopy } from "@/bots/connections/SecretCopy";
 import {
   setBotConnections,
   useBotConnections,
 } from "@/bots/connections/bot-connections-store";
-import type {
-  AppProvider,
-  CatalogEntry,
-} from "@/bots/connections/bot-catalog-model";
+import type { AppProvider } from "@/bots/connections/bot-catalog-model";
 import { useBotCatalog } from "@/bots/connections/use-bot-catalog";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
@@ -50,13 +53,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -71,13 +67,30 @@ function ask(botId: string, request: ConnectionAction) {
   return unwrap(commands.botsConnections(botId, request));
 }
 
+function isLegacy(item: ConnectionView) {
+  return item.needsReconfiguration || !item.localUrl;
+}
+
 function nameOf(item: ConnectionView) {
   if (item.kind === "githubEvents") return githubEvents.name(item.repo);
+  if (item.kind === "github") return item.repo || text.github;
   return item.localUrl ? text.direct : item.repo || text.generic;
 }
 
 function statusOf(item: ConnectionView) {
+  if (isLegacy(item)) return "needsReconfiguration";
   return item.enabled ? "active" : item.tested ? "paused" : "needsTest";
+}
+
+function connectionHint(item: ConnectionView) {
+  if (item.needsRepositoryAccess) return text.repositoryAccessMissingHint;
+  if (isLegacy(item)) return text.legacyHint;
+  if (item.shared) return item.enabled ? text.sharedHint : text.sharedPaused;
+  if (item.enabled) return text.activeHint;
+  if (!item.tested) return text.untestedHint;
+  return item.recent.some((entry) => entry.kind === "received")
+    ? text.pausedHint
+    : text.verifiedHint;
 }
 
 function ConnectionStatus({ item }: { item: ConnectionView }) {
@@ -88,7 +101,9 @@ function ConnectionStatus({ item }: { item: ConnectionView }) {
         aria-hidden="true"
         className={cn(
           "size-1.5 rounded-full",
-          status === "active" ? "bg-live" : "border border-muted-foreground",
+          status === "active" && !item.needsRepositoryAccess && !isLegacy(item)
+            ? "bg-live"
+            : "border border-muted-foreground",
         )}
       />
       {item.needsRepositoryAccess
@@ -98,16 +113,19 @@ function ConnectionStatus({ item }: { item: ConnectionView }) {
   );
 }
 
-export function BotConnectionsPanel({ botId }: { botId: string }) {
-  return <ConnectionWorkspace key={botId} botId={botId} />;
+type PanelProps = {
+  botId: string;
+  onTriggers: (button: HTMLButtonElement) => void;
+};
+export function BotConnectionsPanel(props: PanelProps) {
+  return <ConnectionWorkspace key={props.botId} {...props} />;
 }
 
-function ConnectionWorkspace({ botId }: { botId: string }) {
+function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
   const { connections, unavailable: loadProblem } = useBotConnections(botId);
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const [kind, setKind] = useState<ConnectionKind | null>(null);
-  const [delivery, setDelivery] = useState<"direct" | "relay">("direct");
   const [repo, setRepo] = useState("");
   const [reusable, setReusable] = useState<{
     repo: string;
@@ -116,7 +134,6 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const [lookupBusy, setLookupBusy] = useState(false);
   const [newWebhook, setNewWebhook] = useState(false);
   const lookup = useRef(0);
-  const direct = kind === "generic" && delivery === "direct";
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [appProvider, setAppProvider] = useState<AppProvider | null>(null);
   const catalog = useBotCatalog(botId);
@@ -124,10 +141,12 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const githubGrants =
     assigned.find((item) => item.provider === "github")?.grants ?? [];
   const currentReusable = reusable?.repo === repo ? reusable?.rows : undefined;
-  const showRelaySetup =
+  const showCreateSetup =
     kind !== "githubEvents" ||
     (!!currentReusable && (!currentReusable.length || newWebhook));
   const total = (connections?.length ?? 0) + assigned.length;
+  const [publicOrigin, setPublicOrigin] = useState(loadPublicOrigin);
+  const [originDraft, setOriginDraft] = useState(publicOrigin);
   const [secret, setSecret] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"remove" | "rotate">();
   const [selected, setSelected] = useState<string>();
@@ -135,16 +154,20 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
   const title = useRef<HTMLHeadingElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
   const catalogOpener = useRef<HTMLButtonElement>(null);
-  const relayHeader = useRef<HTMLHeadingElement>(null);
+  const formHeader = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    if (kind) relayHeader.current?.focus();
+    if (kind) formHeader.current?.focus();
   }, [kind]);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const inFlight = useRef(false);
   const current = connections?.find((item) => item.id === selected);
+  const currentCopyUrl = current?.localUrl
+    ? publicCopyUrl(publicOrigin, current.localUrl, current.url)
+    : undefined;
   const showSetup = setupOpen || secret !== null;
 
   function openConnection(id: string) {
+    setOriginDraft(publicOrigin);
     setSelected(id);
     setProblem("");
     setSecret(null);
@@ -177,8 +200,6 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
       setBotConnections(botId, result.connections);
       if (
         request.action === "create" ||
-        request.action === "createDirect" ||
-        request.action === "createGitHubEvents" ||
         request.action === "attachGitHubEvents"
       ) {
         const created = result.connections.filter(
@@ -212,34 +233,44 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     event.preventDefault();
     if (!kind) return;
     const values = new FormData(event.currentTarget);
-    if (kind === "githubEvents") {
-      if (!githubGrants.some((grant) => grant.id === repo) || !showRelaySetup)
-        return;
-      void run({
-        action: "createGitHubEvents",
-        relay: String(values.get("relay") ?? "").trim(),
-        token: String(values.get("token") ?? "").trim(),
-        repositoryId: repo,
-      });
+    if (
+      kind === "githubEvents" &&
+      (!githubGrants.some((grant) => grant.id === repo) || !showCreateSetup)
+    )
+      return;
+    const origin = normalizePublicOrigin(
+      String(values.get("publicOrigin") ?? ""),
+    );
+    if (origin === null) {
+      setProblem(text.publicOriginInvalid);
       return;
     }
-    if (direct) {
-      void run({
-        action: "createDirect",
-        publicOrigin: String(values.get("publicOrigin") ?? "").trim(),
-      });
-      return;
+    if (origin) {
+      setPublicOrigin(origin);
+      savePublicOrigin(origin);
     }
     void run({
       action: "create",
-      relay: String(values.get("relay") ?? "").trim(),
-      token: String(values.get("token") ?? "").trim(),
       kind,
-      repo: String(values.get("repo") ?? "").trim(),
+      repo: kind === "github" ? String(values.get("repo") ?? "").trim() : "",
+      repositoryId: kind === "githubEvents" ? repo : "",
+      publicOrigin: origin,
     });
   }
 
+  function saveOrigin() {
+    const origin = normalizePublicOrigin(originDraft);
+    if (origin === null) {
+      setProblem(text.publicOriginInvalid);
+      return;
+    }
+    setPublicOrigin(origin);
+    savePublicOrigin(origin);
+    setProblem("");
+  }
+
   function openForm(value: ConnectionKind) {
+    setOriginDraft(publicOrigin);
     setRepo("");
     setNewWebhook(false);
     setReusable(undefined);
@@ -277,13 +308,12 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
     }
   }
 
-  function chooseCatalogEntry(value: CatalogEntry) {
+  function chooseCatalogEntry(value: AppProvider) {
     setCatalogOpen(true);
     setProblem("");
     catalog.clearProblem();
-    setAppProvider(value === "webhook" ? null : value);
-    setKind(value === "webhook" ? "generic" : null);
-    setDelivery("direct");
+    setAppProvider(value);
+    setKind(null);
   }
 
   return (
@@ -407,44 +437,52 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </div>
             )
           ) : (
-            <ul
-              aria-label={text.list}
-              className="min-w-0 divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
-            >
-              {connections.map((item) => {
-                const Icon =
-                  item.kind !== "generic" ? GithubLogoIcon : WebhooksLogoIcon;
-                return (
-                  <li key={item.id} className="min-w-0">
-                    <button
-                      ref={(element) => {
-                        if (element) rows.current.set(item.id, element);
-                        else rows.current.delete(item.id);
-                      }}
-                      type="button"
-                      className="flex w-full min-w-0 items-center gap-2 rounded-md p-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
-                      onClick={() => openConnection(item.id)}
-                    >
-                      <Icon
-                        aria-hidden="true"
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                      <span
-                        className="min-w-0 flex-1 truncate text-nested font-medium"
-                        title={nameOf(item)}
+            <section className="grid min-w-0 gap-1.5">
+              <h4 className={hint}>{text.incoming}</h4>
+              <ul
+                aria-label={text.list}
+                className="min-w-0 divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+              >
+                {connections.map((item) => {
+                  const Icon =
+                    item.kind !== "generic" ? GithubLogoIcon : WebhooksLogoIcon;
+                  return (
+                    <li key={item.id} className="min-w-0">
+                      <button
+                        ref={(element) => {
+                          if (element) rows.current.set(item.id, element);
+                          else rows.current.delete(item.id);
+                        }}
+                        type="button"
+                        className="flex w-full min-w-0 items-center gap-2 rounded-md p-2.5 text-left hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+                        onClick={() => openConnection(item.id)}
                       >
-                        {nameOf(item)}
-                      </span>
-                      <ConnectionStatus item={item} />
-                      <CaretRightIcon
-                        aria-hidden="true"
-                        className="size-3 shrink-0 text-muted-foreground"
-                      />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                        <Icon
+                          aria-hidden="true"
+                          className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <span
+                          className="grid min-w-0 flex-1 gap-0.5 text-nested font-medium"
+                          title={nameOf(item)}
+                        >
+                          <span className="truncate">{nameOf(item)}</span>
+                          <span className="truncate text-meta font-normal text-muted-foreground">
+                            {item.kind === "github" && text.ciOnly + " · "}
+                            {item.localUrl ? text.localUrl : text.legacy} ·{" "}
+                            {item.id.slice(-6)}
+                          </span>
+                        </span>
+                        <ConnectionStatus item={item} />
+                        <CaretRightIcon
+                          aria-hidden="true"
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           )}
         </div>
       ) : (
@@ -474,7 +512,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 </TooltipIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-44">
-                {!current.shared && (
+                {!current.shared && !isLegacy(current) && (
                   <DropdownMenuItem onSelect={() => setConfirm("rotate")}>
                     {text.rotate}
                   </DropdownMenuItem>
@@ -490,21 +528,10 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
           </header>
           <div className="grid min-w-0 gap-4 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-2.5">
-              <p className={hint}>
-                {current.needsRepositoryAccess
-                  ? text.repositoryAccessMissingHint
-                  : current.shared
-                    ? text.sharedHint
-                    : current.enabled
-                      ? text.activeHint
-                      : current.tested
-                        ? text.pausedHint
-                        : current.localUrl
-                          ? text.directUntestedHint
-                          : text.untestedHint}
-              </p>
+              <p className={hint}>{connectionHint(current)}</p>
               {current.shared ||
-              current.needsRepositoryAccess ? null : current.tested ? (
+              current.needsRepositoryAccess ||
+              !current.localUrl ? null : current.tested ? (
                 <Button
                   size="xs"
                   variant={current.enabled ? "outline" : "default"}
@@ -529,6 +556,19 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 </Button>
               )}
             </div>
+            {current.enabled &&
+              !current.needsRepositoryAccess &&
+              !isLegacy(current) &&
+              current.kind !== "github" && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  onClick={(event) => onTriggers(event.currentTarget)}
+                >
+                  {text.triggers}
+                </Button>
+              )}
             {(problem || loadProblem) && (
               <p role="alert" className="text-meta text-destructive">
                 {problem || text.listError}
@@ -553,7 +593,11 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </button>
               {showSetup && (
                 <div className="grid min-w-0 gap-2.5 border-t border-sidebar-border p-2.5">
-                  {(current.kind !== "generic" || current.localUrl) && (
+                  {isLegacy(current) ? (
+                    <p className={hint}>{text.legacyHint}</p>
+                  ) : current.shared ? (
+                    <p className={hint}>{text.sharedSetup}</p>
+                  ) : (
                     <p className={hint}>
                       {current.kind === "githubEvents"
                         ? githubEvents.setup
@@ -562,21 +606,57 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                           : text.directSetup}
                     </p>
                   )}
-                  <SecretCopy
-                    label={current.localUrl ? text.localUrl : text.url}
-                    copyLabel={
-                      current.localUrl ? text.copyLocalUrl : text.copyUrl
-                    }
-                    value={current.localUrl ?? current.url}
-                  />
-                  {current.localUrl && current.localUrl !== current.url && (
-                    <SecretCopy
-                      label={text.publicUrl}
-                      copyLabel={text.copyPublicUrl}
-                      value={current.url}
-                    />
+                  {current.localUrl && (
+                    <>
+                      <SecretCopy
+                        label={text.localUrl}
+                        copyLabel={text.copyLocalUrl}
+                        value={current.localUrl}
+                      />
+                      {currentCopyUrl &&
+                        currentCopyUrl !== current.localUrl && (
+                          <SecretCopy
+                            label={text.publicUrl}
+                            copyLabel={text.copyPublicUrl}
+                            value={currentCopyUrl}
+                          />
+                        )}
+                      <div className="grid gap-1">
+                        <label
+                          htmlFor="public-origin-edit"
+                          className="text-nested"
+                        >
+                          {text.publicOrigin}
+                        </label>
+                        <div className="flex gap-1">
+                          <Input
+                            id="public-origin-edit"
+                            aria-describedby="public-origin-edit-hint"
+                            type="url"
+                            autoComplete="off"
+                            spellCheck={false}
+                            placeholder={text.publicOriginPlaceholder}
+                            value={originDraft}
+                            onChange={(event) =>
+                              setOriginDraft(event.target.value)
+                            }
+                          />
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={saveOrigin}
+                          >
+                            {text.publicOriginSave}
+                          </Button>
+                        </div>
+                        <p id="public-origin-edit-hint" className={hint}>
+                          {text.publicOriginHint}
+                        </p>
+                      </div>
+                    </>
                   )}
-                  {current.kind === "generic" && (
+                  {current.kind === "generic" && current.localUrl && (
                     <div className="grid gap-1">
                       <p className={hint}>
                         {current.signingVersion === 2
@@ -587,6 +667,9 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                         <p className={hint}>{text.genericEventIdHint}</p>
                       )}
                     </div>
+                  )}
+                  {!secret && !current.shared && current.localUrl && (
+                    <p className={hint}>{text.lostSecret}</p>
                   )}
                   {secret && (
                     <div className="grid min-w-0 gap-1.5">
@@ -613,6 +696,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     )}
                     {current.tested &&
                       !current.shared &&
+                      !isLegacy(current) &&
                       !current.needsRepositoryAccess && (
                         <Button
                           size="xs"
@@ -642,10 +726,18 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                   <ArrowClockwiseIcon />
                 </TooltipIconButton>
               </div>
+              {current.enabled &&
+                !current.recent.some((entry) => entry.kind === "received") && (
+                  <p className={hint}>
+                    {current.kind === "generic"
+                      ? text.waiting
+                      : text.waitingGitHub}
+                  </p>
+                )}
               {current.recent.length > 0 ? (
                 <DeliveryList view={current} />
               ) : (
-                <p className={hint}>{text.noDeliveries}</p>
+                !current.enabled && <p className={hint}>{text.noDeliveries}</p>
               )}
             </section>
           </div>
@@ -674,7 +766,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
             <>
               <DialogHeader>
                 <DialogTitle
-                  ref={relayHeader}
+                  ref={formHeader}
                   tabIndex={-1}
                   className="outline-none"
                 >
@@ -689,9 +781,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     ? githubEvents.hint
                     : kind === "github"
                       ? text.githubHint
-                      : direct
-                        ? text.directHint
-                        : text.genericHint}
+                      : text.directHint}
                 </DialogDescription>
               </DialogHeader>
               <form className="grid min-w-0 gap-3" onSubmit={create}>
@@ -752,7 +842,7 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                               >
                                 <PlugsConnectedIcon />
                                 <span className="truncate">
-                                  {text.useWebhook(source.relay)}
+                                  {text.useWebhook}
                                 </span>
                               </Button>
                             ))}
@@ -800,74 +890,33 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                     />
                   </label>
                 )}
-                {kind === "generic" && (
-                  <div className="grid gap-1">
-                    <label htmlFor="webhook-delivery" className="text-nested">
-                      {text.webhookDelivery}
-                    </label>
-                    <Select
-                      value={delivery}
-                      onValueChange={(value) => {
-                        setDelivery(value === "relay" ? "relay" : "direct");
-                        setProblem("");
-                      }}
-                    >
-                      <SelectTrigger id="webhook-delivery" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="direct">{text.direct}</SelectItem>
-                        <SelectItem value="relay">
-                          {text.existingRelay}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-                {direct ? (
-                  <label className="grid gap-1 text-nested">
-                    {text.publicOrigin}
-                    <Input
-                      name="publicOrigin"
-                      type="url"
-                      autoComplete="off"
-                      spellCheck={false}
-                      placeholder={text.publicOriginPlaceholder}
-                    />
-                    <span className={hint}>{text.publicOriginHint}</span>
-                  </label>
-                ) : (
-                  showRelaySetup && (
-                    <>
-                      {kind === "githubEvents" && !!currentReusable?.length && (
-                        <h3 className="text-nested font-medium">
-                          {text.newWebhook}
-                        </h3>
-                      )}
-                      <label className="grid gap-1 text-nested">
-                        {text.relay}
-                        <Input
-                          name="relay"
-                          type="url"
-                          autoComplete="off"
-                          placeholder={text.relayPlaceholder}
-                          required
-                        />
+                {showCreateSetup && (
+                  <>
+                    {kind === "githubEvents" && !!currentReusable?.length && (
+                      <h3 className="text-nested font-medium">
+                        {text.newWebhook}
+                      </h3>
+                    )}
+                    <div className="grid gap-1">
+                      <label htmlFor="public-origin" className="text-nested">
+                        {text.publicOrigin}
                       </label>
-                      <label className="grid gap-1 text-nested">
-                        {text.token}
-                        <Input
-                          name="token"
-                          type="password"
-                          autoComplete="off"
-                          required
-                          minLength={64}
-                          maxLength={64}
-                        />
-                        <span className={hint}>{text.tokenHint}</span>
-                      </label>
-                    </>
-                  )
+                      <Input
+                        id="public-origin"
+                        aria-describedby="public-origin-hint"
+                        name="publicOrigin"
+                        type="url"
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={text.publicOriginPlaceholder}
+                        value={originDraft}
+                        onChange={(event) => setOriginDraft(event.target.value)}
+                      />
+                      <p id="public-origin-hint" className={hint}>
+                        {text.publicOriginHint}
+                      </p>
+                    </div>
+                  </>
                 )}
                 {problem && (
                   <p role="alert" className="text-meta text-destructive">
@@ -877,13 +926,28 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 <DialogFooter className="mt-1">
                   <Button
                     type="button"
+                    variant="ghost"
+                    className="sm:mr-auto"
+                    disabled={busy}
+                    onClick={() => {
+                      lookup.current++;
+                      setLookupBusy(false);
+                      setProblem("");
+                      setKind(null);
+                    }}
+                  >
+                    <ArrowLeftIcon />
+                    {text.backToCatalog}
+                  </Button>
+                  <Button
+                    type="button"
                     variant="outline"
                     disabled={busy}
                     onClick={closeForm}
                   >
                     {text.cancel}
                   </Button>
-                  {showRelaySetup && (
+                  {showCreateSetup && (
                     <Button type="submit" disabled={busy}>
                       {text.createPaused}
                     </Button>
@@ -901,11 +965,14 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
                 catalog.clearProblem();
               }}
               onClose={closeForm}
-              onGithubRelay={() => openForm("github")}
+              onGithubCi={() => openForm("github")}
               onGithubEvents={() => openForm("githubEvents")}
             />
           ) : (
-            <BotConnectorCatalog onSelect={chooseCatalogEntry} />
+            <BotConnectorCatalog
+              onSelect={chooseCatalogEntry}
+              onWebhook={openForm}
+            />
           )}
         </DialogContent>
       </Dialog>
@@ -921,14 +988,14 @@ function ConnectionWorkspace({ botId }: { botId: string }) {
               </DialogTitle>
               <DialogDescription>
                 {confirm === "rotate"
-                  ? current.localUrl && current.signingVersion !== 2
+                  ? current.kind === "generic" &&
+                    current.localUrl &&
+                    current.signingVersion !== 2
                     ? text.rotateToTimestampHint
                     : text.rotateHint
                   : current.shared
                     ? text.removeSharedHint
-                    : current.localUrl
-                      ? text.directRemoveHint
-                      : text.removeHint}
+                    : text.removeHint}
               </DialogDescription>
             </DialogHeader>
             {problem && (

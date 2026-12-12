@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { browserSignInUrl, findConnections } from "./bot-catalog-model";
+import {
+  browserSignInUrl,
+  findConnections,
+  findReceivers,
+} from "./bot-catalog-model";
 
 describe("Bot connection catalog", () => {
   it("limits the choices to the three contracted apps and signed custom delivery", () => {
@@ -18,6 +22,14 @@ describe("Bot connection catalog", () => {
     expect(findConnections("LINEAR")).toEqual(["linear"]);
     expect(findConnections("exception")).toEqual(["sentry"]);
     expect(findConnections("signed incoming")).toEqual(["webhook"]);
+  });
+
+  it("separates trigger sources from CI notifications and custom senders", () => {
+    expect(findReceivers("github webhook")).toEqual(["githubEvents", "github"]);
+    expect(findReceivers("pr triggers")).toEqual(["githubEvents"]);
+    expect(findReceivers("ci alerts")).toEqual(["github"]);
+    expect(findReceivers("custom signed")).toEqual(["generic"]);
+    expect(findReceivers("sentry")).toEqual([]);
   });
 
   it("only accepts provider-owned HTTPS for opening the browser", () => {

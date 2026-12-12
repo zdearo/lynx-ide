@@ -31,7 +31,7 @@ dist-ssr
 # Cloudflare Wrangler local state
 .wrangler
 
-# Python bytecode from the webhook relay and local harnesses
+# Python bytecode from local harnesses
 __pycache__/
 
 # Impeccable: keep the durable surface briefs, drop generated artifacts

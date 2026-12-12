@@ -22,40 +22,51 @@ export const botsCopy = {
       back: "Back to connections",
       generic: "Signed webhook",
       github: "GitHub",
-      addGitHub: "Connect GitHub",
+      addGitHub: "Add GitHub CI webhook",
       addWebhook: "Add signed webhook",
       githubHint: "Send failed workflow runs from one repository to Activity.",
-      genericHint: "Send signed events from another service to Activity.",
-      webhookDelivery: "Delivery",
-      direct: "Direct webhook",
+      direct: "Local webhook",
       directHint:
         "Runs on the same machine as this bot. For external events, use your own HTTPS tunnel or reverse proxy.",
       directSetup:
-        "Send signed JSON to the local URL to test. To receive events from outside this machine, forward only this route through your own HTTPS tunnel or proxy.",
-      directUntestedHint: "Send a local test before enabling this webhook.",
-      directRemoveHint: "The endpoint will stop accepting deliveries.",
+        "Send a signed test to the local URL. To receive events from outside this machine, forward only this route through your own HTTPS tunnel or proxy, without changing the body or signing headers.",
+      legacy: "Former relay webhook",
+      legacyHint:
+        "This webhook used the former relay, which Lynx no longer contacts, so it cannot receive events. Remove it, create a new local webhook, and update the sender with the new URL and secret.",
       localUrl: "Local URL",
       publicUrl: "Public URL",
       publicOrigin: "Public HTTPS origin (optional)",
       publicOriginPlaceholder: "https://hooks.example.com",
       publicOriginHint:
-        "Used only to build the URL to copy. Lynx does not publish it.",
-      existingRelay: "External relay",
-      relay: "Relay URL",
-      relayPlaceholder: "https://relay.example.com",
-      token: "Relay admin key",
-      tokenHint: "Used to set up the connection, then discarded.",
+        "Set once and reused for every webhook URL to copy. Lynx only builds the copy URL from it; it does not publish anything. A connection created with its own origin keeps that origin while this is empty.",
+      publicOriginSave: "Save",
+      publicOriginInvalid:
+        "Enter an HTTPS origin without a path, query or credentials, or leave it empty.",
+      incoming: "Incoming webhooks",
+      ciOnly: "CI alerts only",
+      backToCatalog: "Back",
+      triggers: "Configure triggers",
+      verifiedHint:
+        "Test passed. Finish setup with the sender, then enable delivery. Events sent while paused are ignored.",
+      waiting: "Waiting for a sender event. Tests do not trigger the bot.",
+      waitingGitHub:
+        "Check deliveries in GitHub after a matching event. A ping or a local test does not confirm event delivery.",
+      lostSecret:
+        "Need a new secret? Choose Manage connection → Rotate secret, then update the sender.",
+      sharedSetup: "The owner manages this endpoint and its signing secret.",
       repo: "GitHub repository",
       repoPlaceholder: "owner/repository",
       repositoryAccessMissing: "Access removed",
       repositoryAccessMissingHint:
         "This webhook cannot start this bot without its original repository grant.",
+      sharedPaused:
+        "This webhook is shared. Its owner must enable delivery before this bot can receive events.",
       sharedHint:
         "This webhook is shared. Configure which events wake this bot in Triggers.",
       reuseWebhook: "Use an existing webhook",
       reuseHint:
         "Reuse the same receiver. This bot keeps its own triggers and filters.",
-      useWebhook: (relay: string) => `Use webhook on ${relay}`,
+      useWebhook: "Use this webhook",
       loadingWebhooks: "Looking for webhooks on this Lynx host…",
       retryWebhooks: "Retry loading webhooks",
       grantBeforeWebhook:
@@ -70,13 +81,14 @@ export const botsCopy = {
         active: "Active",
         paused: "Paused",
         needsTest: "Needs test",
+        needsReconfiguration: "Needs reconfiguration",
       },
       activeHint: "Events appear in Activity.",
       pausedHint: "No new events are delivered while paused.",
-      untestedHint: "Test the relay before enabling this connection.",
+      untestedHint: "Send a local test before enabling this webhook.",
       setup: "Webhook setup",
       githubSetup:
-        "Add a webhook using the URL and secret below. Choose application/json and Workflow runs.",
+        "In GitHub, choose Add webhook. Paste the Payload URL and Secret, set Content type to application/json and select Workflow runs. Only failed runs appear in Activity.",
       genericLegacySetup:
         "POST JSON and sign the raw body with HMAC-SHA256 in X-Hub-Signature-256.",
       genericTimestampSetup:
@@ -89,7 +101,8 @@ export const botsCopy = {
       copyPublicUrl: "Copy public URL",
       secret: "Signing secret",
       copySecret: "Copy signing secret",
-      secretHint: "Shown once. Copy it before closing this setup.",
+      secretHint:
+        "Copy this now. Closing setup or leaving this view hides the secret permanently.",
       hide: "Hide secret",
       test: "Send test",
       enable: "Enable",
@@ -104,7 +117,7 @@ export const botsCopy = {
         "The old secret stops working and the connection pauses. Update your sender to include a signed timestamp before enabling it again.",
       confirmRemove: "Remove this connection?",
       removeHint:
-        "The webhook and its delivery history will be removed from the relay.",
+        "The endpoint will stop accepting deliveries and its delivery history will be removed.",
       deliveries: "Recent deliveries",
       noDeliveries: "No deliveries yet.",
       copied: "Copied",

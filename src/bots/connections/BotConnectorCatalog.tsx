@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { CaretRightIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 
+import type { ConnectionKind } from "@/bindings";
 import { BotConnectorMark } from "@/bots/connections/BotConnectorMark";
 import {
   findConnections,
-  type CatalogEntry,
+  findReceivers,
+  type AppProvider,
 } from "@/bots/connections/bot-catalog-model";
 import {
   DialogDescription,
@@ -19,12 +21,15 @@ const choiceStyles =
 
 export function BotConnectorCatalog({
   onSelect,
+  onWebhook,
 }: {
-  onSelect: (value: CatalogEntry) => void;
+  onWebhook: (kind: ConnectionKind) => void;
+  onSelect: (value: AppProvider) => void;
 }) {
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => search.current?.focus(), []);
+  const receivers = findReceivers(query);
   const matches = findConnections(query);
   const apps = matches.filter((value) => value !== "webhook");
 
@@ -91,39 +96,50 @@ export function BotConnectorCatalog({
             </ul>
           </section>
         )}
-        {matches.includes("webhook") && (
+        {receivers.length > 0 && (
           <section aria-label={text.events} className="grid gap-2">
             <h3 className="text-meta font-medium text-muted-foreground">
               {text.events}
             </h3>
-            <ul>
-              <li className="min-w-0">
-                <button
-                  type="button"
-                  className={`${choiceStyles} flex items-center gap-3 p-3`}
-                  onClick={() => onSelect("webhook")}
-                >
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
-                    <BotConnectorMark entry="webhook" className="size-5" />
-                  </span>
-                  <span className="grid min-w-0 flex-1 gap-0.5">
-                    <span className="text-ui font-medium">
-                      {text.providers.webhook.label}
-                    </span>
-                    <span className="text-meta text-muted-foreground">
-                      {text.providers.webhook.summary}
-                    </span>
-                  </span>
-                  <CaretRightIcon
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                </button>
-              </li>
+            <ul className="grid gap-1.5">
+              {receivers.map((kind) => {
+                const custom = kind === "generic";
+                const entry = custom
+                  ? text.providers.webhook
+                  : text.receivers[kind];
+                return (
+                  <li key={kind} className="min-w-0">
+                    <button
+                      type="button"
+                      className={`${choiceStyles} flex items-center gap-3 p-3`}
+                      onClick={() => onWebhook(kind)}
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+                        <BotConnectorMark
+                          entry={custom ? "webhook" : "github"}
+                          className="size-5"
+                        />
+                      </span>
+                      <span className="grid min-w-0 flex-1 gap-0.5">
+                        <span className="text-ui font-medium">
+                          {entry.label}
+                        </span>
+                        <span className="text-meta text-muted-foreground">
+                          {entry.summary}
+                        </span>
+                      </span>
+                      <CaretRightIcon
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
-        {matches.length === 0 && (
+        {!apps.length && !receivers.length && (
           <p role="status" className="py-3 text-nested text-muted-foreground">
             {text.noResults}
           </p>

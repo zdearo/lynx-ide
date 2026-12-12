@@ -123,7 +123,7 @@ describe("account connections and bot permissions", () => {
             onBack={vi.fn()}
             onClose={vi.fn()}
             onGithubEvents={vi.fn()}
-            onGithubRelay={vi.fn()}
+            onGithubCi={vi.fn()}
           />
         </Dialog>
       </TooltipProvider>,

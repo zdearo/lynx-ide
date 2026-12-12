@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the native direct webhook without a desktop, relay, or provider credentials."""
+"""Exercise the native direct webhook without a desktop or provider credentials."""
 
 import hashlib
 import hmac

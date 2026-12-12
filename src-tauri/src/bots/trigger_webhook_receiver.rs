@@ -169,6 +169,11 @@ async fn handle(
             },
         };
         let probe = parts.headers.get(TEST).is_some_and(|v| v == "1");
+        let github_event = parts
+            .headers
+            .get("x-github-event")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let body = match Limited::new(body, BODY).collect().await {
             Ok(body) => body,
             Err(error) if error.is::<LengthLimitError>() => return StatusCode::PAYLOAD_TOO_LARGE,
@@ -201,11 +206,14 @@ async fn handle(
                 return StatusCode::SERVICE_UNAVAILABLE;
             };
             triggers.receive_direct(
-                &id,
-                &signature,
-                timestamp.as_deref(),
-                &bytes,
-                probe,
+                &super::bot_triggers::DirectDelivery {
+                    id: &id,
+                    signed: &signature,
+                    timestamp: timestamp.as_deref(),
+                    body: &bytes,
+                    probe,
+                    github_event: github_event.as_deref(),
+                },
                 &*admit,
             )
         })
@@ -297,7 +305,7 @@ pub(super) fn verifies(
 }
 
 fn key(secret: &str) -> hmac::Key {
-    // Same convention as the relay and GitHub: use the displayed text as UTF-8, not decoded hex.
+    // Same convention as GitHub: use the displayed text as UTF-8, not decoded hex.
     hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes())
 }
 

@@ -36,6 +36,7 @@ jobs:
       - run: bun scripts/distribution/docs.mjs
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DOCS_TOKEN }}
+          DOCS_KEY_ID: ${{ secrets.CLOUDFLARE_DOCS_KEY_ID }}
+          DOCS_TOKEN: ${{ secrets.CLOUDFLARE_DOCS_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: bash scripts/distribution/publish-docs.sh latest

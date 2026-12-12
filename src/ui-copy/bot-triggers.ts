@@ -32,8 +32,6 @@ export const botTriggers = {
     "All available sources are paused. Enable a source under Connections before enabling a trigger.",
   sourceUnavailable: "Source unavailable",
   sourcePaused: "Source paused",
-  projectionCleanupPending:
-    "A webhook rule was stopped. Lynx will retry removing its old field settings from the relay.",
   selectedSourcePaused:
     "Enable this source under Connections before enabling the trigger.",
   active: "Enabled",
@@ -129,7 +127,7 @@ export const botTriggers = {
     create: "Add GitHub event webhook",
     hint: "Receive signed pull request and failed workflow events from one GitHub repository. Add a trigger to decide what the bot does with them.",
     setup:
-      "Add a webhook using the URL and secret below. Choose application/json and subscribe to Pull requests and Workflow runs. Then add a trigger under this bot’s Configuration.",
+      "In GitHub, choose Add webhook. Paste the Payload URL and Secret, set Content type to application/json and select Pull requests and Workflow runs. Enable delivery here, then configure a trigger.",
     delivery: "GitHub event received",
     name: (repo: string) => `${repo} · GitHub events`,
   },

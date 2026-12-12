@@ -1,5 +1,5 @@
 export const botCatalog = {
-  title: "Connect an app",
+  title: "Add connection",
   description:
     "Choose what this bot can use or what can send events to its Activity.",
   search: "Search connections",
@@ -7,7 +7,19 @@ export const botCatalog = {
   apps: "Apps",
   current: "App accounts",
   mixed: "Connect an account or set up an incoming webhook.",
-  events: "Events",
+  events: "Incoming webhooks",
+  receivers: {
+    githubEvents: {
+      label: "Pull requests and failed workflows",
+      summary: "GitHub · Run bot triggers with repository access",
+      aliases: "pr ci event automation actions triggers",
+    },
+    github: {
+      label: "Failed workflow alerts",
+      summary: "GitHub · Activity only, no account required",
+      aliases: "ci workflow actions notifications",
+    },
+  },
   providers: {
     github: {
       label: "GitHub",
@@ -26,8 +38,8 @@ export const botCatalog = {
     },
     webhook: {
       label: "Signed custom webhook",
-      summary: "Receive a verified event in Activity",
-      aliases: "relay trigger event incoming request custom hmac",
+      summary: "Receive signed JSON from another service on this machine",
+      aliases: "trigger event incoming request custom hmac",
     },
   },
   account: {
@@ -140,7 +152,7 @@ export const botCatalog = {
       "The browser sign-in address was blocked. Try connecting again.",
     githubWebhook: "Set up GitHub CI webhook",
     githubWebhookHint:
-      "Receive failed workflow events without linking an account.",
+      "Show failed runs in Activity only. No GitHub account required.",
     githubWebhookOptions: "GitHub webhooks",
     tls: "Web sign-in uses the provider's secure browser page.",
   },

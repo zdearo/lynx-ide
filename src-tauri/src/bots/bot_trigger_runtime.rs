@@ -106,31 +106,6 @@ impl TriggerRuntime {
             return;
         }
         self.triggers.desktop_ready();
-        let polling = Arc::clone(&self.triggers);
-        if std::thread::Builder::new()
-            .name("lynx-trigger-relay".into())
-            .spawn(move || {
-                loop {
-                    let _ = polling.flush_projection_cleanup();
-                    if let Ok(mut rules) = polling.active() {
-                        rules.retain(|rule| polling.uses_relay(rule));
-                        let mut collected = false;
-                        for rule in &rules {
-                            if let Ok(true) = polling.poll_relay_rule(rule) {
-                                collected = true;
-                            }
-                        }
-                        if collected {
-                            polling.notify();
-                        }
-                    }
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-            })
-            .is_err()
-        {
-            log::warn!("could not start trigger relay polling");
-        }
         loop {
             if self.active.lock().is_ok_and(|active| active.is_empty())
                 && let Ok(Some(job)) = self.triggers.claim()

@@ -896,14 +896,12 @@ export type BotTriggerView_Deserialize = {
 	triggers: TriggerView_Deserialize[],
 	sources: TriggerSource[],
 	runs: TriggerRunView[],
-	projectionCleanupPending: boolean | null,
 };
 
 export type BotTriggerView_Serialize = {
 	triggers: TriggerView_Serialize[],
 	sources: TriggerSource[],
 	runs: TriggerRunView[],
-	projectionCleanupPending?: boolean | null,
 };
 
 /**
@@ -1294,7 +1292,7 @@ export type ConfigSnapshot = {
 
 export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
 
-export type ConnectionAction = { action: "list" } | { action: "create"; relay: string; token: string; kind: ConnectionKind; repo: string } | { action: "createGitHubEvents"; relay: string; token: string; repositoryId: string } | { action: "reusableGitHubEvents"; repositoryId: string } | { action: "attachGitHubEvents"; sourceId: string; repositoryId: string } | { action: "createDirect"; publicOrigin: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
+export type ConnectionAction = { action: "list" } | { action: "create"; kind: ConnectionKind; repo: string; repositoryId: string; publicOrigin: string } | { action: "reusableGitHubEvents"; repositoryId: string } | { action: "attachGitHubEvents"; sourceId: string; repositoryId: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
 
 export type ConnectionDelivery = {
 	id: number,
@@ -1323,7 +1321,7 @@ export type ConnectionView = ConnectionView_Serialize | ConnectionView_Deseriali
 
 export type ConnectionView_Deserialize = {
 	id: string,
-	relay: string,
+	relay?: string,
 	url: string,
 	localUrl?: string | null,
 	kind: ConnectionKind,
@@ -1334,6 +1332,7 @@ export type ConnectionView_Deserialize = {
 	recent: ConnectionDelivery[],
 	shared?: boolean | null,
 	needsRepositoryAccess?: boolean | null,
+	needsReconfiguration?: boolean | null,
 };
 
 export type ConnectionView_Serialize = {
@@ -1349,6 +1348,7 @@ export type ConnectionView_Serialize = {
 	recent: ConnectionDelivery[],
 	shared?: boolean | null,
 	needsRepositoryAccess?: boolean | null,
+	needsReconfiguration?: boolean | null,
 };
 
 export type ConversationKind = "thread" | "channel";

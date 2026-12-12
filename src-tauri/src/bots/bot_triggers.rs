@@ -1,12 +1,11 @@
 //! A connection supplies data; a user-owned rule decides which data may wake a bot.
 //! Store the cursor and job in the same transaction, before admitting any model turn.
 
-use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hyper::StatusCode;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -17,7 +16,7 @@ use tauri::{State, WebviewWindow};
 use uuid::Uuid;
 
 use super::bot_connections::{
-    BotConnections, ConnectionDelivery, ConnectionKind, DeliveryKind, Feed, ProjectionKey,
+    BotConnections, ConnectionDelivery, ConnectionKind, DeliveryKind, DirectRecipient,
     create_incarnation, read_incarnation,
 };
 use super::bot_folder::BotFolder;
@@ -39,10 +38,8 @@ const MISSING_SKILL: AppError =
 const MAX_RULES: u32 = 24;
 const MAX_OPEN: u32 = 160;
 const MAX_OPEN_PER_RULE: u32 = 16;
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const MAX_HISTORY: u32 = 200;
-const MAX_FEED: usize = 200;
-const MAX_CLEANUP_BACKLOG: u32 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Type)]
 pub enum TriggerEventKind {
@@ -305,8 +302,6 @@ pub struct BotTriggerView {
     triggers: Vec<TriggerView>,
     sources: Vec<TriggerSource>,
     runs: Vec<TriggerRunView>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    projection_cleanup_pending: Option<bool>,
 }
 
 #[derive(Deserialize, Type)]
@@ -336,7 +331,6 @@ pub(super) struct ActiveRule {
     bot: String,
     owner: String,
     revision: String,
-    cursor: i64,
     cfg: TriggerConfig,
 }
 
@@ -406,10 +400,218 @@ fn direct_receipt(
     })
 }
 
-struct CollectState {
-    next: Instant,
-    attempts: u32,
-    error: Option<String>,
+enum GithubOutcome {
+    Ignored,
+    BadRequest,
+    Event {
+        template: Box<TriggerEvent>,
+        receipt: String,
+        run_id: Option<u64>,
+    },
+}
+
+fn numeric_id(value: Option<&serde_json::Value>) -> Option<u64> {
+    value
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+}
+
+fn field<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    value.get(key)
+}
+
+fn text_field<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(serde_json::Value::as_str)
+}
+
+fn branch_name(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.len() > 200
+        || value.chars().any(|c| c.is_control())
+        || value.contains(|c: char| {
+            c.is_whitespace() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+        || value.starts_with('-')
+        || value.starts_with('/')
+        || value.ends_with('.')
+        || value.ends_with('/')
+        || value == "@"
+        || value.contains("@{")
+        || value.contains("..")
+        || value.contains("//")
+        || value
+            .split('/')
+            .any(|part| part.starts_with('.') || part.ends_with(".lock"))
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn commit_sha(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|sha| matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+fn label_names(value: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for label in items.iter().take(100) {
+        let Some(name) = text_field(label, "name") else {
+            continue;
+        };
+        if !name.is_empty()
+            && name.len() <= 120
+            && name.trim() == name
+            && name.chars().all(|c| !c.is_control())
+            && !names.iter().any(|seen| seen == name)
+        {
+            names.push(name.to_owned());
+            if names.len() == 32 {
+                break;
+            }
+        }
+    }
+    names
+}
+
+fn external_head(repository: &serde_json::Value, head: &serde_json::Value) -> bool {
+    // Take only signed identities, never the header or head ref. Missing or
+    // contradictory metadata must not classify unknown code as same-repository.
+    let current_id = numeric_id(field(repository, "id"));
+    let head_id = numeric_id(field(head, "id"));
+    let head_name = text_field(head, "full_name");
+    let repository_name = text_field(repository, "full_name").unwrap_or_default();
+    if let (Some(current), Some(head)) = (current_id, head_id) {
+        return current != head
+            || head_name.is_some_and(|name| !name.eq_ignore_ascii_case(repository_name));
+    }
+    !head_name.is_some_and(|name| name.eq_ignore_ascii_case(repository_name))
+}
+
+/// Parses one signed GitHub delivery the way the former relay did: only the configured
+/// repository counts, a ping is acknowledged, and only the accepted pull-request actions
+/// and failed completed workflow runs become events. The raw body was already verified
+/// by the receiver before this runs.
+fn parse_github(
+    kind: ConnectionKind,
+    repo: &str,
+    event_header: Option<&str>,
+    bytes: &[u8],
+    payload: &serde_json::Value,
+) -> GithubOutcome {
+    static NULL: serde_json::Value = serde_json::Value::Null;
+    let repository = field(payload, "repository").unwrap_or(&NULL);
+    let Some(full_name) = text_field(repository, "full_name") else {
+        return GithubOutcome::Ignored;
+    };
+    if !full_name.eq_ignore_ascii_case(repo) {
+        return GithubOutcome::Ignored;
+    }
+    let action = text_field(payload, "action").unwrap_or_default();
+    let mut template = TriggerEvent {
+        id: 1,
+        at: 1,
+        event: TriggerEventKind::WebhookReceived,
+        repository_id: numeric_id(field(repository, "id")),
+        repository: Some(full_name.to_ascii_lowercase()),
+        branch: None,
+        pull_request: None,
+        head_sha: None,
+        draft: false,
+        fork: false,
+        labels: vec![],
+        run_id: None,
+        webhook_context: None,
+    };
+    let (run_id, receipt) = if event_header == Some("pull_request")
+        && kind == ConnectionKind::GithubEvents
+    {
+        let event_kind = match action {
+            "opened" => TriggerEventKind::PullOpened,
+            "reopened" => TriggerEventKind::PullReopened,
+            "synchronize" => TriggerEventKind::PullUpdated,
+            "ready_for_review" => TriggerEventKind::PullReady,
+            _ => return GithubOutcome::Ignored,
+        };
+        let pr = field(payload, "pull_request").unwrap_or(&NULL);
+        let head = field(pr, "head").unwrap_or(&NULL);
+        let number = numeric_id(field(payload, "number"));
+        if template.repository_id.is_none()
+            || number.is_none()
+            || field(pr, "number").is_some_and(|value| numeric_id(Some(value)) != number)
+            || commit_sha(text_field(head, "sha")).is_none()
+        {
+            return GithubOutcome::BadRequest;
+        }
+        template.event = event_kind;
+        template.branch = field(pr, "base")
+            .and_then(|base| text_field(base, "ref"))
+            .and_then(branch_name);
+        template.pull_request = number;
+        template.head_sha = commit_sha(text_field(head, "sha"));
+        template.draft = field(pr, "draft") != Some(&serde_json::Value::Bool(false));
+        template.fork = external_head(repository, field(head, "repo").unwrap_or(&NULL));
+        template.labels = label_names(field(pr, "labels"));
+        (None, receiver::hex(&Sha256::digest(bytes)))
+    } else if event_header == Some("workflow_run") && action == "completed" {
+        let run = field(payload, "workflow_run").unwrap_or(&NULL);
+        if text_field(run, "conclusion") != Some("failure") {
+            return GithubOutcome::Ignored;
+        }
+        let Some(run_id) = numeric_id(field(run, "id")) else {
+            return GithubOutcome::BadRequest;
+        };
+        let attempt = match field(run, "run_attempt") {
+            None => Some(1),
+            Some(value) => numeric_id(Some(value)),
+        };
+        let Some(attempt) = attempt else {
+            return GithubOutcome::BadRequest;
+        };
+        if kind == ConnectionKind::GithubEvents && template.repository_id.is_none() {
+            return GithubOutcome::BadRequest;
+        }
+        template.event = TriggerEventKind::WorkflowFailed;
+        template.branch = text_field(run, "head_branch").and_then(branch_name);
+        template.head_sha = commit_sha(text_field(run, "head_sha"));
+        template.pull_request = field(run, "pull_requests")
+            .and_then(serde_json::Value::as_array)
+            .filter(|prs| prs.len() == 1)
+            .and_then(|prs| numeric_id(field(&prs[0], "number")));
+        template.fork = external_head(repository, field(run, "head_repository").unwrap_or(&NULL));
+        template.run_id = Some(run_id);
+        (
+            Some(run_id),
+            receiver::hex(&Sha256::digest(
+                format!("github.workflow_run.failed:{repo}:{run_id}:{attempt}").as_bytes(),
+            )),
+        )
+    } else {
+        // Ping and every other event type are acknowledged without recording work.
+        return GithubOutcome::Ignored;
+    };
+    if template.validate().is_err() {
+        return GithubOutcome::BadRequest;
+    }
+    GithubOutcome::Event {
+        template: Box::new(template),
+        receipt,
+        run_id,
+    }
+}
+
+/// One verified loopback delivery, grouped so reception stays one call.
+pub(super) struct DirectDelivery<'a> {
+    pub id: &'a str,
+    pub signed: &'a [u8; 32],
+    pub timestamp: Option<&'a str>,
+    pub body: &'a [u8],
+    pub probe: bool,
+    pub github_event: Option<&'a str>,
 }
 
 pub struct BotTriggers {
@@ -421,7 +623,6 @@ pub struct BotTriggers {
     receiver: Mutex<Option<Receiver>>,
     pending: Mutex<bool>,
     wake: Condvar,
-    collect_state: Mutex<HashMap<String, CollectState>>,
 }
 
 impl BotTriggers {
@@ -435,7 +636,6 @@ impl BotTriggers {
             receiver: Mutex::new(None),
             pending: Mutex::new(false),
             wake: Condvar::new(),
-            collect_state: Mutex::new(HashMap::new()),
         }
     }
 
@@ -494,20 +694,34 @@ impl BotTriggers {
                 owner TEXT NOT NULL, repo TEXT NOT NULL, pr TEXT NOT NULL, head TEXT NOT NULL,
                 run TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(owner,repo,pr,head)
              );
-             CREATE TABLE IF NOT EXISTS projection_cleanup (
-                bot TEXT NOT NULL, owner TEXT NOT NULL, source TEXT NOT NULL,
-                rule TEXT NOT NULL, revision TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (bot,owner,source,rule,revision)
-             );
              CREATE TABLE IF NOT EXISTS direct_receipts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, digest TEXT NOT NULL,
-                at INTEGER NOT NULL, UNIQUE(source,digest)
+                at INTEGER NOT NULL, run_id INTEGER, UNIQUE(source,digest)
              );
              CREATE INDEX IF NOT EXISTS direct_receipts_source ON direct_receipts(source,id);
              CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, at, id);
              CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(bot, owner, at);",
             )
             .map_err(|_| STORE)?;
+        } else if version < SCHEMA_VERSION {
+            // Local receipts learn the workflow run they belong to; the former relay's
+            // projection cleanup queue is dropped without touching rules or jobs.
+            let mut columns = db
+                .prepare("PRAGMA table_info(direct_receipts)")
+                .map_err(|_| STORE)?;
+            let has_run_id = columns
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|_| STORE)?
+                .any(|name| name.is_ok_and(|name| name == "run_id"));
+            drop(columns);
+            if !has_run_id {
+                db.execute("ALTER TABLE direct_receipts ADD COLUMN run_id INTEGER", [])
+                    .map_err(|_| STORE)?;
+            }
+            db.execute("DROP TABLE IF EXISTS projection_cleanup", [])
+                .map_err(|_| STORE)?;
+        }
+        if version < SCHEMA_VERSION {
             db.pragma_update(None, "user_version", SCHEMA_VERSION)
                 .map_err(|_| STORE)?;
         }
@@ -590,39 +804,119 @@ impl BotTriggers {
 
     pub(super) fn receive_direct(
         &self,
-        id: &str,
-        signed: &[u8; 32],
-        timestamp: Option<&str>,
-        bytes: &[u8],
-        probe: bool,
+        delivery: &DirectDelivery<'_>,
         admission: &super::trigger_webhook_receiver::AdmissionFn,
     ) -> StatusCode {
-        let mut changed = None;
+        let mut changed: Vec<String> = Vec::new();
         let result = self.connections.with_direct_source(
-            id,
-            signed,
-            timestamp,
-            bytes,
-            |bot, owner, active, verified_timestamp| {
-                if self.owner(bot, false).ok().flatten().as_deref() != Some(owner) {
+            delivery.id,
+            delivery.signed,
+            delivery.timestamp,
+            delivery.body,
+            |recipients, verified_timestamp| {
+                let Some(source) = recipients.iter().find(|r| r.connection_id == delivery.id)
+                else {
+                    return StatusCode::NOT_FOUND;
+                };
+                if self.owner(&source.bot, false).ok().flatten().as_deref()
+                    != Some(source.owner.as_str())
+                {
                     return StatusCode::NOT_FOUND;
                 }
-                let Ok(payload) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                let Ok(payload) = serde_json::from_slice::<serde_json::Value>(delivery.body) else {
                     return StatusCode::BAD_REQUEST;
                 };
                 if !payload.is_object() {
                     return StatusCode::BAD_REQUEST;
                 }
-                let Some(receipt) = direct_receipt(verified_timestamp, bytes, &payload) else {
-                    return StatusCode::BAD_REQUEST;
-                };
-                if probe || !active {
+                // A local test (or a paused source) acknowledges without recording a
+                // delivery or waking a bot; real events are distinguished below.
+                if delivery.probe || !source.active {
                     return StatusCode::NO_CONTENT;
                 }
-                match self.enqueue_direct(id, bot, owner, &receipt, &payload, admission) {
+                let accepted = match source.kind {
+                    ConnectionKind::Generic => {
+                        let Some(receipt) =
+                            direct_receipt(verified_timestamp, delivery.body, &payload)
+                        else {
+                            return StatusCode::BAD_REQUEST;
+                        };
+                        self.enqueue_local(
+                            delivery.id,
+                            recipients,
+                            &receipt,
+                            None,
+                            None,
+                            admission,
+                            |_, cfg, sequence, at| {
+                                let webhook_context = match &cfg.webhook_payload {
+                                    Some(selection) => Some(selection.project(&payload)?),
+                                    None => None,
+                                };
+                                Some(TriggerEvent {
+                                    id: sequence,
+                                    at,
+                                    event: TriggerEventKind::WebhookReceived,
+                                    repository_id: None,
+                                    repository: None,
+                                    branch: None,
+                                    pull_request: None,
+                                    head_sha: None,
+                                    draft: false,
+                                    fork: false,
+                                    labels: vec![],
+                                    run_id: None,
+                                    webhook_context,
+                                })
+                            },
+                        )
+                    }
+                    ConnectionKind::Github | ConnectionKind::GithubEvents => {
+                        let outcome = parse_github(
+                            source.kind,
+                            &source.repo,
+                            delivery.github_event,
+                            delivery.body,
+                            &payload,
+                        );
+                        match outcome {
+                            GithubOutcome::Ignored => return StatusCode::OK,
+                            GithubOutcome::BadRequest => return StatusCode::BAD_REQUEST,
+                            GithubOutcome::Event {
+                                template,
+                                receipt,
+                                run_id,
+                            } => {
+                                let receipt = DirectReceipt {
+                                    digest: receipt,
+                                    legacy_digest: None,
+                                };
+                                let repository_id = template.repository_id;
+                                self.enqueue_local(
+                                    delivery.id,
+                                    recipients,
+                                    &receipt,
+                                    run_id,
+                                    repository_id,
+                                    admission,
+                                    |_, _, sequence, at| {
+                                        let mut event = (*template).clone();
+                                        event.id = sequence;
+                                        event.at = at;
+                                        Some(event)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                };
+                match accepted {
                     Ok(true) => {
-                        self.notify();
-                        changed = Some(bot.to_owned());
+                        for recipient in recipients {
+                            if !changed.contains(&recipient.bot) {
+                                changed.push(recipient.bot.clone());
+                            }
+                        }
                         StatusCode::ACCEPTED
                     }
                     Ok(false) => StatusCode::OK,
@@ -630,21 +924,26 @@ impl BotTriggers {
                 }
             },
         );
-        if let Some(bot) = changed {
+        for bot in changed {
             self.connections.notify_changed(&bot);
         }
         result
     }
 
-    fn enqueue_direct(
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_local<F>(
         &self,
         source: &str,
-        bot: &str,
-        owner: &str,
+        recipients: &[DirectRecipient],
         receipt: &DirectReceipt,
-        payload: &serde_json::Value,
+        run_id: Option<u64>,
+        repository_id: Option<u64>,
         admission: &super::trigger_webhook_receiver::AdmissionFn,
-    ) -> Result<bool> {
+        build: F,
+    ) -> Result<bool>
+    where
+        F: Fn(&DirectRecipient, &TriggerConfig, i64, u32) -> Option<TriggerEvent>,
+    {
         let mut db = self.db()?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -661,11 +960,12 @@ impl BotTriggers {
         {
             return Ok(false);
         }
+        let run_id = run_id.map(|id| id as i64);
         if tx
             .execute(
-                "INSERT INTO direct_receipts(source,digest,at) VALUES(?1,?2,?3)
+                "INSERT INTO direct_receipts(source,digest,at,run_id) VALUES(?1,?2,?3,?4)
              ON CONFLICT(source,digest) DO NOTHING",
-                params![source, receipt.digest, at],
+                params![source, receipt.digest, at, run_id],
             )
             .map_err(|_| STORE)?
             == 0
@@ -680,80 +980,80 @@ impl BotTriggers {
                 |row| row.get(0),
             )
             .map_err(|_| STORE)?;
-        let mut statement = tx
-            .prepare("SELECT id,revision,config FROM rules WHERE bot=?1 AND owner=?2 AND enabled=1")
-            .map_err(|_| STORE)?;
-        let mut rows = statement.query(params![bot, owner]).map_err(|_| STORE)?;
-        while let Some(row) = rows.next().map_err(|_| STORE)? {
-            let raw: String = row.get(2).map_err(|_| STORE)?;
-            let cfg: TriggerConfig = match decode(&raw) {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    log::warn!("skipping unreadable trigger rule while enqueuing a direct webhook");
-                    continue;
-                }
-            };
-            if cfg.source_id != source || !admission(bot, owner, &cfg) {
+        for recipient in recipients {
+            if !recipient.active {
                 continue;
             }
-            let webhook_context = if let Some(cfg) = &cfg.webhook_payload {
-                let Some(context) = cfg.project(payload) else {
+            if self.owner(&recipient.bot, false).ok().flatten().as_deref()
+                != Some(recipient.owner.as_str())
+            {
+                continue;
+            }
+            if recipient.grant_repository.is_some() && repository_id != recipient.grant_repository {
+                continue;
+            }
+            let mut statement = tx
+                .prepare(
+                    "SELECT id,revision,config FROM rules WHERE bot=?1 AND owner=?2 AND enabled=1",
+                )
+                .map_err(|_| STORE)?;
+            let mut rows = statement
+                .query(params![recipient.bot, recipient.owner])
+                .map_err(|_| STORE)?;
+            while let Some(row) = rows.next().map_err(|_| STORE)? {
+                let raw: String = row.get(2).map_err(|_| STORE)?;
+                let cfg: TriggerConfig = match decode(&raw) {
+                    Ok(cfg) => cfg,
+                    Err(_) => {
+                        log::warn!(
+                            "skipping unreadable trigger rule while enqueuing a direct webhook"
+                        );
+                        continue;
+                    }
+                };
+                if cfg.source_id != recipient.connection_id
+                    || !admission(&recipient.bot, &recipient.owner, &cfg)
+                {
+                    continue;
+                }
+                let Some(event) = build(recipient, &cfg, sequence, at) else {
                     continue;
                 };
-                Some(context)
-            } else {
-                None
-            };
-            let event = TriggerEvent {
-                id: sequence,
-                at,
-                event: TriggerEventKind::WebhookReceived,
-                repository_id: None,
-                repository: None,
-                branch: None,
-                pull_request: None,
-                head_sha: None,
-                draft: false,
-                fork: false,
-                labels: vec![],
-                run_id: None,
-                webhook_context,
-            };
-            if cfg.matches(&event) {
-                let rule_id: String = row.get(0).map_err(|_| STORE)?;
-                let rule_open: u32 = tx
-                    .query_row(
-                        "SELECT count(*) FROM jobs WHERE rule=?1 AND status IN ('queued','running')",
-                        params![rule_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| STORE)?;
-                if open >= MAX_OPEN || rule_open >= MAX_OPEN_PER_RULE {
-                    // Roll back all jobs and the receipt, not only the saturated rule.
-                    // Otherwise a sender's retry cannot deliver to the skipped rule.
-                    return Err(AppError::ChangeRefused("The bot trigger queue is full."));
+                if cfg.matches(&event) {
+                    let rule_id: String = row.get(0).map_err(|_| STORE)?;
+                    let rule_open: u32 = tx
+                        .query_row(
+                            "SELECT count(*) FROM jobs WHERE rule=?1 AND status IN ('queued','running')",
+                            params![rule_id],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| STORE)?;
+                    if open >= MAX_OPEN || rule_open >= MAX_OPEN_PER_RULE {
+                        // Roll back all jobs and the receipt, not only the saturated rule.
+                        // Otherwise a sender's retry cannot deliver to the skipped rule.
+                        return Err(AppError::ChangeRefused("The bot trigger queue is full."));
+                    }
+                    let rule = ActiveRule {
+                        id: rule_id,
+                        revision: row.get(1).map_err(|_| STORE)?,
+                        bot: recipient.bot.clone(),
+                        owner: recipient.owner.clone(),
+                        cfg,
+                    };
+                    insert_job_with_sequence(
+                        &tx,
+                        &rule,
+                        &event,
+                        TriggerStatus::Queued,
+                        None,
+                        -event.id,
+                    )?;
+                    open += 1;
                 }
-                let rule = ActiveRule {
-                    id: rule_id,
-                    revision: row.get(1).map_err(|_| STORE)?,
-                    bot: bot.into(),
-                    owner: owner.into(),
-                    cursor: 0,
-                    cfg,
-                };
-                insert_job_with_sequence(
-                    &tx,
-                    &rule,
-                    &event,
-                    TriggerStatus::Queued,
-                    None,
-                    -event.id,
-                )?;
-                open += 1;
             }
+            drop(rows);
+            drop(statement);
         }
-        drop(rows);
-        drop(statement);
         tx.execute(
             "DELETE FROM direct_receipts WHERE source=?1 AND id <= (
                 SELECT id FROM direct_receipts WHERE source=?1 ORDER BY id DESC LIMIT 1 OFFSET 1000
@@ -776,14 +1076,16 @@ impl BotTriggers {
     pub(super) fn direct_recent(&self, source: &str) -> Result<Vec<ConnectionDelivery>> {
         let db = self.db()?;
         let mut stmt = db
-            .prepare("SELECT id,at FROM direct_receipts WHERE source=?1 ORDER BY id DESC LIMIT 50")
+            .prepare(
+                "SELECT id,at,run_id FROM direct_receipts WHERE source=?1 ORDER BY id DESC LIMIT 50",
+            )
             .map_err(|_| STORE)?;
         stmt.query_map([source], |r| {
             Ok(ConnectionDelivery {
                 id: r.get::<_, i64>(0)? as u32,
                 at: r.get(1)?,
                 kind: DeliveryKind::Received,
-                run_id: None,
+                run_id: r.get::<_, Option<i64>>(2)?.map(|id| id.to_string()),
             })
         })
         .map_err(|_| STORE)?
@@ -805,18 +1107,9 @@ impl BotTriggers {
             triggers: vec![],
             sources: self.connections.trigger_sources(bot, owner)?,
             runs: vec![],
-            projection_cleanup_pending: None,
         };
         let Some(owner) = owner else { return Ok(view) };
         let db = self.db()?;
-        let has_cleanup: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM projection_cleanup WHERE bot=?1 AND owner=?2)",
-                params![bot, owner],
-                |row| row.get(0),
-            )
-            .map_err(|_| STORE)?;
-        view.projection_cleanup_pending = has_cleanup.then_some(true);
         let mut rules = db
             .prepare("SELECT id,enabled,config,revision FROM rules WHERE bot=?1 AND owner=?2 ORDER BY rowid")
             .map_err(|_| STORE)?;
@@ -825,7 +1118,7 @@ impl BotTriggers {
             let id: String = r.get(0).map_err(|_| STORE)?;
             let enabled: bool = r.get(1).map_err(|_| STORE)?;
             let raw: String = r.get(2).map_err(|_| STORE)?;
-            let revision: String = r.get(3).map_err(|_| STORE)?;
+            let _revision: String = r.get(3).map_err(|_| STORE)?;
             let config: TriggerConfig = match decode(&raw) {
                 Ok(config) => config,
                 Err(_) => {
@@ -833,11 +1126,10 @@ impl BotTriggers {
                     continue;
                 }
             };
-            let last_error = self.last_collect_error(&id, &revision);
             view.triggers.push(TriggerView {
                 id,
                 enabled,
-                last_error,
+                last_error: None,
                 config,
             });
         }
@@ -903,35 +1195,11 @@ impl BotTriggers {
                 enabled_skills(&config, &self.bots.join(bot))?;
                 let data = encode(&config)?;
                 let rev = unique();
-                let previous = id
-                    .as_deref()
-                    .map(|id| self.rule(bot, owner, id))
-                    .transpose()?;
-                let previous_projection = previous.filter(|row| {
-                    row.enabled
-                        && row.cfg.webhook_payload.is_some()
-                        && !self
-                            .connections
-                            .is_direct(bot, owner, &row.cfg.source_id)
-                            .unwrap_or(false)
-                });
                 let mut db = self.db()?;
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|_| STORE)?;
                 if let Some(id) = id {
-                    if let Some(previous) = previous_projection {
-                        queue_projection_cleanup(
-                            &tx,
-                            bot,
-                            owner,
-                            &previous.cfg.source_id,
-                            ProjectionKey {
-                                rule: &id,
-                                revision: &previous.revision,
-                            },
-                        )?;
-                    }
                     if tx
                         .execute(
                             "UPDATE rules SET config=?1,revision=?2,enabled=0,cursor=0
@@ -967,64 +1235,20 @@ impl BotTriggers {
             }
             TriggerRequest::Enable { id, enabled } => {
                 let rule = self.rule(bot, owner, &id)?;
-                let direct = self.connections.is_direct(bot, owner, &rule.cfg.source_id);
-                let mut cursor = rule.cursor;
                 let revision = unique();
                 if enabled && !rule.enabled {
                     enabled_skills(&rule.cfg, &self.bots.join(bot))?;
                     // Enabling means "from now on": an old delivery never leads to a surprise turn.
-                    if direct.as_ref().is_ok_and(|direct| *direct) {
-                        let source = self
-                            .connections
-                            .trigger_sources(bot, Some(owner))?
-                            .into_iter()
-                            .find(|source| source.id == rule.cfg.source_id)
-                            .ok_or(MISSING)?;
-                        if !source.active {
-                            return Err(AppError::ChangeRefused(
-                                "Enable the signed connection before using it as a trigger source.",
-                            ));
-                        }
-                        cursor = 0;
-                    } else if let Some(configuration) = &rule.cfg.webhook_payload {
-                        // Persist revocation before remote setup. A lost acknowledgement can't leave
-                        // the relay capturing fields indefinitely after a failed local enable.
-                        let db = self.db()?;
-                        let count: u32 = db
-                            .query_row("SELECT COUNT(*) FROM projection_cleanup", [], |row| {
-                                row.get(0)
-                            })
-                            .map_err(|_| STORE)?;
-                        if count >= MAX_CLEANUP_BACKLOG {
-                            return Err(AppError::ChangeRefused(
-                                "The relay needs to finish pending webhook cleanup before enabling more field selections.",
-                            ));
-                        }
-                        queue_projection_cleanup(
-                            &db,
-                            bot,
-                            owner,
-                            &rule.cfg.source_id,
-                            ProjectionKey {
-                                rule: &id,
-                                revision: &revision,
-                            },
-                        )?;
-                        cursor = self.connections.configure_projection(
-                            bot,
-                            owner,
-                            &rule.cfg.source_id,
-                            ProjectionKey {
-                                rule: &id,
-                                revision: &revision,
-                            },
-                            Some(configuration),
-                        )?;
-                    } else {
-                        let feed =
-                            self.connections
-                                .trigger_feed(bot, owner, &rule.cfg.source_id, 0)?;
-                        cursor = feed.latest();
+                    let source = self
+                        .connections
+                        .trigger_sources(bot, Some(owner))?
+                        .into_iter()
+                        .find(|source| source.id == rule.cfg.source_id)
+                        .ok_or(MISSING)?;
+                    if !source.active {
+                        return Err(AppError::ChangeRefused(
+                            "Enable the signed connection before using it as a trigger source.",
+                        ));
                     }
                 }
                 if rule.enabled != enabled {
@@ -1032,28 +1256,9 @@ impl BotTriggers {
                     let tx = db
                         .transaction_with_behavior(TransactionBehavior::Immediate)
                         .map_err(|_| STORE)?;
-                    if rule.cfg.webhook_payload.is_some() && !direct.unwrap_or(false) {
-                        if enabled {
-                            tx.execute(
-                                "DELETE FROM projection_cleanup WHERE bot=?1 AND owner=?2 AND source=?3 AND rule=?4",
-                                params![bot, owner, rule.cfg.source_id, id],
-                            ).map_err(|_| STORE)?;
-                        } else {
-                            queue_projection_cleanup(
-                                &tx,
-                                bot,
-                                owner,
-                                &rule.cfg.source_id,
-                                ProjectionKey {
-                                    rule: &id,
-                                    revision: &rule.revision,
-                                },
-                            )?;
-                        }
-                    }
                     if tx.execute(
-                        "UPDATE rules SET enabled=?1,cursor=?2,revision=?3 WHERE id=?4 AND bot=?5 AND owner=?6 AND revision=?7",
-                        params![enabled, cursor, revision, id, bot, owner, rule.revision]
+                        "UPDATE rules SET enabled=?1,cursor=0,revision=?2 WHERE id=?3 AND bot=?4 AND owner=?5 AND revision=?6",
+                        params![enabled, revision, id, bot, owner, rule.revision]
                     ).map_err(|_| STORE)? != 1 {
                         return Err(MISSING);
                     }
@@ -1062,29 +1267,11 @@ impl BotTriggers {
                 }
             }
             TriggerRequest::Remove { id } => {
-                let rule = self.rule(bot, owner, &id)?;
-                let needs_cleanup = rule.enabled
-                    && rule.cfg.webhook_payload.is_some()
-                    && !self
-                        .connections
-                        .is_direct(bot, owner, &rule.cfg.source_id)
-                        .unwrap_or(false);
+                let _rule = self.rule(bot, owner, &id)?;
                 let mut db = self.db()?;
                 let tx = db
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|_| STORE)?;
-                if needs_cleanup {
-                    queue_projection_cleanup(
-                        &tx,
-                        bot,
-                        owner,
-                        &rule.cfg.source_id,
-                        ProjectionKey {
-                            rule: &id,
-                            revision: &rule.revision,
-                        },
-                    )?;
-                }
                 if tx
                     .execute(
                         "DELETE FROM rules WHERE id=?1 AND bot=?2 AND owner=?3",
@@ -1102,77 +1289,42 @@ impl BotTriggers {
         self.view(bot, Some(owner))
     }
 
-    pub(super) fn flush_projection_cleanup(&self) -> Result<()> {
-        let Ok(_management) = self.management.try_lock() else {
-            return Ok(());
-        };
-        let db = self.db()?;
-        let now = now();
-        let pending = db
+    fn rule(&self, bot: &str, owner: &str, id: &str) -> Result<RuleRow> {
+        let (enabled, revision, data) = self
+            .db()?
             .query_row(
-                "SELECT bot,owner,source,rule,revision FROM projection_cleanup
-             WHERE retry_at<=?1 ORDER BY retry_at,rowid LIMIT 1",
-                [now],
+                "SELECT enabled,revision,config FROM rules WHERE id=?1 AND bot=?2 AND owner=?3",
+                params![id, bot, owner],
                 |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
+                        r.get::<_, bool>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, String>(4)?,
                     ))
                 },
             )
             .optional()
-            .map_err(|_| STORE)?;
-        let Some((bot, owner, source, rule, revision)) = pending else {
-            return Ok(());
-        };
-        let key = ProjectionKey {
-            rule: &rule,
-            revision: &revision,
-        };
-        if self
-            .connections
-            .configure_projection(&bot, &owner, &source, key, None)
-            .is_ok()
-        {
-            db.execute(
-                "DELETE FROM projection_cleanup WHERE bot=?1 AND owner=?2 AND source=?3 AND rule=?4 AND revision=?5",
-                params![bot, owner, source, rule, revision],
-            ).map_err(|_| STORE)?;
-        } else {
-            db.execute(
-                "UPDATE projection_cleanup SET retry_at=?1 WHERE bot=?2 AND owner=?3 AND source=?4 AND rule=?5 AND revision=?6",
-                params![now.saturating_add(30), bot, owner, source, rule, revision],
-            ).map_err(|_| STORE)?;
-        }
-        Ok(())
-    }
-
-    fn rule(&self, bot: &str, owner: &str, id: &str) -> Result<RuleRow> {
-        let (enabled, revision, cursor, data) = self.db()?.query_row(
-            "SELECT enabled,revision,cursor,config FROM rules WHERE id=?1 AND bot=?2 AND owner=?3",
-            params![id, bot, owner],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
-        ).optional().map_err(|_| STORE)?.ok_or(MISSING)?;
+            .map_err(|_| STORE)?
+            .ok_or(MISSING)?;
         Ok(RuleRow {
             enabled,
             revision,
-            cursor,
             cfg: decode(&data)?,
         })
     }
 
     pub(super) fn active(&self) -> Result<Vec<ActiveRule>> {
-        let mut db = self.db()?;
-        let mut stmt = db.prepare("SELECT id,bot,owner,revision,cursor,config FROM rules WHERE enabled=1 ORDER BY rowid").map_err(|_| STORE)?;
+        let db = self.db()?;
+        let mut stmt = db
+            .prepare(
+                "SELECT id,bot,owner,revision,config FROM rules WHERE enabled=1 ORDER BY rowid",
+            )
+            .map_err(|_| STORE)?;
         let mut rows = stmt.query([]).map_err(|_| STORE)?;
         let mut active = Vec::new();
-        let mut abandoned = Vec::new();
         while let Some(r) = rows.next().map_err(|_| STORE)? {
             let id: String = r.get(0).map_err(|_| STORE)?;
-            let raw: String = r.get(5).map_err(|_| STORE)?;
+            let raw: String = r.get(4).map_err(|_| STORE)?;
             let cfg: TriggerConfig = match decode(&raw) {
                 Ok(cfg) => cfg,
                 Err(_) => {
@@ -1185,221 +1337,13 @@ impl BotTriggers {
                 bot: r.get(1).map_err(|_| STORE)?,
                 owner: r.get(2).map_err(|_| STORE)?,
                 revision: r.get(3).map_err(|_| STORE)?,
-                cursor: r.get(4).map_err(|_| STORE)?,
                 cfg,
             };
             if self.owner(&rule.bot, false).ok().flatten().as_deref() == Some(rule.owner.as_str()) {
                 active.push(rule);
-            } else if rule.cfg.webhook_payload.is_some() {
-                abandoned.push(rule);
             }
-        }
-        drop(rows);
-        drop(stmt);
-        if !abandoned.is_empty() {
-            let tx = db
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| STORE)?;
-            for rule in abandoned {
-                if tx.execute(
-                    "UPDATE rules SET enabled=0,revision=?1 WHERE id=?2 AND revision=?3 AND enabled=1",
-                    params![unique(), rule.id, rule.revision],
-                ).map_err(|_| STORE)? == 1 {
-                    queue_projection_cleanup(
-                        &tx, &rule.bot, &rule.owner, &rule.cfg.source_id,
-                        ProjectionKey {rule:&rule.id, revision:&rule.revision},
-                    )?;
-                    skip_queued(&tx, &rule.id)?;
-                }
-            }
-            tx.commit().map_err(|_| STORE)?;
-        }
-        if let Ok(mut state) = self.collect_state.lock() {
-            let live: HashSet<String> = active
-                .iter()
-                .map(|rule| format!("{}:{}", rule.id, rule.revision))
-                .collect();
-            state.retain(|key, _| live.contains(key));
         }
         Ok(active)
-    }
-
-    pub(super) fn uses_relay(&self, rule: &ActiveRule) -> bool {
-        matches!(
-            self.connections
-                .is_direct(&rule.bot, &rule.owner, &rule.cfg.source_id),
-            Ok(false)
-        )
-    }
-
-    pub(super) fn collect(&self, rule: &ActiveRule) -> Result<()> {
-        let projection = rule.cfg.webhook_payload.as_ref().map(|_| ProjectionKey {
-            rule: &rule.id,
-            revision: &rule.revision,
-        });
-        let feed = self.connections.trigger_feed_for(
-            &rule.bot,
-            &rule.owner,
-            &rule.cfg.source_id,
-            rule.cursor,
-            projection,
-        )?;
-        self.ingest(rule, &feed)
-    }
-
-    fn last_collect_error(&self, id: &str, revision: &str) -> Option<String> {
-        let key = format!("{id}:{revision}");
-        self.collect_state.lock().ok()?.get(&key)?.error.clone()
-    }
-
-    // Collect only when due; record the outcome so failures surface in the trigger list.
-    pub(super) fn poll_relay_rule(&self, rule: &ActiveRule) -> Result<bool> {
-        let key = format!("{}:{}", rule.id, rule.revision);
-        let now = Instant::now();
-        {
-            let state = self.collect_state.lock().map_err(|_| STORE)?;
-            if state.get(&key).is_some_and(|entry| entry.next > now) {
-                return Ok(false);
-            }
-        }
-        match self.collect(rule) {
-            Ok(()) => {
-                let mut state = self.collect_state.lock().map_err(|_| STORE)?;
-                state.insert(
-                    key,
-                    CollectState {
-                        next: now + Duration::from_secs(3),
-                        attempts: 0,
-                        error: None,
-                    },
-                );
-                Ok(true)
-            }
-            Err(error) => {
-                let message: String = error.to_string().chars().take(200).collect();
-                log::warn!("trigger collect failed for rule {}: {}", rule.id, message);
-                let mut state = self.collect_state.lock().map_err(|_| STORE)?;
-                let attempts = state.get(&key).map_or(0, |entry| entry.attempts) + 1;
-                let backoff = Duration::from_secs((3u64 << attempts.min(4)).min(60));
-                state.insert(
-                    key,
-                    CollectState {
-                        next: now + backoff,
-                        attempts,
-                        error: Some(message),
-                    },
-                );
-                Err(error)
-            }
-        }
-    }
-
-    fn ingest(&self, rule: &ActiveRule, feed: &Feed) -> Result<()> {
-        if feed.events.len() > MAX_FEED
-            || feed.replay_floor < 0
-            || feed.events.iter().any(|e| e.id <= rule.cursor)
-            || feed.events.windows(2).any(|e| e[0].id >= e[1].id)
-        {
-            return Err(AppError::ChangeRefused(
-                "The connection returned an invalid event feed.",
-            ));
-        }
-        let mut db = self.db()?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| STORE)?;
-        let mut current = tx
-            .query_row(
-                "SELECT cursor FROM rules WHERE id=?1 AND revision=?2 AND enabled=1",
-                params![rule.id, rule.revision],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(|_| STORE)?
-            .ok_or(MISSING)?;
-        if feed.replay_floor > current {
-            // Don't claim a clean run, or silently replay from the middle, after a retention gap.
-            if rule.cfg.webhook_payload.is_some() {
-                queue_projection_cleanup(
-                    &tx,
-                    &rule.bot,
-                    &rule.owner,
-                    &rule.cfg.source_id,
-                    ProjectionKey {
-                        rule: &rule.id,
-                        revision: &rule.revision,
-                    },
-                )?;
-            }
-            tx.execute(
-                "UPDATE rules SET enabled=0, revision=?1 WHERE id=?2",
-                params![unique(), rule.id],
-            )
-            .map_err(|_| STORE)?;
-            skip_queued(&tx, &rule.id)?;
-            // The notice has no upstream payload and never becomes an executable job.
-            let e = TriggerEvent {
-                id: feed.replay_floor,
-                at: now(),
-                event: rule.cfg.events[0],
-                repository_id: None,
-                repository: None,
-                branch: None,
-                pull_request: None,
-                head_sha: None,
-                draft: false,
-                fork: false,
-                labels: vec![],
-                run_id: None,
-                webhook_context: None,
-            };
-            insert_job(
-                &tx,
-                rule,
-                &e,
-                TriggerStatus::Skipped,
-                Some(
-                    "The relay missed deliveries while this bot was offline. The trigger is paused.",
-                ),
-            )?;
-            tx.commit().map_err(|_| STORE)?;
-            return Ok(());
-        }
-        let mut open: u32 = tx
-            .query_row(
-                "SELECT count(*) FROM jobs WHERE status IN ('queued','running')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| STORE)?;
-        let mut rule_open: u32 = tx
-            .query_row(
-                "SELECT count(*) FROM jobs WHERE rule=?1 AND status IN ('queued','running')",
-                params![rule.id],
-                |r| r.get(0),
-            )
-            .map_err(|_| STORE)?;
-        for event in &feed.events {
-            if event.id <= current {
-                continue;
-            }
-            if rule.cfg.matches(event) {
-                if open >= MAX_OPEN || rule_open >= MAX_OPEN_PER_RULE {
-                    break;
-                }
-                insert_job(&tx, rule, event, TriggerStatus::Queued, None)?;
-                open += 1;
-                rule_open += 1;
-            }
-            current = event.id;
-        }
-        tx.execute(
-            "UPDATE rules SET cursor=?1 WHERE id=?2 AND revision=?3",
-            params![current, rule.id, rule.revision],
-        )
-        .map_err(|_| STORE)?;
-        prune(&tx, &rule.bot, &rule.owner)?;
-        tx.commit().map_err(|_| STORE)
     }
 
     pub(super) fn recover(&self) -> Result<()> {
@@ -1568,7 +1512,6 @@ impl BotTriggers {
 struct RuleRow {
     enabled: bool,
     revision: String,
-    cursor: i64,
     cfg: TriggerConfig,
 }
 
@@ -1621,20 +1564,6 @@ pub(super) fn prompt(
     ))
 }
 
-fn queue_projection_cleanup(
-    tx: &Connection,
-    bot: &str,
-    owner: &str,
-    source: &str,
-    key: ProjectionKey<'_>,
-) -> Result<()> {
-    tx.execute(
-        "INSERT OR IGNORE INTO projection_cleanup(bot,owner,source,rule,revision) VALUES(?1,?2,?3,?4,?5)",
-        params![bot,owner,source,key.rule,key.revision],
-    ).map_err(|_| STORE)?;
-    Ok(())
-}
-
 fn skip_queued(tx: &Connection, id: &str) -> Result<()> {
     tx.execute(
         "UPDATE jobs SET status='skipped',detail='The trigger was paused, changed or removed.'
@@ -1645,16 +1574,6 @@ fn skip_queued(tx: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn insert_job(
-    tx: &Connection,
-    rule: &ActiveRule,
-    event: &TriggerEvent,
-    status: TriggerStatus,
-    detail: Option<&str>,
-) -> Result<()> {
-    insert_job_with_sequence(tx, rule, event, status, detail, event.id)
-}
-
 fn insert_job_with_sequence(
     tx: &Connection,
     rule: &ActiveRule,
@@ -1663,8 +1582,8 @@ fn insert_job_with_sequence(
     detail: Option<&str>,
     sequence: i64,
 ) -> Result<()> {
-    // The sequence is only an internal unique key. Direct receipts use the negative
-    // namespace so editing a rule to switch transports cannot collide with relay IDs.
+    // The sequence is only an internal unique key. Local receipts use the negative
+    // namespace, so a receipt sequence can never collide with another event id.
     tx.execute(
         "INSERT OR IGNORE INTO jobs(id,rule,bot,owner,revision,sequence,event,at,status,detail)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -1745,7 +1664,6 @@ mod tests {
             bot: "ada".into(),
             owner: create_incarnation(folder.dir()).unwrap(),
             revision: "first".into(),
-            cursor: 10,
             cfg: TriggerConfig {
                 name: "Review if requested".into(),
                 source_id: "source".into(),
@@ -1760,10 +1678,20 @@ mod tests {
                 webhook_payload: None,
             },
         };
-        service.db().unwrap().execute(
-            "INSERT INTO rules(id,bot,owner,config,revision,enabled,cursor) VALUES(?1,?2,?3,?4,?5,1,?6)",
-            params![rule.id,rule.bot,rule.owner,encode(&rule.cfg).unwrap(),rule.revision,rule.cursor],
-        ).unwrap();
+        service
+            .db()
+            .unwrap()
+            .execute(
+                "INSERT INTO rules(id,bot,owner,config,revision,enabled) VALUES(?1,?2,?3,?4,?5,1)",
+                params![
+                    rule.id,
+                    rule.bot,
+                    rule.owner,
+                    encode(&rule.cfg).unwrap(),
+                    rule.revision
+                ],
+            )
+            .unwrap();
         (root, service, rule)
     }
 
@@ -1789,7 +1717,10 @@ mod tests {
                 .mutate_with_receiver(
                     "ada",
                     &rule.owner,
-                    ConnectionAction::CreateDirect {
+                    ConnectionAction::Create {
+                        kind: ConnectionKind::Generic,
+                        repo: String::new(),
+                        repository_id: String::new(),
                         public_origin: "https://hooks.example.test".into(),
                     },
                     Some(port),
@@ -1987,10 +1918,9 @@ mod tests {
         );
         assert!(
             f.service
-                .active()
+                .connections()
+                .is_direct("ada", &f.rule.owner, &f.rule.cfg.source_id)
                 .unwrap()
-                .iter()
-                .all(|rule| !f.service.uses_relay(rule))
         );
     }
 
@@ -2196,78 +2126,244 @@ mod tests {
         assert_eq!(config.skill_names().unwrap(), ["incident"]);
     }
 
-    fn feed(events: Vec<TriggerEvent>) -> Feed {
-        Feed {
-            latest_id: events.last().map_or(0, |e| e.id),
-            events,
-            replay_floor: 0,
+    struct GithubFixture {
+        _dir: tempfile::TempDir,
+        service: Arc<BotTriggers>,
+        rule: ActiveRule,
+        url: String,
+        secret: String,
+        port: u16,
+    }
+
+    impl GithubFixture {
+        fn setup_kind(kind: ConnectionKind) -> Self {
+            let (dir, service, mut rule) = fixture();
+            let service = Arc::new(service);
+            let port = service
+                .ensure_receiver(0, Arc::new(|_, _, _| true))
+                .unwrap();
+            let (id, secret) = service
+                .connections()
+                .create_local(
+                    "ada",
+                    &rule.owner,
+                    super::super::bot_connections::NewLocalWebhook {
+                        kind,
+                        repo: "fixture/app",
+                        github_grant: None,
+                        public_origin: "",
+                    },
+                    port,
+                )
+                .unwrap();
+            let url = format!("http://127.0.0.1:{port}/hooks/{id}");
+            rule.cfg.source_id = id;
+            Self {
+                _dir: dir,
+                service,
+                rule,
+                url,
+                secret,
+                port,
+            }
+        }
+
+        fn github_events() -> Self {
+            Self::setup_kind(ConnectionKind::GithubEvents)
+        }
+
+        fn github_ci() -> Self {
+            Self::setup_kind(ConnectionKind::Github)
+        }
+
+        fn enable_connection(&self) {
+            use super::super::bot_connections::ConnectionAction;
+            let id = self.rule.cfg.source_id.clone();
+            let apply = |action| {
+                self.service.connections().mutate_with_receiver(
+                    "ada",
+                    &self.rule.owner,
+                    action,
+                    Some(self.port),
+                )
+            };
+            apply(ConnectionAction::Test { id: id.clone() }).unwrap();
+            apply(ConnectionAction::SetEnabled { id, enabled: true }).unwrap();
+        }
+
+        fn enable_rule(&mut self) {
+            self.enable_connection();
+            self.service
+                .handle(
+                    "ada",
+                    TriggerRequest::Save {
+                        id: Some(self.rule.id.clone()),
+                        config: Box::new(self.rule.cfg.clone()),
+                    },
+                )
+                .unwrap();
+            self.service
+                .handle(
+                    "ada",
+                    TriggerRequest::Enable {
+                        id: self.rule.id.clone(),
+                        enabled: true,
+                    },
+                )
+                .unwrap();
+        }
+
+        fn request_github(
+            &self,
+            event: &str,
+            delivery: &str,
+            body: &[u8],
+            secret: &str,
+        ) -> StatusCode {
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .http_status_as_error(false)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .new_agent()
+                .post(&self.url)
+                .header("content-type", "application/json")
+                .header("x-github-event", event)
+                .header("x-github-delivery", delivery)
+                .header(
+                    "x-hub-signature-256",
+                    receiver::signature(secret, None, body),
+                )
+                .send(body)
+                .unwrap()
+                .status()
+        }
+
+        fn pull_payload(
+            &self,
+            action: &str,
+            number: u64,
+            draft: bool,
+            branch: &str,
+            labels: &[&str],
+        ) -> Vec<u8> {
+            serde_json::json!({
+                "action": action,
+                "number": number,
+                "repository": {"id": 42, "full_name": "Fixture/App"},
+                "pull_request": {
+                    "number": number,
+                    "draft": draft,
+                    "base": {"ref": branch},
+                    "head": {
+                        "sha": "a".repeat(40),
+                        "repo": {"id": 42, "full_name": "fixture/app"}
+                    },
+                    "labels": labels.iter().map(|name| serde_json::json!({"name": name})).collect::<Vec<_>>()
+                }
+            })
+            .to_string()
+            .into_bytes()
+        }
+
+        fn matching_pull(&self, number: u64) -> Vec<u8> {
+            self.pull_payload("opened", number, false, "main", &["review"])
         }
     }
 
     #[test]
-    fn filters_draft_labels_branch_and_event_without_using_prompt() {
-        let (_root, service, rule) = fixture();
-        let draft = TriggerEvent {
-            draft: true,
-            ..pr(11)
+    fn github_filters_draft_labels_branch_and_event_without_using_prompt() {
+        let mut f = GithubFixture::github_events();
+        f.enable_rule();
+        let send = |body: &[u8], delivery: &str| {
+            f.request_github("pull_request", delivery, body, &f.secret.clone())
         };
-        let other_branch = TriggerEvent {
-            branch: Some("release".into()),
-            ..pr(12)
-        };
-        let other_label = TriggerEvent {
-            labels: vec!["skip".into()],
-            ..pr(13)
-        };
-        let other_type = TriggerEvent {
-            event: TriggerEventKind::PullReady,
-            ..pr(14)
-        };
-        service
-            .ingest(
-                &rule,
-                &feed(vec![draft, other_branch, other_label, other_type, pr(15)]),
-            )
-            .unwrap();
-        let view = service.view(&rule.bot, Some(&rule.owner)).unwrap();
-        assert_eq!(view.runs.len(), 1);
-        assert_eq!(service.active().unwrap()[0].cursor, 15);
-        assert_eq!(view.runs[0].status, TriggerStatus::Queued);
+        assert_eq!(
+            send(
+                &f.pull_payload("opened", 11, true, "main", &["review"]),
+                "d-11"
+            ),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            send(
+                &f.pull_payload("opened", 12, false, "release", &["review"]),
+                "d-12"
+            ),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            send(
+                &f.pull_payload("opened", 13, false, "main", &["skip"]),
+                "d-13"
+            ),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            send(
+                &f.pull_payload("ready_for_review", 14, false, "main", &["review"]),
+                "d-14"
+            ),
+            StatusCode::ACCEPTED
+        );
+        assert!(f.service.claim().unwrap().is_none());
+        assert_eq!(send(&f.matching_pull(15), "d-15"), StatusCode::ACCEPTED);
+        let job = f.service.claim().unwrap().unwrap();
+        assert_eq!(job.event.pull_request, Some(15));
+        assert_eq!(job.event.branch.as_deref(), Some("main"));
+        assert_eq!(job.event.labels, vec!["review".to_owned()]);
+        assert!(f.service.claim().unwrap().is_none());
     }
 
     #[test]
-    fn replay_and_competing_claims_produce_one_execution() {
-        let (_root, service, rule) = fixture();
-        let service = Arc::new(service);
-        let input = feed(vec![pr(11)]);
-        service.ingest(&rule, &input).unwrap();
-        service.ingest(&rule, &input).unwrap();
-        let a = Arc::clone(&service);
-        let b = Arc::clone(&service);
-        let joined = std::thread::scope(|s| {
-            let a = s.spawn(move || a.claim().unwrap());
-            let b = s.spawn(move || b.claim().unwrap());
+    fn github_replay_and_competing_claims_produce_one_execution() {
+        let mut f = GithubFixture::github_events();
+        f.enable_rule();
+        let body = f.matching_pull(21);
+        assert_eq!(
+            f.request_github("pull_request", "d-21", &body, &f.secret),
+            StatusCode::ACCEPTED
+        );
+        // The delivery header is not signed: dedup follows the signed body alone.
+        assert_eq!(
+            f.request_github("pull_request", "d-21-retry", &body, &f.secret),
+            StatusCode::OK
+        );
+        let service = Arc::clone(&f.service);
+        let other = Arc::clone(&f.service);
+        let joined = std::thread::scope(|scope| {
+            let a = scope.spawn(move || service.claim().unwrap());
+            let b = scope.spawn(move || other.claim().unwrap());
             [a.join().unwrap(), b.join().unwrap()]
         });
         assert_eq!(joined.into_iter().flatten().count(), 1);
-        assert_eq!(
-            service
-                .view(&rule.bot, Some(&rule.owner))
-                .unwrap()
-                .runs
-                .len(),
-            1
-        );
     }
 
     #[test]
-    fn restarting_never_retries_an_attempt_with_unknown_external_effects() {
-        let (_root, service, rule) = fixture();
-        service.ingest(&rule, &feed(vec![pr(11), pr(12)])).unwrap();
-        assert_eq!(service.claim().unwrap().unwrap().event.id, 11);
-        service.recover().unwrap();
-        assert_eq!(service.claim().unwrap().unwrap().event.id, 12);
-        let view = service.view(&rule.bot, Some(&rule.owner)).unwrap();
+    fn github_restart_never_retries_an_attempt_with_unknown_external_effects() {
+        let mut f = GithubFixture::github_events();
+        f.enable_rule();
+        for number in [31_u64, 32] {
+            assert_eq!(
+                f.request_github(
+                    "pull_request",
+                    &format!("d-{number}"),
+                    &f.matching_pull(number),
+                    &f.secret,
+                ),
+                StatusCode::ACCEPTED
+            );
+        }
+        assert_eq!(
+            f.service.claim().unwrap().unwrap().event.pull_request,
+            Some(31)
+        );
+        f.service.recover().unwrap();
+        assert_eq!(
+            f.service.claim().unwrap().unwrap().event.pull_request,
+            Some(32)
+        );
+        let view = f.service.view(&f.rule.bot, Some(&f.rule.owner)).unwrap();
         assert!(
             view.runs
                 .iter()
@@ -2281,51 +2377,208 @@ mod tests {
     }
 
     #[test]
-    fn feed_gaps_pause_the_trigger_without_delivering_truncated_history() {
-        let (_root, service, rule) = fixture();
-        service
-            .ingest(
-                &rule,
-                &Feed {
-                    events: vec![pr(18)],
-                    replay_floor: 17,
-                    latest_id: 18,
-                },
-            )
-            .unwrap();
-        assert!(service.active().unwrap().is_empty());
-        assert!(service.claim().unwrap().is_none());
-        let view = service.view(&rule.bot, Some(&rule.owner)).unwrap();
-        assert_eq!(view.runs[0].status, TriggerStatus::Skipped);
+    fn github_ping_wrong_repository_and_malformed_deliveries_do_no_work() {
+        let mut f = GithubFixture::github_events();
+        f.enable_rule();
+        let ping = br#"{"zen":"ok","repository":{"id":42,"full_name":"fixture/app"}}"#;
+        assert_eq!(
+            f.request_github("ping", "d-ping", ping, &f.secret),
+            StatusCode::OK
+        );
+        let other_repo = serde_json::json!({
+            "action": "opened", "number": 7,
+            "repository": {"id": 99, "full_name": "other/app"},
+            "pull_request": {"number": 7, "draft": false, "base": {"ref": "main"},
+                "head": {"sha": "a".repeat(40)}, "labels": []}
+        })
+        .to_string();
+        assert_eq!(
+            f.request_github("pull_request", "d-other", other_repo.as_bytes(), &f.secret),
+            StatusCode::OK
+        );
+        let malformed = serde_json::json!({
+            "action": "opened", "number": 8,
+            "repository": {"id": 42, "full_name": "fixture/app"},
+            "pull_request": {"number": 8, "draft": false, "base": {"ref": "main"},
+                "head": {"repo": {"id": 42, "full_name": "fixture/app"}}, "labels": []}
+        })
+        .to_string();
+        assert_eq!(
+            f.request_github("pull_request", "d-bad", malformed.as_bytes(), &f.secret),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            f.request_github("pull_request", "d-sig", &f.matching_pull(9), "wrong"),
+            StatusCode::UNAUTHORIZED
+        );
+        let workflow_without_repository_id = serde_json::json!({
+            "action": "completed",
+            "repository": {"full_name": "fixture/app"},
+            "workflow_run": {"id": 55, "run_attempt": 1, "conclusion": "failure",
+                "head_branch": "main", "head_sha": "a".repeat(40), "pull_requests": []}
+        })
+        .to_string();
+        assert_eq!(
+            f.request_github(
+                "workflow_run",
+                "d-norepo",
+                workflow_without_repository_id.as_bytes(),
+                &f.secret,
+            ),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(f.service.claim().unwrap().is_none());
         assert!(
-            view.runs[0]
-                .detail
-                .as_deref()
+            f.service
+                .direct_recent(&f.rule.cfg.source_id)
                 .unwrap()
-                .contains("missed deliveries")
+                .is_empty(),
+            "ignored deliveries are acknowledged without a receipt"
         );
     }
 
     #[test]
-    fn pausing_discards_queued_work_and_recreated_bot_does_not_inherit_the_rule() {
-        let (_root, service, rule) = fixture();
-        service.ingest(&rule, &feed(vec![pr(11)])).unwrap();
-        let view = service
+    fn github_ci_webhooks_record_failed_runs_in_history_only() {
+        let f = GithubFixture::github_ci();
+        f.enable_connection();
+        let failed = serde_json::json!({
+            "action": "completed",
+            "repository": {"id": 42, "full_name": "fixture/app"},
+            "workflow_run": {
+                "id": 9001, "run_attempt": 2, "conclusion": "failure",
+                "head_branch": "main", "head_sha": "a".repeat(40),
+                "head_repository": {"id": 42, "full_name": "fixture/app"},
+                "pull_requests": []
+            }
+        })
+        .to_string();
+        assert_eq!(
+            f.request_github("workflow_run", "ci-1", failed.as_bytes(), &f.secret),
+            StatusCode::ACCEPTED
+        );
+        assert_eq!(
+            f.request_github("workflow_run", "ci-1-retry", failed.as_bytes(), &f.secret),
+            StatusCode::OK
+        );
+        let recent = f.service.direct_recent(&f.rule.cfg.source_id).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].run_id.as_deref(), Some("9001"));
+        assert!(matches!(recent[0].kind, DeliveryKind::Received));
+        let succeeded = failed.replace("\"failure\"", "\"success\"");
+        assert_eq!(
+            f.request_github("workflow_run", "ci-2", succeeded.as_bytes(), &f.secret),
+            StatusCode::OK
+        );
+        assert_eq!(
+            f.service
+                .direct_recent(&f.rule.cfg.source_id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(f.service.claim().unwrap().is_none());
+    }
+
+    #[test]
+    fn direct_projections_are_isolated_between_rules_of_one_source() {
+        let mut f = DirectFixture::setup();
+        f.enable();
+        let mut other = f.rule.cfg.clone();
+        other.name = "Worker".into();
+        other.webhook_payload = Some(serde_json::from_value(serde_json::json!({
+            "filters": [{"path":"/kind","op":"equals","value":{"kind":"string","value":"deploy"}}],
+            "contextPaths": ["/worker"]
+        })).unwrap());
+        let view = f
+            .service
+            .handle(
+                "ada",
+                TriggerRequest::Save {
+                    id: None,
+                    config: Box::new(other),
+                },
+            )
+            .unwrap();
+        let worker_id = view
+            .triggers
+            .iter()
+            .find(|rule| rule.config.name == "Worker")
+            .unwrap()
+            .id
+            .clone();
+        f.service
             .handle(
                 "ada",
                 TriggerRequest::Enable {
-                    id: rule.id,
+                    id: worker_id,
+                    enabled: true,
+                },
+            )
+            .unwrap();
+        let body = br#"{"kind":"deploy","event_id":"iso-1","status":"ready","worker":"chosen","token":"DO_NOT_KEEP"}"#;
+        assert_eq!(f.request(body, &f.secret), StatusCode::ACCEPTED);
+        assert_eq!(f.request(body, &f.secret), StatusCode::OK);
+        let bot_dir = f.service.bots_dir().join("ada");
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let job = f.service.claim().unwrap().unwrap();
+            let text = prompt(&job.config, &job.event, &bot_dir).unwrap();
+            if job.config.name == "Worker" {
+                assert!(text.contains("chosen") && !text.contains("ready"));
+                seen.push("worker");
+            } else {
+                assert!(text.contains("ready") && !text.contains("chosen"));
+                seen.push("status");
+            }
+            assert!(!text.contains("DO_NOT_KEEP"));
+            f.service
+                .finish(&job, TriggerStatus::Succeeded, None)
+                .unwrap();
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, ["status", "worker"]);
+        // Pausing one rule stops only that rule; the other still receives new events.
+        f.service
+            .handle(
+                "ada",
+                TriggerRequest::Enable {
+                    id: f.rule.id.clone(),
+                    enabled: false,
+                },
+            )
+            .unwrap();
+        let next = br#"{"kind":"deploy","event_id":"iso-2","status":"ready","worker":"again"}"#;
+        assert_eq!(f.request(next, &f.secret), StatusCode::ACCEPTED);
+        let job = f.service.claim().unwrap().unwrap();
+        assert_eq!(job.config.name, "Worker");
+        assert!(f.service.claim().unwrap().is_none());
+    }
+
+    #[test]
+    fn pausing_discards_queued_work_and_recreated_bot_does_not_inherit_the_rule() {
+        let mut f = GithubFixture::github_events();
+        f.enable_rule();
+        assert_eq!(
+            f.request_github("pull_request", "d-41", &f.matching_pull(41), &f.secret),
+            StatusCode::ACCEPTED
+        );
+        let view = f
+            .service
+            .handle(
+                "ada",
+                TriggerRequest::Enable {
+                    id: f.rule.id.clone(),
                     enabled: false,
                 },
             )
             .unwrap();
         assert!(!view.triggers[0].enabled);
         assert_eq!(view.runs[0].status, TriggerStatus::Skipped);
-        assert!(service.claim().unwrap().is_none());
-        std::fs::remove_dir_all(service.bots_dir().join("ada")).unwrap();
-        BotFolder::open(service.bots_dir(), "ada").unwrap();
+        assert!(f.service.claim().unwrap().is_none());
+        std::fs::remove_dir_all(f.service.bots_dir().join("ada")).unwrap();
+        BotFolder::open(f.service.bots_dir(), "ada").unwrap();
         assert!(
-            service
+            f.service
                 .handle("ada", TriggerRequest::List)
                 .unwrap()
                 .runs

@@ -232,7 +232,6 @@ pub fn run() {
                 }
                 .emit(&changed_connections);
             }));
-            bot_connections.start(bots_root);
             let bot_triggers = Arc::new(bots::bot_triggers::BotTriggers::new(
                 bots_dir.clone(),
                 Arc::clone(&bot_connections),

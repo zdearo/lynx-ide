@@ -34,7 +34,7 @@ const observers = new Map<string, Observer>();
 let hub: Hub | undefined;
 
 const EVENT_COALESCE_MS = 100;
-const RELAY_POLL_MS = 5000;
+const POLL_MS = 5000;
 const RECOVERY_POLL_MS = 30_000;
 
 function fetchNow(botId: string, entry: Observer) {
@@ -102,6 +102,7 @@ function sameRows(
         row.tested === other.tested &&
         row.shared === other.shared &&
         row.needsRepositoryAccess === other.needsRepositoryAccess &&
+        row.needsReconfiguration === other.needsReconfiguration &&
         row.recent.length === other.recent.length &&
         row.recent.every((receipt, index) => {
           const nextReceipt = other.recent[index];
@@ -172,16 +173,14 @@ function startHub() {
       if (entry.busy || entry.timer !== undefined) continue;
       const other = state[botId];
       const needsRecovery = other?.unavailable || !active.listening;
-      const hasRelay = other?.connections?.some(
-        (row) => row.enabled && !row.localUrl,
-      );
-      const period =
-        needsRecovery || hasRelay ? RELAY_POLL_MS : RECOVERY_POLL_MS;
+      // Deliveries arrive over the local receiver and notify through the event hub;
+      // polling is only a recovery path for a missed notification.
+      const period = needsRecovery ? POLL_MS : RECOVERY_POLL_MS;
       if (entry.lastReadAt === undefined || now - entry.lastReadAt >= period) {
         fetchNow(botId, entry);
       }
     }
-  }, RELAY_POLL_MS);
+  }, POLL_MS);
   active.stop = () => {
     unlisten?.();
     document.removeEventListener("visibilitychange", onVisibility);

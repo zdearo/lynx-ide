@@ -129,7 +129,7 @@ A sidebar de um bot reúne **Activity**, **Files**, **Tools** e **Connections**.
 - **Activity**: acompanhe pedidos, workers e entregas de integrações. As tarefas de código abrem no Team da worktree onde o worker executa, inclusive quando ela está em outro projeto ou host.
 - **Files**: revise as instruções e a memória do bot, edite os tópicos e abra relatórios Markdown. Essa pasta pertence ao bot, não ao projeto. Credenciais, histórico interno e arquivos de configuração não aparecem no painel.
 - **Tools**: adicione servidores MCP por URL, comando ou JSON, teste a conexão e revise uma skill antes de instalá-la. A interface mostra as permissões e as condições de execução. As regras antigas de comandos continuam disponíveis em **Advanced permissions**.
-- **Connections**: receba avisos de falha de CI do GitHub e webhooks assinados. As conexões nascem pausadas, precisam passar pelo teste da entrega e têm histórico. O [relay é separado e auto-hospedável](services/bot-relay/README.md); não é preciso abrir uma porta no desktop.
+- **Connections**: receba avisos de falha de CI do GitHub e webhooks assinados. As conexões nascem pausadas, precisam passar pelo teste local da entrega e têm histórico. O receptor HTTP roda só em `127.0.0.1` dentro do próprio Lynx; publicar a rota por túnel ou proxy HTTPS seu é sua responsabilidade.
 
 O **projeto padrão** é opcional e serve como contexto. Selecioná-lo não dá acesso ao código nem troca o destino de uma tarefa já atribuída.
 

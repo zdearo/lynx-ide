@@ -1,7 +1,7 @@
 //! Host-side admission and shared bot runtime boot, independent of a desktop/window.
 //!
-//! The owner must explicitly provision a separate private profile. This is not a relay, an
-//! installation path, or a sync mechanism. The first adapter runs report-only Claude turns:
+//! The owner must explicitly provision a separate private profile. This is not an
+//! installation path or a sync mechanism. The first adapter runs report-only Claude turns:
 //! no MCP, commands, file tools or Team. Explicitly scoped tool capabilities need a host adapter.
 
 use std::collections::BTreeMap;
@@ -16,7 +16,9 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::bot_chat::{BotChat, BotReply};
-use super::bot_connections::{BotConnections, ConnectionAction, read_incarnation};
+use super::bot_connections::{
+    BotConnections, ConnectionAction, ConnectionKind, NewLocalWebhook, read_incarnation,
+};
 use super::bot_execution_policy::{self, ExecutionMode};
 use super::bot_folder::{self, BotFolder};
 use super::bot_triggers::{
@@ -251,7 +253,6 @@ impl HeadlessBotRuntime {
         if enrollment.instance.parse()? != self.instance {
             return Err(HeadlessError::Assignment);
         }
-        let _ = triggers.flush_projection_cleanup();
         let rules: Vec<_> = triggers
             .active()
             .map_err(|_| HeadlessError::Store)?
@@ -266,14 +267,6 @@ impl HeadlessBotRuntime {
                     && self.report_bot(bot).is_ok()
             })
             .collect();
-        let relay: Vec<_> = rules
-            .iter()
-            .filter(|rule| triggers.uses_relay(rule))
-            .collect();
-        for rule in &relay {
-            // Temporary network failures are recorded per rule, not fatal to owned jobs.
-            let _ = triggers.poll_relay_rule(rule);
-        }
         let allowed: Vec<&str> = rules.iter().map(|rule| rule.id()).collect();
         if let Some(job) = triggers
             .claim_for(&allowed)
@@ -343,7 +336,7 @@ impl HeadlessBotRuntime {
         if !triggers.valid_job(job) {
             return (
                 TriggerStatus::Skipped,
-                Some("The rule or relay changed before the host started."),
+                Some("The rule or connection changed before the host started."),
             );
         }
         let turn = HeadlessTurn {
@@ -445,7 +438,17 @@ impl HeadlessBotRuntime {
         let triggers = Arc::new(self.triggers()?);
         let port = self.listen(&triggers)?;
         let service = triggers.connections();
-        let (source, secret) = service.create_direct(bot, &owner, &config.public_origin, port)?;
+        let (source, secret) = service.create_local(
+            bot,
+            &owner,
+            NewLocalWebhook {
+                kind: ConnectionKind::Generic,
+                repo: "",
+                github_grant: None,
+                public_origin: &config.public_origin,
+            },
+            port,
+        )?;
         let mut saved = None;
         let result = (|| {
             let cfg = TriggerConfig {

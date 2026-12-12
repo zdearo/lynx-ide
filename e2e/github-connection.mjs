@@ -41,7 +41,7 @@ async function openConnections(page, name) {
 async function openGitHub(page) {
   await button(botPanel(page), "Add connection").click();
   await page
-    .getByRole("dialog", { name: "Connect an app", exact: true })
+    .getByRole("dialog", { name: "Add connection", exact: true })
     .getByRole("button", { name: /^GitHub/ })
     .click();
 }
@@ -109,7 +109,23 @@ export async function runGitHubConnection(page, capture = () => {}) {
   await settings(page).waitFor({ state: "hidden" });
 
   await openConnections(page, "Lead");
-  await openGitHub(page);
+  await button(botPanel(page), "Add connection").click();
+  const catalog = page.locator("[data-bot-connector-catalog]");
+  await capture("catalog");
+  await catalog.getByRole("searchbox").fill("github webhook");
+  assert.equal(await catalog.getByRole("button").count(), 2);
+  await catalog.getByText("Failed workflow alerts").click();
+  const form = page.locator("[data-bot-connection-form]");
+  assert.equal(await form.locator('[name="token"]').count(), 0);
+  assert.equal(await form.locator('[name="relay"]').count(), 0);
+  await form.locator('[name="repo"]').fill("demo/notice-only");
+  await form
+    .getByLabel(/Public HTTPS origin/)
+    .fill("https://hooks.example.test");
+  await capture("local");
+  await button(form, "Back").click();
+  await catalog.getByText("Pull requests and failed workflows").click();
+  await button(form, "Manage GitHub access").click();
   await dialog.getByText("Connected in Lynx", { exact: true }).waitFor();
   const repo = dialog.getByRole("combobox", {
     name: "Repository",
@@ -148,6 +164,16 @@ export async function runGitHubConnection(page, capture = () => {}) {
   await button(botPanel(page), "Enable").click();
   await botPanel(page).getByText("Active", { exact: true }).waitFor();
 
+  await capture("active");
+  await button(botPanel(page), "Configure triggers").click();
+  const triggersDialog = page.getByRole("dialog", { name: "Triggers" });
+  await triggersDialog.waitFor();
+  await page.keyboard.press("Escape");
+  await page
+    .getByRole("dialog", { name: "Configuration" })
+    .waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
   await openConnections(page, "Scout");
   await openGitHub(page);
   await dialog.getByText("Connected in Lynx", { exact: true }).waitFor();
@@ -214,13 +240,14 @@ async function addGitHubWebhook(page, reuse, capture = () => {}) {
   if (reuse) {
     await hook.getByText("Use an existing webhook", { exact: true }).waitFor();
     await capture("11-reuse-webhook");
-    await hook.getByRole("button", { name: /^Use webhook on/ }).click();
+    await hook.getByRole("button", { name: /^Use this webhook/ }).click();
   } else {
-    await hook.getByLabel(/Relay URL/).fill("https://relay.example.test");
-    await hook.getByLabel(/Relay admin key/i).fill("a".repeat(64));
+    await hook
+      .getByLabel(/Public HTTPS origin/)
+      .fill("https://hooks.example.test");
     await button(hook, "Create paused").click();
   }
-  await hook.waitFor({ state: "hidden" });
+  await page.locator('[role="dialog"]').waitFor({ state: "detached" });
 }
 
 export async function runGitHubUnavailable(page, capture = () => {}) {

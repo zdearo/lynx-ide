@@ -629,14 +629,14 @@ export function BotAccountSetup({
   catalog,
   onBack,
   onClose,
-  onGithubRelay,
+  onGithubCi,
   onGithubEvents,
 }: {
   provider: AppProvider;
   catalog: Catalog;
   onBack: () => void;
   onClose: () => void;
-  onGithubRelay: () => void;
+  onGithubCi: () => void;
   onGithubEvents: () => void;
 }) {
   const { view, busy, problem, initialError, run } = catalog;
@@ -741,7 +741,7 @@ export function BotAccountSetup({
                 size="sm"
                 className="w-fit"
                 disabled={busy}
-                onClick={onGithubRelay}
+                onClick={onGithubCi}
               >
                 {text.githubWebhook}
               </Button>

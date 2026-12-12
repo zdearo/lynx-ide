@@ -1811,14 +1811,14 @@ mod tests {
         let owner = assign_fixture(&service);
         let ben = service.owner("ben", true).unwrap().unwrap();
         let file = root.path().join("bot-connections.json");
-        let connections = BotConnections::new(file.clone());
+        let connections = Arc::new(BotConnections::new(file.clone()));
         let service = Arc::new(service);
         connections.set_catalog(Arc::clone(&service));
         let hook = "a".repeat(32);
-        let url = format!("https://relay.test/hooks/{hook}");
-        let rows = json!([{"bot":"ada", "incarnation": owner, "token": "relay-private",
+        let url = format!("http://127.0.0.1:47180/hooks/{hook}");
+        let rows = json!([{"bot":"ada", "incarnation": owner, "token": "local-signing-secret",
             "github_grant": service.webhook_grant(&owner, "5:42").unwrap(),
-            "view": {"id": hook, "relay":"https://relay.test", "url":url,
+            "view": {"id": hook, "relay":"", "url":url, "localUrl":url,
                 "kind":"githubEvents", "repo":"qa/only", "enabled":true, "tested":true, "recent":[]}}]);
         crate::private_file::write(&file, &serde_json::to_vec(&rows).unwrap()).unwrap();
         let reusable = || {
@@ -1842,7 +1842,7 @@ mod tests {
             .unwrap();
         let list = serde_json::to_value(reusable().unwrap()).unwrap();
         assert_eq!(list["connections"][0]["id"], hook);
-        assert!(!list.to_string().contains("relay-private"));
+        assert!(!list.to_string().contains("local-signing-secret"));
         let attach = || {
             connections.mutate_with_receiver(
                 "ben",
@@ -1855,20 +1855,118 @@ mod tests {
             )
         };
         let linked = serde_json::to_value(attach().unwrap()).unwrap();
-        let alias = linked["connections"][0]["id"].as_str().unwrap();
+        let alias = linked["connections"][0]["id"].as_str().unwrap().to_owned();
         assert_ne!(alias, hook);
         assert_eq!(linked["connections"][0]["url"], url);
         assert_eq!(linked["connections"][0]["shared"], true);
         assert!(attach().is_err());
         assert!(connections.trigger_sources("ben", Some(&ben)).unwrap()[0].active);
+        {
+            use super::super::bot_triggers::{
+                BotTriggers, TriggerConfig, TriggerEventKind, TriggerRequest,
+            };
+            use ring::hmac;
+            let triggers = Arc::new(BotTriggers::new(
+                root.path().join("bots"),
+                Arc::clone(&connections),
+            ));
+            let port = triggers
+                .ensure_receiver(0, Arc::new(|_, _, _| true))
+                .unwrap();
+            let save_enabled = |bot: &str, source: &str| {
+                let view = triggers
+                    .handle(
+                        bot,
+                        TriggerRequest::Save {
+                            id: None,
+                            config: Box::new(TriggerConfig {
+                                name: "Review".into(),
+                                source_id: source.to_owned(),
+                                events: vec![TriggerEventKind::PullOpened],
+                                target_branch: None,
+                                label: None,
+                                ignore_drafts: false,
+                                instructions: "Review the pull request.".into(),
+                                skill: None,
+                                allow_publish: false,
+                                check_profile: None,
+                                webhook_payload: None,
+                            }),
+                        },
+                    )
+                    .unwrap();
+                let id = serde_json::to_value(&view).unwrap()["triggers"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                triggers
+                    .handle(
+                        bot,
+                        TriggerRequest::Enable {
+                            id: id.clone(),
+                            enabled: true,
+                        },
+                    )
+                    .unwrap();
+                id
+            };
+            save_enabled("ada", &hook);
+            save_enabled("ben", &alias);
+            let body = json!({
+                "action": "opened", "number": 7,
+                "repository": {"id": 42, "full_name": "QA/Only"},
+                "pull_request": {"number": 7, "draft": false, "base": {"ref": "main"},
+                    "head": {"sha": "a".repeat(40), "repo": {"id": 42, "full_name": "qa/only"}},
+                    "labels": []}
+            })
+            .to_string();
+            let key = hmac::Key::new(hmac::HMAC_SHA256, b"local-signing-secret");
+            let signature: String = hmac::sign(&key, body.as_bytes())
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let post = |delivery: &str| {
+                ureq::Agent::config_builder()
+                    .proxy(None)
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent()
+                    .post(format!("http://127.0.0.1:{port}/hooks/{hook}"))
+                    .header("content-type", "application/json")
+                    .header("x-github-event", "pull_request")
+                    .header("x-github-delivery", delivery)
+                    .header("x-hub-signature-256", format!("sha256={signature}"))
+                    .send(body.clone())
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            };
+            assert_eq!(post("delivery-1"), 202);
+            assert_eq!(
+                post("delivery-2"),
+                200,
+                "the same signed body never wakes a bot twice"
+            );
+            let mut bots = vec![
+                triggers.claim().unwrap().unwrap().bot,
+                triggers.claim().unwrap().unwrap().bot,
+            ];
+            bots.sort();
+            assert_eq!(
+                bots,
+                ["ada", "ben"],
+                "one local delivery fans out to shared bots"
+            );
+            assert!(triggers.claim().unwrap().is_none());
+        }
         assert!(
             connections
-                .mutate_with_receiver(
-                    "ben",
-                    &ben,
-                    ConnectionAction::Rotate { id: alias.into() },
-                    None
-                )
+                .mutate_with_receiver("ben", &ben, ConnectionAction::Rotate { id: alias }, None)
                 .is_err()
         );
         tauri::async_runtime::block_on(async {

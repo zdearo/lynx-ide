@@ -1,0 +1,50 @@
+---
+title: Projetos
+description: Adicione, organize em workspaces e grupos, e remova projetos da lista sem apagar nada do disco.
+order: 1
+icon: folder-git-2
+---
+
+# Projetos
+
+Um projeto é um repositório git registrado no Lynx. Ele aparece no painel **Projects** com os seus worktrees.
+
+## Adicionar
+
+**Add project** oferece dois caminhos:
+
+- **Browse project**: um repositório já existente.
+- **Create new project**: um repositório vazio, criado por `git init` numa pasta nova dentro da **Location** escolhida.
+
+## Organizar
+
+A sidebar tem dois níveis de organização:
+
+- **Workspace**: o nível de cima, trocado pelo seletor no cabeçalho. Projetos soltos ficam em **No workspace**.
+- **Group**: uma camada dentro do workspace. Grupos contêm projetos, não outros grupos.
+
+Use **New workspace…** e **New group…** para criá-los. Para mover um projeto, use `⋯` → **Move project…** e escolha o destino. Mover só muda a sidebar: arquivos, worktrees e terminais em execução ficam onde estão.
+
+Excluir um workspace ou grupo também não apaga nada do disco: os projetos sobem de nível ou vão para **No workspace**.
+
+Pastas e workspaces recolhidos mostram um resumo à direita, com projetos, worktrees, agentes rodando e agentes que precisam de você.
+
+## Vincular a uma pasta do disco
+
+Em um workspace ou grupo, escolha **Choose folder…** (**Link to a folder on disk**). O Lynx descobre os repositórios git dentro do diretório e novos projetos aparecem sozinhos. Use **Rescan folder** para reler e **Unlink from disk…** para parar de seguir; o que já foi criado vira itens comuns.
+
+## Buscar e filtrar
+
+O campo **Search projects and branches** encontra projetos e branches. O filtro **All / Active** mostra só os projetos com terminal rodando.
+
+## Remover da lista
+
+`⋯` → **Remove from list**. Nada é apagado do disco e os worktrees ficam onde estão. Projetos descobertos por uma pasta vinculada só voltam se você desvincular a pasta.
+
+Se a pasta sumiu, o projeto aparece como **Not found**.
+
+## Ícone
+
+No menu `⋯` do projeto, **Change icon…** aceita PNG, JPG e WebP de até 5 MB e 4.096 px por lado. **Use default** restaura o original.
+
+Próximo: [Worktrees](./worktrees.md).

@@ -10,12 +10,12 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { validateManifest } from "../services/update-worker/src/release-manifest.ts";
+import { validateManifest } from "../scripts/distribution/src/release-manifest.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-export const DOWNLOAD_BASE = "https://downloads.zdearo.dev";
-const DOWNLOAD_HOSTS = ["downloads.zdearo.dev"];
+export const DOWNLOAD_BASE = "https://lynx.zdearo.dev/downloads";
+const DOWNLOAD_HOSTS = ["lynx.zdearo.dev"];
 
 // The installer each platform's updater replaces. Tauri names them, so match by suffix.
 const PLATFORMS = [

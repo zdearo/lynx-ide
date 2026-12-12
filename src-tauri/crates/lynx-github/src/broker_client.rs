@@ -88,7 +88,11 @@ fn scoped_secret(value: &str) -> bool {
 
 impl BrokerClient {
     pub fn new(origin: &str) -> Result<Self, String> {
-        let origin = https_origin(origin).ok_or("The Lynx GitHub broker address is invalid.")?;
+        let mut origin =
+            https_origin(origin).ok_or("The Lynx GitHub broker address is invalid.")?;
+        if origin.as_str() == "https://lynx.zdearo.dev/" {
+            origin.set_path("/api/github/");
+        }
         Ok(Self::with_origin(origin, true))
     }
 
@@ -440,6 +444,11 @@ mod tests {
     #[test]
     fn only_a_pinned_https_origin_and_the_github_oauth_page_are_admitted() {
         assert!(BrokerClient::new("https://broker.example").is_ok());
+        let official = BrokerClient::new("https://lynx.zdearo.dev").unwrap();
+        assert_eq!(
+            official.origin.join("v1/login").unwrap().as_str(),
+            "https://lynx.zdearo.dev/api/github/v1/login"
+        );
         for origin in [
             "https://broker.example/v1",
             "http://broker.example",

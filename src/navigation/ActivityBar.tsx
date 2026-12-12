@@ -1,4 +1,5 @@
-import { GearIcon } from "@phosphor-icons/react";
+import { lazy, Suspense, useState } from "react";
+import { GearIcon, QuestionIcon } from "@phosphor-icons/react";
 
 import lynxLogo from "../../assets/logo.svg";
 
@@ -9,6 +10,8 @@ import { useNavigationStore } from "@/navigation/navigation-store";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
 
+const HelpCenter = lazy(() => import("./HelpCenter"));
+
 interface ActivityBarProps {
   wide: boolean;
   /** Whether the side panel is showing, so the active view can say it is pressed. */
@@ -17,6 +20,7 @@ interface ActivityBarProps {
 
 /** The primary bar: one button per view at the top, settings at the bottom. */
 export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
+  const [helpOpen, setHelpOpen] = useState(false);
   const activeView = useNavigationStore((state) => state.activeView);
   const selectView = useNavigationStore((state) => state.selectView);
   const openSettings = useNavigationStore((state) => state.openSettings);
@@ -51,11 +55,24 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
         })}
       </ul>
       <TooltipIconButton
+        className="mt-auto size-9 text-muted-foreground hover:text-foreground"
+        label={navigator.language.startsWith("pt") ? "Ajuda" : "Help"}
+        tooltipSide="right"
+        onClick={() => setHelpOpen(true)}
+      >
+        <QuestionIcon className="size-5" />
+      </TooltipIconButton>
+      {helpOpen && (
+        <Suspense fallback={null}>
+          <HelpCenter onOpenChange={setHelpOpen} view={activeView} />
+        </Suspense>
+      )}
+      <TooltipIconButton
         label={copy.navigation.settings}
         shortcut={shortcutLabel("openSettings")}
         tooltipSide="right"
         onClick={() => openSettings()}
-        className="mt-auto size-9 text-muted-foreground hover:text-foreground"
+        className="size-9 text-muted-foreground hover:text-foreground"
       >
         <GearIcon className="size-5" />
       </TooltipIconButton>

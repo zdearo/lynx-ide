@@ -1404,7 +1404,11 @@ fn official_broker() -> Result<Option<BrokerClient>, String> {
 
 fn pinned_broker(origin: &str) -> Result<BrokerClient, String> {
     official_broker()?
-        .filter(|client| client.origin() == origin)
+        .filter(|client| {
+            client.origin() == origin
+                || (origin == "https://github-broker.zdearo.dev/"
+                    && client.origin() == "https://lynx.zdearo.dev/api/github/")
+        })
         .ok_or_else(|| {
             "The configured GitHub service changed. Disconnect GitHub and reconnect.".into()
         })

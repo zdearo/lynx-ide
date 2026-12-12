@@ -16,9 +16,15 @@ Versão atual: **0.4.0**.
 - **Limites dos planos** de Claude e Codex no rodapé.
 - **Atualização automática**.
 
+## Documentação
+
+Abra a ajuda pelo ícone de interrogação na barra lateral ou consulte os [guias em português](docs/pt/getting-started/installation.md) e [em inglês](docs/en/getting-started/installation.md). Agentes e bots podem listar os guias com `lynx_docs` e ler um deles com `{"locale":"pt","slug":"agents/team"}`.
+
+O repositório lynx-ide-web serve a documentação em `/docs` e `/en/docs`, o GitHub Broker, as atualizações e os downloads. Para preparar os guias localmente, execute `bun install --frozen-lockfile` em `scripts/distribution` e `bun scripts/distribution/docs.mjs` na raiz. A publicação usa a variável `CLOUDFLARE_ACCOUNT_ID` e o secret `CLOUDFLARE_DOCS_TOKEN` com escrita no bucket `lynx-docs`.
+
 ## Download
 
-Instaladores são publicados pelo CI a cada release (tag `v*`) em `downloads.zdearo.dev`:
+Instaladores são publicados pelo CI a cada release (tag `v*`) em `lynx.zdearo.dev/downloads`:
 
 | Sistema     | Formatos                    |
 | ----------- | --------------------------- |
@@ -145,9 +151,9 @@ Tauri 2 · Rust (edition 2024) · React 19 · TypeScript · Vite · Tailwind 4 �
 src/             frontend React (UI, stores, textos em ui-copy/)
 src-tauri/       backend Rust (processos, PTYs, Git, persistência, IPC)
   crates/        browser-protocol, browser-host, pty-daemon
-services/        update-worker (Cloudflare Worker de atualizações)
+docs/            guias em português e inglês para a web, a ajuda offline e lynx_docs
 e2e/             testes de interface e benchmarks
-scripts/         build e publicação
+scripts/         build, publicação e validação dos guias e das releases
 ```
 
 ## Configuração e dados

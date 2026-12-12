@@ -1,0 +1,83 @@
+---
+title: Team
+description: Use the Team map to coordinate several agents and bots in a worktree, with tasks, reports, questions and notes.
+order: 2
+icon: users
+---
+
+# Team
+
+The Team is the per-worktree view that shows who works in it and who orchestrates whom. A coordinator agent splits work into tasks and starts a worker for each one; you follow everything on a map.
+
+## Open the Team
+
+Select a worktree and use the button with the branch name in the top bar (tooltip **Switch to team**). **Switch to terminals** takes you back. With no worktree selected you see "Select a worktree".
+
+Agents started in the worktree's terminals join the Team on their own. To add someone by hand, use **Add member**:
+
+- **Agent** or **Bot**: bots come from the Bots view.
+- **Role**: the role, for example `Reviewer`.
+
+A member without an orchestrator has no task: it only talks with the members it is paired with.
+
+## Read the map
+
+Each card shows role, agent and model, status, and how long it has been running.
+
+| Status           | Meaning                             |
+| ---------------- | ----------------------------------- |
+| Working          | Working                             |
+| Needs you        | Waiting for you                     |
+| Done             | Finished                            |
+| Waiting          | Idle                                |
+| Unknown          | No hooks                            |
+| Closed           | Terminal closed                     |
+| SSH disconnected | Remote worktree lost its connection |
+| Failed           | Failed                              |
+
+A member's panel shows **Task**, **Done when** (acceptance line), **Latest report** and what it waits for (`Waiting for <role>`). **Changed in this turn** lists the files changed during the turn and opens each in Changes; in a shared worktree the list is what was seen during the turn, not necessarily made by that worker.
+
+Map tools: node search (agent, bot, shell or note), zoom, **Fit to screen**, **Focus terminal** and **Open terminal**. The preview button opens the ports of a remote worktree (see [SSH hosts](../remote/ssh.md)).
+
+Each member's menu offers:
+
+- **Open terminal** (or **Open chat** for a bot).
+- **Orchestrator**: marks the member as an orchestrator. Disabled for bots (always orchestrators) and for members that already have members under them.
+- **Dismiss**: removes the member. Stop its worker first if it is still running.
+
+If an agent's terminal was closed, **Start again** starts a new agent in the same worktree. There is no conversation to reopen.
+
+## Turn orchestration on
+
+Under **Settings > Agents & Team > Team**:
+
+- **Coordinate agents**: off by default. While off, every call to the orchestration tools is refused.
+- **Close finished workers**: closes a worker's terminal once the coordinator has its report. The report stays; the terminal output does not.
+
+## Coordinate with an agent
+
+Only an agent in the worktree's Team marked as **Orchestrator** can use the tools. The agent calls them through the `lynx` skill (the Lynx CLI); you just ask in plain language, for example "split this into tasks".
+
+Typical flow:
+
+1. The coordinator asks which agent, model and effort each worker should use, and whether the worker runs in the current worktree or a new one.
+2. It creates members with a role, a task, an acceptance line and dependencies (a member starts only when everything it waits for is done).
+3. It starts the workers and ends its turn. Reports arrive later, pasted into its session when it is idle.
+4. When you ask, it merges the work of a worker that had its own worktree into the team's worktree (a conflict is undone and reported).
+
+Main tools: `lynx_member_add`, `lynx_worker_start`, `lynx_ask`, `lynx_assign`, `lynx_check`, `lynx_worker_land`. A worker only reports (`lynx_report`), asks teammates (`lynx_member_ask`) and uses notes; it never orchestrates. There is no limit on workers, time or cost: you decide.
+
+Each worker's state in the **Workers** panel: Waiting, Running, Needs you, Turn ended (no report), Done, Failed and Stopped.
+
+## Questions between members
+
+The **Questions** list shows who asked whom and the state: Waiting for an answer, Needs you, Answered or Ended without an answer. A teammate's answer reaches the orchestrator as a report.
+
+## Notes
+
+The **Notes** tab holds the worktree's notes (decisions, reminders, context), with a visual or Markdown editor. You can pin a note to the map (**Show on Team map**) and link it to an agent (**Agent context**): in that agent's next managed task, short notes are included in full and longer ones can be read on demand. Linking sends nothing now and changes no access.
+
+## See also
+
+- [Agents](overview.md)
+- [Settings](../settings/overview.md)

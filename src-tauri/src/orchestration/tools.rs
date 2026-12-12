@@ -78,6 +78,25 @@ pub fn call(orchestration: &Orchestration, caller: &str, tool: &str, arguments: 
     }
 }
 
+fn guide(arguments: &Value) -> Result<Value, String> {
+    const GUIDES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/guides.rs"));
+    let prefix = match arguments.get("locale").and_then(Value::as_str) {
+        None | Some("en") => "en/",
+        Some("pt") => "pt/",
+        _ => return Err("locale must be en or pt".into()),
+    };
+    let mut guides = GUIDES
+        .iter()
+        .filter_map(|(key, body)| Some((key.strip_prefix(prefix)?, body)));
+    if let Some(slug) = arguments.get("slug").and_then(Value::as_str) {
+        let (_, body) = guides
+            .find(|(name, _)| *name == slug)
+            .ok_or("Unknown Lynx guide")?;
+        return Ok(json!({"slug":slug, "markdown":body}));
+    }
+    Ok(json!({"guides":guides.map(|(slug,_)|slug).collect::<Vec<_>>() }))
+}
+
 fn run(
     orchestration: &Orchestration,
     caller: &str,
@@ -113,6 +132,7 @@ fn run(
                 .map_err(message)?;
             json!({ "memberId": member, "dismissed": true })
         }
+        "lynx_docs" => guide(arguments)?,
         "lynx_team_read" => {
             let members = orchestration.team_view(caller).map_err(message)?;
             json!({ "members": members.iter().map(member_json).collect::<Vec<Value>>() })
@@ -641,6 +661,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_guides_can_be_listed_and_read_only_by_slug() {
+        for locale in ["pt", "en"] {
+            let list = guide(&json!({"locale":locale})).unwrap();
+            let slug = "getting-started/installation";
+            assert!(list["guides"].as_array().unwrap().contains(&json!(slug)));
+            let page = guide(&json!({"locale":locale,"slug":slug})).unwrap();
+            assert!(page["markdown"].as_str().unwrap().contains("AppImage"));
+        }
+        assert!(guide(&json!({"slug":"../../AGENTS.md"})).is_err());
+        assert!(guide(&json!({"locale":"invalid"})).is_err());
+    }
+
+    #[test]
     fn a_teammate_question_waits_only_when_the_call_asks_for_it() {
         let bot = "bot:ada:t1";
         assert_eq!(member_wait(&json!({}), "s"), Ok(Duration::ZERO));
@@ -674,6 +707,7 @@ mod tests {
             [
                 "lynx_member_add",
                 "lynx_member_dismiss",
+                "lynx_docs",
                 "lynx_team_read",
                 "lynx_worker_start",
                 "lynx_worker_read",

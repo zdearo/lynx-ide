@@ -6,4 +6,3 @@ src-tauri/gen
 src-tauri/icons
 src/bindings.ts
 THIRD_PARTY_LICENSES.md
-services/github-broker/worker/.cloudflare

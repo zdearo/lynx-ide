@@ -79,7 +79,7 @@ jobs:
 
       - name: Install the upload tool
         if: env.PUBLISH == 'true'
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         run: bun install --frozen-lockfile
 
       - name: Publish to the update server

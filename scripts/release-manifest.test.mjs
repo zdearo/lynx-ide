@@ -1,3 +1,4 @@
+import { parseChangelog, releaseNotes } from "./distribution/changelog.mjs";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,5 +102,23 @@ describe("buildManifest", () => {
     await expect(build({ current: null })).resolves.toMatchObject({
       version: "0.1.1",
     });
+  });
+});
+
+describe("bilingual changelog", () => {
+  const source =
+    "# Changelog\n## 1.2.3\n### pt\nBusca\n#### Novidades\n- Filtros\n### en\nSearch\n#### Added\n- Filters";
+  it("uses the English entry for desktop updates", () => {
+    const entries = parseChangelog(source);
+    expect(releaseNotes("1.2.3", entries)).toBe("Search\n\nAdded\n• Filters");
+    expect(() => releaseNotes("1.2.4", entries)).toThrow();
+  });
+  it("rejects duplicate versions, missing translations and external media", () => {
+    for (const invalid of [
+      source + source.slice(11),
+      source.split("### en")[0],
+      source + "\n![img](https://example.org/image.png)",
+    ])
+      expect(() => parseChangelog(invalid)).toThrow();
   });
 });

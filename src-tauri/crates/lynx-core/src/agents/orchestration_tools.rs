@@ -34,6 +34,11 @@ pub fn definitions() -> Vec<Value> {
             }),
         ),
         definition(
+            "lynx_docs",
+            "List bundled Lynx user guides or read one by exact slug, offline. Use for questions about Lynx features.",
+            json!({"type":"object","properties":{"locale":{"type":"string","enum":["en","pt"]},"slug":{"type":"string"}},"additionalProperties":false}),
+        ),
+        definition(
             "lynx_team_read",
             "Shows the whole team of the worktrees you are in: every member, who answers to whom, its task, what it waits for, and the state of its worker.",
             json!({ "type": "object", "properties": {} }),

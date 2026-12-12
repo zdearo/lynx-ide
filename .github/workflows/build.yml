@@ -188,7 +188,7 @@ jobs:
           CARGO_PROFILE_RELEASE_LTO: ${{ startsWith(github.ref, 'refs/tags/v') && 'fat' || 'off' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ startsWith(github.ref, 'refs/tags/v') && '1' || '16' }}
           # The broker address is public; the GitHub signing key stays on the broker.
-          LYNX_OFFICIAL_GITHUB_BROKER_URL: ${{ vars.LYNX_OFFICIAL_GITHUB_BROKER_URL }}
+          LYNX_OFFICIAL_GITHUB_BROKER_URL: https://lynx.zdearo.dev
           # Signs the updater files (.sig). Without the key the bundle step stops.
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -199,7 +199,7 @@ jobs:
       # the bucket's seven-day rule removes whatever a run left behind.
       - name: Stage the installers
         shell: bash
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -328,13 +328,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
 
       - name: Install the upload tool
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         run: bun install --frozen-lockfile
 
       # Each package job listed its installers in files-<OS>.txt beside them, in the staging bucket.
       - name: Fetch the staged installers
         shell: bash
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         run: |
           set -euo pipefail
           mkdir -p ../../dist ../../staged
@@ -350,7 +350,7 @@ jobs:
       # A 404 means no release has been published yet.
       - name: Read the current stable version
         run: |
-          status=$(curl -s -o current.json -w '%{http_code}' https://downloads.zdearo.dev/channels/stable.json)
+          status=$(curl -s -o current.json -w '%{http_code}' https://lynx.zdearo.dev/downloads/channels/stable.json)
           case "$status" in
             200) ;;
             404) rm -f current.json ;;
@@ -399,7 +399,7 @@ jobs:
         run: |
           app=$(grep -oE 'PROTOCOL_VERSION: u32 = [0-9]+' src-tauri/crates/browser-protocol/src/message.rs | grep -oE '[0-9]+$')
           for platform in linux-x64 windows-x64; do
-            engine=$(curl -fsS "https://downloads.zdearo.dev/engine/browser-engine-manifest-$platform.json" | jq -r .protocol)
+            engine=$(curl -fsS "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-$platform.json" | jq -r .protocol)
             if [ "$engine" != "$app" ]; then
               echo "the $platform engine speaks protocol $engine, but this app speaks $app: publish the engine first"
               exit 1
@@ -407,11 +407,17 @@ jobs:
           done
           echo "the engines speak protocol $app, like this app"
 
+      - name: Archive the guides for this release
+        if: steps.decide.outputs.mode == 'publish'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DOCS_TOKEN }}
+        run: bash scripts/distribution/publish-docs.sh "v$(jq -r .version out/manifest.json)"
+
       # Installers first, then the archived manifest, and the stable pointer last: nobody should read
       # a pointer to files that are not there yet.
       - name: Upload the installers and the manifest
         if: steps.decide.outputs.mode == 'publish'
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         run: |
           version=$(jq -r .version ../../out/manifest.json)
           for url in $(jq -r '.platforms[].url' ../../out/manifest.json); do
@@ -429,14 +435,14 @@ jobs:
         if: steps.decide.outputs.mode == 'publish'
         run: |
           version=$(jq -r .version out/manifest.json)
-          offered=$(curl -fsS "https://updates.zdearo.dev/api/update/linux/x86_64/0.0.0?channel=stable&run=$GITHUB_RUN_ID" | jq -r .version)
+          offered=$(curl -fsS "https://lynx.zdearo.dev/api/update/linux/x86_64/0.0.0?channel=stable&run=$GITHUB_RUN_ID" | jq -r .version)
           test "$offered" = "$version"
 
       # Best effort: anything this misses is removed by the bucket's seven-day rule.
       - name: Remove the staged installers
         if: always()
         shell: bash
-        working-directory: services/update-worker
+        working-directory: scripts/distribution
         run: |
           for os in Linux Windows; do
             list="../../staged/files-$os.txt"

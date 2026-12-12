@@ -1,5 +1,6 @@
 // Builds the update manifest for one release. CI runs it before anything is uploaded:
 //   bun scripts/release-manifest.mjs --dist <dir> --tag v0.1.1 --out <dir> [--current <stable.json>] [--notes <file>]
+import { releaseNotes } from "./distribution/changelog.mjs";
 import { createHash } from "node:crypto";
 import {
   createReadStream,
@@ -10,12 +11,12 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { validateManifest } from "../services/update-worker/src/release-manifest.ts";
+import { validateManifest } from "../scripts/distribution/src/release-manifest.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-export const DOWNLOAD_BASE = "https://downloads.zdearo.dev";
-const DOWNLOAD_HOSTS = ["downloads.zdearo.dev"];
+export const DOWNLOAD_BASE = "https://lynx.zdearo.dev/downloads";
+const DOWNLOAD_HOSTS = ["lynx.zdearo.dev"];
 
 // The installer each platform's updater replaces. Tauri names them, so match by suffix.
 const PLATFORMS = [
@@ -138,7 +139,9 @@ async function main(argv) {
   const current = args.current
     ? JSON.parse(readFileSync(args.current, "utf8"))
     : null;
-  const notes = args.notes ? readFileSync(args.notes, "utf8").trim() : "";
+  const notes = args.notes
+    ? readFileSync(args.notes, "utf8").trim()
+    : releaseNotes(config.version);
 
   const manifest = await buildManifest({
     dist: args.dist,

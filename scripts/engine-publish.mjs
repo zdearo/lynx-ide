@@ -19,12 +19,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const WORKER = join(ROOT, "services", "update-worker");
+const WORKER = join(ROOT, "scripts", "distribution");
 const WRANGLER = join(WORKER, "node_modules", "wrangler", "bin", "wrangler.js");
 const TAURI_CLI = join(ROOT, "node_modules", "@tauri-apps", "cli", "tauri.js");
 
 export const BUCKET = "lynx-releases-prod";
-export const ENGINE_BASE = "https://downloads.zdearo.dev/engine";
+export const ENGINE_BASE = "https://lynx.zdearo.dev/downloads/engine";
 
 const MANIFEST_NAME = /^browser-engine-manifest-[a-z0-9-]+\.json$/;
 const PLAIN_NAME = /^[A-Za-z0-9._-]+$/;

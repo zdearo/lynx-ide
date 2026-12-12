@@ -331,6 +331,7 @@ pub(super) struct ActiveRule {
     bot: String,
     owner: String,
     revision: String,
+    #[cfg(any(target_os = "linux", test))]
     cfg: TriggerConfig,
 }
 
@@ -1038,6 +1039,7 @@ impl BotTriggers {
                         revision: row.get(1).map_err(|_| STORE)?,
                         bot: recipient.bot.clone(),
                         owner: recipient.owner.clone(),
+                        #[cfg(any(target_os = "linux", test))]
                         cfg,
                     };
                     insert_job_with_sequence(
@@ -1313,6 +1315,7 @@ impl BotTriggers {
         })
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn active(&self) -> Result<Vec<ActiveRule>> {
         let db = self.db()?;
         let mut stmt = db

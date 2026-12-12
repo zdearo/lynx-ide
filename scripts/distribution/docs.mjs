@@ -1,3 +1,4 @@
+import { readChangelog } from "./changelog.mjs";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { resolve, dirname, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +118,15 @@ for (const { locale, slug, target, anchor } of links) {
     );
 }
 mkdirSync(output, { recursive: true });
+if (version === "latest") {
+  const changelog = readChangelog();
+  for (const release of Object.values(changelog)) {
+    for (const translation of Object.values(release)) {
+      for (const media of translation.media) assets.add(media.path);
+    }
+  }
+  writeFileSync(resolve(output, "changelog.json"), JSON.stringify(changelog));
+}
 for (const asset of assets) {
   mkdirSync(dirname(resolve(output, version, asset)), { recursive: true });
   writeFileSync(

@@ -1,0 +1,211 @@
+# Changelog
+
+## 0.9.18
+
+### pt
+
+Guias do Lynx ao alcance, mesmo offline
+
+#### Novidades
+
+- Abra a central de ajuda pela barra lateral e pesquise os guias em português ou inglês, mesmo sem conexão.
+- Consulte a documentação online e o histórico de versões no site do Lynx.
+
+#### Melhorias
+
+- O Lynx passa a usar o domínio lynx.zdearo.dev para as atualizações, os downloads do navegador e a integração com o GitHub.
+
+### en
+
+Lynx guides at your fingertips, even offline
+
+#### Added
+
+- Open the help center from the sidebar and search the guides in English or Portuguese, even when offline.
+- Browse the online documentation and release history on the Lynx website.
+
+#### Improved
+
+- Lynx now uses lynx.zdearo.dev for updates, browser engine downloads and the GitHub integration.
+
+## 0.9.17
+
+### pt
+
+Webhooks chegam direto ao Lynx
+
+#### Novidades
+
+- Os webhooks de gatilhos (GitHub e personalizados) agora são recebidos pelo receptor HTTP local do Lynx, sem relay externo
+- Nova preferência opcional de origem HTTPS pública, usada para montar as URLs de webhook que você copia
+
+#### Melhorias
+
+- Se a fila de um gatilho estiver cheia, o remetente recebe 503 e pode tentar de novo, sem perder eventos pela metade
+- Eventos duplicados ou ignorados do GitHub recebem resposta 200 sem gerar novo trabalho
+
+#### Correções
+
+- Conexões antigas via relay aparecem como antigas e ficam pausadas até você criar uma conexão local
+
+### en
+
+Webhooks now reach Lynx directly
+
+#### Added
+
+- Trigger webhooks (GitHub and custom) are now received by Lynx's local HTTP receiver, with no external relay
+- New optional public HTTPS origin preference, used to build the webhook URLs you copy
+
+#### Improved
+
+- When a trigger's queue is full, the sender gets a 503 and can retry, so no event is half-processed
+- Duplicate or ignored GitHub events get a 200 reply without creating new work
+
+#### Fixed
+
+- Old relay-based connections are marked as legacy and stay paused until you create a local one
+
+## 0.9.16
+
+### pt
+
+Contas compartilhadas e Bots mais enxutos
+
+#### Novidades
+
+- Contas dos bots ficam em Connections e são reaproveitadas por perfil do Lynx, com acesso por repositório e comentários de revisão opcionais por bot
+- Eventos do GitHub podem ser compartilhados entre bots sem compartilhar permissões
+
+#### Melhorias
+
+- Barra lateral de conversas mais simples: Channels e Bots recolhíveis, com busca e nova conversa na linha do bot selecionado
+- Foco e atividade do bot desenhados no próprio item, com três pontos animados quando está trabalhando (respeita movimento reduzido)
+
+#### Correções
+
+- O Codex agora abre na worktree correta ao reiniciar o AppImage
+
+### en
+
+Shared accounts and a leaner Bots sidebar
+
+#### Added
+
+- Bot accounts live in Connections and are reused per Lynx profile, with per-repository access and optional review comments per bot
+- GitHub event sources can be shared across bots without sharing permissions
+
+#### Improved
+
+- Simpler conversation sidebar: collapsible Channels and Bots, with search and new conversation on the selected bot's row
+- Bot focus and activity are drawn in place, with three animated dots while working (respects reduced motion)
+
+#### Fixed
+
+- Codex now opens in the correct worktree after an AppImage relaunch
+
+## 0.9.15
+
+### pt
+
+Bots em altura total e conexão GitHub validada
+
+#### Melhorias
+
+- A configuração manual do GitHub só é ocultada quando o Client ID embutido no build é válido
+
+#### Correções
+
+- A área de Bots volta a ocupar a altura inteira da janela
+
+### en
+
+Full-height Bots and validated GitHub connection
+
+#### Improved
+
+- Manual GitHub setup is only hidden when the Client ID embedded in the build is valid
+
+#### Fixed
+
+- The Bots area fills the full window height again
+
+## 0.9.14
+
+### pt
+
+Um só controle de trabalho nos Bots
+
+#### Melhorias
+
+- Na barra do bot, o nome abre a Configuration e "Follow work" e o menu viram um único botão de alternância
+- O seletor de abas do navegador preenche a altura da coluna flutuante
+
+#### Correções
+
+- Os terminais são redesenhados ao voltar da visão Remote
+- O Client ID do GitHub App agora é incluído nos builds de release
+
+### en
+
+A single work toggle in Bots
+
+#### Improved
+
+- In the bot top bar, the name opens Configuration and Follow work and the overflow menu become one icon toggle
+- The browser tab picker fills the height of its floating column
+
+#### Fixed
+
+- Terminals repaint when you return from the Remote view
+- The GitHub App Client ID is now included in release builds
+
+## 0.9.13
+
+### pt
+
+Bots com atividade e gatilhos, e Remote via lynx-server
+
+#### Novidades
+
+- Bots ganham atividade persistente, histórico e cartões de decisão no chat
+- Catálogo nativo de conectores, webhooks assinados e gatilhos configuráveis com execução durável
+- Um app GitHub oficial para revisões de bots, com acesso por repositório e comentários
+- Hosts remotos executam operações de worktree, terminais, hooks de agentes e workers do Team pelo lynx-server, com redirecionamento de portas
+- Notas do Team alteradas pela CLI agora atualizam o canvas
+
+#### Melhorias
+
+- Cartões do Team se movem com mais suavidade e o terminal redimensiona ao vivo
+- A saída do terminal é escrita direto, sem esperar quadros
+- Barra do navegador mais compacta, com painel de gravação em uma linha
+- Permissões de execução, arquivos e ferramentas dos bots mais simples
+
+#### Correções
+
+- Pull requests de worker remoto usam a identidade Git do próprio host
+- Ajustes de compatibilidade com Windows, incluindo resposta de diagnóstico do daemon de terminal
+
+### en
+
+Bots with activity and triggers, and Remote through lynx-server
+
+#### Added
+
+- Bots get persistent activity, history and decision cards in chat
+- Native connector catalog, signed webhooks and configurable triggers with durable execution
+- An official GitHub app for bot reviews, with per-repository access and comments
+- Remote hosts run worktree operations, terminals, agent hooks and Team workers through lynx-server, with port forwarding
+- Team notes changed through the CLI now update the canvas
+
+#### Improved
+
+- Team cards move more smoothly and terminals resize live
+- Terminal output is written directly instead of waiting for frames
+- More compact browser toolbar, with a one-row recording panel
+- Simpler bot execution, files and tool-approval settings
+
+#### Fixed
+
+- Remote worker landing uses the host's own Git identity
+- Windows compatibility fixes, including the terminal daemon diagnostic reply

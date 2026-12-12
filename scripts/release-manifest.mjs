@@ -1,5 +1,6 @@
 // Builds the update manifest for one release. CI runs it before anything is uploaded:
 //   bun scripts/release-manifest.mjs --dist <dir> --tag v0.1.1 --out <dir> [--current <stable.json>] [--notes <file>]
+import { releaseNotes } from "./distribution/changelog.mjs";
 import { createHash } from "node:crypto";
 import {
   createReadStream,
@@ -138,7 +139,9 @@ async function main(argv) {
   const current = args.current
     ? JSON.parse(readFileSync(args.current, "utf8"))
     : null;
-  const notes = args.notes ? readFileSync(args.notes, "utf8").trim() : "";
+  const notes = args.notes
+    ? readFileSync(args.notes, "utf8").trim()
+    : releaseNotes(config.version);
 
   const manifest = await buildManifest({
     dist: args.dist,

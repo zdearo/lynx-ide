@@ -14,3 +14,6 @@ if [[ -d "$out/$version/assets" ]]; then
   done < <(find "$out/$version/assets" -type f -print0)
 fi
 upload "$version.json"
+if [[ "$version" == latest ]]; then
+  upload changelog.json
+fi

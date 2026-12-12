@@ -410,7 +410,8 @@ jobs:
       - name: Archive the guides for this release
         if: steps.decide.outputs.mode == 'publish'
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DOCS_TOKEN }}
+          DOCS_KEY_ID: ${{ secrets.CLOUDFLARE_DOCS_KEY_ID }}
+          DOCS_TOKEN: ${{ secrets.CLOUDFLARE_DOCS_TOKEN }}
         run: bash scripts/distribution/publish-docs.sh "v$(jq -r .version out/manifest.json)"
 
       # Installers first, then the archived manifest, and the stable pointer last: nobody should read

@@ -376,6 +376,25 @@ const MIGRATIONS: &[&str] = &[
      ) WITHOUT ROWID;",
     REMOTE_REGISTRY,
     TEAM_WORK_HISTORY,
+    // Native work windows, their geometry and the claims each one owns.
+    "CREATE TABLE app_windows (
+         label        TEXT PRIMARY KEY,
+         number       INTEGER NOT NULL UNIQUE,
+         parent_label TEXT REFERENCES app_windows(label) ON DELETE SET NULL,
+         x            INTEGER,
+         y            INTEGER,
+         width        INTEGER CHECK (width IS NULL OR width > 0),
+         height       INTEGER CHECK (height IS NULL OR height > 0),
+         created_at   INTEGER NOT NULL,
+         CHECK ((label = 'main' AND number = 1) OR (label <> 'main' AND number >= 2))
+     );
+     CREATE TABLE window_claims (
+         kind  TEXT NOT NULL CHECK (kind IN ('workspace', 'project', 'worktree', 'terminal', 'bot')),
+         id    TEXT NOT NULL CHECK (id <> ''),
+         label TEXT NOT NULL REFERENCES app_windows(label) ON DELETE CASCADE,
+         PRIMARY KEY (kind, id)
+     );
+     CREATE INDEX window_claims_label ON window_claims (label);",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

@@ -18,10 +18,14 @@ import {
 } from "@codemirror/view";
 
 import {
+  AUTOSAVE_DELAY_MS,
   autosaveSlot,
+  clearDetachedDocument,
   getDocument,
   setDocument,
-  setLiveText,
+  setLiveDocument,
+  takeAutosaveRequest,
+  takeDocumentPosition,
 } from "@/editor/editor-documents";
 import { editorHighlight, editorTheme } from "@/editor/editor-theme";
 import { copy } from "@/ui-copy";
@@ -41,8 +45,6 @@ interface CodeEditorProps {
   /** Called after a pause in typing, when the view loses focus, and when the view goes away. */
   onAutosave: (text: string) => void;
 }
-
-const AUTOSAVE_DELAY_MS = 1000;
 
 // One compartment for every file: a kept state still finds its language slot.
 const language = new Compartment();
@@ -69,15 +71,24 @@ export function CodeEditor({
   useEffect(() => {
     const parent = host.current;
     if (!parent) return;
+    clearDetachedDocument(documentId);
 
     const slot = autosaveSlot(documentId);
     const cancelAutosave = () => {
       clearTimeout(slot.timer);
       slot.timer = undefined;
     };
+    const scheduleAutosave = (doc: string) => {
+      if (slot.suspended) return;
+      clearTimeout(slot.timer);
+      slot.timer = setTimeout(() => {
+        slot.timer = undefined;
+        if (!slot.suspended) slot.save(doc);
+      }, AUTOSAVE_DELAY_MS);
+    };
     // Writes now if a write is waiting for the pause to end.
     const flush = () => {
-      if (slot.timer === undefined || !slot.view) return;
+      if (slot.suspended || slot.timer === undefined || !slot.view) return;
       cancelAutosave();
       slot.save(slot.view.state.doc.toString());
     };
@@ -121,11 +132,7 @@ export function CodeEditor({
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
             handlers.current.onChange();
-            clearTimeout(slot.timer);
-            slot.timer = setTimeout(() => {
-              slot.timer = undefined;
-              slot.save(update.state.doc.toString());
-            }, AUTOSAVE_DELAY_MS);
+            scheduleAutosave(update.state.doc.toString());
           }),
           EditorView.domEventHandlers({
             blur: () => {
@@ -139,19 +146,55 @@ export function CodeEditor({
     views.current = [current];
     slot.view = current;
     slot.save = (text) => handlers.current.onAutosave(text);
+    const position = takeDocumentPosition(documentId);
     if (kept?.scroll) current.dispatch({ effects: kept.scroll });
-    setLiveText(documentId, () => current.state.doc.toString());
+    if (position?.selection) {
+      const max = current.state.doc.length;
+      const anchor = Math.max(0, Math.min(position.selection.anchor, max));
+      const head = Math.max(0, Math.min(position.selection.head, max));
+      current.dispatch({ selection: { anchor, head } });
+    }
+    setLiveDocument(documentId, () => ({
+      text: current.state.doc.toString(),
+      position: {
+        selection: {
+          anchor: current.state.selection.main.anchor,
+          head: current.state.selection.main.head,
+        },
+        scroll: {
+          top: current.scrollDOM.scrollTop,
+          left: current.scrollDOM.scrollLeft,
+        },
+      },
+    }));
     current.focus();
+    if (position?.scroll) {
+      current.scrollDOM.scrollTop = position.scroll.top;
+      current.scrollDOM.scrollLeft = position.scroll.left;
+    }
+    if (takeAutosaveRequest(documentId)) {
+      scheduleAutosave(current.state.doc.toString());
+    }
 
     return () => {
       views.current = [];
       flush();
       slot.view = undefined;
-      setLiveText(documentId, null);
+      setLiveDocument(documentId, null);
       setDocument(documentId, {
         state: current.state,
         scroll: current.scrollSnapshot(),
         revision,
+        position: {
+          selection: {
+            anchor: current.state.selection.main.anchor,
+            head: current.state.selection.main.head,
+          },
+          scroll: {
+            top: current.scrollDOM.scrollTop,
+            left: current.scrollDOM.scrollLeft,
+          },
+        },
       });
       current.destroy();
     };

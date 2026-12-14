@@ -299,6 +299,18 @@ impl WorkspaceService {
         ))
     }
 
+    /// Every worktree path Git has already reported, without running Git again.
+    pub fn known_worktree_repos(&self) -> HashMap<String, String> {
+        let known = self.known_worktrees();
+        let mut repos = HashMap::new();
+        for (repo_id, paths) in known.iter() {
+            for path in paths {
+                repos.insert(path.to_string_lossy().into_owned(), repo_id.clone());
+            }
+        }
+        repos
+    }
+
     /// The folder of a worktree this app knows about; anything else is refused.
     /// The repository a worktree belongs to, when Git has reported that worktree.
     pub fn repo_id_of_worktree(&self, path: &str) -> Option<String> {

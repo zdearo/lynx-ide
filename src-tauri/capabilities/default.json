@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window and the detached browser window",
-  "windows": ["main", "browser"],
+  "description": "Capability for the main window, the detached browser window and the work windows",
+  "windows": ["main", "browser", "work-*"],
   "permissions": [
     "core:default",
     "core:window:allow-destroy",

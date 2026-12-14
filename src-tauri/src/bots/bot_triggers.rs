@@ -1643,7 +1643,7 @@ pub async fn bots_triggers(
     bot_id: String,
     request: TriggerRequest,
 ) -> std::result::Result<BotTriggerView, IpcError> {
-    if window.label() != "main" {
+    if !crate::windows::is_app_window(window.label()) {
         return Err(AppError::ChangeRefused("Open the bot in Lynx to manage its triggers.").into());
     }
     let triggers = Arc::clone(&state);

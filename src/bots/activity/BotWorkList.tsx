@@ -33,8 +33,10 @@ import { unwrap } from "@/lib/ipc-result";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTeamStore } from "@/team/team-store";
-import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { copy } from "@/ui-copy";
+import { ownerOfWorktree } from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 const text = copy.bots.activity;
 export function BotWorkList({
@@ -238,13 +240,27 @@ function BotWorkDetail({
       )
         throw new Error(text.unavailable);
       // Navigation is read-only and follows an exact, current assignment, not a terminal title.
+      const targetPath = changes
+        ? current.executionWorktree
+        : current.teamWorktree;
+      const windowState = useWindowStore.getState();
+      const workspaceState = useWorkspaceStore.getState();
+      const owner = ownerOfWorktree(
+        windowState.windows,
+        {
+          repos: workspaceState.repos,
+          folders: workspaceState.folders,
+          worktrees: workspaceState.worktrees,
+        },
+        targetPath,
+      );
+      if (owner !== windowState.label) {
+        await windowState.focus(owner);
+        return;
+      }
       useNavigationStore.getState().selectView("projects", wide);
       if (!wide) useNavigationStore.getState().setDrawerOpen(false);
-      useWorkspaceStore
-        .getState()
-        .selectWorktree(
-          changes ? current.executionWorktree : current.teamWorktree,
-        );
+      workspaceState.selectWorktree(targetPath);
       if (changes) {
         useRightPanelStore.getState().show("changes", wide);
       } else {

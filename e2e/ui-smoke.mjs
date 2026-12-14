@@ -2700,20 +2700,19 @@ await session("?mock=full", 1300, 760, async (p) => {
 
   check(
     "every worktree with agents keeps them listed, as one closed line each",
-    (await p.locator("[data-agent-group]").count()) === 3 &&
+    (await p.locator("[data-agent-group]").count()) === 2 &&
       (await p.locator("[data-agent-id]").count()) === 0,
   );
   check(
     "a group says how many agents it has and how many are running",
-    (await agentGroup("1 agent, 1 running").count()) === 2 &&
-      (await agentGroup("1 agent", { exact: true }).count()) === 1,
+    (await agentGroup("1 agent, 1 running").count()) === 2,
   );
 
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 400);
   check(
     "selecting a worktree does not hide the other worktrees' agents",
-    (await p.locator("[data-agent-group]").count()) === 3,
+    (await p.locator("[data-agent-group]").count()) === 2,
   );
 
   await groupOf(featPath).click();
@@ -2722,6 +2721,12 @@ await session("?mock=full", 1300, 760, async (p) => {
     "a click on a closed group opens nothing: no rows and no button",
     (await p.locator("[data-agent-id]").count()) === 0 &&
       (await p.locator("[data-agent-group] button").count()) === 0,
+  );
+  await switchWorkspace(p, "Work");
+  check(
+    "the third agent group belongs to Work and its agent is stopped",
+    (await p.locator("[data-agent-group]").count()) === 1 &&
+      (await agentGroup("1 agent", { exact: true }).count()) === 1,
   );
 });
 
@@ -2922,7 +2927,10 @@ await session("?mock=full", 1300, 760, async (p) => {
     spoken ?? "null",
   );
   const shownInRow =
-    (await repoHeader.locator('span[aria-hidden="true"]').textContent()) ?? "";
+    (await repoHeader
+      .locator('span[aria-hidden="true"]')
+      .filter({ hasText: "3 worktrees" })
+      .textContent()) ?? "";
   check(
     "the row shows the worktree count, the running agents and the ones that need the user at its right edge",
     shownInRow.includes("3 worktrees") && shownInRow.endsWith("1"),
@@ -4087,6 +4095,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 
 // A branch with no pull request: the form sits in the tab, like the commit box, and creates it.
 await session("?mock=full", 1400, 800, async (p) => {
+  await switchWorkspace(p, "Work");
   await p.getByRole("button", { name: /^refactor-db/ }).click();
   await settle(p, 400);
   await p.keyboard.press("Control+Shift+E");
@@ -5791,6 +5800,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
     bold === 1 && items === 1 && !shown.includes("**"),
   );
 
+  await settle(p, 500);
   const latest = await botLog
     .locator("article[data-message-id]")
     .last()
@@ -6153,7 +6163,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
   const second = threadList
     .getByRole("listitem")
     .filter({ hasText: "oi de novo" });
-  await second.getByRole("button", { name: /Rename/ }).click();
+  await second.getByRole("button", { name: /Rename/ }).press("Enter");
   await p.getByRole("menuitem", { name: "Rename", exact: true }).click();
   await p.getByRole("textbox", { name: "Title", exact: true }).fill("Revisão");
   await p.getByRole("button", { name: "Save", exact: true }).click();
@@ -6165,7 +6175,7 @@ await session("?mock=empty", 1400, 800, async (p) => {
     .getByRole("listitem")
     .filter({ hasText: "Revisão" })
     .getByRole("button", { name: /Rename/ })
-    .click();
+    .press("Enter");
   await p.getByRole("menuitem", { name: "Delete", exact: true }).click();
   await p
     .getByRole("alertdialog")
@@ -7959,6 +7969,7 @@ await session("?mock=full&perf=team12", 1400, 860, async (p) => {
   await worktreeRow(p, /^feat\/auth/).click();
   const card = p.locator('[data-team-id="builder"]');
   await card.waitFor();
+  await settle(p, 600);
   await p.evaluate(async () => {
     const { useTeamStore } = await import("/src/team/team-store.ts");
     // Drive Cytoscape's real viewport without depending on the mock team's layout or mouse coordinates.
@@ -7983,10 +7994,8 @@ await session("?mock=full&perf=team12", 1400, 860, async (p) => {
     window.__teamPanFixture = { place };
   });
   await card
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .waitFor({
-      state: "attached",
-    });
+    .locator('button[aria-label="Close terminal"]')
+    .waitFor({ state: "attached" });
   await settle(p, 400);
 
   const move = (continuePast) =>
@@ -9526,6 +9535,32 @@ await session("?mock=github-unavailable", 1440, 900, async (p) => {
   check(
     "a build without the official broker offers no GitHub sign-in fallback",
     true,
+  );
+});
+
+await session("?mock=full", 1400, 860, async (p) => {
+  const row = worktreeRow(p, /^feat\/auth/);
+  const menu = async () => {
+    await row.click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Window", exact: true }).hover();
+  };
+  await row.click();
+  await menu();
+  await p.getByRole("menuitem", { name: "Open in new window" }).click();
+  const marker = row.locator("[data-window-owner]");
+  await marker.waitFor();
+  check(
+    "moving a worktree leaves its window marker and releases the main selection",
+    (await row.getAttribute("aria-current")) !== "true",
+  );
+  await menu();
+  await p.getByRole("menuitem", { name: "Show window 2" }).waitFor();
+  await p.getByRole("menuitem", { name: "Return to main window" }).click();
+  await marker.waitFor({ state: "detached" });
+  await row.click();
+  check(
+    "a returned worktree can be selected again in main",
+    (await row.getAttribute("aria-current")) === "true",
   );
 });
 

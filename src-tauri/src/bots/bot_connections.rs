@@ -980,7 +980,7 @@ pub async fn bots_connections(
     bot_id: String,
     request: ConnectionAction,
 ) -> Result<ConnectionUpdate, IpcError> {
-    if window.label() != "main" {
+    if !crate::windows::is_app_window(window.label()) {
         return Err(
             AppError::ChangeRefused("Open the bot in Lynx to manage its connections.").into(),
         );

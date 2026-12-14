@@ -679,6 +679,27 @@ describe("workspaces", () => {
     });
   });
 
+  it("keeps the selected worktree and switches to No workspace when its project leaves Work", async () => {
+    api.listFolders.mockResolvedValue(ok(scopes));
+    api.listRepos.mockResolvedValue(ok([apiRepo, webRepo]));
+    listsByRepo({ a: [mainA, feature], b: [mainB] });
+    useWorkspaceStore.setState({ selectedWorktreePath: feature.path });
+    const store = useWorkspaceStore.getState();
+    await store.load();
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe("WORK");
+
+    api.listRepos.mockResolvedValue(
+      ok([{ ...apiRepo, folderId: null }, webRepo]),
+    );
+    api.moveRepo.mockResolvedValue(ok(null));
+    await store.moveRepo("a", null);
+
+    expect(useWorkspaceStore.getState()).toMatchObject({
+      activeWorkspaceId: null,
+      selectedWorktreePath: feature.path,
+    });
+  });
+
   it("adds the project to the explicitly targeted group", async () => {
     useWorkspaceStore.setState({ folders: scopes, activeWorkspaceId: "WORK" });
     api.addRepo.mockResolvedValue(ok(apiRepo));

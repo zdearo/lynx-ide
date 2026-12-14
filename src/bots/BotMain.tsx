@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   ActivityIcon,
+  EyeIcon,
   FolderSimpleIcon,
   PlugsConnectedIcon,
   SidebarSimpleIcon,
@@ -47,13 +48,20 @@ import {
 } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
 import { botTriggers } from "@/ui-copy/bot-triggers";
+import { botPlacement } from "@/bots/bot-window-scope";
+import { windowScopeCopy } from "@/ui-copy/window-scope";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
+import { MAIN_WINDOW_LABEL } from "@/windows/window-identity";
+import { ownerOfBot } from "@/windows/window-ownership";
+import { WindowClaimOwnerBadge } from "@/windows/WindowMenu";
+import { useWindowStore } from "@/windows/window-store";
 
 const BotChat = lazy(() =>
   import("@/bots/BotChat").then(({ BotChat }) => ({ default: BotChat })),
@@ -176,6 +184,9 @@ export function BotTopBar({
             </div>
           </button>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            {bot && (
+              <WindowClaimOwnerBadge claim={{ kind: "bot", id: bot.id }} />
+            )}
             {bot && projectContext && (
               <span
                 data-bot-project-context
@@ -217,6 +228,66 @@ export function BotTopBar({
 }
 
 export function BotWorkspace({
+  onToggleSidebar,
+}: {
+  onToggleSidebar: () => void;
+}) {
+  const bot = useBotsStore(selectedBotOf);
+  const windows = useWindowStore((state) => state.windows);
+  const windowLabel = useWindowStore((state) => state.label);
+  if (bot && botPlacement(windows, windowLabel, bot.id) !== "workspace")
+    return <BotElsewhere botId={bot.id} owner={ownerOfBot(windows, bot.id)} />;
+  return <BotWorkspaceContent onToggleSidebar={onToggleSidebar} />;
+}
+
+/** The selected bot lives in another window; this one points at it instead of opening a second chat. */
+function BotElsewhere({ botId, owner }: { botId: string; owner: string }) {
+  const bot = useBotsStore(
+    (state) => state.bots?.find((item) => item.id === botId) ?? null,
+  );
+  const windows = useWindowStore((state) => state.windows);
+  const number = windows.find((window) => window.label === owner)?.number;
+  const actionLabel =
+    owner === MAIN_WINDOW_LABEL
+      ? copy.windows.showMainWindow
+      : number !== undefined
+        ? copy.windows.showWindow(number)
+        : copy.windows.showWindowLabel(owner);
+  const description = windowScopeCopy.inWindow(number, owner);
+  if (!bot) return null;
+  return (
+    <div
+      data-bot-workspace
+      data-bot-elsewhere={owner}
+      className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
+    >
+      <BotAvatar name={bot.name} seed={bot.id} color={bot.color} size="lg" />
+      <div className="grid gap-1">
+        <h1 className="text-ui font-medium">{bot.name}</h1>
+        <p className="text-meta text-muted-foreground">{description}</p>
+      </div>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          void useWindowStore
+            .getState()
+            .focus(owner)
+            .catch((error: unknown) =>
+              toast.error(copy.windows.showFailed, {
+                description: errorMessage(error),
+              }),
+            );
+        }}
+      >
+        <EyeIcon aria-hidden="true" />
+        {actionLabel}
+      </Button>
+    </div>
+  );
+}
+
+function BotWorkspaceContent({
   onToggleSidebar,
 }: {
   onToggleSidebar: () => void;

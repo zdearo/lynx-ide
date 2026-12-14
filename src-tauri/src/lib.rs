@@ -25,6 +25,7 @@ use lynx_core::unix_secs;
 mod updates;
 mod usage;
 mod watching;
+pub mod windows;
 mod workspace;
 
 use lynx_pty_daemon::server::daemon_dir;
@@ -134,15 +135,13 @@ pub fn run() {
     // installed app.
     #[cfg(all(desktop, not(debug_assertions)))]
     let application = application.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+        windows::focus_existing(app);
     }));
     application
-        .on_window_event(browser::on_window_event)
+        .on_window_event(|window, event| {
+            browser::on_window_event(window, event);
+            windows::on_window_event(window, event);
+        })
         .manage(performance::PerformanceCapture::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -280,6 +279,7 @@ pub fn run() {
                 AppDatabase::open(&database_file)?,
                 Arc::new(move || worktrees_config.worktrees_directory()),
             );
+            let windows_database = workspace.database();
             app.manage(Arc::new(remote::RemoteState::new(
                 remote_profile,
                 workspace.database(),
@@ -516,6 +516,14 @@ pub fn run() {
             match orchestration::host::restore_terminals(app.handle()) {
                 Ok(()) => wakes.resume_reports(),
                 Err(error) => log::error!("Terminal restore was skipped: {error}"),
+            }
+            let windows = Arc::new(windows::WindowService::new(
+                app.handle().clone(),
+                windows_database,
+            )?);
+            app.manage(Arc::clone(&windows));
+            if let Err(error) = windows.restore() {
+                log::error!("Could not restore app windows: {error}");
             }
             Ok(())
         })

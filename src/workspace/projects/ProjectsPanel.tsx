@@ -42,6 +42,15 @@ import {
 import { WorkspaceSwitcher } from "@/workspace/projects/WorkspaceSwitcher";
 import { ProjectTree } from "@/workspace/projects/ProjectTree";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
+import {
+  filterScopeForWindow,
+  filterWorktreesForWindow,
+  ownerOfRepo,
+  ownerOfWorktree,
+  windowContentFilter,
+} from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
+import { MAIN_WINDOW_LABEL } from "@/windows/window-identity";
 
 const scrollPositions = new Map<ScopeId, number>();
 
@@ -79,30 +88,61 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const activeId = useWorkspaceStore((state) => state.activeWorkspaceId);
   const switchWorkspace = useWorkspaceStore((state) => state.switchWorkspace);
   const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
+  const windowLabel = useWindowStore((state) => state.label);
+  const windows = useWindowStore((state) => state.windows);
   const index = useMemo(() => projectScopes(folders, repos), [folders, repos]);
+  const windowFilter = useMemo(
+    () => windowContentFilter(windows, windowLabel),
+    [windows, windowLabel],
+  );
+  const visibleScopes = useMemo(() => {
+    if (windowFilter.workspaces === null) return index.scopes;
+    return index.scopes.flatMap((scope) => {
+      const filtered = filterScopeForWindow(scope, worktrees, windowFilter);
+      return filtered ? [filtered] : [];
+    });
+  }, [index, worktrees, windowFilter]);
   const tasks = useRemoteProjectState((state) => state.tasks);
-  const active = index.byId.get(activeId) ?? index.scopes[0];
+  const active =
+    visibleScopes.find((scope) => (scope.workspace?.id ?? null) === activeId) ??
+    visibleScopes[0];
+  const visibleWorktrees = useMemo(
+    () =>
+      active && windowFilter.worktrees !== null
+        ? filterWorktreesForWindow(active, worktrees, windowFilter)
+        : worktrees,
+    [active, worktrees, windowFilter],
+  );
   const attention = useMemo(() => {
     const result = new Set<ScopeId>();
     for (const [repoId, id] of index.byRepo) {
-      if (worktrees[repoId]?.some(({ path }) => agents.get(path)?.needingYou))
+      if (
+        visibleWorktrees[repoId]?.some(
+          ({ path }) => agents.get(path)?.needingYou,
+        )
+      )
         result.add(id);
     }
     return result;
-  }, [index, worktrees, agents]);
-  const options = index.scopes.includes(active)
-    ? index.scopes
-    : [...index.scopes, active];
+  }, [index, visibleWorktrees, agents]);
+  const options =
+    active && visibleScopes.includes(active)
+      ? visibleScopes
+      : active
+        ? [...visibleScopes, active]
+        : visibleScopes;
   const filter = useProjectFilterStore((state) => state.filter);
   const shown = useMemo(
     () =>
-      filter === "active"
-        ? onlyActive(
-            active.nodes,
-            activeRepoIds(active.repos, worktrees, sessions),
-          )
-        : active.nodes,
-    [active, worktrees, sessions, filter],
+      !active
+        ? []
+        : filter === "active"
+          ? onlyActive(
+              active.nodes,
+              activeRepoIds(active.repos, visibleWorktrees, sessions),
+            )
+          : active.nodes,
+    [active, visibleWorktrees, sessions, filter],
   );
   const [search, setSearch] = useState<{ id: ScopeId; text: string }>({
     id: activeId,
@@ -111,9 +151,36 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const query = search.id === activeId ? search.text : "";
   const setQuery = (text: string) => setSearch({ id: activeId, text });
   const searched = useMemo(
-    () => searchProjects(shown, worktrees, query),
-    [shown, worktrees, query],
+    () => searchProjects(shown, visibleWorktrees, query),
+    [shown, visibleWorktrees, query],
   );
+  const windowOwners = useMemo(() => {
+    if (windowFilter.workspaces !== null) return undefined;
+    if (
+      !windows.some(
+        (window) => window.label !== windowLabel && window.claims.length > 0,
+      )
+    )
+      return undefined;
+    const context = { repos, folders, worktrees };
+    const repoOwners: Record<string, string> = {};
+    for (const repo of repos) {
+      const owner = ownerOfRepo(windows, context, repo.id);
+      if (owner !== MAIN_WINDOW_LABEL) repoOwners[repo.id] = owner;
+    }
+    const worktreeOwners: Record<string, string> = {};
+    for (const repo of repos)
+      for (const entry of worktrees[repo.id] ?? []) {
+        const owner = ownerOfWorktree(windows, context, entry.path);
+        if (owner !== MAIN_WINDOW_LABEL) worktreeOwners[entry.path] = owner;
+      }
+    if (
+      Object.keys(repoOwners).length === 0 &&
+      Object.keys(worktreeOwners).length === 0
+    )
+      return undefined;
+    return { repos: repoOwners, worktrees: worktreeOwners };
+  }, [windowFilter, windows, windowLabel, repos, folders, worktrees]);
   const tree = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const viewport = tree.current?.querySelector<HTMLElement>(
@@ -135,9 +202,25 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const visibleTasks = ownTasks.filter((task) =>
     remoteTaskMatches(task, query),
   );
-  const empty = active.nodes.length === 0 && ownTasks.length === 0;
+  const empty = !active || (active.nodes.length === 0 && ownTasks.length === 0);
   const onSelectWorktree = useCallback(
     (path: string) => {
+      const owner = ownerOfWorktree(
+        useWindowStore.getState().windows,
+        {
+          repos: useWorkspaceStore.getState().repos,
+          folders: useWorkspaceStore.getState().folders,
+          worktrees: useWorkspaceStore.getState().worktrees,
+        },
+        path,
+      );
+      if (owner !== useWindowStore.getState().label) {
+        void useWindowStore
+          .getState()
+          .focus(owner)
+          .catch(() => undefined);
+        return;
+      }
       useBrowserStore.getState().setOpen(false);
       useRightPanelStore.getState().expandSection(null);
       useEditorStore.getState().show(path, null);
@@ -162,7 +245,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <div className="mx-2 mb-2.5 flex h-[46px] shrink-0 items-center justify-between border-b border-hairline pr-1 pl-1.5">
-        {loaded ? (
+        {loaded && active ? (
           <WorkspaceSwitcher
             scopes={options}
             active={active}
@@ -248,6 +331,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
                 selectedPath,
                 onSelectWorktree,
                 searching: query.trim().length > 0,
+                windowOwners,
               }}
             />
             {visibleTasks.map((task) => (

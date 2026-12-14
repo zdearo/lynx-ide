@@ -9,6 +9,13 @@ import {
 import type { Repo, WorktreeInfo } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -25,6 +32,8 @@ import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
 import { copy } from "@/ui-copy";
 import { sidebarIconCopy } from "@/ui-copy/sidebar-icons";
+import { WindowOwnerBadge } from "@/windows/WindowOwnerBadge";
+import { WindowMenu } from "@/windows/WindowMenu";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { CollapsedSummary } from "@/workspace/projects/CollapsedSummary";
 import type { GroupSummary } from "@/workspace/projects/collapsed-summary";
@@ -43,6 +52,8 @@ interface RepoSectionProps {
   searching: boolean;
   selectedPath: string | null;
   onSelectWorktree: (path: string) => void;
+  windowOwner?: string;
+  worktreeOwners?: Record<string, string>;
 }
 
 function RepoSectionView({
@@ -54,6 +65,8 @@ function RepoSectionView({
   searching,
   selectedPath,
   onSelectWorktree,
+  windowOwner,
+  worktreeOwners,
 }: RepoSectionProps) {
   const toggleRepo = useWorkspaceStore((state) => state.toggleRepo);
   const openNewWorktree = useWorkspaceStore((state) => state.openNewWorktree);
@@ -117,48 +130,84 @@ function RepoSectionView({
     // Every repo sits one step in from the folder rows, inside a folder or not.
     <li>
       <div className="group/repo relative">
-        <button
-          type="button"
-          data-nav-item
-          aria-expanded={!collapsed}
-          aria-label={
-            collapsed
-              ? copy.repo.expand(repo.name)
-              : copy.repo.collapse(repo.name)
-          }
-          data-project-id={repo.id}
-          aria-describedby={collapsed ? `repo-summary-${repo.id}` : undefined}
-          aria-disabled={searching || undefined}
-          onClick={() => {
-            if (!searching) toggleRepo(repo.id);
-          }}
-          className={cn(
-            "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground hover:bg-sidebar-accent/50",
-          )}
-        >
-          <SidebarEntityIcon kind="project" id={repo.id} />
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate",
-              repo.missing && "text-muted-foreground",
-            )}
-            title={repo.missing ? copy.repo.missingHint(repo.path) : repo.path}
-          >
-            {repo.name}
-          </span>
-          {repo.missing && (
-            <span className="shrink-0 text-meta font-normal text-muted-foreground">
-              {copy.repo.missing}
-            </span>
-          )}
-          {collapsed && (
-            <CollapsedSummary
-              id={`repo-summary-${repo.id}`}
-              kind="repo"
-              summary={summary}
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <button
+              type="button"
+              data-nav-item
+              aria-expanded={!collapsed}
+              aria-label={
+                collapsed
+                  ? copy.repo.expand(repo.name)
+                  : copy.repo.collapse(repo.name)
+              }
+              data-project-id={repo.id}
+              aria-describedby={
+                collapsed ? `repo-summary-${repo.id}` : undefined
+              }
+              aria-disabled={searching || undefined}
+              onClick={() => {
+                if (!searching) toggleRepo(repo.id);
+              }}
+              className={cn(
+                "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground hover:bg-sidebar-accent/50",
+              )}
+            >
+              <SidebarEntityIcon kind="project" id={repo.id} />
+              <span
+                className={cn(
+                  "min-w-0 flex-1 truncate",
+                  repo.missing && "text-muted-foreground",
+                )}
+                title={
+                  repo.missing ? copy.repo.missingHint(repo.path) : repo.path
+                }
+              >
+                {repo.name}
+              </span>
+              <WindowOwnerBadge owner={windowOwner} />
+              {repo.missing && (
+                <span className="shrink-0 text-meta font-normal text-muted-foreground">
+                  {copy.repo.missing}
+                </span>
+              )}
+              {collapsed && (
+                <CollapsedSummary
+                  id={`repo-summary-${repo.id}`}
+                  kind="repo"
+                  summary={summary}
+                />
+              )}
+            </button>
+          </ContextMenuTrigger>
+          <ContextMenuContent className="min-w-44">
+            <ContextMenuItem
+              onSelect={() => {
+                setEditingIcon(true);
+              }}
+            >
+              <ImageIcon aria-hidden />
+              {sidebarIconCopy.change}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => askMove({ kind: "repo", repo })}>
+              {copy.repo.moveToFolder}
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => void refreshWorktrees(repo.id)}>
+              {copy.repo.refresh}
+            </ContextMenuItem>
+            <WindowMenu
+              claim={{ kind: "project", id: repo.id }}
+              variant="context"
             />
-          )}
-        </button>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              variant="destructive"
+              onSelect={() => askRemoveRepo(repo)}
+            >
+              {copy.repo.removeFromList}
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
         <div className="pointer-events-none absolute top-0.5 right-1 flex items-center gap-0.5 rounded-md bg-sidebar opacity-0 transition-opacity group-has-[:focus-visible]/repo:opacity-100 group-hover/repo:opacity-100">
           <TooltipIconButton
             className="pointer-events-auto"
@@ -204,6 +253,10 @@ function RepoSectionView({
               <DropdownMenuItem onSelect={() => void refreshWorktrees(repo.id)}>
                 {copy.repo.refresh}
               </DropdownMenuItem>
+              <WindowMenu
+                claim={{ kind: "project", id: repo.id }}
+                variant="dropdown"
+              />
               <DropdownMenuItem
                 variant="destructive"
                 onSelect={() => askRemoveRepo(repo)}
@@ -246,6 +299,7 @@ function RepoSectionView({
               selected={worktree.path === selectedPath}
               runningCount={runningByPath.get(worktree.path) ?? 0}
               agents={agentsByPath.get(worktree.path) ?? []}
+              windowOwner={worktreeOwners?.[worktree.path]}
               onSelect={() => onSelectWorktree(worktree.path)}
             />
           ))}
@@ -277,6 +331,8 @@ export const RepoSection = memo(RepoSectionView, (before, after) => {
     before.collapsed === after.collapsed &&
     before.selectedPath === after.selectedPath &&
     before.onSelectWorktree === after.onSelectWorktree &&
+    before.windowOwner === after.windowOwner &&
+    before.worktreeOwners === after.worktreeOwners &&
     same(before.pending, after.pending) &&
     before.summary.projects === after.summary.projects &&
     before.summary.worktrees === after.summary.worktrees &&

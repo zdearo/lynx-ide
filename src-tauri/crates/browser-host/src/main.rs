@@ -156,13 +156,19 @@ fn run(args: &cef::args::Args, app: &mut App) -> Result<(), String> {
         thread::sleep(Duration::from_millis(5));
     }
 
-    engine::connect(frames, link);
+    engine::connect(frames, link, arguments.cache.clone());
     engine::announce_ready();
     serve(&inbox);
 
     engine::close_all_pages();
     let closing = Instant::now();
     while !engine::pages_closed() && closing.elapsed() < Duration::from_secs(3) {
+        do_message_loop_work();
+        thread::sleep(Duration::from_millis(5));
+    }
+    engine::release_contexts();
+    let flushing = Instant::now();
+    while flushing.elapsed() < Duration::from_millis(150) {
         do_message_loop_work();
         thread::sleep(Duration::from_millis(5));
     }

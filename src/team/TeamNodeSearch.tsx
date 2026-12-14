@@ -1,11 +1,12 @@
 import { useState } from "react";
 import {
+  BrowsersIcon,
   MagnifyingGlassIcon,
   RobotIcon,
   UserIcon,
 } from "@phosphor-icons/react";
 
-import type { TeamNote } from "@/bindings";
+import type { BrowserInstanceInfo, TeamNote } from "@/bindings";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import {
   PencilSimpleIcon,
@@ -22,16 +23,20 @@ import {
 import { Input } from "@/components/ui/input";
 import type { TeamMember } from "@/team/team-fixtures";
 import { copy } from "@/ui-copy";
+import { teamBrowserCopy } from "@/ui-copy/team-browser";
 
-export type TeamSearchTarget = { member: string } | { note: string };
+export type TeamSearchTarget =
+  { member: string } | { note: string } | { browser: string };
 
 export function TeamNodeSearch({
   members,
   notes,
+  browsers = [],
   onPick,
 }: {
   members: readonly TeamMember[];
   notes: readonly TeamNote[];
+  browsers?: readonly BrowserInstanceInfo[];
   onPick: (target: TeamSearchTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -71,6 +76,24 @@ export function TeamNodeSearch({
           target: { note: note.name },
           icon: <PencilSimpleIcon />,
         })),
+        ...browsers.map((instance) => {
+          const selectedTab =
+            instance.tabs.find(
+              (tab) => tab.id === instance.selectedTabId || tab.selected,
+            ) ?? instance.tabs[0];
+          const name =
+            instance.title.trim() ||
+            selectedTab?.title.trim() ||
+            teamBrowserCopy.teamBrowser.untitled;
+          return {
+            key: `browser:${instance.id}`,
+            name,
+            kind: teamBrowserCopy.teamBrowser.searchKind,
+            detail: selectedTab?.url ?? "",
+            target: { browser: instance.id },
+            icon: <BrowsersIcon />,
+          };
+        }),
       ].filter(({ name, kind, detail }) =>
         `${name} ${kind} ${detail}`.toLowerCase().includes(pattern),
       )
@@ -112,7 +135,11 @@ export function TeamNodeSearch({
           <Input
             autoFocus
             aria-label={text.input}
-            placeholder={text.placeholder}
+            placeholder={
+              browsers.length > 0
+                ? teamBrowserCopy.teamBrowser.searchPlaceholder
+                : text.placeholder
+            }
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />

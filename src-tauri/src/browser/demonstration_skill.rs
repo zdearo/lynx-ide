@@ -33,6 +33,8 @@ pub enum SkillSaveError {
     NoBotChosen,
     #[error("this tab belongs to another bot, so its skill goes to that bot")]
     OtherBotTab,
+    #[error("a personal browser tab is private and its steps cannot be saved to a bot")]
+    PersonalTab,
     #[error("a skill name is lowercase letters, digits and hyphens, up to 64 characters")]
     InvalidName,
     #[error("a skill needs a description of 1 to 1024 characters")]
@@ -53,6 +55,7 @@ pub fn skill_target(owner: &PageOwner, chosen: Option<&str>) -> Result<String, S
         (PageOwner::Bot { id }, _) => Ok(id.clone()),
         (PageOwner::Workspace { .. }, Some(chosen)) => Ok(chosen.to_owned()),
         (PageOwner::Workspace { .. }, None) => Err(SkillSaveError::NoBotChosen),
+        (PageOwner::Personal, _) => Err(SkillSaveError::PersonalTab),
     }
 }
 

@@ -274,6 +274,59 @@ export const commands = {
 	browserPageTakeControl: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_take_control", { page })),
 	/**  The person gives the agent's tab back. The agent's next call starts by reading the page. */
 	browserPageHandBack: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_hand_back", { page })),
+	/**  The whole persisted layout and the live per-tab state for first paint. */
+	browserRegistrySnapshot: () => typedError<BrowserRegistrySnapshot, IpcError>(__TAURI_INVOKE("browser_registry_snapshot")),
+	browserInstancesList: () => typedError<BrowserInstanceInfo[], IpcError>(__TAURI_INVOKE("browser_instances_list")),
+	browserInstanceGet: (instanceId: string) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_instance_get", { instanceId })),
+	browserInstanceCreate: (owner: PageOwner, title: string | null, profileId: string | null, url: string | null) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_instance_create", { owner, title, profileId, url })),
+	browserInstanceRename: (instanceId: string, title: string) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_instance_rename", { instanceId, title })),
+	browserInstanceDelete: (instanceId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_instance_delete", { instanceId })),
+	browserInstanceDuplicate: (instanceId: string) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_instance_duplicate", { instanceId })),
+	/**  Selects an instance and one of its tabs, lazily restoring and showing that tab's page. */
+	browserInstanceSelect: (instanceId: string, tabId: string | null) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_instance_select", { instanceId, tabId })),
+	browserTabsList: (instanceId: string) => typedError<BrowserTabInfo[], IpcError>(__TAURI_INVOKE("browser_tabs_list", { instanceId })),
+	browserTabGet: (tabId: string) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_get", { tabId })),
+	browserTabState: (tabId: string) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_tab_state", { tabId })),
+	/**
+	 *  Adds a tab to an instance and selects it. With `activate`, its live page is created at once,
+	 *  without taking over the legacy shown page.
+	 */
+	browserTabCreate: (instanceId: string, url: string | null, activate: boolean | null) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_create", { instanceId, url, activate })),
+	/**
+	 *  Opens or lazily restores one logical tab. `show` also makes its page the legacy shown page;
+	 *  with `false` the live page is created and selected in the registry only.
+	 */
+	browserTabOpen: (tabId: string, show: boolean) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_tab_open", { tabId, show })),
+	/**  Selects a tab, lazily restoring and showing its page (legacy single-page view). */
+	browserTabSelect: (tabId: string) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_tab_select", { tabId })),
+	browserTabRename: (tabId: string, title: string) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_rename", { tabId, title })),
+	browserTabDelete: (tabId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_tab_delete", { tabId })),
+	/**
+	 *  Moves a tab to a 0-based position of the target instance (or the end when omitted). Moving
+	 *  within the same instance reorders it. Tabs only move between instances of the same owner.
+	 */
+	browserTabMove: (tabId: string, targetInstanceId: string, position: number | null) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_tab_move", { tabId, targetInstanceId, position })),
+	/**  Splits a tab into a new instance of the same owner, keeping the same logical tab. */
+	browserTabSplit: (tabId: string, title: string | null, profileId: string | null) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_tab_split", { tabId, title, profileId })),
+	/**
+	 *  Duplicates a logical tab in the same instance. The duplicate restores lazily: no live page,
+	 *  cookies, form values, recordings or control state are copied.
+	 */
+	browserTabDuplicate: (tabId: string) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_duplicate", { tabId })),
+	/**  Navigates one explicit page, without touching the global shown page. */
+	browserPageNavigate: (page: number, url: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_navigate", { page, url })),
+	browserPageBack: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_back", { page })),
+	browserPageForward: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_forward", { page })),
+	browserPageReload: (page: number, ignoreCache: boolean | null) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_reload", { page, ignoreCache })),
+	browserPageStop: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_stop", { page })),
+	/**  Finds text on one explicit page. The term is sent to the engine and never stored or logged. */
+	browserPageFind: (page: number, text: string, forward: boolean, matchCase: boolean, findNext: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_find", { page, text, forward, matchCase, findNext })),
+	browserPageStopFind: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_stop_find", { page })),
+	browserPageSetZoom: (page: number, percent: number | null) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_set_zoom", { page, percent })),
+	browserPageSetMuted: (page: number, muted: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_set_muted", { page, muted })),
+	browserSurfaceView: (page: number, width: number, height: number, visible: boolean, fps: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_view", { page, width, height, visible, fps })),
+	browserSurfaceFrame: (page: number, after: number) => typedError<SurfaceFrameBytes, IpcError>(__TAURI_INVOKE("browser_surface_frame", { page, after })),
+	browserSurfaceInput: (page: number, input: SurfaceInput) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_input", { page, input })),
 	/**  Reads the recording of a tab. Fails when the tab is gone. */
 	browserPageRecordingState: (page: number) => typedError<RecordingState, IpcError>(__TAURI_INVOKE("browser_page_recording_state", { page })),
 	/**  Starts recording what the person does on the tab they hold. */
@@ -591,7 +644,9 @@ export const events = {
 	browserControlChanged: makeEvent<BrowserControlChanged>("browser-control-changed"),
 	browserEngineProgress: makeEvent<BrowserEngineProgress>("browser-engine-progress"),
 	browserPagesChanged: makeEvent<BrowserPagesChanged>("browser-pages-changed"),
+	browserRegistryChanged: makeEvent<BrowserRegistryChanged>("browser-registry-changed"),
 	browserStateChanged: makeEvent<BrowserStateChanged>("browser-state-changed"),
+	browserTabStateChanged: makeEvent<BrowserTabStateChanged>("browser-tab-state-changed"),
 	browserThumbnailChanged: makeEvent<BrowserThumbnailChanged>("browser-thumbnail-changed"),
 	channelStatus: makeEvent<ChannelStatus>("channel-status"),
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
@@ -997,6 +1052,27 @@ export type BrowserEngineProgress = {
 	progress: EngineProgress,
 };
 
+/**  One logical browser window/group of tabs, as the interface lists it. */
+export type BrowserInstanceInfo = {
+	id: string,
+	owner: PageOwner,
+	title: string,
+	/**
+	 *  The logical profile this instance uses. Profiles isolate storage in later waves; here it is
+	 *  a stable label that duplicate/split operations carry.
+	 */
+	profileId: string,
+	selectedTabId: string | null,
+	/**
+	 *  The tab assigned to the owner's agents, kept separate from ownership. Always None for a
+	 *  personal instance.
+	 */
+	agentTabId: string | null,
+	tabs: BrowserTabInfo[],
+	createdAt: number,
+	updatedAt: number,
+};
+
 /**  One page of the engine, as the interface lists it. */
 export type BrowserPageInfo = {
 	id: number,
@@ -1017,6 +1093,17 @@ export type BrowserPageInfo = {
 /**  Sent when the list of pages changes, for every owner. */
 export type BrowserPagesChanged = {
 	pages: BrowserPageInfo[],
+};
+
+/**  Sent when instances, tab order, selection or persisted tab metadata change. */
+export type BrowserRegistryChanged = {
+	instances: BrowserInstanceInfo[],
+};
+
+/**  Everything the registry knows, for a first paint or reconciliation. */
+export type BrowserRegistrySnapshot = {
+	instances: BrowserInstanceInfo[],
+	tabs: BrowserTabState[],
 };
 
 /**  What the interface shows about the browser: its status and the page it is on. */
@@ -1047,6 +1134,51 @@ export type BrowserStatus =
 "stopped" | "starting" | "running" | 
 /**  The engine could not start or went away; `error` says why. */
 "failed";
+
+/**  One logical tab of an instance. Its id never changes; `page` is the current live `PageId`. */
+export type BrowserTabInfo = {
+	id: string,
+	instanceId: string,
+	position: number,
+	title: string,
+	url: string,
+	/**  The live engine page bound to this tab in the current run, if it has been opened. */
+	page: number | null,
+	selected: boolean,
+	/**  Whether the live page is the owner's active agent tab in this run. */
+	agentPage: boolean,
+	createdAt: number,
+	updatedAt: number,
+};
+
+/**
+ *  The per-page state of a logical tab. A tab whose `page` is None is a persisted, lazily
+ *  restorable tab: it has an address and title but no engine page or privileged state yet.
+ */
+export type BrowserTabState = {
+	tabId: string,
+	instanceId: string,
+	owner: PageOwner,
+	page: number | null,
+	url: string,
+	title: string,
+	loading: boolean,
+	canGoBack: boolean,
+	canGoForward: boolean,
+	error: string | null,
+	detached: boolean,
+	agent: string | null,
+	holder: Holder | null,
+	agentPage: boolean,
+	open: boolean,
+	zoomPercent: number | null,
+	muted: boolean,
+};
+
+/**  Sent when one logical tab's live page state changes (or when it is opened/restored). */
+export type BrowserTabStateChanged = {
+	state: BrowserTabState,
+};
 
 /**  The last picture of a page, as a PNG at most 240 pixels wide. */
 export type BrowserThumbnail = {
@@ -1851,9 +1983,11 @@ export type OrchestrationConfig = {
  */
 export type OutputBytes = number[];
 
-export type PageOwner = 
+export type PageOwner =
+/**  The person's private browser: no agent may use its pages. */
+{ kind: "personal" } |
 /**  A project's worktree: the pages its own terminals and agents open. */
-{ kind: "workspace"; worktreePath: string } | 
+{ kind: "workspace"; worktreePath: string } |
 /**  A bot, which lives outside any project. */
 { kind: "bot"; id: string };
 
@@ -2172,6 +2306,15 @@ export type SidebarIconKind = "project" | "host";
 
 /**  What became of a message the person sent: answered now, or waiting in the thread's queue. */
 export type Submitted = { status: "answered"; reply: BotReply } | { status: "queued" };
+
+export type SurfaceEditCommand = "copy" | "paste" | "cut" | "selectAll" | "undo" | "redo";
+
+/**  Raw frame response for the generated IPC contract. */
+export type SurfaceFrameBytes = number[];
+
+export type SurfaceInput = { kind: "mouseMove"; x: number | null; y: number | null; modifiers: number; leave: boolean } | { kind: "mouseButton"; x: number | null; y: number | null; modifiers: number; button: SurfaceMouseButton; pressed: boolean; clicks: number } | { kind: "wheel"; x: number | null; y: number | null; modifiers: number; deltaX: number | null; deltaY: number | null } | { kind: "key"; key: string; code: string; pressed: boolean; modifiers: number; repeat: boolean } | { kind: "text"; text: string } | { kind: "focus"; focused: boolean } | { kind: "edit"; command: SurfaceEditCommand };
+
+export type SurfaceMouseButton = "left" | "middle" | "right";
 
 /**  Where a member's task stands. A member with an orchestrator above it has one, and it starts pending. */
 export type TaskState = "pending" | "running" | "done" | "failed" | "cancelled";

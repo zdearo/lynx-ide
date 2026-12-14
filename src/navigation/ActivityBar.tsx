@@ -23,6 +23,7 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
   const [helpOpen, setHelpOpen] = useState(false);
   const activeView = useNavigationStore((state) => state.activeView);
   const selectView = useNavigationStore((state) => state.selectView);
+  const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
   const openSettings = useNavigationStore((state) => state.openSettings);
 
   return (
@@ -33,14 +34,24 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
       <img src={lynxLogo} alt="Lynx" className="mb-4 size-6 shrink-0" />
       <ul className="flex flex-col gap-2">
         {NAVIGATION_VIEWS.map((view) => {
-          const pressed = view.id === activeView && panelVisible;
+          const fullScreen = view.panel === undefined;
+          const pressed =
+            view.id === activeView && (fullScreen || panelVisible);
           return (
             <li key={view.id}>
               <TooltipIconButton
                 label={view.label}
                 tooltipSide="right"
                 aria-pressed={pressed}
-                onClick={() => selectView(view.id, wide)}
+                onClick={() => {
+                  if (fullScreen) {
+                    if (activeView === view.id) return;
+                    selectView(view.id, wide);
+                    if (!wide) setDrawerOpen(false);
+                    return;
+                  }
+                  selectView(view.id, wide);
+                }}
                 className={cn(
                   "size-[34px]",
                   pressed

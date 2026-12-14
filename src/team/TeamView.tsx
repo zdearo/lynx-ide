@@ -7,6 +7,7 @@ import { errorMessage } from "@/lib/error-message";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
 import { TeamCanvas } from "@/team/TeamCanvas";
 import { TeamMapActions } from "@/team/TeamMapControls";
+import { useWorkspaceBrowserInstances } from "@/team/team-browser";
 import {
   isNoteOnMap,
   restoreOpenTerminals,
@@ -50,6 +51,7 @@ function TeamViewBase({
     [allNotes, noteMapVisibility, worktree],
   );
   const loadBots = useBotsStore((state) => state.load);
+  const browsers = useWorkspaceBrowserInstances(worktree);
 
   // The terminals saved as open reopen once the team is loaded, a few per frame.
   useEffect(() => {
@@ -81,7 +83,7 @@ function TeamViewBase({
     >
       <div className="relative min-h-0 flex-1">
         {loaded &&
-          (members.length > 0 || notes.length > 0 ? (
+          (members.length > 0 || notes.length > 0 || browsers.length > 0 ? (
             <TeamCanvas
               members={members}
               expanded={expanded}

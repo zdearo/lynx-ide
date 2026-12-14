@@ -88,6 +88,11 @@ pub fn step_of(command: &PageCommand) -> Option<Step> {
         | PageCommand::Stop
         | PageCommand::Resize { .. }
         | PageCommand::Visible { .. }
+        | PageCommand::FrameRate { .. }
+        | PageCommand::Find { .. }
+        | PageCommand::StopFind { .. }
+        | PageCommand::SetZoom { .. }
+        | PageCommand::SetMuted { .. }
         | PageCommand::Focus { .. }
         | PageCommand::MouseMove { .. }
         | PageCommand::Cdp { .. } => None,

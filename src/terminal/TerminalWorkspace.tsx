@@ -3,8 +3,6 @@ import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
 import { BotWorkspace } from "@/bots/BotMain";
-import { BrowserView } from "@/browser/BrowserView";
-import { useBrowserStore } from "@/browser/browser-store";
 import { changeSections } from "@/changes/change-sections";
 import { useChangesStore } from "@/changes/changes-store";
 import { useChangesViewStore } from "@/changes/changes-view-store";
@@ -60,7 +58,6 @@ export function TerminalWorkspace({
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   const [visited, setVisited] = useState<string[]>([]);
   const openFile = useEditorStore((state) => activeFileOf(state, path));
-  const browserOpen = useBrowserStore((state) => state.open) && !suspended;
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
@@ -79,15 +76,14 @@ export function TerminalWorkspace({
     return mounted;
   }, [worktrees, visited, path]);
 
-  const editorVisible = Boolean(openFile && !browserOpen && !expanded);
-  const mapVisible = !botsView && !browserOpen && !expanded && !editorVisible;
+  const editorVisible = Boolean(openFile && !expanded);
+  const mapVisible = !botsView && !expanded && !editorVisible;
 
   const returnToTeam = () => {
     if (path) useEditorStore.getState().show(path, null);
     leaveWorkspaceSurface();
   };
   const leaveWorkspaceSurface = () => {
-    useBrowserStore.getState().setOpen(false);
     useRightPanelStore.getState().expandSection(null);
   };
 
@@ -131,7 +127,7 @@ export function TerminalWorkspace({
         )}
       >
         {paths.map((teamPath) => {
-          const shown = mapVisible && teamPath === path;
+          const shown = !suspended && mapVisible && teamPath === path;
           return (
             <div
               key={teamPath}
@@ -147,9 +143,7 @@ export function TerminalWorkspace({
         })}
         {mapVisible && loaded && repoCount === 0 && <Welcome />}
         {!botsView &&
-          (browserOpen ? (
-            <BrowserView onReturn={returnToTeam} />
-          ) : expanded === "pull-request" ? (
+          (expanded === "pull-request" ? (
             <PullRequestPanel embedded full />
           ) : expanded === "notes" && path ? (
             <Suspense fallback={null}>
@@ -172,7 +166,7 @@ export function TerminalWorkspace({
             </div>
           ) : null)}
         <Suspense fallback={null}>
-          {!botsView && !browserOpen && !expanded && <WorkspaceContext />}
+          {!botsView && !expanded && <WorkspaceContext />}
         </Suspense>
       </div>
     </main>

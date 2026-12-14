@@ -15,10 +15,18 @@ use specta::Type;
     rename_all_fields = "camelCase"
 )]
 pub enum PageOwner {
+    /// The person's private browser: no agent may use its pages.
+    Personal,
     /// A project's worktree: the pages its own terminals and agents open.
     Workspace { worktree_path: String },
     /// A bot, which lives outside any project.
     Bot { id: String },
+}
+
+impl PageOwner {
+    pub fn is_personal(&self) -> bool {
+        matches!(self, Self::Personal)
+    }
 }
 
 /// Which owner each live terminal session acts for. The terminal manager fills it in as sessions
@@ -82,5 +90,7 @@ mod tests {
         assert_eq!(json, r#"{"kind":"workspace","worktreePath":"/a"}"#);
         let json = serde_json::to_string(&PageOwner::Bot { id: "b".into() }).unwrap();
         assert_eq!(json, r#"{"kind":"bot","id":"b"}"#);
+        let json = serde_json::to_string(&PageOwner::Personal).unwrap();
+        assert_eq!(json, r#"{"kind":"personal"}"#);
     }
 }

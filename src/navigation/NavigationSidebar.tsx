@@ -21,6 +21,7 @@ export function NavigationPanel({ onNavigate }: { onNavigate?: () => void }) {
     NAVIGATION_VIEWS.find((candidate) => candidate.id === activeView) ??
     NAVIGATION_VIEWS[0];
   const Panel = view.panel;
+  if (!Panel) return null;
 
   return (
     <aside

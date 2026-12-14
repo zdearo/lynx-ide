@@ -376,6 +376,47 @@ const MIGRATIONS: &[&str] = &[
      ) WITHOUT ROWID;",
     REMOTE_REGISTRY,
     TEAM_WORK_HISTORY,
+    // Persistent logical browser instances and their multi-tab layout. Stable string ids are kept
+    // apart from the live engine PageId; no secrets, cookies, page content or agent access are stored.
+    "CREATE TABLE browser_instances (
+         id              TEXT PRIMARY KEY,
+         owner_kind      TEXT NOT NULL CHECK (owner_kind IN ('personal', 'workspace', 'bot')),
+         owner_id        TEXT NOT NULL DEFAULT '',
+         title           TEXT NOT NULL DEFAULT '',
+         profile_id      TEXT NOT NULL DEFAULT 'default',
+         selected_tab_id TEXT,
+         agent_tab_id    TEXT,
+         created_at      INTEGER NOT NULL,
+         updated_at      INTEGER NOT NULL,
+         CHECK (
+             (owner_kind = 'personal' AND owner_id = '')
+             OR (owner_kind <> 'personal' AND owner_id <> '')
+         ),
+         CHECK (owner_kind <> 'personal' OR agent_tab_id IS NULL)
+     );
+     CREATE TABLE browser_tabs (
+         id          TEXT PRIMARY KEY,
+         instance_id TEXT NOT NULL REFERENCES browser_instances(id) ON DELETE CASCADE,
+         position    INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+         title       TEXT NOT NULL DEFAULT '',
+         url         TEXT NOT NULL DEFAULT '',
+         created_at  INTEGER NOT NULL,
+         updated_at  INTEGER NOT NULL
+     );
+     CREATE INDEX browser_tabs_instance ON browser_tabs(instance_id, position);",
+    // Sanitized navigation history scoped by opaque owner/profile identity. No page contents,
+    // cookies, passwords, query strings or temporary-profile rows are stored.
+    "CREATE TABLE browser_history (
+         profile_key TEXT NOT NULL CHECK (length(profile_key) = 64),
+         url         TEXT NOT NULL,
+         title       TEXT NOT NULL DEFAULT '',
+         visited_at  INTEGER NOT NULL CHECK (visited_at >= 0),
+         visits      INTEGER NOT NULL DEFAULT 1 CHECK (visits > 0),
+         visit_order INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (profile_key, url)
+     );
+     CREATE INDEX browser_history_recent
+         ON browser_history(profile_key, visited_at DESC, visit_order DESC);",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

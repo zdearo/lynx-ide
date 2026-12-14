@@ -10,7 +10,12 @@ mod agent_pointer;
 use lynx_core::agents::agent_tool_definitions;
 pub mod browser_commands;
 mod browser_error;
+pub(crate) mod browser_history;
+pub mod browser_history_commands;
+pub(crate) mod browser_registry;
+pub mod browser_registry_commands;
 mod browser_service;
+pub(crate) use browser_service::surface;
 mod browser_state;
 #[cfg(any(target_os = "linux", windows))]
 mod click_counter;
@@ -59,6 +64,11 @@ pub use agent_browser::{AgentBrowserActivity, AgentBrowserPolicy};
 pub use agent_browser_bridge::{AgentToolBridge, BrowserAgentActivity, BrowserAgentReleased};
 pub use agent_permissions::AgentBrowserAccess;
 pub use browser_error::BrowserError;
+pub use browser_history::BrowserHistoryEntry;
+pub use browser_registry::{
+    BrowserInstanceInfo, BrowserRegistryChanged, BrowserRegistrySnapshot, BrowserTabInfo,
+    BrowserTabState, BrowserTabStateChanged,
+};
 #[cfg(test)]
 pub use browser_service::Frame;
 pub use browser_service::{BrowserEvents, BrowserService, FrameSink};
@@ -139,6 +149,20 @@ impl BrowserEvents for TauriBrowserEvents {
 
     fn control_changed(&self, page: PageId, holder: Holder) {
         let _ = BrowserControlChanged { page, holder }.emit(&self.app);
+    }
+
+    fn registry_changed(&self, instances: &[BrowserInstanceInfo]) {
+        let _ = BrowserRegistryChanged {
+            instances: instances.to_vec(),
+        }
+        .emit(&self.app);
+    }
+
+    fn tab_state_changed(&self, state: &BrowserTabState) {
+        let _ = BrowserTabStateChanged {
+            state: state.clone(),
+        }
+        .emit(&self.app);
     }
 }
 

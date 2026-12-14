@@ -7,6 +7,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
+use crate::browser::browser_history::{
+    BrowserHistoryEntry, MAX_BROWSER_HISTORY_ENTRIES, history_address, history_title,
+    valid_history_profile_key,
+};
+use crate::browser::browser_registry::{
+    BrowserInstanceRow, BrowserTabRow, owner_columns, owner_from_columns, persisted_address,
+};
 use crate::workspace::workspace_models::{Folder, Repo, WorktreeMeta};
 
 use super::schema_migrations::{self, MigrationError};
@@ -23,6 +30,8 @@ pub enum DatabaseError {
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Migration(#[from] MigrationError),
+    #[error("invalid stored data: {0}")]
+    InvalidData(String),
 }
 
 /// App state in a single SQLite file. One connection behind a mutex is enough
@@ -336,6 +345,280 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Every persisted browser instance, in creation order.
+    pub fn load_browser_registry(
+        &self,
+    ) -> Result<(Vec<BrowserInstanceRow>, Vec<BrowserTabRow>), DatabaseError> {
+        let connection = self.lock();
+        let mut instance_statement = connection.prepare(
+            "SELECT id, owner_kind, owner_id, title, profile_id, selected_tab_id, agent_tab_id,
+                    created_at, updated_at
+             FROM browser_instances ORDER BY created_at, rowid",
+        )?;
+        let rows = instance_statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        let mut instances = Vec::new();
+        for row in rows {
+            let (
+                id,
+                owner_kind,
+                owner_id,
+                title,
+                profile_id,
+                selected_tab_id,
+                agent_tab_id,
+                created_at,
+                updated_at,
+            ) = row?;
+            let owner = owner_from_columns(&owner_kind, &owner_id)
+                .map_err(DatabaseError::InvalidData)?;
+            instances.push(BrowserInstanceRow {
+                id,
+                owner,
+                title,
+                profile_id,
+                selected_tab_id,
+                agent_tab_id,
+                created_at: u32::try_from(created_at).unwrap_or(u32::MAX),
+                updated_at: u32::try_from(updated_at).unwrap_or(u32::MAX),
+            });
+        }
+
+        let mut tab_statement = connection.prepare(
+            "SELECT id, instance_id, position, title, url, created_at, updated_at
+             FROM browser_tabs ORDER BY instance_id, position, rowid",
+        )?;
+        let tabs = tab_statement
+            .query_map([], |row| {
+                let url: String = row.get(4)?;
+                Ok(BrowserTabRow {
+                    id: row.get(0)?,
+                    instance_id: row.get(1)?,
+                    position: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+                    title: row.get(3)?,
+                    url: persisted_address(&url),
+                    created_at: u32::try_from(row.get::<_, i64>(5)?).unwrap_or(u32::MAX),
+                    updated_at: u32::try_from(row.get::<_, i64>(6)?).unwrap_or(u32::MAX),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((instances, tabs))
+    }
+
+    /// Replaces the whole persisted browser registry in one transaction. The browser service
+    /// serializes registry writes under its own lock; this keeps a failure from half-writing a layout.
+    pub fn replace_browser_registry(
+        &self,
+        instances: &[BrowserInstanceRow],
+        tabs: &[BrowserTabRow],
+    ) -> Result<(), DatabaseError> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM browser_tabs", [])?;
+        transaction.execute("DELETE FROM browser_instances", [])?;
+        for instance in instances {
+            let (owner_kind, owner_id) = owner_columns(&instance.owner);
+            transaction.execute(
+                "INSERT INTO browser_instances
+                    (id, owner_kind, owner_id, title, profile_id, selected_tab_id, agent_tab_id,
+                     created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    instance.id,
+                    owner_kind,
+                    owner_id,
+                    instance.title,
+                    instance.profile_id,
+                    instance.selected_tab_id,
+                    instance.agent_tab_id,
+                    i64::from(instance.created_at),
+                    i64::from(instance.updated_at),
+                ],
+            )?;
+        }
+        for tab in tabs {
+            let url = persisted_address(&tab.url);
+            transaction.execute(
+                "INSERT INTO browser_tabs
+                    (id, instance_id, position, title, url, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    tab.id,
+                    tab.instance_id,
+                    i64::from(tab.position),
+                    tab.title,
+                    url,
+                    i64::from(tab.created_at),
+                    i64::from(tab.updated_at),
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Updates only the metadata row of one tab and its instance's timestamp, used by page
+    /// events instead of rewriting the whole layout.
+    pub fn update_browser_tab_page(&self, tab: &BrowserTabRow) -> Result<(), DatabaseError> {
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let url = persisted_address(&tab.url);
+        transaction.execute(
+            "UPDATE browser_tabs SET title = ?2, url = ?3, updated_at = ?4 WHERE id = ?1",
+            params![
+                tab.id,
+                tab.title,
+                url,
+                i64::from(tab.updated_at),
+            ],
+        )?;
+        transaction.execute(
+            "UPDATE browser_instances SET updated_at = ?2 WHERE id = ?1",
+            params![tab.instance_id, i64::from(tab.updated_at)],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Records one effective visit and keeps only the newest history rows for this identity.
+    pub fn record_browser_history(
+        &self,
+        profile_key: &str,
+        url: &str,
+        title: &str,
+        visited_at: u32,
+    ) -> Result<(), DatabaseError> {
+        validate_history_profile_key(profile_key)?;
+        let url = history_address(url).ok_or_else(|| {
+            DatabaseError::InvalidData("invalid browser history address".to_owned())
+        })?;
+        let title = history_title(title).unwrap_or_default();
+        let mut connection = self.lock();
+        let transaction = connection.transaction()?;
+        let visit_order: i64 = transaction.query_row(
+            "SELECT COALESCE(MAX(visit_order), 0) + 1 FROM browser_history",
+            [],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "INSERT INTO browser_history (profile_key, url, title, visited_at, visits, visit_order)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)
+             ON CONFLICT(profile_key, url) DO UPDATE SET
+                 title = CASE
+                     WHEN excluded.title <> '' THEN excluded.title
+                     ELSE browser_history.title
+                 END,
+                 visited_at = excluded.visited_at,
+                 visits = browser_history.visits + 1,
+                 visit_order = excluded.visit_order",
+            params![profile_key, url, title, i64::from(visited_at), visit_order],
+        )?;
+        transaction.execute(
+            "DELETE FROM browser_history
+             WHERE profile_key = ?1
+               AND url NOT IN (
+                   SELECT url FROM browser_history
+                   WHERE profile_key = ?1
+                   ORDER BY visited_at DESC, visit_order DESC, url ASC
+                   LIMIT ?2
+               )",
+            params![
+                profile_key,
+                i64::from(MAX_BROWSER_HISTORY_ENTRIES),
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Updates the title of an existing history entry; a missing row is left absent.
+    pub fn update_browser_history_title(
+        &self,
+        profile_key: &str,
+        url: &str,
+        title: &str,
+    ) -> Result<(), DatabaseError> {
+        validate_history_profile_key(profile_key)?;
+        let url = history_address(url).ok_or_else(|| {
+            DatabaseError::InvalidData("invalid browser history address".to_owned())
+        })?;
+        let Some(title) = history_title(title) else {
+            return Ok(());
+        };
+        self.lock().execute(
+            "UPDATE browser_history SET title = ?3 WHERE profile_key = ?1 AND url = ?2",
+            params![profile_key, url, title],
+        )?;
+        Ok(())
+    }
+
+    /// Lists one identity's history, newest first, optionally matching address or title.
+    pub fn list_browser_history(
+        &self,
+        profile_key: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BrowserHistoryEntry>, DatabaseError> {
+        validate_history_profile_key(profile_key)?;
+        let query = query.trim();
+        let pattern = format!("%{}%", escape_like_pattern(query));
+        let limit = i64::from(limit.min(MAX_BROWSER_HISTORY_ENTRIES));
+        let connection = self.lock();
+        let mut statement = connection.prepare(
+            "SELECT url, title, visited_at, visits
+             FROM browser_history
+             WHERE profile_key = ?1
+               AND (?2 = ''
+                    OR url LIKE ?3 ESCAPE '\\'
+                    OR title LIKE ?3 ESCAPE '\\')
+             ORDER BY visited_at DESC, visit_order DESC, url ASC
+             LIMIT ?4",
+        )?;
+        let entries = statement
+            .query_map(params![profile_key, query, pattern, limit], |row| {
+                Ok(BrowserHistoryEntry {
+                    url: row.get(0)?,
+                    title: row.get(1)?,
+                    visited_at: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+                    visits: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(u32::MAX),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(entries)
+    }
+
+    pub fn delete_browser_history(&self, profile_key: &str, url: &str) -> Result<(), DatabaseError> {
+        validate_history_profile_key(profile_key)?;
+        let url = history_address(url).ok_or_else(|| {
+            DatabaseError::InvalidData("invalid browser history address".to_owned())
+        })?;
+        self.lock().execute(
+            "DELETE FROM browser_history WHERE profile_key = ?1 AND url = ?2",
+            params![profile_key, url],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_browser_history(&self, profile_key: &str) -> Result<(), DatabaseError> {
+        validate_history_profile_key(profile_key)?;
+        self.lock().execute(
+            "DELETE FROM browser_history WHERE profile_key = ?1",
+            [profile_key],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
         // Each statement is atomic in SQLite, so a poisoned lock holds no half-applied state.
         self.connection
@@ -409,6 +692,27 @@ fn folder_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Folder> {
         source_path,
         missing: false,
     })
+}
+
+fn validate_history_profile_key(profile_key: &str) -> Result<(), DatabaseError> {
+    if valid_history_profile_key(profile_key) {
+        Ok(())
+    } else {
+        Err(DatabaseError::InvalidData(
+            "invalid browser history profile key".to_owned(),
+        ))
+    }
+}
+
+fn escape_like_pattern(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for character in input.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 fn now_seconds() -> i64 {

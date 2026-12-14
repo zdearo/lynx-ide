@@ -104,6 +104,7 @@ fn tab_owner(owner: &PageOwner) -> TabOwner {
     match owner {
         PageOwner::Bot { id } => TabOwner::Bot(id.clone()),
         PageOwner::Workspace { .. } => TabOwner::Worktree,
+        PageOwner::Personal => TabOwner::Personal,
     }
 }
 

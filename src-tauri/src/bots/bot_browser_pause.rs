@@ -31,6 +31,7 @@ pub enum Control {
 pub enum TabOwner {
     Bot(String),
     Worktree,
+    Personal,
 }
 
 /// Whose browser work this is: one bot, in one of its threads. A channel has several bots and no single

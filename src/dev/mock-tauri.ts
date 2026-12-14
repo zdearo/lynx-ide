@@ -17,8 +17,6 @@ import type {
   BotProfile,
   BotSetup,
   BotSummary,
-  BrowserPageInfo,
-  BrowserState,
   ChannelSummary,
   ChatGptStatus,
   ChatMessage,
@@ -61,6 +59,7 @@ import {
   type TeamMember as MockTeamMember,
 } from "@/team/team-fixtures";
 import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
+import { createMockBrowserRegistry } from "@/dev/mock-browser-registry";
 import { allowsPrFilters, eventOptions } from "@/bots/triggers/trigger-model";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
@@ -1256,98 +1255,21 @@ export function installMockTauri(scenario: string): void {
     return engineStatus();
   }
   let agentReleaseTimer: ReturnType<typeof setTimeout> | undefined;
-  let browserState: BrowserState = {
-    status: "stopped",
-    url: "",
-    title: "",
-    loading: false,
-    canGoBack: false,
-    canGoForward: false,
-    error: null,
-    detached: false,
-    page: null,
-  };
-  // Every tab of the browser, whatever its owner. The full mock opens with the first one shown.
-  const BROWSER_WORKTREE = "/home/dev/lynx-ide-worktrees/feat-auth";
-  const mockPages: BrowserPageInfo[] = full
-    ? [
-        {
-          id: 1,
-          owner: { kind: "workspace", worktreePath: BROWSER_WORKTREE },
-          url: "http://localhost:5173/",
-          title: "Dashboard · Vite",
-          loading: false,
-          agent: null,
-          detached: false,
-          agentPage: false,
-          holder: "agent",
-        },
-        {
-          id: 2,
-          owner: { kind: "workspace", worktreePath: BROWSER_WORKTREE },
-          url: "https://github.com/zdearo/lynx-ide/pull/4",
-          title: "Pull request #4 · lynx-ide",
-          loading: true,
-          agent: null,
-          detached: false,
-          agentPage: false,
-          holder: "agent",
-        },
-        {
-          id: 3,
-          owner: { kind: "workspace", worktreePath: BROWSER_WORKTREE },
-          url: "https://docs.example.com/api/tokens",
-          title: "API tokens · Docs",
-          loading: false,
-          agent: "claude",
-          detached: false,
-          agentPage: true,
-          holder: "agent",
-        },
-      ]
-    : [];
-  const mockThumbnails = new Map<number, string>();
-  // A recording per tab: running, or stopped as a draft to review.
-  const mockRecordings = new Map<
-    number,
-    { status: "recording" | "draft"; markdown: string }
-  >();
-  // Tabs the agent may not read until it navigates or the person shares them. The real backend
-  // marks a tab when the person types, navigates or loads it; the mock marks it when they take it.
-  const mockTouched = new Set<number>();
-  for (const page of mockPages) mockThumbnails.set(page.id, MOCK_PICTURE);
-  let nextPageId = mockPages.length + 1;
-  let shownPage: number | null = null;
-
-  /** Shows a tab (or none), and puts its address and title in the browser state, as the engine does. */
-  const setShown = (id: number | null) => {
-    shownPage = id;
-    const page = mockPages.find((item) => item.id === id);
-    browserState = {
-      ...browserState,
-      page: id,
-      url: page?.url ?? "",
-      title: page?.title ?? "",
-      loading: page?.loading ?? false,
-      detached: page?.detached ?? false,
-    };
-  };
-  // With no tab shown there is nothing to go to, as in the backend.
-  const navigateShown = (input: string) => {
-    const page = mockPages.find((item) => item.id === shownPage);
-    if (!page) return;
-    page.url = input;
-    page.title = input;
-    browserState = { ...browserState, url: input, title: input };
-  };
-  /** Tells the interface the tabs or the shown tab changed, as the backend does. */
-  const pagesChanged = () => {
-    void emit("browser-pages-changed", { pages: structuredClone(mockPages) });
-    void emit("browser-state-changed", {
-      state: structuredClone(browserState),
-    });
-  };
-  setShown(full ? 1 : null);
+  const mockBrowser = createMockBrowserRegistry({
+    full,
+    emit: (event, payload) => {
+      void emit(event, payload);
+    },
+    ensureEngine: () => {
+      if (!engineInstalled) {
+        throw {
+          kind: "browserEngineMissing",
+          message: "the browser engine is not installed",
+        };
+      }
+    },
+    thumbnailPng: MOCK_PICTURE,
+  });
   const hookFiles: Record<string, { path: string; events: string[] }> = {
     claude: {
       path: "/home/dev/.claude/settings.json",
@@ -1870,6 +1792,10 @@ export function installMockTauri(scenario: string): void {
       const args = (payload ?? {}) as Args;
       const delay = (ms: number) =>
         new Promise((resolve) => setTimeout(resolve, ms));
+
+      if (mockBrowser.handles(command)) {
+        return mockBrowser.handle(command, args);
+      }
 
       // Answers a send's turn, then the queued turns of its thread in order, while the thread is answering.
       // Each one answers as bots_chat does, and leaves the list once its answer is in the conversation.
@@ -4379,44 +4305,28 @@ export function installMockTauri(scenario: string): void {
             : [];
         case "remote_worktree_preview_open": {
           const preview = mockStartPreview(MOCK_HOST_ID, Number(args.port));
-          const page: BrowserPageInfo = {
-            id: mockPages.reduce((max, item) => Math.max(max, item.id), 0) + 1,
-            owner: {
+          return mockBrowser.createBackgroundPage(
+            {
               kind: "workspace",
               worktreePath: String(args.worktreePath),
             },
-            url: preview.url,
-            title: `localhost:${args.port}`,
-            loading: false,
-            agent: null,
-            detached: false,
-            agentPage: false,
-            holder: "agent",
-          };
-          mockPages.push(page);
-          return structuredClone(page);
+            preview.url,
+            `localhost:${args.port}`,
+          );
         }
         case "remote_host_preview_open": {
           const preview = mockRemotePreviews.get(String(args.id));
           if (!preview) {
             throw { kind: "internal", message: "preview not found" };
           }
-          const page: BrowserPageInfo = {
-            id: mockPages.reduce((max, item) => Math.max(max, item.id), 0) + 1,
-            owner: {
+          return mockBrowser.createBackgroundPage(
+            {
               kind: "workspace",
               worktreePath: `lynx-remote-host:${args.hostId}`,
             },
-            url: preview.url,
-            title: `localhost:${preview.remotePort}`,
-            loading: false,
-            agent: null,
-            detached: false,
-            agentPage: false,
-            holder: "agent",
-          };
-          mockPages.push(page);
-          return structuredClone(page);
+            preview.url,
+            `localhost:${preview.remotePort}`,
+          );
         }
         case "remote_host_preview_open_external":
           return null;
@@ -4576,241 +4486,6 @@ export function installMockTauri(scenario: string): void {
         case "browser_engine_remove":
           engineInstalled = false;
           return engineStatus();
-        case "browser_open":
-          if (!engineInstalled) {
-            throw {
-              kind: "browserEngineMissing",
-              message: "the browser engine is not installed",
-            };
-          }
-          browserState = { ...browserState, status: "running" };
-          // An address given at start goes to the tab shown, if there is one.
-          if (args.url) navigateShown(String(args.url));
-          return browserState;
-        case "browser_state":
-          return browserState;
-        case "browser_navigate":
-          navigateShown(String(args.input));
-          return null;
-        case "browser_pages":
-          return structuredClone(mockPages);
-        case "browser_thumbnails":
-          return Array.from(mockThumbnails, ([page, png]) => ({ page, png }));
-        case "browser_page_new": {
-          const url = (args.url as string | null) ?? null;
-          const page: BrowserPageInfo = {
-            id: nextPageId++,
-            owner: {
-              kind: "workspace",
-              worktreePath: String(args.worktreePath),
-            },
-            url: "about:blank",
-            title: "",
-            loading: false,
-            agent: null,
-            detached: false,
-            agentPage: false,
-            holder: "agent",
-          };
-          mockPages.push(page);
-          setShown(page.id);
-          if (url !== null) navigateShown(url);
-          pagesChanged();
-          return structuredClone(page);
-        }
-        case "browser_page_show": {
-          const id = Number(args.page);
-          if (!mockPages.some((page) => page.id === id)) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          setShown(id);
-          pagesChanged();
-          return structuredClone(browserState);
-        }
-        case "browser_page_assign_agent": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          // As in the backend: the agent's tab stays with the person until they give it back.
-          const current = mockPages.find(
-            (item) =>
-              item.agentPage &&
-              JSON.stringify(item.owner) === JSON.stringify(page.owner),
-          );
-          if (current?.holder === "person") {
-            throw {
-              kind: "browser",
-              message:
-                "the person is using the agent's tab; they must give it back first",
-            };
-          }
-          // One agent tab per worktree: the owner's other tabs stay open as ordinary ones.
-          for (const other of mockPages) {
-            if (JSON.stringify(other.owner) === JSON.stringify(page.owner)) {
-              other.agentPage = other.id === id;
-            }
-          }
-          pagesChanged();
-          return null;
-        }
-        case "browser_page_take_control": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          if (!page.agentPage) {
-            throw {
-              kind: "browser",
-              message: "only the tab an agent uses can be taken over",
-            };
-          }
-          // Taking a tab the person already holds changes nothing, as in the backend.
-          if (page.holder === "agent") {
-            page.holder = "person";
-            mockTouched.add(id);
-            setShown(id);
-            void emit("browser-control-changed", {
-              page: id,
-              holder: "person",
-            });
-            void emit("browser-agent-released", {});
-            pagesChanged();
-          }
-          return null;
-        }
-        case "browser_page_recording_state": {
-          const id = Number(args.page);
-          if (!mockPages.some((item) => item.id === id)) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          const recording = mockRecordings.get(id);
-          return {
-            status: recording?.status ?? "idle",
-            markdown: recording?.status === "draft" ? recording.markdown : null,
-            agentReadsPage: !mockTouched.has(id),
-            // The mock's tabs belong to a worktree, so the person picks the bot.
-            bot: null,
-          };
-        }
-        case "browser_page_recording_start": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          if (page.holder !== "person") {
-            throw {
-              kind: "browser",
-              message:
-                "the person must hold the tab to record what they do on it",
-            };
-          }
-          mockRecordings.set(id, { status: "recording", markdown: "" });
-          return null;
-        }
-        case "browser_page_recording_stop": {
-          const id = Number(args.page);
-          if (mockRecordings.get(id)?.status === "recording") {
-            mockRecordings.set(id, {
-              status: "draft",
-              markdown:
-                '# Browser steps\n\nTyped, pasted and shown text, and pictures, were not kept.\n\n1. Open localhost\n\n2. Click the link "Dashboard"\n',
-            });
-          }
-          return null;
-        }
-        case "browser_page_recording_discard": {
-          mockRecordings.delete(Number(args.page));
-          return null;
-        }
-        case "browser_page_share": {
-          mockTouched.delete(Number(args.page));
-          return null;
-        }
-        case "browser_page_recording_save_skill": {
-          const id = Number(args.page);
-          if (mockRecordings.get(id)?.status !== "draft") {
-            throw {
-              kind: "invalidBot",
-              message: "there is no stopped recording to save",
-            };
-          }
-          if (args.bot === null) {
-            throw {
-              kind: "invalidBot",
-              message: "choose the bot that keeps this skill",
-            };
-          }
-          return [
-            { name: String(args.name), description: String(args.description) },
-          ];
-        }
-        case "browser_page_hand_back": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          if (page.holder === "person") {
-            page.holder = "agent";
-            void emit("browser-control-changed", { page: id, holder: "agent" });
-          }
-          return null;
-        }
-        case "browser_page_close": {
-          const id = Number(args.page);
-          const index = mockPages.findIndex((page) => page.id === id);
-          // Closing a tab that is gone is not an error.
-          if (index === -1) return null;
-          mockPages.splice(index, 1);
-          mockThumbnails.delete(id);
-          if (shownPage === id) setShown(null);
-          pagesChanged();
-          return null;
-        }
-        case "browser_place":
-          // The mock draws no page, so where the engine's view sits does not matter.
-          return null;
-        case "browser_page_detach": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          page.detached = true;
-          setShown(id);
-          pagesChanged();
-          return null;
-        }
-        case "browser_page_attach": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          page.detached = false;
-          setShown(id);
-          pagesChanged();
-          return null;
-        }
-        case "browser_page_state": {
-          const id = Number(args.page);
-          const page = mockPages.find((item) => item.id === id);
-          if (!page) {
-            throw { kind: "browser", message: `page not found: ${id}` };
-          }
-          return structuredClone({
-            ...browserState,
-            page: id,
-            detached: page.detached,
-            url: page.url,
-            title: page.title,
-            loading: page.loading,
-          });
-        }
         case "write_agent_prompt":
           lastAgentPrompt = String(args.prompt);
           return "/tmp/lynx-prompts/prompt-mock.md";
@@ -5103,17 +4778,7 @@ export function installMockTauri(scenario: string): void {
       /** Says an agent used the browser, as the backend does on each tool call. */
       agentUsesBrowser(summary: string, agent = "Claude Code") {
         // An agent that uses the browser starts the engine, and the interface learns it first.
-        browserState = { ...browserState, status: "running" };
-        void emit("browser-state-changed", {
-          state: structuredClone(browserState),
-        });
-        void emit("browser-agent-activity", {
-          tool: "browser_navigate",
-          summary,
-          agent,
-          // The mark shows only when this is the tab shown; 0 is no tab, so nothing shows.
-          page: shownPage ?? 0,
-        });
+        mockBrowser.agentUsesBrowser(summary, agent);
         // The backend lets go six seconds after the agent's last action.
         clearTimeout(agentReleaseTimer);
         agentReleaseTimer = setTimeout(

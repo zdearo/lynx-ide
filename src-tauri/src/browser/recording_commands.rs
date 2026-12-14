@@ -144,7 +144,7 @@ fn state_of(service: &BrowserService, page: u32) -> Option<RecordingState> {
     };
     let bot = match owner {
         PageOwner::Bot { id } => Some(id),
-        PageOwner::Workspace { .. } => None,
+        PageOwner::Workspace { .. } | PageOwner::Personal => None,
     };
     Some(RecordingState {
         status,

@@ -14,7 +14,7 @@ use crate::message::{FromHost, ToHost, read_message, write_message};
 use crate::transport::{Connection, Listener};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const STOP_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// What the host side did, as seen from Lynx.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub enum LinkError {
     ConnectTimeout,
     #[error("the browser host exited before it connected ({0})")]
     ExitedEarly(String),
+    #[error("invalid browser profile cache root: {0}")]
+    Cache(io::Error),
     #[error("link to the browser host: {0}")]
     Io(#[from] io::Error),
     #[error(transparent)]
@@ -79,16 +81,100 @@ fn new_session_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+fn cache_error(message: String) -> LinkError {
+    LinkError::Cache(io::Error::new(io::ErrorKind::InvalidInput, message))
+}
+
+fn prepare_cache_root(cache: &Path) -> Result<(), LinkError> {
+    if !cache.is_absolute() {
+        return Err(cache_error(format!(
+            "{} is not an absolute path",
+            cache.display()
+        )));
+    }
+    for path in cache.ancestors() {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(cache_error(format!(
+                        "{} is a symlink",
+                        path.display()
+                    )));
+                }
+                if !metadata.is_dir() {
+                    return Err(cache_error(format!(
+                        "{} is not a directory",
+                        path.display()
+                    )));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(LinkError::Cache(error)),
+        }
+    }
+    if !cache.exists() {
+        if let Some(parent) = cache.parent() {
+            std::fs::create_dir_all(parent).map_err(LinkError::Cache)?;
+        }
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(cache) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(LinkError::Cache(error)),
+        }
+    }
+    let metadata = std::fs::symlink_metadata(cache).map_err(LinkError::Cache)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(cache_error(format!(
+            "{} is not a plain directory",
+            cache.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(cache, std::fs::Permissions::from_mode(0o700))
+                .map_err(LinkError::Cache)?;
+        }
+    }
+    Ok(())
+}
+
 impl HostLink {
-    /// Starts `host`, waits for it to connect, and returns once the link is up. `on_event` runs on
-    /// a thread of its own for every message, and once more when the link closes; it must not
-    /// block.
+    /// Starts `host` with an ephemeral profile cache removed when the link drops, waits for it to
+    /// connect, and returns once the link is up. `on_event` runs on a thread of its own for every
+    /// message, and once more when the link closes; it must not block.
     pub fn spawn(
         host: &Path,
         on_event: impl Fn(LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
         let dir = new_session_dir()?;
-        match Self::start(host, &dir, on_event) {
+        match Self::start(host, &dir, None, on_event) {
+            Ok(link) => Ok(link),
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(error)
+            }
+        }
+    }
+
+    /// Starts `host` with a durable profile cache at `cache`, which is never deleted when the host
+    /// stops. The root must be absolute, not a symlink and private (0700 on Unix).
+    pub fn spawn_with_cache(
+        host: &Path,
+        cache: &Path,
+        on_event: impl Fn(LinkEvent) + Send + 'static,
+    ) -> Result<Self, LinkError> {
+        prepare_cache_root(cache)?;
+        let dir = new_session_dir()?;
+        match Self::start(host, &dir, Some(cache), on_event) {
             Ok(link) => Ok(link),
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -100,11 +186,15 @@ impl HostLink {
     fn start(
         host: &Path,
         dir: &Path,
+        cache: Option<&Path>,
         on_event: impl Fn(LinkEvent) + Send + 'static,
     ) -> Result<Self, LinkError> {
         let frames_path = dir.join("frames");
         let frames = FrameBuffer::create(&frames_path)?;
         let listener = Listener::bind(dir)?;
+        let cache_dir = cache
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| dir.join("cache"));
 
         let mut command = Command::new(host);
         #[cfg(windows)]
@@ -119,7 +209,7 @@ impl HostLink {
             .arg("--frames")
             .arg(&frames_path)
             .arg("--cache")
-            .arg(dir.join("cache"))
+            .arg(&cache_dir)
             .stdin(Stdio::null())
             .spawn()
             .map_err(LinkError::Start)?;

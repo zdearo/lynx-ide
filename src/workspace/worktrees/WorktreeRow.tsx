@@ -27,6 +27,8 @@ import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 import { remoteCopy } from "@/ui-copy/remote";
 import { remoteProjectCopy } from "@/ui-copy/remote-project";
+import { WindowOwnerBadge } from "@/windows/WindowOwnerBadge";
+import { WindowMenu } from "@/windows/WindowMenu";
 import { StateDot } from "@/workspace/worktrees/StateDot";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
 
@@ -35,6 +37,7 @@ interface WorktreeRowProps {
   worktree: WorktreeInfo;
   selected: boolean;
   runningCount: number;
+  windowOwner?: string;
   onSelect: () => void;
 }
 
@@ -67,6 +70,7 @@ export function WorktreeRow({
   worktree,
   selected,
   runningCount,
+  windowOwner,
   onSelect,
 }: WorktreeRowProps) {
   const askRemoveWorktree = useDialogStore((state) => state.askRemoveWorktree);
@@ -113,6 +117,7 @@ export function WorktreeRow({
             </title>
           </PlugsConnectedIcon>
         )}
+        <WindowOwnerBadge owner={windowOwner} />
         {worktree.isMain && (
           <StarIcon
             className="size-3 shrink-0 text-muted-foreground"
@@ -139,40 +144,38 @@ export function WorktreeRow({
       </button>
 
       <div className="flex shrink-0 items-center">
-        {(!worktree.isMain || worktree.destination) && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <TooltipIconButton
-                label={copy.worktree.actions(label.text)}
-                className="opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100"
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <TooltipIconButton
+              label={copy.worktree.actions(label.text)}
+              className="opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100"
+            >
+              <DotsThreeIcon />
+            </TooltipIconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-44">
+            {worktree.destination && (
+              <DropdownMenuItem onSelect={() => askWorktreePreview(worktree)}>
+                <PreviewWorktreeItem worktree={worktree} />
+              </DropdownMenuItem>
+            )}
+            <WindowMenu
+              claim={{ kind: "worktree", id: worktree.path }}
+              variant="dropdown"
+            />
+            {!worktree.isMain && (
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => askRemoveWorktree({ repoId, worktree })}
               >
-                <DotsThreeIcon />
-              </TooltipIconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
-              {worktree.destination && (
-                <DropdownMenuItem onSelect={() => askWorktreePreview(worktree)}>
-                  <PreviewWorktreeItem worktree={worktree} />
-                </DropdownMenuItem>
-              )}
-              {!worktree.isMain && (
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={() => askRemoveWorktree({ repoId, worktree })}
-                >
-                  <RemoveWorktreeItem />
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
+                <RemoveWorktreeItem />
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
   );
-
-  // A local main worktree cannot be removed and has no actions of its own; a
-  // remote one can still offer its previews.
-  if (worktree.isMain && !worktree.destination) return row;
 
   return (
     <ContextMenu>
@@ -183,6 +186,10 @@ export function WorktreeRow({
             <PreviewWorktreeItem worktree={worktree} />
           </ContextMenuItem>
         )}
+        <WindowMenu
+          claim={{ kind: "worktree", id: worktree.path }}
+          variant="context"
+        />
         {!worktree.isMain && (
           <ContextMenuItem
             variant="destructive"

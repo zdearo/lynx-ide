@@ -39,11 +39,23 @@ import {
 } from "@/terminal/terminal-frame-queue";
 import { TerminalViewport } from "@/terminal/terminal-viewport";
 import { TerminalHosts, type Hosted } from "@/terminal/terminal-registry";
+import {
+  snapshotGeneration,
+  terminalGenerations,
+} from "@/terminal/terminal-generation";
 import { terminalReveal } from "@/terminal/terminal-reveal";
 import {
   canUseTerminalSurface,
   guardTerminalInput,
 } from "@/terminal/terminal-input";
+import {
+  currentTerminalOwnershipSnapshot,
+  keepHostedTerminals,
+  useTerminalOwnership,
+} from "@/terminal/terminal-window";
+import { useWindowStore } from "@/windows/window-store";
+import { WindowOwnerBadge } from "@/windows/WindowOwnerBadge";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 interface TerminalViewProps {
   terminalId: string;
@@ -123,11 +135,19 @@ function mountTerminal(
   terminal.loadAddon(fit);
   // Whether the process has accepted a size yet: the attach's own size is only forced when it has not.
   let sentToProcess = false;
+  let attachedGeneration: number | null = null;
+  const isCurrentGeneration = () =>
+    attachedGeneration === null ||
+    terminalGenerations.current(terminalId) === attachedGeneration;
   const sendSize = createResizeSender((size) =>
-    commands.resizeTerminal(terminalId, size.cols, size.rows).then((result) => {
-      sentToProcess ||= result.status === "ok";
-      return result.status === "ok";
-    }),
+    isCurrentGeneration()
+      ? commands
+          .resizeTerminal(terminalId, size.cols, size.rows)
+          .then((result) => {
+            sentToProcess ||= result.status === "ok";
+            return result.status === "ok";
+          })
+      : Promise.resolve(false),
   );
   terminal.open(container);
   // Shown on the screen now: only a shown terminal follows the window, and the others fit when they are shown again.
@@ -256,10 +276,18 @@ function mountTerminal(
         }),
       );
       if (disposed) return;
+      // A late attach reply from an older generation loses to the newer mount that already owns
+      // the session in this window; its stream was replaced on the backend too.
+      const generation = snapshotGeneration(snapshot);
+      if (!terminalGenerations.accept(terminalId, generation)) {
+        return;
+      }
+      attachedGeneration = generation;
       // Once subscribed, drain the snapshot and live stream in order, even if the camera moves again.
       // Waiting for idle here could buffer live output for as long as someone keeps panning.
       cancelAttach = queueTerminalFrame(() => {
         cancelAttach = null;
+        if (disposed) return;
         // Replay at the session's size: otherwise full-screen output wraps at the wrong column.
         terminal.resize(snapshot.cols, snapshot.rows);
         gate.attach(snapshot, () => {
@@ -287,6 +315,8 @@ function mountTerminal(
 
   const releaseInputGuard = guardTerminalInput(container);
   const input = terminal.onData((data) => {
+    // A late keystroke from an older mount generation must not reach the session's new owner.
+    if (!isCurrentGeneration()) return;
     // A dead session rejects input; there is nothing useful to do about it.
     void commands.writeTerminal(terminalId, data);
     useTerminalStore.getState().woken(terminalId);
@@ -385,11 +415,33 @@ const LiveTerminalView = memo(TerminalViewBase);
 export const TerminalView = memo(function TerminalView(
   props: TerminalViewProps,
 ) {
+  const ownership = useTerminalOwnership(props.terminalId);
   const worktree = useTerminalStore(
     (state) =>
       state.sessions.find((s) => s.id === props.terminalId && s.restorable)
         ?.worktreePath,
   );
+  // A hidden team card or a secondary window must not mount a terminal owned elsewhere.
+  if (ownership.status === "pending") {
+    return (
+      <div
+        aria-busy="true"
+        className={cn("size-full bg-background", props.className)}
+      />
+    );
+  }
+  if (ownership.status === "other") {
+    return (
+      <div
+        className={cn(
+          "flex size-full items-center justify-center bg-background",
+          props.className,
+        )}
+      >
+        <WindowOwnerBadge owner={ownership.owner} />
+      </div>
+    );
+  }
   if (worktree) {
     return (
       <RestoreNotice
@@ -623,15 +675,19 @@ function TerminalViewBase({
   );
 }
 
-// A session that is gone from the list is gone for good: its terminal is disposed here, not by the view that showed it.
-useTerminalStore.subscribe((state) => {
-  // On SSH reconnect the same session ID gets a genuinely new output
-  // channel, sequence space, and the remote redraw. Never reuse the ended xterm.
-  terminalHosts.prune(
-    new Set(
-      state.sessions
-        .filter((session) => !session.restorable)
-        .map((session) => session.id),
-    ),
-  );
-});
+/**
+ * A session that is gone from the list is gone for good, and a session that belongs to another
+ * window must release its xterm here too, even when its view is hidden. On SSH reconnect the
+ * same session ID gets a genuinely new output channel, sequence space and remote redraw, so the
+ * old xterm is never reused. What remains is mounted fresh with the backend's replay.
+ */
+function pruneTerminalHosts() {
+  const ownership = currentTerminalOwnershipSnapshot();
+  const liveIds = ownership.sessions.filter((session) => !session.restorable);
+  const live = liveIds.map((session) => session.id);
+  terminalHosts.prune(keepHostedTerminals(ownership, live));
+  terminalGenerations.retain(new Set(live));
+}
+useTerminalStore.subscribe(pruneTerminalHosts);
+useWindowStore.subscribe(pruneTerminalHosts);
+useWorkspaceStore.subscribe(pruneTerminalHosts);

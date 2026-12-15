@@ -569,9 +569,15 @@ describe("team expansion", () => {
 });
 
 describe("team sessions", () => {
-  // The terminal store's subscriber that reads the team again when a worker's process starts or ends.
-  const onTerminalChange = vi.mocked(useTerminalStore.subscribe).mock
-    .calls[0]?.[0] as (state: unknown, previous: unknown) => void;
+  // The editor and Team both subscribe during module initialization, in either order.
+  const subscribers = vi
+    .mocked(useTerminalStore.subscribe)
+    .mock.calls.map(([listener]) => listener);
+  const onTerminalChange = (
+    ...args: Parameters<(typeof subscribers)[number]>
+  ) => {
+    for (const listener of subscribers) listener(...args);
+  };
 
   beforeEach(async () => {
     await loadTeam();

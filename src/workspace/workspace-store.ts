@@ -16,15 +16,28 @@ import { forEachBounded } from "@/workspace/projects/bounded-concurrency";
 import {
   projectScopes,
   scopeOwningPath,
-  worktreeInScope,
   type ScopeId,
 } from "@/workspace/projects/project-scopes";
 import { visibleFirst } from "@/workspace/projects/repo-load-order";
+import {
+  MAIN_WINDOW_LABEL,
+  windowLabelFromEnvironment,
+} from "@/windows/window-identity";
+import {
+  filterIsUnrestricted,
+  filterScopeForWindow,
+  ownerOfWorktree,
+  windowContentFilter,
+} from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
 
 const WORKSPACE_VIEW_KEY = "lynx-ide.workspaceView";
+const SELECTED_WORKTREE_KEY = "lynx-ide.selectedWorktree";
 const scopeKey = (id: ScopeId) => id ?? "";
 
-const SELECTED_WORKTREE_KEY = "lynx-ide.selectedWorktree";
+function storageKey(base: string, label: string): string {
+  return label === MAIN_WINDOW_LABEL ? base : `${base}:${label}`;
+}
 
 /** Worktree lists read at the same time; each one is a `git` process. */
 const WORKTREE_LOAD_LIMIT = 6;
@@ -88,6 +101,8 @@ interface WorkspaceState {
   ) => Promise<Repo>;
   removeRepo: (repoId: string) => Promise<void>;
   selectWorktree: (path: string) => void;
+  /** Reconciles the selection after another window claimed or returned content. */
+  syncWindowScope: () => void;
   toggleRepo: (repoId: string) => void;
   openNewWorktree: (repoId: string) => void;
   closeNewWorktree: () => void;
@@ -105,8 +120,22 @@ interface WorkspaceState {
 }
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
-  const saved = readWorkspaceView();
+  const initialLabel =
+    useWindowStore.getState().label || windowLabelFromEnvironment();
+  const saved = readWorkspaceView(initialLabel);
   const index = () => projectScopes(get().folders, get().repos);
+  const ownershipContext = () => ({
+    repos: get().repos,
+    folders: get().folders,
+    worktrees: get().worktrees,
+  });
+  const labelNow = () => useWindowStore.getState().label || initialLabel;
+  const ownsPath = (
+    path: string,
+    label: string,
+    windows: ReturnType<typeof useWindowStore.getState>["windows"],
+  ) => ownerOfWorktree(windows, ownershipContext(), path) === label;
+
   const commitSelection = (id: ScopeId, path: string | null) => {
     const state = get();
     let workspaceSelections = state.workspaceSelections;
@@ -124,13 +153,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         workspaceSelections,
       });
     }
-    rememberSelection(path);
-    rememberWorkspaceView(id, workspaceSelections);
+    const label = labelNow();
+    rememberSelection(path, label);
+    rememberWorkspaceView(id, workspaceSelections, label);
   };
 
   const select = (path: string) => {
+    const window = useWindowStore.getState();
+    if (!ownsPath(path, window.label, window.windows)) return;
     const id = scopeOwningPath(index(), get().worktrees, path);
     commitSelection(id === undefined ? get().activeWorkspaceId : id, path);
+  };
+
+  const firstOwnedWorktree = (
+    scope: ReturnType<typeof index>["scopes"][number],
+    worktrees: Record<string, WorktreeInfo[]>,
+    label: string,
+    windows: ReturnType<typeof useWindowStore.getState>["windows"],
+    preferred?: string,
+  ): string | null => {
+    const available: string[] = [];
+    for (const repo of scope.repos) {
+      if (repo.missing) continue;
+      for (const worktree of worktrees[repo.id] ?? []) {
+        if (!worktree.prunable && ownsPath(worktree.path, label, windows))
+          available.push(worktree.path);
+      }
+    }
+    if (preferred && available.includes(preferred)) return preferred;
+    return available[0] ?? null;
   };
 
   /** The worktrees of a repo, or null when its folder is gone: the sidebar then keeps what it had. */
@@ -143,48 +194,110 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     }
   };
 
-  /** Keeps the selection pointing at a worktree that still exists. */
+  /** Keeps the selection pointing at a worktree this window still owns. */
   const reconcileSelection = (firstLoad = false) => {
     const {
       worktrees,
       activeWorkspaceId,
       selectedWorktreePath,
       workspaceSelections,
+      loaded,
     } = get();
     const scopes = index();
-    const owner = selectedWorktreePath
-      ? scopeOwningPath(scopes, worktrees, selectedWorktreePath)
-      : undefined;
-    // Deep links, old saved selection and project moves should follow the same worktree.
-    const firstWithWorktree =
-      firstLoad && saved === null && !selectedWorktreePath
-        ? get().repos.find(
-            (repo) =>
-              !repo.missing &&
-              worktrees[repo.id]?.some((entry) => !entry.prunable),
-          )
+    const window = useWindowStore.getState();
+    const label = window.label;
+    const filter = windowContentFilter(window.windows, label);
+    const unrestricted = filterIsUnrestricted(filter);
+    const allowedScopes = unrestricted
+      ? scopes.scopes
+      : scopes.scopes.filter(
+          (scope) => filterScopeForWindow(scope, worktrees, filter) !== null,
+        );
+    const scopesHaveAvailable = (scope: (typeof scopes.scopes)[number]) =>
+      firstOwnedWorktree(scope, worktrees, label, window.windows) !== null;
+
+    const selectedOwner =
+      selectedWorktreePath !== null
+        ? scopeOwningPath(scopes, worktrees, selectedWorktreePath)
         : undefined;
-    const initialId = firstWithWorktree
-      ? scopes.byRepo.get(firstWithWorktree.id)
-      : undefined;
-    const id =
-      owner !== undefined
-        ? owner
-        : initialId !== undefined
-          ? initialId
-          : scopes.scopes.some(
-                (scope) => (scope.workspace?.id ?? null) === activeWorkspaceId,
-              )
-            ? activeWorkspaceId
-            : (scopes.scopes[0]?.workspace?.id ?? null);
-    commitSelection(
-      id,
-      worktreeInScope(
-        scopes.byId.get(id),
-        worktrees,
-        selectedWorktreePath ?? workspaceSelections[scopeKey(id)],
-      ),
+    const selectedAvailable = Boolean(
+      selectedWorktreePath &&
+      selectedOwner !== undefined &&
+      ownsPath(selectedWorktreePath, label, window.windows),
     );
+
+    let id: ScopeId;
+    let path: string | null;
+    if (selectedAvailable && selectedWorktreePath) {
+      // A null scope is No workspace, a real destination: only an undefined owner falls back.
+      id = selectedOwner === undefined ? activeWorkspaceId : selectedOwner;
+      path = selectedWorktreePath;
+    } else {
+      const activeScope = scopes.byId.get(activeWorkspaceId);
+      const activeAllowed = Boolean(
+        activeScope &&
+        allowedScopes.some(
+          (scope) =>
+            (scope.workspace?.id ?? null) ===
+            (activeScope.workspace?.id ?? null),
+        ),
+      );
+      const firstWithWorktree =
+        firstLoad && saved === null && !selectedWorktreePath && unrestricted
+          ? get().repos.find(
+              (repo) =>
+                !repo.missing &&
+                worktrees[repo.id]?.some(
+                  (entry) =>
+                    !entry.prunable &&
+                    ownsPath(entry.path, label, window.windows),
+                ),
+            )
+          : undefined;
+      let chosen: (typeof scopes.scopes)[number] | undefined;
+      if (firstWithWorktree) {
+        const scopeId = scopes.byRepo.get(firstWithWorktree.id);
+        chosen = scopeId !== undefined ? scopes.byId.get(scopeId) : undefined;
+      } else if (activeAllowed) {
+        chosen = activeScope;
+      } else {
+        chosen = allowedScopes.find(scopesHaveAvailable) ?? allowedScopes[0];
+      }
+      if (!chosen) {
+        if (loaded || selectedWorktreePath !== null) {
+          commitSelection(activeWorkspaceId, null);
+        } else {
+          commitSelection(null, null);
+        }
+        return;
+      }
+      id = chosen.workspace?.id ?? null;
+      const preferred =
+        (!selectedAvailable && selectedWorktreePath !== null
+          ? undefined
+          : selectedWorktreePath) ?? workspaceSelections[scopeKey(id)];
+      path = firstOwnedWorktree(
+        chosen,
+        worktrees,
+        label,
+        window.windows,
+        preferred,
+      );
+      if (path === null && (!firstLoad || !unrestricted)) {
+        const withContent = allowedScopes.find(scopesHaveAvailable);
+        if (withContent && (withContent.workspace?.id ?? null) !== id) {
+          id = withContent.workspace?.id ?? null;
+          path = firstOwnedWorktree(
+            withContent,
+            worktrees,
+            label,
+            window.windows,
+            workspaceSelections[scopeKey(id)],
+          );
+        }
+      }
+    }
+    commitSelection(id, path);
   };
 
   const loadUnseenWorktrees = async () => {
@@ -229,17 +342,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     folders: [],
     worktrees: {},
     collapsedRepoIds: {},
-    selectedWorktreePath: readRememberedSelection(),
+    selectedWorktreePath: readRememberedSelection(initialLabel),
     activeWorkspaceId: saved?.id ?? null,
     workspaceSelections: saved?.paths ?? {},
     switchWorkspace(id) {
       const workspace = index().byId.get(id);
       if (!workspace || id === get().activeWorkspaceId) return;
+      const window = useWindowStore.getState();
       commitSelection(
         id,
-        worktreeInScope(
+        firstOwnedWorktree(
           workspace,
           get().worktrees,
+          window.label,
+          window.windows,
           get().workspaceSelections[scopeKey(id)],
         ),
       );
@@ -428,6 +544,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     selectWorktree: select,
 
+    syncWindowScope() {
+      if (!get().loaded) return;
+      reconcileSelection();
+    },
+
     toggleRepo(repoId) {
       set((state) => ({
         collapsedRepoIds: {
@@ -494,29 +615,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 });
 
 // localStorage can be blocked or empty; the remembered selection is only a convenience.
-function readRememberedSelection(): string | null {
+function readRememberedSelection(label: string): string | null {
   try {
-    return localStorage.getItem(SELECTED_WORKTREE_KEY);
+    return localStorage.getItem(storageKey(SELECTED_WORKTREE_KEY, label));
   } catch {
     return null;
   }
 }
 
-function rememberSelection(path: string | null) {
+function rememberSelection(path: string | null, label: string) {
   try {
-    if (path === null) localStorage.removeItem(SELECTED_WORKTREE_KEY);
-    else localStorage.setItem(SELECTED_WORKTREE_KEY, path);
+    const key = storageKey(SELECTED_WORKTREE_KEY, label);
+    if (path === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, path);
   } catch {
     // Not remembering is fine.
   }
 }
 
-function readWorkspaceView(): {
+function readWorkspaceView(label: string): {
   id: ScopeId;
   paths: Record<string, string>;
 } | null {
   try {
-    const raw = localStorage.getItem(WORKSPACE_VIEW_KEY);
+    const raw = localStorage.getItem(storageKey(WORKSPACE_VIEW_KEY, label));
     if (!raw) return null;
     const saved: unknown = JSON.parse(raw);
     if (
@@ -540,10 +662,23 @@ function readWorkspaceView(): {
   }
 }
 
-function rememberWorkspaceView(id: ScopeId, paths: Record<string, string>) {
+function rememberWorkspaceView(
+  id: ScopeId,
+  paths: Record<string, string>,
+  label: string,
+) {
   try {
-    localStorage.setItem(WORKSPACE_VIEW_KEY, JSON.stringify({ id, paths }));
+    localStorage.setItem(
+      storageKey(WORKSPACE_VIEW_KEY, label),
+      JSON.stringify({ id, paths }),
+    );
   } catch {
     // Optional local convenience.
   }
 }
+
+useWindowStore.subscribe((state, previous) => {
+  if (state.windows !== previous.windows || state.label !== previous.label) {
+    useWorkspaceStore.getState().syncWindowScope();
+  }
+});

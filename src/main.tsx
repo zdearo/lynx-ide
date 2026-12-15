@@ -22,6 +22,7 @@ async function installDevBackend() {
 
 void installDevBackend().then(() => {
   const detached = isBrowserWindow();
+  // Work windows (`?window=work-<uuid>`) render the same App as main; only browser windows differ.
   if (!detached) {
     watchPerformanceCaptureSettings();
   }

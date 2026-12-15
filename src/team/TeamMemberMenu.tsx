@@ -12,7 +12,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { TeamMember } from "@/team/team-fixtures";
 import { openMember, useTeamMembers, useTeamStore } from "@/team/team-store";
+import { teamMemberWindowClaim } from "@/team/team-window-claim";
 import { copy } from "@/ui-copy";
+import { WindowMenu } from "@/windows/WindowMenu";
 
 // What a member's menu offers. The lines (who answers to whom, who talks with whom) are drawn on the map, not picked here.
 
@@ -37,6 +39,7 @@ export function TeamMemberMenu({ member }: { member: TeamMember }) {
       >
         {copy.team.orchestrator}
       </DropdownMenuCheckboxItem>
+      <WindowMenu claim={teamMemberWindowClaim(member)} variant="dropdown" />
       <DropdownMenuSeparator />
       <DropdownMenuItem
         onSelect={() => useTeamStore.getState().dismiss(member.id)}
@@ -71,6 +74,7 @@ export function TeamMemberContextMenu({
       >
         {copy.team.orchestrator}
       </ContextMenuCheckboxItem>
+      <WindowMenu claim={teamMemberWindowClaim(member)} variant="context" />
       <ContextMenuSeparator />
       <ContextMenuItem
         onSelect={() => useTeamStore.getState().dismiss(member.id)}

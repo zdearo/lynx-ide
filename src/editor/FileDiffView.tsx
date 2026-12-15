@@ -6,7 +6,7 @@ import { changeOf, useChangesStore } from "@/changes/changes-store";
 import { useDiffModeStore } from "@/editor/diff-mode";
 import type { LanguageName } from "@/editor/file-language";
 import { DiffEditor } from "@/editor/DiffEditor";
-import { documentKey, getDocument } from "@/editor/editor-documents";
+import { documentKey, documentText } from "@/editor/editor-documents";
 import { editorFilePath, type OpenFile } from "@/editor/editor-store";
 import { errorMessage } from "@/lib/error-message";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
@@ -142,13 +142,10 @@ export function FileDiffView({
   }
 
   // The manual HEAD preview can show unsaved edits. Staged and Unstaged report on-disk Git state.
-  const kept =
-    !file.reviewPath && file.dirty && isHead
-      ? getDocument(documentKey(worktreePath, file.path))
-      : undefined;
   const modifiedText =
-    kept?.revision === file.revision
-      ? kept.state.doc.toString()
+    !file.reviewPath && file.dirty && isHead
+      ? (documentText(documentKey(worktreePath, file.path), file.revision) ??
+        state.modified)
       : state.modified;
 
   if (state.original === modifiedText && (!isHead || !change)) {

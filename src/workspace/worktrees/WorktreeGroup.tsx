@@ -11,6 +11,7 @@ interface WorktreeGroupProps {
   runningCount: number;
   /** Agent sessions of this worktree. They stay listed whichever worktree is selected. */
   agents: AgentItem[];
+  windowOwner?: string;
   onSelect: () => void;
 }
 
@@ -26,6 +27,7 @@ export function WorktreeGroup({
   selected,
   runningCount,
   agents,
+  windowOwner,
   onSelect,
 }: WorktreeGroupProps) {
   return (
@@ -52,6 +54,7 @@ export function WorktreeGroup({
         worktree={worktree}
         selected={selected}
         runningCount={runningCount}
+        windowOwner={windowOwner}
         onSelect={onSelect}
       />
       {agents.length > 0 && (

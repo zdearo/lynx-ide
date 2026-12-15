@@ -39,6 +39,8 @@ use crate::updates::update_events::UpdateStatusChanged;
 use crate::usage::usage_commands as usage;
 use crate::watching::watch_commands as watching;
 use crate::watching::worktree_events::WorktreeChanged;
+use crate::windows::WindowSnapshot;
+use crate::windows::window_commands as windows;
 use crate::workspace::workspace_commands as workspace;
 use crate::workspace::workspace_events::WorktreeCreated;
 
@@ -303,6 +305,11 @@ pub fn builder() -> Builder<tauri::Wry> {
             team::team_worker_progress,
             team::team_turn_changes,
             team::team_queries,
+            windows::window_snapshot,
+            windows::window_move,
+            windows::window_focus,
+            windows::window_ready,
+            windows::window_release,
         ])
         .events(collect_events![
             TerminalCreated,
@@ -332,6 +339,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             ChatMessageAdded,
             McpApprovalsChanged,
             TeamChanged,
+            WindowSnapshot,
         ])
 }
 

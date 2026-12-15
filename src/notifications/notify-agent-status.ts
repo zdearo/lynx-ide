@@ -6,6 +6,9 @@ import { currentPresets } from "@/agents/agent-catalog-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
+import { isAppWindowFocused } from "@/windows/window-focus";
+import { ownerOfTerminal } from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
 
 /** The repository and branch a worktree path belongs to, as one line. */
 function placeOf(worktreePath: string): string {
@@ -29,6 +32,19 @@ export async function notifyAgentStatus(
     .sessions.find((candidate) => candidate.id === change.id);
   const config = useConfigStore.getState().snapshot?.config.notifications;
   if (!session || !config) return;
+  const window = useWindowStore.getState();
+  const workspace = useWorkspaceStore.getState();
+  const owner = ownerOfTerminal(
+    window.windows,
+    {
+      repos: workspace.repos,
+      folders: workspace.folders,
+      worktrees: workspace.worktrees,
+    },
+    session,
+  );
+  // Exactly one window tells the system: the one that owns the session.
+  if (owner !== window.label) return;
 
   const preset = currentPresets().find(
     (candidate) => candidate.harness === change.harness,
@@ -37,7 +53,7 @@ export async function notifyAgentStatus(
     previous: session.agentStatus,
     next: change.status,
     config,
-    windowActive: document.hasFocus() && document.visibilityState === "visible",
+    windowActive: isAppWindowFocused(window.label),
     agentName: preset?.label ?? "Agent",
     place: placeOf(session.worktreePath),
   });

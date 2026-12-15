@@ -93,16 +93,6 @@ export async function startIsolatedApp({ application }) {
   await sleep(800);
 
   const session = new AppSession(`http://127.0.0.1:${port}`);
-  await session.open(application);
-  await session.waitFor(
-    () =>
-      session.run(
-        "return document.querySelector('#root')?.children.length > 0",
-      ),
-    20000,
-    "the app to render",
-  );
-
   const stop = async () => {
     await session.close().catch(() => {});
     driver.kill();
@@ -114,6 +104,22 @@ export async function startIsolatedApp({ application }) {
     return touched;
   };
   try {
+    await session.open(application);
+    await session.waitFor(
+      async () => {
+        try {
+          return await session.run(
+            "return document.querySelector('#root')?.children.length > 0",
+          );
+        } catch (error) {
+          // WebKit may replace the initial document during the very first probe.
+          if (String(error).includes("before the unload event")) return false;
+          throw error;
+        }
+      },
+      20000,
+      "the app to render",
+    );
     const proof = await proveIsolation(session, dirs);
     return { session, dirs, proof, stop };
   } catch (error) {

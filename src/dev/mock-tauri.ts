@@ -542,7 +542,13 @@ const DEFAULT_CONFIG: AppConfig = {
     decider: { enabled: false },
     memory: { capture: true },
   },
-  browser: { agentAccess: "full", allowedSites: [] },
+  browser: {
+    agentAccess: "full",
+    allowedSites: [],
+    agentEvaluate: false,
+    agentUpload: false,
+    agentDownload: false,
+  },
   usage: {
     visible: true,
     providers: ["claude", "codex"],
@@ -1270,6 +1276,10 @@ export function installMockTauri(scenario: string): void {
     },
     thumbnailPng: MOCK_PICTURE,
   });
+  if (full) {
+    const leadThread = threadsOfMockBot("lead")[0];
+    if (leadThread) mockBrowser.bindBotThreadPage("lead", leadThread.id);
+  }
   const hookFiles: Record<string, { path: string; events: string[] }> = {
     claude: {
       path: "/home/dev/.claude/settings.json",
@@ -4775,6 +4785,60 @@ export function installMockTauri(scenario: string): void {
       notifications: () => structuredClone(sentNotifications),
       /** Whether the agent's browser tools were added together with its hooks. */
       browserToolsOn: (harness: string) => browserToolsOn.has(harness),
+      /** Demo and e2e controls for the bot browser-tab pause in a direct conversation. */
+      botBrowser: {
+        defaultThread(bot = "lead"): string | null {
+          return threadsOfMockBot(bot)[0]?.id ?? null;
+        },
+        view(bot: string, thread: string) {
+          return mockBrowser.botTabView(bot, thread);
+        },
+        addTab(
+          bot = "lead",
+          url = "https://example.org/bot-tab",
+          title = "Bot tab",
+        ): number {
+          return mockBrowser.createBackgroundPage(
+            { kind: "bot", id: bot },
+            url,
+            title,
+          ).id;
+        },
+        linkTab(
+          bot: string,
+          thread: string,
+          page: number | null = null,
+        ): number | null {
+          return mockBrowser.bindBotThreadPage(bot, thread, page);
+        },
+        setUnknown(bot: string, thread: string, ids: string[]): void {
+          mockBrowser.setBotUnknown(bot, thread, ids);
+        },
+        readTab(bot: string, thread: string): boolean {
+          return mockBrowser.readBotTab(bot, thread);
+        },
+        closeTab(bot: string, thread: string): number | null {
+          const page = mockBrowser.botTabView(bot, thread).tab;
+          if (page !== null) {
+            mockBrowser.handle("browser_page_close", { page });
+          }
+          return page;
+        },
+        takeControl(bot: string, thread: string): number | null {
+          const page = mockBrowser.botTabView(bot, thread).tab;
+          if (page !== null) {
+            mockBrowser.handle("browser_page_take_control", { page });
+          }
+          return page;
+        },
+        handBack(bot: string, thread: string): number | null {
+          const page = mockBrowser.botTabView(bot, thread).tab;
+          if (page !== null) {
+            mockBrowser.handle("browser_page_hand_back", { page });
+          }
+          return page;
+        },
+      },
       /** Says an agent used the browser, as the backend does on each tool call. */
       agentUsesBrowser(summary: string, agent = "Claude Code") {
         // An agent that uses the browser starts the engine, and the interface learns it first.

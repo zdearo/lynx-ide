@@ -39,9 +39,7 @@ pub async fn browser_instance_get(
     service: State<'_, Arc<BrowserService>>,
     instance_id: String,
 ) -> Result<BrowserInstanceInfo, IpcError> {
-    service
-        .instance_get(&instance_id)
-        .map_err(browser_error)
+    service.instance_get(&instance_id).map_err(browser_error)
 }
 
 #[tauri::command]
@@ -112,10 +110,9 @@ pub async fn browser_instance_select(
 ) -> Result<BrowserTabState, IpcError> {
     check_supported()?;
     let task_service = Arc::clone(&service);
-    let state = run_blocking(move || {
-        Ok(task_service.instance_select(&instance_id, tab_id.as_deref())?)
-    })
-    .await?;
+    let state =
+        run_blocking(move || Ok(task_service.instance_select(&instance_id, tab_id.as_deref())?))
+            .await?;
     focus_if_detached(&app, &service, &state);
     Ok(state)
 }
@@ -217,9 +214,7 @@ pub async fn browser_tab_rename(
     tab_id: String,
     title: String,
 ) -> Result<BrowserTabInfo, IpcError> {
-    service
-        .rename_tab(&tab_id, &title)
-        .map_err(browser_error)
+    service.rename_tab(&tab_id, &title).map_err(browser_error)
 }
 
 #[tauri::command]
@@ -267,7 +262,7 @@ pub async fn browser_tab_split(
 }
 
 /// Duplicates a logical tab in the same instance. The duplicate restores lazily: no live page,
-/// cookies, form values, recordings or control state are copied.
+/// cookies, form values or control state are copied.
 #[tauri::command]
 #[specta::specta]
 pub async fn browser_tab_duplicate(
@@ -286,9 +281,7 @@ pub async fn browser_page_navigate(
     url: String,
 ) -> Result<(), IpcError> {
     check_supported()?;
-    service
-        .navigate_page(page, &url)
-        .map_err(browser_error)
+    service.navigate_page(page, &url).map_err(browser_error)
 }
 
 #[tauri::command]
@@ -392,6 +385,94 @@ pub async fn browser_page_set_muted(
 ) -> Result<(), IpcError> {
     check_supported()?;
     service.set_muted(page, muted).map_err(browser_error)
+}
+
+/// Drops an agent's explicit viewport on one page, so it follows the person's surface canvas again.
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_page_clear_viewport(
+    service: State<'_, Arc<BrowserService>>,
+    page: u32,
+) -> Result<(), IpcError> {
+    check_supported()?;
+    service.clear_page_viewport(page).map_err(browser_error)
+}
+
+/// Shares one tab with a real member of the same worktree's team. The person is the authority
+/// here; the agent-side tool additionally requires the caller to be that team's orchestrator.
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_tab_share(
+    service: State<'_, Arc<BrowserService>>,
+    tab_id: String,
+    member_id: String,
+) -> Result<(), IpcError> {
+    check_supported()?;
+    share_tab_with_member(&service, &tab_id, &member_id).map_err(browser_error)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_tab_revoke(
+    service: State<'_, Arc<BrowserService>>,
+    tab_id: String,
+    member_id: String,
+) -> Result<(), IpcError> {
+    check_supported()?;
+    revoke_tab_from_member(&service, &tab_id, &member_id).map_err(browser_error)
+}
+
+/// The members a tab is shared with right now, so the interface can show each tab's assignments.
+#[tauri::command]
+#[specta::specta]
+pub async fn browser_tab_shared_with(
+    service: State<'_, Arc<BrowserService>>,
+    tab_id: String,
+) -> Result<Vec<String>, IpcError> {
+    check_supported()?;
+    service.tab_get(&tab_id).map_err(browser_error)?;
+    Ok(service.tab_shared_with(&tab_id))
+}
+
+fn share_tab_with_member(
+    service: &BrowserService,
+    tab_id: &str,
+    member_id: &str,
+) -> Result<(), BrowserError> {
+    let tab = service.tab_get(tab_id)?;
+    let instance = service.instance_get(&tab.instance_id)?;
+    let PageOwner::Workspace { worktree_path } = &instance.owner else {
+        return Err(BrowserError::PersonalPagePrivate);
+    };
+    let member = service
+        .team_member(member_id)
+        .ok_or_else(|| BrowserError::Page("that member does not exist".to_owned()))?;
+    if !service.same_worktree(&member.worktree, worktree_path) {
+        return Err(BrowserError::Page(
+            "that member is not in this worktree's team".to_owned(),
+        ));
+    }
+    service.grant_tab_access(tab_id, member_id);
+    Ok(())
+}
+
+fn revoke_tab_from_member(
+    service: &BrowserService,
+    tab_id: &str,
+    member_id: &str,
+) -> Result<(), BrowserError> {
+    let tab = service.tab_get(tab_id)?;
+    let instance = service.instance_get(&tab.instance_id)?;
+    if let PageOwner::Workspace { worktree_path } = &instance.owner
+        && let Some(member) = service.team_member(member_id)
+        && !service.same_worktree(&member.worktree, worktree_path)
+    {
+        return Err(BrowserError::Page(
+            "that member is not in this worktree's team".to_owned(),
+        ));
+    }
+    service.revoke_tab_access(tab_id, member_id);
+    Ok(())
 }
 
 fn browser_error(error: BrowserError) -> IpcError {

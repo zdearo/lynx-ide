@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import type { BrowserInstanceInfo, BrowserTabState } from "@/bindings";
+import type { BrowserShareMember } from "@/browser/registry/browser-sharing";
 import { BrowserSurface } from "@/browser/surface/BrowserSurface";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -56,8 +57,12 @@ export interface BrowserInstancePaneProps {
   targets?: BrowserInstanceTarget[];
   onActivate?: () => void;
   className?: string;
-  /** Optional content between the navigation bar and the page (agent status, recording). */
+  /** Optional content between the navigation bar and the page (agent status, sharing). */
   slot?: ReactNode;
+  /** Pins the pane to one tab (canvas node) and hides the tab strip and tab switching. */
+  tabId?: string;
+  /** The team members of the tab's worktree, for the per-tab sharing menu. */
+  shareMembers?: readonly BrowserShareMember[];
   viewportPreset?: BrowserViewportPreset;
   onViewportPresetChange?: (preset: BrowserViewportPreset) => void;
   defaultViewportPreset?: BrowserViewportPreset;
@@ -88,10 +93,12 @@ export function BrowserInstancePane({
   onActivate,
   className,
   slot,
+  shareMembers = [],
   viewportPreset,
   onViewportPresetChange,
   defaultViewportPreset = "responsive",
   splitDropSelector,
+  tabId,
 }: BrowserInstancePaneProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
@@ -119,6 +126,7 @@ export function BrowserInstancePane({
   }, [onActivate]);
 
   const tabs = useMemo(() => orderedTabs(instance), [instance]);
+  const singleTab = tabId !== undefined;
   const instanceTabId =
     instance.selectedTabId !== null &&
     tabs.some((tab) => tab.id === instance.selectedTabId)
@@ -130,12 +138,18 @@ export function BrowserInstancePane({
     tabs.some((tab) => tab.id === state.tabId)
       ? state.tabId
       : null;
-  const selectedTabId =
+  const fallbackTabId =
     instanceTabId ??
     stateTabId ??
     tabs.find((tab) => tab.selected)?.id ??
     tabs[0]?.id ??
     null;
+  const selectedTabId =
+    tabId !== undefined
+      ? tabs.some((tab) => tab.id === tabId)
+        ? tabId
+        : null
+      : fallbackTabId;
   const selectedTab =
     selectedTabId === null
       ? null
@@ -156,6 +170,13 @@ export function BrowserInstancePane({
     selectedState !== null &&
     selectedState.open &&
     !selectedState.detached;
+  const agentViewport = selectedState?.viewport ?? null;
+  const surfaceViewport =
+    agentViewport !== null
+      ? { width: agentViewport.width, height: agentViewport.height }
+      : preset === "responsive"
+        ? undefined
+        : BROWSER_VIEWPORT_PRESETS[preset];
 
   const activate = useCallback(() => {
     if (activeRef.current || activationPendingRef.current) return;
@@ -207,11 +228,12 @@ export function BrowserInstancePane({
 
   const createTab = (url: string | null, focusAddress: boolean) => {
     if (!activeRef.current) activate();
-    if (focusAddress) pendingNewTabFocusRef.current = true;
+    const wantsFocus = focusAddress && !singleTab;
+    if (wantsFocus) pendingNewTabFocusRef.current = true;
     const result = actions.createTab(instance.id, url, true);
     if (result && typeof result.then === "function") {
       void Promise.resolve(result).catch(() => {
-        if (focusAddress) pendingNewTabFocusRef.current = false;
+        if (wantsFocus) pendingNewTabFocusRef.current = false;
       });
     }
   };
@@ -494,11 +516,7 @@ export function BrowserInstancePane({
           page={page}
           active={active}
           visible={visible}
-          viewport={
-            preset === "responsive"
-              ? undefined
-              : BROWSER_VIEWPORT_PRESETS[preset]
-          }
+          viewport={surfaceViewport}
           onActivate={activate}
           className="size-full"
         />
@@ -530,12 +548,15 @@ export function BrowserInstancePane({
   const showLoadingOverlay =
     page !== null && !detached && error === null && loading;
   const panelLabelledBy =
-    selectedTabId !== null ? `${paneId}-tab-${selectedTabId}` : undefined;
+    !singleTab && selectedTabId !== null
+      ? `${paneId}-tab-${selectedTabId}`
+      : undefined;
 
   return (
     <div
       ref={rootRef}
       data-browser-instance-pane={instance.id}
+      data-browser-profile={instance.profileId}
       onPointerDownCapture={handlePointerDownCapture}
       onFocusCapture={() => {
         interactionInsideRef.current = true;
@@ -548,25 +569,27 @@ export function BrowserInstancePane({
         className,
       )}
     >
-      <BrowserInstanceTabs
-        instance={instance}
-        tabs={tabs}
-        targets={targets}
-        selectedTabId={selectedTabId}
-        state={selectedState}
-        active={active}
-        paneId={paneId}
-        actions={{
-          ...actions,
-          selectTab: (tabId) => {
-            setFindTabId(null);
-            fire(actions.selectTab(tabId));
-          },
-        }}
-        onActivate={activate}
-        onNewTab={() => createTab(null, true)}
-        splitDropSelector={splitDropSelector}
-      />
+      {!singleTab && (
+        <BrowserInstanceTabs
+          instance={instance}
+          tabs={tabs}
+          targets={targets}
+          selectedTabId={selectedTabId}
+          state={selectedState}
+          active={active}
+          paneId={paneId}
+          actions={{
+            ...actions,
+            selectTab: (tabId) => {
+              setFindTabId(null);
+              fire(actions.selectTab(tabId));
+            },
+          }}
+          onActivate={activate}
+          onNewTab={() => createTab(null, true)}
+          splitDropSelector={splitDropSelector}
+        />
+      )}
       <BrowserInstanceBar
         key={`${instance.id}:${selectedTabId ?? "none"}`}
         tab={selectedTab}
@@ -578,7 +601,14 @@ export function BrowserInstancePane({
         onActivate={activate}
         onViewportPreset={handleViewportPreset}
         canAssignAgent={!isPersonalOwner(instance.owner)}
+        profileId={instance.profileId}
+        shareMembers={shareMembers}
         onFind={openFind}
+        onCloseTab={
+          singleTab && selectedTabId !== null
+            ? () => activateThen(() => fire(actions.closeTab(selectedTabId)))
+            : undefined
+        }
       />
       {findVisible && selectedTabId !== null && page !== null && (
         <BrowserFindBar

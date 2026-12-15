@@ -20,8 +20,6 @@ pub enum BrowserError {
     NotAgentTab,
     #[error("the person is using the agent's tab; they must give it back first")]
     HeldByPerson,
-    #[error("the person must hold the tab to record what they do on it")]
-    NotHeldByPerson,
     #[error("the tab is linked to another thread of its bot")]
     TabBoundToOtherThread,
     #[error("the browser instance {0} was not found")]
@@ -32,7 +30,9 @@ pub enum BrowserError {
     TabNotInInstance(String),
     #[error("a browser title must be one line of at most 200 characters")]
     InvalidTitle,
-    #[error("a browser profile id is lowercase letters, digits, dots, dashes and underscores, up to 64 characters")]
+    #[error(
+        "a browser profile id is lowercase letters, digits, dots, dashes and underscores, up to 64 characters"
+    )]
     InvalidProfileId,
     #[error("a page search must contain 1 to 4096 bytes")]
     InvalidFindText,

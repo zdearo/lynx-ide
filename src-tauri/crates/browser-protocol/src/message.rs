@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 /// Bumped whenever the messages change in a way an older host or app cannot follow. The installed
 /// engine records the version it speaks, and the app refuses one that speaks another. Version 3
 /// addressed every page command and event to a [`PageId`]. Version 4 requires an opaque profile
-/// key on every page and adds the windowless frame-rate command.
-pub const PROTOCOL_VERSION: u32 = 4;
+/// key on every page and adds the windowless frame-rate command. Version 5 adds the download arm
+/// and cancel commands used by the file transfer tools.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Modifier bits. They have the values CEF uses for its event flags, so the host passes them on.
 pub mod modifiers {
@@ -231,6 +232,22 @@ pub enum PageCommand {
         #[serde(default)]
         params: serde_json::Value,
     },
+    /// Allows exactly one download from this page, started by the tool call that follows. The
+    /// host writes the result to `directory/.lynx-dl-<token>.json` and the file itself to a
+    /// simple `file_name` inside `directory`, refusing overwrites, other sites, redirects and
+    /// transfers over the limits.
+    ArmDownload {
+        token: String,
+        file_name: String,
+        directory: String,
+        allowed_sites: Vec<String>,
+        max_bytes: u64,
+        timeout_ms: u64,
+    },
+    /// Cancels one download, armed or in progress, and removes its partial file.
+    CancelDownload {
+        token: String,
+    },
 }
 
 /// From the host to Lynx.
@@ -354,6 +371,19 @@ mod tests {
             temporary: true,
         });
         round_trip(on_page(2, PageCommand::FrameRate { fps: 10 }));
+        let token = "0123456789abcdef".to_owned();
+        round_trip(on_page(
+            2,
+            PageCommand::ArmDownload {
+                token: token.clone(),
+                file_name: "fixture.csv".to_owned(),
+                directory: "/tmp/fixture".to_owned(),
+                allowed_sites: vec!["example.test".to_owned()],
+                max_bytes: 1_024,
+                timeout_ms: 30_000,
+            },
+        ));
+        round_trip(on_page(2, PageCommand::CancelDownload { token }));
         round_trip(on_page(
             2,
             PageCommand::Find {
@@ -363,7 +393,12 @@ mod tests {
                 find_next: true,
             },
         ));
-        round_trip(on_page(2, PageCommand::StopFind { clear_selection: true }));
+        round_trip(on_page(
+            2,
+            PageCommand::StopFind {
+                clear_selection: true,
+            },
+        ));
         round_trip(on_page(2, PageCommand::SetZoom { percent: 125.0 }));
         round_trip(on_page(2, PageCommand::SetMuted { muted: true }));
         round_trip(ToHost::ClosePage { page: 1 });
@@ -524,7 +559,10 @@ mod tests {
                 profile_key: "b".repeat(64),
                 temporary: false,
             }),
-            format!("{{\"type\":\"createPage\",\"page\":1,\"profileKey\":\"{}\",\"temporary\":false}}\n", "b".repeat(64))
+            format!(
+                "{{\"type\":\"createPage\",\"page\":1,\"profileKey\":\"{}\",\"temporary\":false}}\n",
+                "b".repeat(64)
+            )
         );
         assert_eq!(
             wire(&on_page(2, PageCommand::FrameRate { fps: 10 })),

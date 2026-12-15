@@ -1,8 +1,8 @@
 //! The persistent registry of logical browser instances and tabs. A tab has a stable string id that
 //! is independent of the live engine `PageId`; the live id is bound only while the page exists in
 //! this run. Tabs restore lazily: the registry remembers their address and title, never cookies,
-//! page contents, form values, recordings, control holds or bot thread links, and restoring a tab
-//! does not assign it to an agent. Personal instances are private and can never become agent tabs.
+//! page contents, form values, control holds or bot thread links, and restoring a tab does not
+//! assign it to an agent. Personal instances are private and can never become agent tabs.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -58,6 +58,16 @@ pub struct BrowserTabInfo {
     pub updated_at: u32,
 }
 
+/// An explicit engine viewport for one page, set by a tool instead of the person's surface canvas.
+/// The engine keeps this size even while the surface canvas changes; the canvas scales the frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PageViewport {
+    pub width: u32,
+    pub height: u32,
+    pub device_scale_factor: f32,
+}
+
 /// The per-page state of a logical tab. A tab whose `page` is None is a persisted, lazily
 /// restorable tab: it has an address and title but no engine page or privileged state yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -76,10 +86,20 @@ pub struct BrowserTabState {
     pub detached: bool,
     pub agent: Option<String>,
     pub holder: Option<Holder>,
+    /// Whether the agent may read the page now. It is false once the person typed, navigated or
+    /// took the page, until the agent navigates to a page of its own or the person shares the page.
+    pub agent_reads_page: bool,
     pub agent_page: bool,
     pub open: bool,
     pub zoom_percent: f64,
     pub muted: bool,
+    /// The explicit engine viewport a tool set for this tab. None means the engine follows the
+    /// person's surface canvas.
+    pub viewport: Option<PageViewport>,
+    /// The worker session that created this tab, if it belongs to one. None for the person's tabs.
+    pub owner_session_id: Option<String>,
+    /// The members this tab is shared with right now.
+    pub shared_member_ids: Vec<String>,
 }
 
 /// Everything the registry knows, for a first paint or reconciliation.
@@ -146,7 +166,9 @@ pub(crate) fn owner_from_columns(kind: &str, id: &str) -> Result<PageOwner, Stri
             worktree_path: id.to_owned(),
         }),
         "bot" if !id.is_empty() => Ok(PageOwner::Bot { id: id.to_owned() }),
-        other => Err(format!("unknown or incomplete browser owner kind {other:?}")),
+        other => Err(format!(
+            "unknown or incomplete browser owner kind {other:?}"
+        )),
     }
 }
 
@@ -184,7 +206,9 @@ pub fn normalize_profile_id(input: Option<&str>) -> Result<String, BrowserError>
     if value.is_empty() {
         return Ok(DEFAULT_PROFILE_ID.to_owned());
     }
-    if value == "." || value == ".." || value.chars().count() > MAX_PROFILE_ID_CHARS
+    if value == "."
+        || value == ".."
+        || value.chars().count() > MAX_PROFILE_ID_CHARS
         || !value.chars().all(|character| {
             character.is_ascii_lowercase()
                 || character.is_ascii_digit()
@@ -719,7 +743,10 @@ impl BrowserRegistry {
             tab.instance_id = target_instance_id.to_owned();
             tab.updated_at = now;
         }
-        let order = self.tab_order.entry(target_instance_id.to_owned()).or_default();
+        let order = self
+            .tab_order
+            .entry(target_instance_id.to_owned())
+            .or_default();
         let index = position.unwrap_or(order.len()).min(order.len());
         order.insert(index, tab_id.to_owned());
         self.renumber(target_instance_id);
@@ -877,8 +904,7 @@ impl BrowserRegistry {
         }
         let new_id = Uuid::new_v4().to_string();
         let owner = source.owner.clone();
-        let was_agent = !owner.is_personal()
-            && source.agent_tab_id.as_deref() == Some(tab_id);
+        let was_agent = !owner.is_personal() && source.agent_tab_id.as_deref() == Some(tab_id);
         let new_instance = BrowserInstanceRow {
             id: new_id.clone(),
             owner: owner.clone(),
@@ -913,7 +939,8 @@ impl BrowserRegistry {
             tab.instance_id = new_id.clone();
             tab.updated_at = now;
         }
-        self.tab_order.insert(new_id.clone(), vec![tab_id.to_owned()]);
+        self.tab_order
+            .insert(new_id.clone(), vec![tab_id.to_owned()]);
         self.renumber(&new_id);
         self.repair_selection(&new_id);
         if was_agent {

@@ -7,6 +7,7 @@
 // for it and for each of the engine's helper processes, which are this same program.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod downloads;
 mod engine;
 mod input;
 mod sandbox;
@@ -194,5 +195,6 @@ fn serve(inbox: &mpsc::Receiver<Event>) {
             do_message_loop_work();
             next_pass = Instant::now() + MAX_IDLE;
         }
+        downloads::tick();
     }
 }

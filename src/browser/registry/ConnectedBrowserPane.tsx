@@ -1,15 +1,19 @@
 import { useEffect, useMemo } from "react";
+import { HandGrabbingIcon } from "@phosphor-icons/react";
 
 import { commands, type BrowserInstanceInfo, type PageOwner } from "@/bindings";
+import { browserShareMembers } from "@/browser/registry/browser-sharing";
 import { useBrowserStore } from "@/browser/browser-store";
-import { RecordingSection } from "@/browser/demonstration/RecordingSection";
+import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { EngineProgressBar } from "@/browser/EngineProgressBar";
 import {
   BrowserInstancePane,
   type BrowserInstanceActions,
   type BrowserInstanceTarget,
 } from "@/browser/instance/BrowserInstancePane";
+import { PagePrivacySection } from "@/browser/instance/PagePrivacySection";
 import { Button } from "@/components/ui/button";
+import { useTeamMembersOf } from "@/team/team-store";
 import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { copy as appCopy } from "@/ui-copy";
@@ -24,6 +28,8 @@ const paneCopy = browserInstanceCopy.browserInstance;
 
 export interface ConnectedBrowserPaneProps {
   instanceId: string;
+  /** Pins the pane to one tab (canvas node); omitted keeps the multi-tab instance view. */
+  tabId?: string;
   active: boolean;
   visible: boolean;
   onActivate?: () => void;
@@ -102,17 +108,32 @@ function engineErrorStillShowing(): boolean {
   return kind !== null && ENGINE_NEEDED_KINDS.has(kind);
 }
 
+function normalizedTabAddress(url: string | null | undefined): string | null {
+  return typeof url === "string" && url.trim() !== ""
+    ? normalizeBrowserAddress(url)
+    : null;
+}
+
+async function createTabIn(
+  instanceId: string,
+  url: string | null | undefined,
+  activate: boolean | undefined,
+): Promise<string> {
+  const tab = await unwrap(
+    commands.browserTabCreate(
+      instanceId,
+      normalizedTabAddress(url),
+      activate === true,
+    ),
+  );
+  useBrowserRegistry.getState().applyTabCreated(tab);
+  return tab.id;
+}
+
 const paneActions: BrowserInstanceActions = {
   createTab(instanceId, url, activate) {
     return perform(async () => {
-      const address =
-        typeof url === "string" && url.trim() !== ""
-          ? normalizeBrowserAddress(url)
-          : null;
-      const tab = await unwrap(
-        commands.browserTabCreate(instanceId, address, activate === true),
-      );
-      useBrowserRegistry.getState().applyTabCreated(tab);
+      await createTabIn(instanceId, url, activate);
     });
   },
 
@@ -271,6 +292,24 @@ const paneActions: BrowserInstanceActions = {
       await unwrap(commands.browserPageAssignAgent(page));
     });
   },
+
+  shareTab(tabId, memberId) {
+    return perform(async () => {
+      await unwrap(commands.browserTabShare(tabId, memberId));
+    });
+  },
+
+  revokeTab(tabId, memberId) {
+    return perform(async () => {
+      await unwrap(commands.browserTabRevoke(tabId, memberId));
+    });
+  },
+
+  clearViewport(page) {
+    return perform(async () => {
+      await unwrap(commands.browserPageClearViewport(page));
+    });
+  },
 };
 
 function selectedInstanceTab(
@@ -288,11 +327,13 @@ function selectedInstanceTab(
 
 export function ConnectedBrowserPane({
   instanceId,
+  tabId,
   active,
   visible,
   onActivate,
   className,
 }: ConnectedBrowserPaneProps) {
+  const canvasMode = tabId !== undefined;
   const instance = useBrowserRegistry(
     (state) => state.instances.find((entry) => entry.id === instanceId) ?? null,
   );
@@ -303,10 +344,13 @@ export function ConnectedBrowserPane({
   const loadSnapshot = useBrowserRegistry((state) => state.loadSnapshot);
   const clearError = useBrowserRegistry((state) => state.clearError);
 
-  const selectedTab = useMemo(
-    () => (instance === null ? null : selectedInstanceTab(instance)),
-    [instance],
-  );
+  const selectedTab = useMemo(() => {
+    if (instance === null) return null;
+    if (tabId !== undefined) {
+      return instance.tabs.find((tab) => tab.id === tabId) ?? null;
+    }
+    return selectedInstanceTab(instance);
+  }, [instance, tabId]);
   const selectedTabId = selectedTab?.id ?? null;
   const selectedState = useBrowserRegistry((state) => {
     if (selectedTabId === null) return null;
@@ -324,9 +368,43 @@ export function ConnectedBrowserPane({
   const agentAction = useBrowserRegistry((state) =>
     selectedPage === null ? null : (state.agentActions?.[selectedPage] ?? null),
   );
+  const ownerWorktree =
+    instance?.owner.kind === "workspace" ? instance.owner.worktreePath : null;
+  const teamMembers = useTeamMembersOf(ownerWorktree);
+  const shareMembers = useMemo(
+    () =>
+      instance === null ? [] : browserShareMembers(instance.owner, teamMembers),
+    [instance, teamMembers],
+  );
+
+  const actions = useMemo<BrowserInstanceActions>(() => {
+    if (!canvasMode) return paneActions;
+    return {
+      ...paneActions,
+      createTab(instanceId, url, activate) {
+        return perform(async () => {
+          const newTabId = await createTabIn(instanceId, url, activate);
+          const owner =
+            useBrowserRegistry
+              .getState()
+              .instances.find((entry) => entry.id === instanceId)?.owner ??
+            null;
+          const worktreePath =
+            owner !== null && owner.kind === "workspace"
+              ? owner.worktreePath
+              : null;
+          if (worktreePath !== null) {
+            useBrowserReveal
+              .getState()
+              .reveal(worktreePath, instanceId, newTabId);
+          }
+        });
+      },
+    };
+  }, [canvasMode]);
 
   const targets = useMemo<BrowserInstanceTarget[]>(() => {
-    if (instance === null) return [];
+    if (canvasMode || instance === null) return [];
     return instances
       .filter(
         (other) =>
@@ -338,7 +416,7 @@ export function ConnectedBrowserPane({
         id: other.id,
         title: other.title || paneCopy.tabs.untitled,
       }));
-  }, [instance, instances]);
+  }, [canvasMode, instance, instances]);
 
   const noticesVisible = active && visible;
 
@@ -397,30 +475,51 @@ export function ConnectedBrowserPane({
     selectedState.open &&
     !selectedState.detached &&
     selectedState.error === null &&
-    (selectedState.agentPage || selectedTab.agentPage);
+    (selectedState.agentPage ||
+      selectedTab.agentPage ||
+      selectedState.ownerSessionId !== null ||
+      selectedState.sharedMemberIds.length > 0);
   const agentSlot =
     agentTabActive && engineNeeded === null && selectedPage !== null ? (
       <>
-        {agentAction !== null && !holding && (
+        {holding ? (
           <div
             role="status"
-            title={appCopy.browser.inControl(agentAction.agent)}
-            className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline bg-agent/15 px-3 text-meta text-foreground"
+            data-browser-control="person"
+            title={appCopy.browser.control.inHand}
+            className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline bg-accent px-3 text-meta text-foreground"
           >
-            <span
+            <HandGrabbingIcon
               aria-hidden="true"
-              className="size-1.5 shrink-0 animate-pulse rounded-full bg-live motion-reduce:animate-none"
+              className="size-3.5 shrink-0"
             />
             <span className="min-w-0 truncate">
-              {appCopy.browser.inControl(agentAction.agent)} ·{" "}
-              {agentAction.summary}
+              {appCopy.browser.control.inHandShort}
             </span>
           </div>
+        ) : (
+          agentAction !== null && (
+            <div
+              role="status"
+              data-browser-activity={agentAction.agent}
+              title={appCopy.browser.inControl(agentAction.agent)}
+              className="flex h-8 shrink-0 items-center gap-1.5 border-b border-hairline bg-agent/15 px-3 text-meta text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 animate-pulse rounded-full bg-live motion-reduce:animate-none"
+              />
+              <span className="min-w-0 truncate">
+                {appCopy.browser.inControl(agentAction.agent)} ·{" "}
+                {agentAction.summary}
+              </span>
+            </div>
+          )
         )}
-        <RecordingSection
-          key={selectedPage}
+        <PagePrivacySection
+          key={`${selectedPage}:${String(selectedState?.agentReadsPage ?? true)}`}
           page={selectedPage}
-          holding={holding}
+          agentReadsPage={selectedState?.agentReadsPage ?? true}
         />
       </>
     ) : null;
@@ -435,12 +534,14 @@ export function ConnectedBrowserPane({
     >
       <BrowserInstancePane
         instance={instance}
+        tabId={tabId}
         state={selectedState}
         active={active}
         visible={visible}
-        actions={paneActions}
+        actions={actions}
         targets={targets}
         onActivate={onActivate}
+        shareMembers={shareMembers}
         slot={agentSlot}
       />
       {engineNeeded !== null ? (

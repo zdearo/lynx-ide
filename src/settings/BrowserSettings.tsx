@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/error-message";
 import { SettingsFieldGroup } from "@/settings/SettingsFieldGroup";
 import type { ChoiceOption } from "@/settings/choice-field";
@@ -30,6 +31,26 @@ const ACCESS_OPTIONS: ChoiceOption[] = [
   { value: "readOnly", label: copy.settings.browser.access.readOnly },
   { value: "off", label: copy.settings.browser.access.off },
 ];
+
+const EXTRA_PERMISSIONS = [
+  {
+    key: "agentEvaluate",
+    id: "browser-agent-evaluate",
+    text: copy.settings.browser.extras.evaluate,
+  },
+  {
+    key: "agentUpload",
+    id: "browser-agent-upload",
+    text: copy.settings.browser.extras.upload,
+  },
+  {
+    key: "agentDownload",
+    id: "browser-agent-download",
+    text: copy.settings.browser.extras.download,
+  },
+] as const;
+
+type ExtraPermissionKey = (typeof EXTRA_PERMISSIONS)[number]["key"];
 
 function isAccess(value: string | null): value is AgentBrowserAccess {
   return value === "full" || value === "readOnly" || value === "off";
@@ -109,15 +130,62 @@ export function BrowserSettings() {
   const { config, disabled } = useSettings();
   const [approveFull, setApproveFull] = useState(false);
   const [accessBusy, setAccessBusy] = useState(false);
+  const [pendingPermission, setPendingPermission] =
+    useState<ExtraPermissionKey | null>(null);
+  const [permissionBusy, setPermissionBusy] = useState(false);
   if (!config) return null;
   const browser = config.browser;
 
   const text = settingsPageCopy.browser;
+  const extras = copy.settings.browser.extras;
+  const pending =
+    EXTRA_PERMISSIONS.find(
+      (permission) => permission.key === pendingPermission,
+    ) ?? null;
+
   async function saveAccess(access: AgentBrowserAccess) {
     await updateSettings((latest) => ({
       ...latest,
       browser: { ...latest.browser, agentAccess: access },
     }));
+  }
+
+  async function savePermission(key: ExtraPermissionKey, value: boolean) {
+    await updateSettings((latest) => ({
+      ...latest,
+      browser: { ...latest.browser, [key]: value },
+    }));
+  }
+
+  async function togglePermission(key: ExtraPermissionKey, next: boolean) {
+    if (next) {
+      setPendingPermission(key);
+      return;
+    }
+    try {
+      await savePermission(key, false);
+    } catch (failure) {
+      toast.error(text.fullFailed, {
+        description: errorMessage(failure),
+        toasterId: "settings",
+      });
+    }
+  }
+
+  async function confirmPermission() {
+    if (pendingPermission === null) return;
+    setPermissionBusy(true);
+    try {
+      await savePermission(pendingPermission, true);
+      setPendingPermission(null);
+    } catch (failure) {
+      toast.error(text.fullFailed, {
+        description: errorMessage(failure),
+        toasterId: "settings",
+      });
+    } finally {
+      setPermissionBusy(false);
+    }
   }
 
   async function approveAccess() {
@@ -178,6 +246,69 @@ export function BrowserSettings() {
           }
         />
       </SettingsFieldGroup>
+      <SettingsFieldGroup title={extras.group}>
+        <p className="text-nested text-muted-foreground">{extras.intro}</p>
+        {EXTRA_PERMISSIONS.map((permission) => (
+          <div key={permission.key} className="grid gap-1.5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="grid gap-0.5">
+                <Label htmlFor={permission.id}>{permission.text.label}</Label>
+                <p
+                  id={`${permission.id}-note`}
+                  className="text-nested text-muted-foreground"
+                >
+                  {permission.text.hint}
+                </p>
+              </div>
+              <Switch
+                id={permission.id}
+                checked={browser[permission.key]}
+                disabled={disabled || permissionBusy}
+                aria-describedby={`${permission.id}-note`}
+                onCheckedChange={(next) =>
+                  void togglePermission(permission.key, next)
+                }
+              />
+            </div>
+          </div>
+        ))}
+      </SettingsFieldGroup>
+      {pending !== null && (
+        <AlertDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !permissionBusy) setPendingPermission(null);
+          }}
+        >
+          <AlertDialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              document.getElementById(pending.id)?.focus();
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>{pending.text.riskTitle}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {pending.text.riskDescription}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={permissionBusy}>
+                {text.fullCancel}
+              </AlertDialogCancel>
+              <AlertDialogAction
+                disabled={disabled || permissionBusy}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void confirmPermission();
+                }}
+              >
+                {pending.text.riskConfirm}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
       <AlertDialog
         open={approveFull}
         onOpenChange={(open) => {

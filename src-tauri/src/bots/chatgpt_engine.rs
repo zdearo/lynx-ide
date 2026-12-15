@@ -317,7 +317,9 @@ fn namespaced_tools(definitions: &[Value]) -> Vec<Value> {
         .iter()
         .filter_map(|definition| {
             let name = definition["name"].as_str()?;
-            if !(name.starts_with("bot_") || name.starts_with("lynx_"))
+            if !(name.starts_with("bot_")
+                || name.starts_with("lynx_")
+                || name.starts_with("browser_"))
                 || !name
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')

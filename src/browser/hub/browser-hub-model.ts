@@ -79,6 +79,10 @@ export interface BrowserHubTabItem {
   agentPage: boolean;
   detached: boolean;
   restored: boolean;
+  /** Some worker's session created this tab. */
+  workerOwned: boolean;
+  /** The members this tab is shared with right now. */
+  sharedCount: number;
 }
 
 export interface BrowserHubCardInfo {
@@ -176,7 +180,10 @@ export function instanceHasAgent(
     if (
       state !== undefined &&
       state.instanceId === instance.id &&
-      (state.agentPage || state.agent !== null)
+      (state.agentPage ||
+        state.agent !== null ||
+        state.ownerSessionId != null ||
+        (state.sharedMemberIds?.length ?? 0) > 0)
     ) {
       return true;
     }
@@ -366,6 +373,8 @@ export function browserTabItems(
       detached: state?.detached === true,
       restored:
         state !== null ? !state.open || state.page === null : tab.page === null,
+      workerOwned: state?.ownerSessionId != null,
+      sharedCount: state?.sharedMemberIds?.length ?? 0,
     };
   });
 }

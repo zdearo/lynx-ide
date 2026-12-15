@@ -53,8 +53,7 @@ i.addEventListener('input', () => { document.title = 'text:' + i.value; });
 i.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.title = 'enter:' + i.value; });</script></body>"#;
 
 /// A valid opaque SHA-256 key for the shared probe profile.
-const PROFILE_KEY: &str =
-    "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+const PROFILE_KEY: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
 /// A second valid key for a temporary profile.
 const TEMPORARY_PROFILE_KEY: &str =
     "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d";
@@ -520,12 +519,15 @@ fn probe_profiles(probe: &mut Probe, url: &str) {
             scale: 1.0,
         });
         probe.send(PageCommand::Visible { visible: true });
-        probe.send(PageCommand::Navigate { url: url.to_owned() });
+        probe.send(PageCommand::Navigate {
+            url: url.to_owned(),
+        });
         probe.wait(Duration::from_secs(5), |probe| probe.title() == "isolation")
     };
     let first = make(probe, 5, PROFILE_KEY);
     probe.check(first, "profile A loads the isolation page");
-    let stored = probe.eval("localStorage.setItem('probe', 'alpha'); localStorage.getItem('probe')");
+    let stored =
+        probe.eval("localStorage.setItem('probe', 'alpha'); localStorage.getItem('probe')");
     probe.check(
         stored == Some(serde_json::json!("alpha")),
         &format!("profile A stores origin data ({stored:?})"),
@@ -640,20 +642,14 @@ fn main() {
         temporary: false,
     });
     let refused = probe.wait(Duration::from_secs(3), |probe| probe.closed.contains(&90));
-    probe.check(
-        refused,
-        "a page with a non-SHA-256 profile key is refused",
-    );
+    probe.check(refused, "a page with a non-SHA-256 profile key is refused");
     let _ = probe.link.send(&ToHost::CreatePage {
         page: 4,
         profile_key: TEMPORARY_PROFILE_KEY.to_owned(),
         temporary: true,
     });
     let temporary = probe.wait(Duration::from_secs(10), |probe| probe.created.contains(&4));
-    probe.check(
-        temporary,
-        "a temporary profile creates an in-memory page",
-    );
+    probe.check(temporary, "a temporary profile creates an in-memory page");
     let _ = probe.link.send(&ToHost::ClosePage { page: 4 });
     probe.wait(Duration::from_secs(5), |probe| probe.closed.contains(&4));
     let _ = probe.link.send(&ToHost::CreatePage {

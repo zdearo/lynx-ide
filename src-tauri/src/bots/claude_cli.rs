@@ -128,6 +128,10 @@ struct Reach {
     relay: Option<PathBuf>,
     /// The environment that lets that CLI reach the app as this turn's session.
     env: Vec<(String, String)>,
+    /// The tools this turn's session is offered, when they differ from the channel default.
+    definitions: Vec<Value>,
+    /// Whether this turn's session is a bot thread that may use the Lynx browser.
+    browser: bool,
 }
 
 impl ClaudeCli {
@@ -462,6 +466,10 @@ impl ClaudeCli {
                 trigger,
             )?
         };
+        if self.headless_executable.is_none() && !trigger {
+            reach.browser = bot_tools::browser_tools_allowed(session);
+            reach.definitions = bot_tools::definitions_for(Some(session));
+        }
         reach.cancel = Arc::clone(&cancel);
         reach.label = label;
         let system_prompt = if trigger || self.headless_executable.is_some() {
@@ -540,10 +548,11 @@ impl ClaudeCli {
             .filter(|_| !gated.is_empty())
             .map(|bridge| bridge.open_turn(&origin, gated));
         let mut custom = chatgpt_mcp::McpTools::discover(folder.dir(), &mcp_plan.start, cancel);
+        let browser_tools = !trigger && bot_tools::browser_tools_allowed(session);
         let mut definitions = if trigger {
             super::bot_trigger_runtime::definitions()
         } else {
-            bot_tools::definitions()
+            bot_tools::definitions_for(Some(session))
         };
         if !trigger && bridge.is_some() {
             definitions.extend(chatgpt_skills::definitions(folder.dir()));
@@ -599,11 +608,19 @@ impl ClaudeCli {
         let prompt = if trigger {
             automation_prompt(folder.dir(), session, &instructions, None, tools.is_some())
         } else {
-            prompt_sections(
+            let base = prompt_sections(
                 folder.dir(),
                 session,
                 base_instructions::with_api_tools(&instructions, tools.is_some()),
-            )
+            );
+            if browser_tools {
+                format!(
+                    "{base}\n\n{}",
+                    lynx_core::agents::agent_tool_definitions::INSTRUCTIONS
+                )
+            } else {
+                base
+            }
         };
         Ok(provider.answer(
             ChatGptTurn {
@@ -659,13 +676,18 @@ impl ClaudeCli {
             && !reach.trigger
         {
             // The lynx skill says how to call the CLI with the tools this bot has.
+            let definitions = if reach.definitions.is_empty() {
+                bot_tools::definitions_for(None)
+            } else {
+                reach.definitions.clone()
+            };
             skill_file::write(
                 &dir.join(".claude").join("skills"),
                 &skill_file::render(
                     cli,
                     skill_file::BOT_PURPOSE,
-                    &bot_tools::definitions(),
-                    &bot_instructions(),
+                    &definitions,
+                    &bot_instructions(reach.browser),
                 ),
             )?;
         }
@@ -864,13 +886,18 @@ fn internal_gate(bot: &str) -> GatedServer {
 }
 
 /// What the bot's skill says about its tools: how they are called and how a coordinator works with its
-/// workers. A bot has no browser, so the browser's instructions stay out.
-fn bot_instructions() -> String {
-    format!(
+/// workers, plus the browser notes when this turn is a thread with browser tools.
+fn bot_instructions(browser: bool) -> String {
+    let mut text = format!(
         "{} {}",
         bot_tools::INSTRUCTIONS,
         orchestration_tools::INSTRUCTIONS
-    )
+    );
+    if browser {
+        text.push(' ');
+        text.push_str(lynx_core::agents::agent_tool_definitions::INSTRUCTIONS);
+    }
+    text
 }
 
 /// The interface guide a turn gets: only a direct chat's, and nothing when the guide is blank.

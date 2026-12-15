@@ -3,6 +3,10 @@
  * history, control, restoration and synthetic surface frames. Development only.
  */
 import type {
+  BotTabChoice,
+  BotTabOutcome,
+  BotTabView,
+  BrowserHistoryEntry,
   BrowserInstanceInfo,
   BrowserPageInfo,
   BrowserRegistrySnapshot,
@@ -13,6 +17,8 @@ import type {
   BrowserThumbnail,
   Holder,
   PageOwner,
+  PageViewport,
+  Stage,
   SurfaceInput,
 } from "@/bindings";
 
@@ -30,15 +36,30 @@ interface HistoryEntry {
   title: string;
 }
 
-interface RecordingState {
-  status: "recording" | "draft";
-  markdown: string;
+interface HistoryRow extends BrowserHistoryEntry {
+  visitOrder: number;
+}
+
+interface ClosedTabRow {
+  url: string;
+  title: string;
+  profileId: string;
+}
+
+interface MockBotPause {
+  page: number;
+  stage: Stage;
+  host: string;
+  readSinceReturn: boolean;
 }
 
 interface LivePage {
   id: number;
   owner: PageOwner;
   tabId: string | null;
+  profileKey: string;
+  temporary: boolean;
+  lastHistoryUrl: string | null;
   url: string;
   title: string;
   loading: boolean;
@@ -51,7 +72,6 @@ interface LivePage {
   touched: boolean;
   zoomPercent: number;
   muted: boolean;
-  recording: RecordingState | null;
   history: HistoryEntry[];
   historyIndex: number;
 }
@@ -114,9 +134,12 @@ export interface MockBrowserRegistryOptions {
 }
 
 const DEFAULT_PROFILE_ID = "default";
+const TEMPORARY_PROFILE_ID = "temporary";
 const DEFAULT_TAB_TITLE = "New tab";
 const MAX_TITLE_CHARS = 200;
 const MAX_PROFILE_ID_CHARS = 64;
+const MAX_BROWSER_HISTORY_ENTRIES = 500;
+const MAX_CLOSED_TABS = 20;
 const MAX_TEXT_BYTES = 64 * 1024;
 const MAX_SURFACE_WIDTH = 4096;
 const MAX_SURFACE_HEIGHT = 2560;
@@ -150,12 +173,7 @@ const HANDLED = new Set([
   "browser_page_assign_agent",
   "browser_page_take_control",
   "browser_page_hand_back",
-  "browser_page_recording_state",
-  "browser_page_recording_start",
-  "browser_page_recording_stop",
-  "browser_page_recording_discard",
   "browser_page_share",
-  "browser_page_recording_save_skill",
   "browser_registry_snapshot",
   "browser_instances_list",
   "browser_instance_get",
@@ -169,12 +187,16 @@ const HANDLED = new Set([
   "browser_tab_state",
   "browser_tab_create",
   "browser_tab_open",
+  "browser_tab_reopen",
   "browser_tab_select",
   "browser_tab_rename",
   "browser_tab_delete",
   "browser_tab_move",
   "browser_tab_split",
   "browser_tab_duplicate",
+  "browser_tab_share",
+  "browser_tab_revoke",
+  "browser_tab_shared_with",
   "browser_page_navigate",
   "browser_page_back",
   "browser_page_forward",
@@ -184,10 +206,16 @@ const HANDLED = new Set([
   "browser_page_stop_find",
   "browser_page_set_zoom",
   "browser_page_set_muted",
+  "browser_page_clear_viewport",
+  "browser_history_list",
+  "browser_history_delete",
+  "browser_history_clear",
   "browser_surface_view",
   "browser_surface_frame",
   "browser_surface_input",
   "browser_close",
+  "bots_tab_view",
+  "bots_tab_act",
 ]);
 
 function fail(kind: MockErrorKind, message: string): never {
@@ -366,6 +394,123 @@ function normalizeProfileId(raw: string | null | undefined): string {
     );
   }
   return value;
+}
+
+function persistedAddress(raw: string): string {
+  const value = raw.trim();
+  if (value === "") return "";
+  if (value === "about:blank") return value;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "";
+  }
+  parsed.password = "";
+  parsed.username = "";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.href;
+}
+
+function historyAddress(raw: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return null;
+  }
+  if (parsed.hostname === "") return null;
+  const clean = persistedAddress(parsed.href);
+  return clean === "" ? null : clean;
+}
+
+function titleLooksPrivate(title: string): boolean {
+  const lower = title.toLowerCase();
+  if (
+    title.includes("@") ||
+    lower.includes("://") ||
+    lower.includes("www.") ||
+    lower.startsWith("http:") ||
+    lower.startsWith("https:") ||
+    lower.includes("mailto:") ||
+    lower.includes("javascript:") ||
+    lower.includes("data:")
+  ) {
+    return true;
+  }
+  const markers = [
+    "password=",
+    "password:",
+    "passwd=",
+    "passwd:",
+    "pwd=",
+    "pwd:",
+    "token=",
+    "token:",
+    "secret=",
+    "secret:",
+    "api_key=",
+    "api_key:",
+    "apikey=",
+    "apikey:",
+    "session=",
+    "session:",
+    "sessionid=",
+    "session_id=",
+    "authorization=",
+    "authorization:",
+    "bearer ",
+    "credit card",
+  ];
+  return markers.some((marker) => lower.includes(marker));
+}
+
+function historyTitle(raw: string): string | null {
+  const title = displayTitle(raw);
+  if (title === "" || titleLooksPrivate(title)) return null;
+  return title;
+}
+
+function historyProfileKey(owner: PageOwner, profileId: string): string {
+  return JSON.stringify([ownerKey(owner), profileId]);
+}
+
+function botThreadKey(bot: string, thread: string): string {
+  return JSON.stringify([bot, thread]);
+}
+
+function isFinalBotStage(stage: Stage): boolean {
+  return stage === "resumed" || stage === "discarded";
+}
+
+function botPauseHost(address: string): string {
+  try {
+    const parsed = new URL(address);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.hostname
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function compareHistoryRows(left: HistoryRow, right: HistoryRow): number {
+  if (left.visitedAt !== right.visitedAt) {
+    return right.visitedAt - left.visitedAt;
+  }
+  if (left.visitOrder !== right.visitOrder) {
+    return right.visitOrder - left.visitOrder;
+  }
+  if (left.url < right.url) return -1;
+  if (left.url > right.url) return 1;
+  return 0;
 }
 
 function defaultInstanceTitle(owner: PageOwner): string {
@@ -597,6 +742,9 @@ export class MockBrowserRegistry {
   private readonly pages = new Map<number, LivePage>();
   private readonly pageTabs = new Map<number, string>();
   private readonly agentPages = new Map<string, number>();
+  private readonly tabOwners = new Map<string, string>();
+  private readonly tabGrants = new Map<string, Set<string>>();
+  private readonly tabViewports = new Map<string, PageViewport>();
   private readonly thumbnails = new Map<number, string>();
   private readonly surfaces = new Map<number, SurfaceState>();
   private nextPageId = 1;
@@ -608,6 +756,13 @@ export class MockBrowserRegistry {
   private publishedPagesJson = "";
   private readonly publishedStates = new Map<string, string>();
   private readonly publishedTabStates = new Map<string, string>();
+  private readonly historyByProfile = new Map<string, HistoryRow[]>();
+  private readonly closedTabs = new Map<string, ClosedTabRow[]>();
+  private readonly botThreadPages = new Map<string, number[]>();
+  private readonly botPauses = new Map<string, MockBotPause>();
+  private readonly botUnknown = new Map<string, string[]>();
+  private readonly botTakeovers = new Set<number>();
+  private nextHistoryOrder = 1;
 
   constructor(options: MockBrowserRegistryOptions) {
     this.options = options;
@@ -677,22 +832,9 @@ export class MockBrowserRegistry {
       case "browser_page_hand_back":
         this.handBack(Number(args.page));
         return null;
-      case "browser_page_recording_state":
-        return this.recordingState(Number(args.page));
-      case "browser_page_recording_start":
-        this.startRecording(Number(args.page));
-        return null;
-      case "browser_page_recording_stop":
-        this.stopRecording(Number(args.page));
-        return null;
-      case "browser_page_recording_discard":
-        this.discardRecording(Number(args.page));
-        return null;
       case "browser_page_share":
         this.sharePage(Number(args.page));
         return null;
-      case "browser_page_recording_save_skill":
-        return this.saveRecordingSkill(args);
       case "browser_registry_snapshot":
         return this.registrySnapshot();
       case "browser_instances_list":
@@ -738,6 +880,8 @@ export class MockBrowserRegistry {
         );
       case "browser_tab_open":
         return this.openTab(String(args.tabId), Boolean(args.show));
+      case "browser_tab_reopen":
+        return this.tabReopen(String(args.instanceId));
       case "browser_tab_select":
         return this.tabSelect(String(args.tabId));
       case "browser_tab_rename":
@@ -765,6 +909,14 @@ export class MockBrowserRegistry {
         );
       case "browser_tab_duplicate":
         return this.tabDuplicate(String(args.tabId));
+      case "browser_tab_share":
+        this.tabShare(String(args.tabId), String(args.memberId));
+        return null;
+      case "browser_tab_revoke":
+        this.tabRevoke(String(args.tabId), String(args.memberId));
+        return null;
+      case "browser_tab_shared_with":
+        return this.tabSharedWith(String(args.tabId));
       case "browser_page_navigate":
         this.pageNavigate(Number(args.page), String(args.url));
         return null;
@@ -792,6 +944,21 @@ export class MockBrowserRegistry {
       case "browser_page_set_muted":
         this.pageSetMuted(Number(args.page), args.muted === true);
         return null;
+      case "browser_page_clear_viewport":
+        this.pageClearViewport(Number(args.page));
+        return null;
+      case "browser_history_list":
+        return this.historyList(
+          String(args.instanceId),
+          String(args.query ?? ""),
+          Number(args.limit ?? 0),
+        );
+      case "browser_history_delete":
+        this.historyDelete(String(args.instanceId), String(args.url ?? ""));
+        return null;
+      case "browser_history_clear":
+        this.historyClear(String(args.instanceId));
+        return null;
       case "browser_surface_view":
         this.surfaceView(
           Number(args.page),
@@ -809,8 +976,277 @@ export class MockBrowserRegistry {
       case "browser_close":
         this.closeEngine();
         return null;
+      case "bots_tab_view":
+        return clone(
+          this.botTabView(String(args.bot ?? ""), String(args.thread ?? "")),
+        );
+      case "bots_tab_act":
+        return clone(
+          this.botTabAct(
+            String(args.bot ?? ""),
+            String(args.thread ?? ""),
+            args.choice as BotTabChoice,
+          ),
+        );
       default:
         return null;
+    }
+  }
+
+  /** Development seeding: makes one worker session the owner of the tab at an address. */
+  bindTabOwnerByUrl(url: string, session: string): void {
+    const tab = [...this.tabs.values()].find(
+      (candidate) => candidate.url === url,
+    );
+    if (!tab) return;
+    const instance = this.instances.get(tab.instanceId);
+    if (!instance || instance.owner.kind === "personal") return;
+    this.tabOwners.set(tab.id, session);
+    instance.updatedAt = this.now();
+    this.publish();
+  }
+
+  /** Development seeding: links a thread's tab, defaulting to the bot's seeded agent tab. */
+  bindBotThreadPage(
+    bot: string,
+    thread: string,
+    page: number | null = null,
+  ): number | null {
+    let chosen = page;
+    if (chosen === null || !this.pages.has(chosen)) {
+      const owner = { kind: "bot" as const, id: bot };
+      chosen =
+        this.agentPages.get(ownerKey(owner)) ??
+        [...this.pages.keys()]
+          .sort((left, right) => left - right)
+          .find((id) => {
+            const candidate = this.pages.get(id);
+            return (
+              candidate?.owner.kind === "bot" && candidate.owner.id === bot
+            );
+          }) ??
+        null;
+    }
+    if (chosen === null) return null;
+    const key = botThreadKey(bot, thread);
+    const linked = this.botThreadPages.get(key) ?? [];
+    if (!linked.includes(chosen)) linked.push(chosen);
+    this.botThreadPages.set(key, linked);
+    return chosen;
+  }
+
+  /** Development seeding: records unknown external actions for a thread's ledger. */
+  setBotUnknown(bot: string, thread: string, ids: readonly string[]): void {
+    const key = botThreadKey(bot, thread);
+    if (ids.length === 0) this.botUnknown.delete(key);
+    else this.botUnknown.set(key, [...ids]);
+  }
+
+  /** Simulates a real read of the returned page by the bot, as a bot browser tool would do. */
+  readBotTab(bot: string, thread: string): boolean {
+    const key = botThreadKey(bot, thread);
+    this.botTabView(bot, thread);
+    const pause = this.botPauses.get(key);
+    if (!pause || pause.stage !== "returned" || pause.readSinceReturn) {
+      return false;
+    }
+    this.botPauses.set(key, { ...pause, readSinceReturn: true });
+    return true;
+  }
+
+  /** The panel's view of one bot thread's tab, including a pause inferred from the live control state. */
+  botTabView(bot: string, thread: string): BotTabView {
+    const key = botThreadKey(bot, thread);
+    let pause = this.botPauses.get(key) ?? null;
+    const rawLinked = this.botThreadPages.get(key) ?? [];
+    const linkedPages = rawLinked.filter((pageId) => this.pages.has(pageId));
+    if (linkedPages.length !== rawLinked.length) {
+      if (linkedPages.length === 0) this.botThreadPages.delete(key);
+      else this.botThreadPages.set(key, linkedPages);
+    }
+    if (rawLinked.length > 0 && linkedPages.length === 0) {
+      if (pause && !isFinalBotStage(pause.stage)) {
+        pause = { ...pause, stage: "tabClosed" };
+        this.botPauses.set(key, pause);
+      }
+    }
+    const linkedFirst = linkedPages[0] as number | undefined;
+    if (linkedFirst !== undefined && this.botTakeovers.has(linkedFirst)) {
+      const page = this.pages.get(linkedFirst);
+      if (page && page.holder === "person") {
+        if (pause === null || isFinalBotStage(pause.stage)) {
+          pause = {
+            page: linkedFirst,
+            stage: "paused",
+            host: botPauseHost(page.url),
+            readSinceReturn: false,
+          };
+        } else if (pause.stage === "returned") {
+          pause = { ...pause, stage: "paused", readSinceReturn: false };
+        }
+        this.botPauses.set(key, pause);
+      }
+      this.botTakeovers.delete(linkedFirst);
+    }
+    if (
+      pause &&
+      !isFinalBotStage(pause.stage) &&
+      pause.stage !== "tabClosed" &&
+      pause.stage !== "restarted" &&
+      pause.stage !== "controlLost"
+    ) {
+      const page = this.pages.get(pause.page);
+      if (!page) {
+        pause = { ...pause, stage: "tabClosed" };
+        this.botPauses.set(key, pause);
+      } else if (page.holder === "person" && pause.stage === "returned") {
+        pause = { ...pause, stage: "paused", readSinceReturn: false };
+        this.botPauses.set(key, pause);
+      } else if (page.holder === "agent" && pause.stage === "paused") {
+        pause = { ...pause, stage: "returned", readSinceReturn: false };
+        this.botPauses.set(key, pause);
+      }
+    }
+    const pausedPage =
+      pause &&
+      (pause.stage === "paused" || pause.stage === "returned") &&
+      this.pages.has(pause.page)
+        ? pause.page
+        : null;
+    const agentPage = this.agentPages.get(ownerKey({ kind: "bot", id: bot }));
+    const linkedTab =
+      agentPage !== undefined && linkedPages.includes(agentPage)
+        ? agentPage
+        : (linkedPages[0] ?? null);
+    const tab = pausedPage ?? linkedTab;
+    const linkedEverywhere = new Set([...this.botThreadPages.values()].flat());
+    const candidates = [...this.pages.keys()]
+      .filter((pageId) => {
+        const page = this.pages.get(pageId);
+        return (
+          page?.owner.kind === "bot" &&
+          page.owner.id === bot &&
+          !linkedEverywhere.has(pageId)
+        );
+      })
+      .sort((left, right) => left - right);
+    return {
+      tab,
+      stage: pause?.stage ?? null,
+      host: pause?.host ?? null,
+      unknown: [...(this.botUnknown.get(key) ?? [])],
+      candidates,
+      readSinceReturn: pause?.readSinceReturn ?? false,
+    };
+  }
+
+  /** Applies one explicit person's choice to a bot thread's tab. */
+  botTabAct(bot: string, thread: string, choice: BotTabChoice): BotTabOutcome {
+    const key = botThreadKey(bot, thread);
+    const pause = this.botPauses.get(key) ?? null;
+    const requirePause = (): MockBotPause => {
+      if (!pause) fail("invalidBot", "there is no pause to resume");
+      return pause;
+    };
+    const requireCandidate = (pageId: number): LivePage => {
+      const page = this.pages.get(pageId);
+      if (!page || page.owner.kind !== "bot" || page.owner.id !== bot) {
+        fail("invalidBot", "that tab is not this bot's");
+      }
+      const bound = [...this.botThreadPages.entries()].find(
+        ([entryKey, linkedPages]) =>
+          entryKey !== key && linkedPages.includes(pageId),
+      );
+      if (bound) {
+        fail("invalidBot", "that tab is linked to another thread of this bot");
+      }
+      return page;
+    };
+    switch (choice.kind) {
+      case "resume": {
+        const current = requirePause();
+        if (current.stage === "resumed") {
+          return {
+            noteForBot:
+              "This browser work was already resumed. Nothing is sent again; work from the page as it is now.",
+          };
+        }
+        if (current.stage === "discarded") {
+          fail("invalidBot", "the pause was discarded");
+        }
+        if (current.stage === "paused") {
+          fail("invalidBot", "the person still holds the tab");
+        }
+        if (current.stage === "tabClosed" || current.stage === "restarted") {
+          fail("invalidBot", "the tab is gone: resume on a new tab");
+        }
+        if (current.stage === "controlLost") {
+          fail("invalidBot", "the tab is no longer the bot's agent tab");
+        }
+        if (!current.readSinceReturn) {
+          fail(
+            "invalidBot",
+            "the bot has not read the page since the person gave the tab back",
+          );
+        }
+        const page = this.pages.get(current.page);
+        if (!page) {
+          fail("invalidBot", "the tab is gone: resume on a new tab");
+        }
+        this.botPauses.set(key, { ...current, stage: "resumed" });
+        const unknown = this.botUnknown.get(key) ?? [];
+        const note =
+          unknown.length === 0
+            ? `The person resumed your browser work on ${current.host}. Read the page before you act.`
+            : `The person resumed your browser work on ${current.host}. These actions were sent before the pause and their results are unknown: check their state with a fresh read, and do not send them again: ${unknown.join(", ")}. Read the page before you act.`;
+        return { noteForBot: note };
+      }
+      case "linkNewTab": {
+        const current = requirePause();
+        if (current.stage !== "tabClosed" && current.stage !== "restarted") {
+          fail("invalidBot", "there is no closed tab to replace");
+        }
+        const page = requireCandidate(choice.page);
+        this.botThreadPages.set(key, [choice.page]);
+        this.botPauses.set(key, {
+          ...current,
+          page: choice.page,
+          stage: "returned",
+          host: botPauseHost(page.url),
+          readSinceReturn: false,
+        });
+        return {
+          noteForBot: `The person linked a new tab to this browser work on ${botPauseHost(page.url)}. Read it before you act.`,
+        };
+      }
+      case "discard": {
+        const current = requirePause();
+        if (current.stage === "discarded") {
+          fail("invalidBot", "the pause was discarded");
+        }
+        this.botPauses.set(key, { ...current, stage: "discarded" });
+        return {
+          noteForBot:
+            "The person dropped this browser work. Do not continue it.",
+        };
+      }
+      case "authorizeTab": {
+        requireCandidate(choice.page);
+        const linked = this.botThreadPages.get(key) ?? [];
+        if (!linked.includes(choice.page)) linked.push(choice.page);
+        this.botThreadPages.set(key, linked);
+        return { noteForBot: null };
+      }
+      case "settleUnknown": {
+        const unknown = this.botUnknown.get(key) ?? [];
+        if (!unknown.includes(choice.callId)) {
+          fail("invalidBot", "that action has no unknown result to settle");
+        }
+        const remaining = unknown.filter((id) => id !== choice.callId);
+        if (remaining.length === 0) this.botUnknown.delete(key);
+        else this.botUnknown.set(key, remaining);
+        return { noteForBot: null };
+      }
     }
   }
 
@@ -918,6 +1354,11 @@ export class MockBrowserRegistry {
       { loading: false, holder: "agent", agent: "claude" },
     );
     this.agentPages.set(ownerKey(featOwner), page3.id);
+    this.tabViewports.set(apiTokens.id, {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+    });
     this.shownPage = page1.id;
     this.thumbnails.set(page1.id, thumbnail);
     this.thumbnails.set(page2.id, thumbnail);
@@ -967,6 +1408,29 @@ export class MockBrowserRegistry {
       now - 300,
     );
     bot.selectedTabId = botTab.id;
+    bot.agentTabId = botTab.id;
+    const botPage = this.addSeedPage(
+      bot,
+      botTab,
+      "https://github.com/zdearo/lynx-ide",
+      "lynx-ide · GitHub",
+      { loading: false, holder: "agent" },
+    );
+    this.agentPages.set(ownerKey(botOwner), botPage.id);
+    const botFreeTab = this.addSeedTab(
+      bot,
+      "https://example.org/notes",
+      "Bot notes",
+      1,
+      now - 290,
+    );
+    this.addSeedPage(
+      bot,
+      botFreeTab,
+      "https://example.org/notes",
+      "Bot notes",
+      { loading: false, holder: "agent" },
+    );
 
     const personalOwner: PageOwner = { kind: "personal" };
     const personal = this.addSeedInstance(
@@ -984,6 +1448,55 @@ export class MockBrowserRegistry {
       now - 200,
     );
     personal.selectedTabId = personalTab.id;
+
+    this.seedHistory(
+      featOwner,
+      DEFAULT_PROFILE_ID,
+      "http://localhost:5173/",
+      "Dashboard · Vite",
+      now - 600,
+      2,
+    );
+    this.seedHistory(
+      featOwner,
+      DEFAULT_PROFILE_ID,
+      "https://github.com/zdearo/lynx-ide/pull/4",
+      "Pull request #4 · lynx-ide",
+      now - 590,
+      1,
+    );
+    this.seedHistory(
+      featOwner,
+      DEFAULT_PROFILE_ID,
+      "https://docs.example.com/api/tokens",
+      "API tokens · Docs",
+      now - 580,
+      3,
+    );
+    this.seedHistory(
+      mainOwner,
+      DEFAULT_PROFILE_ID,
+      "http://localhost:3000/",
+      "Lynx preview",
+      now - 420,
+      1,
+    );
+    this.seedHistory(
+      botOwner,
+      DEFAULT_PROFILE_ID,
+      "https://github.com/zdearo/lynx-ide",
+      "lynx-ide · GitHub",
+      now - 300,
+      1,
+    );
+    this.seedHistory(
+      personalOwner,
+      DEFAULT_PROFILE_ID,
+      "https://news.ycombinator.com/",
+      "Hacker News",
+      now - 200,
+      4,
+    );
   }
 
   private addSeedInstance(
@@ -1046,6 +1559,9 @@ export class MockBrowserRegistry {
       id: this.nextPageId++,
       owner: clone(instance.owner),
       tabId: tab.id,
+      profileKey: historyProfileKey(instance.owner, instance.profileId),
+      temporary: instance.profileId === TEMPORARY_PROFILE_ID,
+      lastHistoryUrl: historyAddress(url),
       url,
       title,
       loading: options.loading,
@@ -1058,7 +1574,6 @@ export class MockBrowserRegistry {
       touched: false,
       zoomPercent: 100,
       muted: false,
-      recording: null,
       history: [{ url, title }],
       historyIndex: 0,
     };
@@ -1172,9 +1687,9 @@ export class MockBrowserRegistry {
       loading: page.loading,
       agent: page.agent,
       detached: page.detached,
-      agentPage:
-        !personal && this.agentPages.get(ownerKey(page.owner)) === page.id,
+      agentPage: this.pageIsAgentTab(page),
       holder: page.holder,
+      agentReadsPage: !personal && !page.touched,
     };
   }
 
@@ -1213,7 +1728,6 @@ export class MockBrowserRegistry {
   private tabInfoOf(tab: TabRow): BrowserTabInfo {
     const instance = this.findInstance(tab.instanceId);
     const page = this.livePageOfTab(tab.id);
-    const personal = instance.owner.kind === "personal";
     return {
       id: tab.id,
       instanceId: tab.instanceId,
@@ -1222,10 +1736,7 @@ export class MockBrowserRegistry {
       url: tab.url,
       page: page?.id ?? null,
       selected: instance.selectedTabId === tab.id,
-      agentPage:
-        !personal &&
-        page !== undefined &&
-        this.agentPages.get(ownerKey(instance.owner)) === page.id,
+      agentPage: this.tabIsAgentTab(instance, tab, page),
       createdAt: tab.createdAt,
       updatedAt: tab.updatedAt,
     };
@@ -1287,12 +1798,14 @@ export class MockBrowserRegistry {
         detached: page.detached,
         agent: page.agent,
         holder: page.holder,
-        agentPage:
-          !personal &&
-          this.agentPages.get(ownerKey(instance.owner)) === page.id,
+        agentReadsPage: !personal && !page.touched,
+        agentPage: this.tabIsAgentTab(instance, tab, page),
         open: true,
         zoomPercent: page.zoomPercent,
         muted: page.muted,
+        viewport: personal ? null : (this.tabViewports.get(tab.id) ?? null),
+        ownerSessionId: personal ? null : (this.tabOwners.get(tab.id) ?? null),
+        sharedMemberIds: personal ? [] : this.sharedMemberIdsOf(tab.id),
       };
     }
     return {
@@ -1309,11 +1822,49 @@ export class MockBrowserRegistry {
       detached: false,
       agent: null,
       holder: null,
-      agentPage: false,
+      agentReadsPage: !personal,
+      agentPage: this.tabIsAgentTab(instance, tab),
       open: false,
       zoomPercent: 100,
       muted: false,
+      viewport: personal ? null : (this.tabViewports.get(tab.id) ?? null),
+      ownerSessionId: personal ? null : (this.tabOwners.get(tab.id) ?? null),
+      sharedMemberIds: personal ? [] : this.sharedMemberIdsOf(tab.id),
     };
+  }
+
+  private sharedMemberIdsOf(tabId: string): string[] {
+    return [...(this.tabGrants.get(tabId) ?? [])].sort();
+  }
+
+  private tabIsAgentTab(
+    instance: InstanceRow,
+    tab: TabRow,
+    page?: LivePage,
+  ): boolean {
+    if (instance.owner.kind === "personal") return false;
+    if (instance.agentTabId === tab.id) return true;
+    if (
+      page !== undefined &&
+      this.agentPages.get(ownerKey(instance.owner)) === page.id
+    ) {
+      return true;
+    }
+    return (
+      this.tabOwners.has(tab.id) || (this.tabGrants.get(tab.id)?.size ?? 0) > 0
+    );
+  }
+
+  private pageIsAgentTab(page: LivePage): boolean {
+    if (page.owner.kind === "personal") return false;
+    if (page.tabId === null) {
+      return this.agentPages.get(ownerKey(page.owner)) === page.id;
+    }
+    const tab = this.tabs.get(page.tabId);
+    const instance =
+      tab === undefined ? undefined : this.instances.get(tab.instanceId);
+    if (!tab || !instance) return false;
+    return this.tabIsAgentTab(instance, tab, page);
   }
 
   private findInstance(instanceId: string): InstanceRow {
@@ -1471,7 +2022,6 @@ export class MockBrowserRegistry {
       agent?: string | null;
       holder?: Holder;
       touched?: boolean;
-      recording?: RecordingState | null;
       history?: HistoryEntry[];
       historyIndex?: number;
     } = {},
@@ -1485,6 +2035,9 @@ export class MockBrowserRegistry {
       id: this.nextPageId++,
       owner: clone(instance.owner),
       tabId: tab.id,
+      profileKey: historyProfileKey(instance.owner, instance.profileId),
+      temporary: instance.profileId === TEMPORARY_PROFILE_ID,
+      lastHistoryUrl: null,
       url,
       title,
       loading: options.loading ?? false,
@@ -1499,7 +2052,6 @@ export class MockBrowserRegistry {
       touched: options.touched ?? false,
       zoomPercent: 100,
       muted: false,
-      recording: options.recording ?? null,
       history,
       historyIndex,
     };
@@ -1516,21 +2068,44 @@ export class MockBrowserRegistry {
         });
       }
     }
+    this.recordPageHistory(page);
     return page;
   }
 
   private dropLivePage(pageId: number): void {
     const page = this.pages.get(pageId);
     if (!page) return;
-    if (page.tabId !== null) this.tabPages.delete(page.tabId);
+    if (page.tabId !== null) {
+      this.tabPages.delete(page.tabId);
+      this.tabViewports.delete(page.tabId);
+    }
     this.pageTabs.delete(pageId);
     this.pages.delete(pageId);
     this.thumbnails.delete(pageId);
     this.surfaces.delete(pageId);
+    this.botTakeovers.delete(pageId);
     for (const [key, mapped] of [...this.agentPages.entries()]) {
       if (mapped === pageId) this.agentPages.delete(key);
     }
     if (this.shownPage === pageId) this.shownPage = null;
+  }
+
+  private rememberClosedTab(instanceId: string, tab: ClosedTabRow): void {
+    let stack = this.closedTabs.get(instanceId);
+    if (!stack) {
+      stack = [];
+      this.closedTabs.set(instanceId, stack);
+    }
+    if (stack.length >= MAX_CLOSED_TABS) {
+      stack.splice(0, stack.length + 1 - MAX_CLOSED_TABS);
+    }
+    stack.push(tab);
+  }
+
+  private restoreClosedTab(instanceId: string, tab: ClosedTabRow): void {
+    if (this.instances.has(instanceId)) {
+      this.rememberClosedTab(instanceId, tab);
+    }
   }
 
   private dropTabRow(tabId: string, now: number): TabRow | null {
@@ -1549,6 +2124,9 @@ export class MockBrowserRegistry {
       if (instance.agentTabId === tabId) instance.agentTabId = null;
       instance.updatedAt = now;
     }
+    this.tabOwners.delete(tabId);
+    this.tabGrants.delete(tabId);
+    this.tabViewports.delete(tabId);
     return tab;
   }
 
@@ -1608,6 +2186,7 @@ export class MockBrowserRegistry {
     if (options.touched !== false) page.touched = true;
     refreshHistoryFlags(page);
     this.syncPageToTab(page, now);
+    this.recordPageHistory(page);
     this.publishSurfaceFrame(page);
   }
 
@@ -1751,6 +2330,7 @@ export class MockBrowserRegistry {
     }
     refreshHistoryFlags(page);
     this.syncPageToTab(page, now);
+    this.recordPageHistory(page);
     this.publishSurfaceFrame(page);
   }
 
@@ -1849,7 +2429,7 @@ export class MockBrowserRegistry {
 
   private takeControl(pageId: number): void {
     const page = this.requireLegacyPage(pageId);
-    if (this.agentPages.get(ownerKey(page.owner)) !== page.id) {
+    if (!this.pageIsAgentTab(page)) {
       fail("browser", "only the tab an agent uses can be taken over");
     }
     if (page.holder === "agent") {
@@ -1861,69 +2441,183 @@ export class MockBrowserRegistry {
       this.emit("browser-agent-released", {});
       this.publish();
     }
+    if (page.owner.kind === "bot" && page.holder === "person") {
+      this.botTakeovers.add(page.id);
+    }
   }
 
   private handBack(pageId: number): void {
     const page = this.requireLegacyPage(pageId);
     if (page.holder === "person") {
       page.holder = "agent";
+      this.botTakeovers.delete(page.id);
       this.emit("browser-control-changed", { page: page.id, holder: "agent" });
       this.publish();
     }
   }
 
-  private recordingState(pageId: number): unknown {
-    const page = this.requireLegacyPage(pageId);
-    return {
-      status: page.recording?.status ?? "idle",
-      markdown:
-        page.recording?.status === "draft" ? page.recording.markdown : null,
-      agentReadsPage: !page.touched,
-      bot: null,
-    };
-  }
-
-  private startRecording(pageId: number): void {
-    const page = this.requireLegacyPage(pageId);
-    if (page.holder !== "person") {
-      fail(
-        "browser",
-        "the person must hold the tab to record what they do on it",
-      );
-    }
-    page.recording = { status: "recording", markdown: "" };
-  }
-
-  private stopRecording(pageId: number): void {
-    const page = this.pages.get(pageId);
-    if (page?.recording?.status === "recording") {
-      page.recording = {
-        status: "draft",
-        markdown:
-          '# Browser steps\n\nTyped, pasted and shown text, and pictures, were not kept.\n\n1. Open localhost\n\n2. Click the link "Dashboard"\n',
-      };
-    }
-  }
-
-  private discardRecording(pageId: number): void {
-    const page = this.pages.get(pageId);
-    if (page) page.recording = null;
-  }
-
   private sharePage(pageId: number): void {
     const page = this.pages.get(pageId);
-    if (page) page.touched = false;
+    if (!page) fail("browser", "the browser is not running");
+    page.touched = false;
+    this.publish();
   }
 
-  private saveRecordingSkill(args: Args): unknown {
-    const page = this.pages.get(Number(args.page));
-    if (page?.recording?.status !== "draft") {
-      fail("invalidBot", "there is no stopped recording to save");
+  private historyRows(profileKey: string): HistoryRow[] {
+    let rows = this.historyByProfile.get(profileKey);
+    if (!rows) {
+      rows = [];
+      this.historyByProfile.set(profileKey, rows);
     }
-    if (args.bot === null || args.bot === undefined) {
-      fail("invalidBot", "choose the bot that keeps this skill");
+    return rows;
+  }
+
+  private seedHistory(
+    owner: PageOwner,
+    profileId: string,
+    url: string,
+    title: string,
+    visitedAt: number,
+    visits: number,
+  ): void {
+    if (profileId === TEMPORARY_PROFILE_ID) return;
+    const clean = historyAddress(url);
+    if (clean === null) return;
+    const rows = this.historyRows(historyProfileKey(owner, profileId));
+    const safeTitle = historyTitle(title) ?? "";
+    const count = Math.max(1, Math.trunc(visits));
+    const existing = rows.find((row) => row.url === clean);
+    if (existing) {
+      existing.title = safeTitle === "" ? existing.title : safeTitle;
+      existing.visitedAt = visitedAt;
+      existing.visits += count;
+      existing.visitOrder = this.nextHistoryOrder++;
+    } else {
+      rows.push({
+        url: clean,
+        title: safeTitle,
+        visitedAt,
+        visits: count,
+        visitOrder: this.nextHistoryOrder++,
+      });
     }
-    return [{ name: String(args.name), description: String(args.description) }];
+    rows.sort(compareHistoryRows);
+    if (rows.length > MAX_BROWSER_HISTORY_ENTRIES) {
+      rows.length = MAX_BROWSER_HISTORY_ENTRIES;
+    }
+  }
+
+  private recordHistoryVisit(profileKey: string, url: string): void {
+    const clean = historyAddress(url);
+    if (clean === null) return;
+    const rows = this.historyRows(profileKey);
+    const visitedAt = this.now();
+    const existing = rows.find((row) => row.url === clean);
+    if (existing) {
+      existing.visitedAt = visitedAt;
+      existing.visits += 1;
+      existing.visitOrder = this.nextHistoryOrder++;
+    } else {
+      rows.push({
+        url: clean,
+        title: "",
+        visitedAt,
+        visits: 1,
+        visitOrder: this.nextHistoryOrder++,
+      });
+    }
+    rows.sort(compareHistoryRows);
+    if (rows.length > MAX_BROWSER_HISTORY_ENTRIES) {
+      rows.length = MAX_BROWSER_HISTORY_ENTRIES;
+    }
+  }
+
+  private recordHistoryTitle(
+    profileKey: string,
+    url: string,
+    title: string,
+  ): void {
+    const clean = historyAddress(url);
+    if (clean === null) return;
+    const safe = historyTitle(title);
+    if (safe === null) return;
+    const row = this.historyByProfile
+      .get(profileKey)
+      ?.find((entry) => entry.url === clean);
+    if (row) row.title = safe;
+  }
+
+  private recordPageHistory(page: LivePage): void {
+    if (page.temporary) {
+      page.lastHistoryUrl = null;
+      return;
+    }
+    const clean = historyAddress(page.url);
+    if (clean === null) {
+      page.lastHistoryUrl = null;
+      return;
+    }
+    const effective = page.lastHistoryUrl !== clean;
+    page.lastHistoryUrl = clean;
+    if (effective) this.recordHistoryVisit(page.profileKey, clean);
+    this.recordHistoryTitle(page.profileKey, clean, page.title);
+  }
+
+  private historyList(
+    instanceId: string,
+    query: string,
+    limit: number,
+  ): BrowserHistoryEntry[] {
+    const instance = this.findInstance(instanceId);
+    if (instance.profileId === TEMPORARY_PROFILE_ID) return [];
+    const rows = this.historyByProfile.get(
+      historyProfileKey(instance.owner, instance.profileId),
+    );
+    if (!rows || rows.length === 0) return [];
+    const needle = query.trim().toLowerCase();
+    const max = Number.isFinite(limit)
+      ? Math.max(0, Math.min(MAX_BROWSER_HISTORY_ENTRIES, Math.trunc(limit)))
+      : 0;
+    return clone(
+      rows
+        .filter(
+          (row) =>
+            needle === "" ||
+            row.url.toLowerCase().includes(needle) ||
+            row.title.toLowerCase().includes(needle),
+        )
+        .sort(compareHistoryRows)
+        .slice(0, max)
+        .map(({ url, title, visitedAt, visits }) => ({
+          url,
+          title,
+          visitedAt,
+          visits,
+        })),
+    );
+  }
+
+  private historyDelete(instanceId: string, url: string): void {
+    const instance = this.findInstance(instanceId);
+    if (instance.profileId === TEMPORARY_PROFILE_ID) return;
+    const clean = historyAddress(url);
+    if (clean === null) {
+      fail("browser", "enter an http or https address");
+    }
+    const key = historyProfileKey(instance.owner, instance.profileId);
+    const rows = this.historyByProfile.get(key);
+    if (!rows) return;
+    const index = rows.findIndex((row) => row.url === clean);
+    if (index !== -1) rows.splice(index, 1);
+    if (rows.length === 0) this.historyByProfile.delete(key);
+  }
+
+  private historyClear(instanceId: string): void {
+    const instance = this.findInstance(instanceId);
+    if (instance.profileId === TEMPORARY_PROFILE_ID) return;
+    this.historyByProfile.delete(
+      historyProfileKey(instance.owner, instance.profileId),
+    );
   }
 
   // Registry commands
@@ -1998,6 +2692,7 @@ export class MockBrowserRegistry {
       this.dropTabRow(tabId, now);
     }
     this.tabOrder.delete(instanceId);
+    this.closedTabs.delete(instanceId);
     this.instances.delete(instanceId);
     this.instanceOrder = this.instanceOrder.filter((id) => id !== instanceId);
     this.publish();
@@ -2133,12 +2828,60 @@ export class MockBrowserRegistry {
   }
 
   private tabDelete(tabId: string): void {
-    this.findTab(tabId);
+    const tab = this.findTab(tabId);
+    const instance = this.findInstance(tab.instanceId);
     const pageId = this.tabPages.get(tabId);
     const now = this.now();
     this.dropTabRow(tabId, now);
     if (pageId !== undefined) this.dropLivePage(pageId);
+    this.rememberClosedTab(instance.id, {
+      url: persistedAddress(tab.url),
+      title: tab.title,
+      profileId: instance.profileId,
+    });
     this.publish();
+  }
+
+  private tabReopen(instanceId: string): BrowserTabInfo | null {
+    const instance = this.findInstance(instanceId);
+    const closed = this.closedTabs.get(instanceId)?.pop();
+    if (closed === undefined) return null;
+    if (closed.profileId !== instance.profileId) {
+      this.restoreClosedTab(instanceId, closed);
+      fail(
+        "browser",
+        "browser tabs cannot move or split between different profiles",
+      );
+    }
+    const previousSelected = instance.selectedTabId;
+    const now = this.now();
+    const title = closed.title.trim() !== "" ? closed.title : DEFAULT_TAB_TITLE;
+    const tab = this.insertTabRow(instance, closed.url, title, null, now);
+    try {
+      this.selectTabRow(instanceId, tab.id, now);
+      this.publish();
+      this.hydrateTab(tab.id);
+      this.publish();
+      return this.tabGet(tab.id);
+    } catch (error) {
+      const pageId = this.tabPages.get(tab.id);
+      this.dropTabRow(tab.id, this.now());
+      if (pageId !== undefined) this.dropLivePage(pageId);
+      const current = this.instances.get(instanceId);
+      if (current) {
+        if (
+          previousSelected !== null &&
+          this.tabs.get(previousSelected)?.instanceId === instanceId
+        ) {
+          current.selectedTabId = previousSelected;
+        } else {
+          this.repairSelection(instanceId);
+        }
+      }
+      this.restoreClosedTab(instanceId, closed);
+      this.publish();
+      throw error;
+    }
   }
 
   private tabMove(
@@ -2302,6 +3045,52 @@ export class MockBrowserRegistry {
     return clone(this.tabInfoOf(this.tabs.get(id) as TabRow));
   }
 
+  private tabShare(tabId: string, memberId: string): void {
+    const tab = this.findTab(tabId);
+    const instance = this.findInstance(tab.instanceId);
+    if (instance.owner.kind !== "workspace") {
+      fail("browser", "only worktree browsers can be shared with a worker");
+    }
+    const member = memberId.trim();
+    if (member === "") {
+      fail("browser", "choose a team member to share the tab with");
+    }
+    let grants = this.tabGrants.get(tabId);
+    if (!grants) {
+      grants = new Set<string>();
+      this.tabGrants.set(tabId, grants);
+    }
+    grants.add(member);
+    instance.updatedAt = this.now();
+    this.publish();
+  }
+
+  private tabRevoke(tabId: string, memberId: string): void {
+    const tab = this.findTab(tabId);
+    const instance = this.findInstance(tab.instanceId);
+    const grants = this.tabGrants.get(tabId);
+    if (grants) {
+      grants.delete(memberId);
+      if (grants.size === 0) this.tabGrants.delete(tabId);
+    }
+    const page = this.livePageOfTab(tabId);
+    if (
+      page &&
+      page.holder === "person" &&
+      !this.tabIsAgentTab(instance, tab, page)
+    ) {
+      page.holder = "agent";
+      this.emit("browser-control-changed", { page: page.id, holder: "agent" });
+    }
+    instance.updatedAt = this.now();
+    this.publish();
+  }
+
+  private tabSharedWith(tabId: string): string[] {
+    this.findTab(tabId);
+    return this.sharedMemberIdsOf(tabId);
+  }
+
   private pageNavigate(pageId: number, raw: string): void {
     const address = normalizeAddress(raw);
     const page = this.requireLivePage(pageId);
@@ -2355,21 +3144,29 @@ export class MockBrowserRegistry {
     if (!Number.isFinite(percent) || percent < 25 || percent > 500) {
       fail("browser", "browser zoom must be between 25 and 500 percent");
     }
+    const entered = !page.touched;
     page.touched = true;
-    if (page.zoomPercent !== percent) {
+    const changed = page.zoomPercent !== percent;
+    if (changed) {
       page.zoomPercent = percent;
       this.publishSurfaceFrame(page);
-      this.publish();
     }
+    if (entered || changed) this.publish();
   }
 
   private pageSetMuted(pageId: number, muted: boolean): void {
     const page = this.requireLivePage(pageId);
+    const entered = !page.touched;
     page.touched = true;
-    if (page.muted !== muted) {
-      page.muted = muted;
-      this.publish();
-    }
+    const changed = page.muted !== muted;
+    if (changed) page.muted = muted;
+    if (entered || changed) this.publish();
+  }
+
+  private pageClearViewport(pageId: number): void {
+    const page = this.requireLivePage(pageId);
+    if (page.tabId !== null) this.tabViewports.delete(page.tabId);
+    this.publish();
   }
 
   private closeEngine(): void {
@@ -2477,6 +3274,13 @@ export class MockBrowserRegistry {
     }
     if (typeof input !== "object" || input === null) return;
     const surface = this.surfaces.get(pageId);
+    let entered = false;
+    const markTouched = () => {
+      if (!page.touched) {
+        page.touched = true;
+        entered = true;
+      }
+    };
     const updatePointer = (x: unknown, y: unknown, leave = false) => {
       if (!surface) return;
       surface.pointer = { x: finite(x), y: finite(y), leave };
@@ -2501,7 +3305,7 @@ export class MockBrowserRegistry {
         if (surface) {
           surface.lastKey = String(input.key ?? "").slice(0, 32);
         }
-        page.touched = true;
+        markTouched();
         break;
       case "text": {
         const text = String(input.text ?? "");
@@ -2512,7 +3316,7 @@ export class MockBrowserRegistry {
           return;
         }
         if (surface) surface.lastText = text.slice(0, 64);
-        page.touched = true;
+        markTouched();
         break;
       }
       case "focus":
@@ -2525,11 +3329,12 @@ export class MockBrowserRegistry {
         if (surface) {
           surface.lastEdit = String(input.command ?? "").slice(0, 32);
         }
-        page.touched = true;
+        markTouched();
         break;
       default:
         return;
     }
+    if (entered) this.publish();
     this.publishSurfaceFrame(page);
   }
 }

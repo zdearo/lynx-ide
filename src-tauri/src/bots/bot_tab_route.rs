@@ -11,21 +11,17 @@
 //! Nothing here registers commands or touches the router: the origin comes from the session the bot's
 //! process was started with, and a session that is not a bot thread's gets no tab at all.
 
-// The routes are not registered with IPC or the bots' router yet; that wiring comes in the integration window.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the routes are not registered with IPC or the bots' router yet"
-    )
-)]
+// The routes are wired into the browser bridge, the bot tool paths and the IPC panel commands; a few
+// helpers remain for tests.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::unix_secs::UnixSecs;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use lynx_browser_protocol::message::PageId;
-use serde_json::Value;
+use lynx_core::agents::agent_tool_definitions::Tool;
+use serde_json::{Value, json};
 use url::Url;
 
 use super::bot_browser_pause::{
@@ -52,6 +48,8 @@ pub enum RouteError {
     NotThisBotsTab,
     #[error("that tab is linked to another thread of this bot")]
     LinkedToOtherThread,
+    #[error("that tab belongs to another session and cannot be given to this thread")]
+    OwnedByOtherSession,
     #[error("the tab is not linked to this thread")]
     NotLinked,
     #[error("this thread has no browser tab; the person can link one to it")]
@@ -122,15 +120,8 @@ fn host_of(address: &str) -> String {
 
 /// Whether a tool changes the page: such a call goes through the thread's ledger, and reads do not.
 pub fn is_mutating(tool: &str) -> bool {
-    matches!(
-        tool,
-        "browser_navigate"
-            | "browser_history"
-            | "browser_click"
-            | "browser_type"
-            | "browser_press_key"
-            | "browser_select_option"
-    )
+    matches!(tool, "browser_navigate" | "browser_history")
+        || Tool::from_name(tool).is_some_and(Tool::interacts)
 }
 
 /// Links a tab to the thread that uses it, the first time. Refuses a worktree's tab, another bot's tab, and
@@ -151,9 +142,24 @@ fn link_locked(service: &BrowserService, page: PageId, origin: &Origin) -> Resul
             RouteError::NotThisBotsTab
         });
     }
+    if page_from_other_session(service, origin, page) {
+        return Err(RouteError::OwnedByOtherSession);
+    }
     service
         .bind_thread(page, &origin.thread)
         .map_err(|_| RouteError::LinkedToOtherThread)
+}
+
+/// Checks that the origin names a bot and a thread the bots folder really keeps.
+pub fn require_thread(bots_dir: &Path, origin: &Origin) -> Result<(), RouteError> {
+    store::thread_dir(bots_dir, origin)?;
+    Ok(())
+}
+
+fn remember_selected_tab(service: &BrowserService, origin: &Origin, page: PageId) {
+    if let Some(tab_id) = service.tab_id_of_page(page) {
+        service.bind_session_tab(&thread_session(origin), &tab_id);
+    }
 }
 
 /// The person authorizes a thread to use a tab of the bot, when no call is running on it. A tab already
@@ -170,18 +176,367 @@ pub fn authorize_tab(
     link_locked(service, page, origin)
 }
 
-/// The tab this thread uses: the bot's agent tab when it is this thread's, otherwise a tab the person linked
-/// to this thread.
+/// The tab this thread uses: its validated selected tab when it has one, otherwise the bot's agent tab
+/// when it is this thread's, otherwise a tab the person linked to this thread.
 pub fn tab_for_thread(service: &BrowserService, origin: &Origin) -> Option<PageId> {
     let owner = PageOwner::Bot {
         id: origin.bot.clone(),
     };
-    let linked = service.linked_pages(&owner, &origin.thread);
+    if let Some(tab_id) = service.session_tab(&thread_session(origin))
+        && let Ok(tab) = service.tab_get(&tab_id)
+        && let Ok(instance) = service.instance_get(&tab.instance_id)
+        && instance.owner == owner
+        && let Ok(state) = service.tab_state(&tab_id)
+        && !state
+            .owner_session_id
+            .as_deref()
+            .is_some_and(|session| is_other_session(session, origin))
+        && let Some(page) = state.page
+        && service.owner_of(page).as_ref() == Some(&owner)
+        && service
+            .thread_of(page)
+            .is_none_or(|thread| thread.as_str() == origin.thread.as_str())
+    {
+        return Some(page);
+    }
+    let linked: Vec<PageId> = service
+        .linked_pages(&owner, &origin.thread)
+        .into_iter()
+        .filter(|page| !page_from_other_session(service, origin, *page))
+        .collect();
     let agent = service.agent_page_of(&owner);
     match agent {
         Some(page) if linked.contains(&page) => Some(page),
         _ => linked.first().copied(),
     }
+}
+
+fn bot_owner(origin: &Origin) -> PageOwner {
+    PageOwner::Bot {
+        id: origin.bot.clone(),
+    }
+}
+
+/// The hub session that belongs to this bot thread. It is derived from the checked origin, never from
+/// an argument, so a tab's owner and its thread can never disagree.
+fn thread_session(origin: &Origin) -> String {
+    SessionKey::thread(&origin.bot, &origin.thread).to_string()
+}
+
+/// Whether `session` is another session than this thread's own (another thread, a channel, or any
+/// foreign worker session). Used to keep one thread's tab out of another's listings and management.
+fn is_other_session(session: &str, origin: &Origin) -> bool {
+    session != thread_session(origin).as_str()
+}
+
+/// Whether the live page's logical tab was created by another session, even before it is linked.
+pub(crate) fn page_from_other_session(
+    service: &BrowserService,
+    origin: &Origin,
+    page: PageId,
+) -> bool {
+    let Some(tab_id) = service.tab_id_of_page(page) else {
+        return false;
+    };
+    service.tab_state(&tab_id).is_ok_and(|state| {
+        state
+            .owner_session_id
+            .as_deref()
+            .is_some_and(|session| is_other_session(session, origin))
+    })
+}
+
+fn verify_caller(caller: &Caller, origin: &Origin) -> Result<(), RouteError> {
+    match origin_of_call(Some(&caller.session)) {
+        Ok(actual) if actual == *origin => Ok(()),
+        _ => Err(RouteError::Denied),
+    }
+}
+
+/// The optional stable tab a page tool names. Null is the same as absent; anything but text is refused
+/// before a page is chosen.
+fn requested_tab(arguments: &Value) -> Result<Option<&str>, ToolFailure> {
+    match arguments.get("tabId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(tab_id)) if !tab_id.is_empty() => Ok(Some(tab_id.as_str())),
+        Some(Value::String(_)) => Err(ToolFailure::BadArguments(
+            "tabId must name a tab, from browser_tab_list".to_owned(),
+        )),
+        Some(_) => Err(ToolFailure::BadArguments(
+            "tabId must be text, from browser_tab_list".to_owned(),
+        )),
+    }
+}
+
+/// The live page of a logical tab this thread may use. A tab bound to another thread is never
+/// used or rebound; an unlinked tab is linked only when it is the contract's agent tab or was
+/// created by this session. `Ok(None)` means the tab belongs to this thread but has no live page
+/// yet.
+fn tab_page_for_thread(
+    service: &BrowserService,
+    origin: &Origin,
+    tab_id: &str,
+) -> Result<Option<PageId>, ToolFailure> {
+    let owner = bot_owner(origin);
+    let tab = service.tab_get(tab_id)?;
+    let instance = service.instance_get(&tab.instance_id)?;
+    if instance.owner != owner {
+        return Err(refusal_of(RouteError::NotThisBotsTab));
+    }
+    let state = service.tab_state(tab_id)?;
+    let other_owner = state
+        .owner_session_id
+        .as_deref()
+        .is_some_and(|session| is_other_session(session, origin));
+    let Some(page) = state.page else {
+        if other_owner {
+            return Err(refusal_of(RouteError::OwnedByOtherSession));
+        }
+        return Ok(None);
+    };
+    if service.owner_of(page).as_ref() != Some(&owner) {
+        return Err(refusal_of(RouteError::NotThisBotsTab));
+    }
+    if other_owner {
+        return Err(refusal_of(RouteError::OwnedByOtherSession));
+    }
+    match service.thread_of(page) {
+        Some(thread) if thread.as_str() != origin.thread.as_str() => {
+            return Err(refusal_of(RouteError::LinkedToOtherThread));
+        }
+        Some(_) => {}
+        None => {
+            let agent_tab = instance.agent_tab_id.as_deref() == Some(tab_id);
+            let owned = service.tab_owned_by(tab_id, &thread_session(origin));
+            if !agent_tab && !owned {
+                return Err(refusal_of(RouteError::NotLinked));
+            }
+            link(service, page, origin).map_err(refusal_of)?;
+        }
+    }
+    if service.tab_id_of_page(page).as_deref() != Some(tab_id) {
+        return Err(ToolFailure::Failed(
+            "that tab is no longer bound to its page".to_owned(),
+        ));
+    }
+    Ok(Some(page))
+}
+
+/// The page of the stable tab an explicit `tabId` names. The page must already be open: the router's
+/// page call never hydrates a tab. A tab another thread already uses is refused; a free tab of this
+/// bot is linked to this thread only when it is the agent tab or was created by this session.
+fn page_for_explicit_tab(
+    service: &BrowserService,
+    origin: &Origin,
+    tab_id: &str,
+) -> Result<PageId, ToolFailure> {
+    match tab_page_for_thread(service, origin, tab_id)? {
+        Some(page) => Ok(page),
+        None => Err(ToolFailure::Failed(
+            "that tab is not open; select it with browser_tab_select before using it".to_owned(),
+        )),
+    }
+}
+
+/// The page a call acts on: the stable tab named by `tabId`, the thread's validated selected tab,
+/// or the thread's own tab. On the first implicit use of the bot's assigned agent tab, the tab is
+/// linked to this thread. A selected tab is only a pointer: another thread's tab is discarded and
+/// never replaces this thread's own.
+fn resolve_page(
+    service: &BrowserService,
+    origin: &Origin,
+    arguments: &Value,
+) -> Result<PageId, ToolFailure> {
+    if let Some(tab_id) = requested_tab(arguments)? {
+        return page_for_explicit_tab(service, origin, tab_id);
+    }
+    let session = thread_session(origin);
+    if let Some(tab_id) = service.session_tab(&session) {
+        match tab_page_for_thread(service, origin, &tab_id) {
+            Ok(Some(page)) => return Ok(page),
+            Ok(None) => {}
+            Err(_) => service.unbind_session_tab(&session, &tab_id),
+        }
+    }
+    if let Some(page) = tab_for_thread(service, origin) {
+        return Ok(page);
+    }
+    let owner = bot_owner(origin);
+    if let Some(page) = service.agent_page_of(&owner)
+        && service.owner_of(page).as_ref() == Some(&owner)
+        && service.thread_of(page).is_none()
+        && !page_from_other_session(service, origin, page)
+    {
+        link(service, page, origin).map_err(refusal_of)?;
+        return Ok(page);
+    }
+    Err(refusal_of(RouteError::NoTab))
+}
+
+/// Whether a stable tab belongs to another thread, live page or not, so list answers can omit it
+/// and management can refuse it even before a tab is hydrated.
+fn tab_bound_elsewhere(service: &BrowserService, origin: &Origin, tab_id: &str) -> bool {
+    let Ok(state) = service.tab_state(tab_id) else {
+        return false;
+    };
+    if state
+        .owner_session_id
+        .as_deref()
+        .is_some_and(|session| is_other_session(session, origin))
+    {
+        return true;
+    }
+    if let Some(page) = state.page
+        && let Some(thread) = service.thread_of(page)
+    {
+        return thread.as_str() != origin.thread.as_str();
+    }
+    false
+}
+
+/// Removes from a management list any tab bound to another thread of this bot, so one thread never
+/// learns what another thread is doing on its tab.
+fn filter_management_output(
+    service: &BrowserService,
+    origin: &Origin,
+    tool: Tool,
+    output: ToolOutput,
+) -> ToolOutput {
+    if !matches!(tool, Tool::List | Tool::TabList) {
+        return output;
+    }
+    let mcp = output.to_mcp(false);
+    let Some(text) = mcp["content"][0]["text"].as_str() else {
+        return output;
+    };
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
+        return output;
+    };
+    let mut keep = |tab: &Value| {
+        tab.get("tabId")
+            .and_then(Value::as_str)
+            .is_none_or(|tab_id| !tab_bound_elsewhere(service, origin, tab_id))
+    };
+    if tool == Tool::List {
+        if let Some(browsers) = value.get_mut("browsers").and_then(Value::as_array_mut) {
+            for browser in browsers.iter_mut() {
+                if let Some(tabs) = browser.get_mut("tabs").and_then(Value::as_array_mut) {
+                    tabs.retain(&mut keep);
+                }
+            }
+            browsers.retain(|browser| {
+                browser.get("owned").and_then(Value::as_bool) == Some(true)
+                    || browser
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tabs| !tabs.is_empty())
+            });
+        }
+    } else if let Some(tabs) = value.get_mut("tabs").and_then(Value::as_array_mut) {
+        tabs.retain(&mut keep);
+    }
+    ToolOutput::text(value.to_string())
+}
+
+/// Links a page a management call just opened or selected to this thread, so its later page calls
+/// can use it by `tabId`. A page already linked to another thread is never rebound.
+fn link_result_page(
+    service: &BrowserService,
+    origin: &Origin,
+    tool: Tool,
+    outcome: &Result<ToolOutput, ToolFailure>,
+) {
+    if !tool.is_management() {
+        return;
+    }
+    let Ok(output) = outcome else {
+        return;
+    };
+    let mcp = output.to_mcp(false);
+    let Some(text) = mcp["content"][0]["text"].as_str() else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(page) = value
+        .get("page")
+        .and_then(Value::as_u64)
+        .and_then(|page| u32::try_from(page).ok())
+    else {
+        return;
+    };
+    let owner = bot_owner(origin);
+    if service.owner_of(page).as_ref() != Some(&owner) {
+        return;
+    }
+    if service.thread_of(page).is_none() {
+        let _ = link(service, page, origin);
+    }
+}
+
+/// Refuses a management tool whose target `tabId` is a live page that belongs to another thread.
+fn validate_management_target(
+    service: &BrowserService,
+    origin: &Origin,
+    tool: Tool,
+    arguments: &Value,
+) -> Result<(), ToolFailure> {
+    if !matches!(
+        tool,
+        Tool::TabClose | Tool::TabSelect | Tool::TabDuplicate | Tool::TabShare | Tool::TabRevoke
+    ) {
+        return Ok(());
+    }
+    let Some(tab_id) = arguments.get("tabId").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    if tab_id.is_empty() {
+        return Ok(());
+    }
+    if tab_bound_elsewhere(service, origin, tab_id) {
+        return Err(refusal_of(RouteError::LinkedToOtherThread));
+    }
+    Ok(())
+}
+
+/// Thread-level pause and ledger checks for a management call made before this thread has a page.
+/// A pause that needs the person's action still refuses it; a mutating management call is ledgered.
+fn gate_thread_locked(
+    service: &BrowserService,
+    bots_dir: &Path,
+    origin: &Origin,
+    call_id: &str,
+    tool: &str,
+    now: UnixSecs,
+) -> Result<(), RouteError> {
+    let _guard = guard();
+    let mut ledger = effects::read(bots_dir, origin)?;
+    ledger.settle();
+    let mutating = is_mutating(tool);
+    if let Some(current) = refresh_locked(service, bots_dir, origin, now)? {
+        match current.stage {
+            Stage::Resumed => {}
+            Stage::Paused => return Err(RouteError::HeldByPerson),
+            Stage::Returned if mutating => return Err(RouteError::NotResumed),
+            Stage::Returned => {}
+            Stage::TabClosed | Stage::Restarted => return Err(PauseError::TabGone.into()),
+            Stage::ControlLost => return Err(PauseError::ControlLost.into()),
+            Stage::Discarded => return Err(PauseError::Discarded.into()),
+        }
+    }
+    if mutating {
+        let begin = ledger.begin(call_id, tool)?;
+        effects::write(bots_dir, origin, &ledger)?;
+        match begin {
+            Begin::Send => {}
+            Begin::Done => return Err(RouteError::AlreadyDone),
+            Begin::Unknown => return Err(RouteError::UnknownResult),
+        }
+    } else {
+        effects::write(bots_dir, origin, &ledger)?;
+    }
+    Ok(())
 }
 
 /// What the browser says about a pause's tab now: whether it is open, which engine run it belongs to, who
@@ -190,14 +545,16 @@ pub fn observe(service: &BrowserService, checkpoint: &Checkpoint) -> Observation
     let owner = PageOwner::Bot {
         id: checkpoint.origin.bot.clone(),
     };
+    let page_open = service.page_info(checkpoint.page).is_some();
     Observation {
-        page_open: service.page_info(checkpoint.page).is_some(),
+        page_open,
         session: service.engine_run(),
         control: match service.holder_of(checkpoint.page) {
             Holder::Agent => Control::Agent,
             Holder::Person => Control::Person,
         },
-        still_agent_tab: service.agent_page_of(&owner) == Some(checkpoint.page)
+        still_agent_tab: page_open
+            && service.owner_of(checkpoint.page).as_ref() == Some(&owner)
             && service.thread_of(checkpoint.page).as_deref()
                 == Some(checkpoint.origin.thread.as_str()),
     }
@@ -265,6 +622,9 @@ fn open_pause_locked(
     if service.thread_of(page).as_deref() != Some(origin.thread.as_str()) {
         return Err(RouteError::NotLinked);
     }
+    if page_from_other_session(service, origin, page) {
+        return Err(RouteError::OwnedByOtherSession);
+    }
     if service.holder_of(page) != Holder::Person {
         return Err(RouteError::NotHeldByPerson);
     }
@@ -275,11 +635,14 @@ fn open_pause_locked(
     }
     let existing = refresh_locked(service, bots_dir, origin, now)?;
     let kept = pause::keep_or_open(existing, opening);
+    remember_selected_tab(service, origin, kept.page);
     store::write(bots_dir, &kept)?;
     Ok(kept)
 }
 
-/// The bot read the page. That counts only once the person gave the tab back, and it is what a resume needs.
+/// Test helper: records that the bot read the paused page. Production marks the read only after a
+/// successful page-reading tool on the checkpoint's page and engine.
+#[cfg(test)]
 pub fn bot_read(
     service: &BrowserService,
     bots_dir: &Path,
@@ -290,6 +653,7 @@ pub fn bot_read(
     record_read_locked(service, bots_dir, origin, now)
 }
 
+#[cfg(test)]
 fn record_read_locked(
     service: &BrowserService,
     bots_dir: &Path,
@@ -377,6 +741,7 @@ fn finish_locked(
     service: &BrowserService,
     bots_dir: &Path,
     origin: &Origin,
+    page: Option<PageId>,
     call_id: &str,
     tool: &str,
     outcome: &Result<ToolOutput, ToolFailure>,
@@ -399,8 +764,17 @@ fn finish_locked(
         };
         ledger.finish(call_id, result);
         effects::write(bots_dir, origin, &ledger)?;
-    } else if outcome.is_ok() {
-        record_read_locked(service, bots_dir, origin, now)?;
+    } else if outcome.is_ok()
+        && let Some(page) = page
+        && Tool::from_name(tool).is_some_and(|tool| !tool.is_management())
+        && let Some(current) = refresh_locked(service, bots_dir, origin, now)?
+        && current.page == page
+        && current.session == service.engine_run()
+    {
+        let next = pause::record_read(&current, now);
+        if next != current {
+            store::write(bots_dir, &next)?;
+        }
     }
     Ok(())
 }
@@ -422,9 +796,50 @@ pub fn run_tool(
     arguments: &Value,
     now: UnixSecs,
 ) -> Result<ToolOutput, ToolFailure> {
+    verify_caller(caller, origin).map_err(refusal_of)?;
+    store::thread_dir(bots_dir, origin).map_err(|error| ToolFailure::Failed(error.to_string()))?;
+    let tool = Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
     let service = agent.service();
-    let page = tab_for_thread(service, origin)
-        .ok_or_else(|| ToolFailure::Failed(RouteError::NoTab.to_string()))?;
+    // A thread that has no page yet may still list, create, or open a tab. Once it has a page, all
+    // management runs under that page's turn and the thread gate, just as page tools do.
+    if tool.is_management() {
+        validate_management_target(service, origin, tool, arguments)?;
+        let page = resolve_page(service, origin, &json!({})).ok();
+        if let Some(page) = page {
+            let outcome = agent.call_on_page(
+                caller,
+                page,
+                name,
+                arguments,
+                |service, page| {
+                    gate_locked(service, bots_dir, origin, page, call_id, name, now)
+                        .map_err(refusal_of)
+                },
+                |outcome| {
+                    let _ = finish_locked(
+                        service,
+                        bots_dir,
+                        origin,
+                        Some(page),
+                        call_id,
+                        name,
+                        outcome,
+                        now,
+                    );
+                    link_result_page(service, origin, tool, outcome);
+                },
+            )?;
+            return Ok(filter_management_output(service, origin, tool, outcome));
+        }
+        gate_thread_locked(service, bots_dir, origin, call_id, name, now).map_err(refusal_of)?;
+        let outcome = agent.call(caller, &bot_owner(origin), name, arguments);
+        let _ = finish_locked(
+            service, bots_dir, origin, None, call_id, name, &outcome, now,
+        );
+        link_result_page(service, origin, tool, &outcome);
+        return outcome.map(|output| filter_management_output(service, origin, tool, output));
+    }
+    let page = resolve_page(service, origin, arguments)?;
     agent.call_on_page(
         caller,
         page,
@@ -435,7 +850,16 @@ pub fn run_tool(
         },
         |outcome| {
             // Recording what the call did is not the bot's to refuse; a write failure is reported to the log.
-            let _ = finish_locked(service, bots_dir, origin, call_id, name, outcome, now);
+            let _ = finish_locked(
+                service,
+                bots_dir,
+                origin,
+                Some(page),
+                call_id,
+                name,
+                outcome,
+                now,
+            );
         },
     )
 }
@@ -500,8 +924,11 @@ pub fn person_acts(
         },
     };
     let (next, outcome) = pause::resume(&current, action, now)?;
-    if let PersonRequest::LinkNewTab { page } = request {
-        link_locked(service, page, origin)?;
+    if let PersonRequest::LinkNewTab { page } = &request {
+        link_locked(service, *page, origin)?;
+    }
+    if !matches!(&request, PersonRequest::Discard) {
+        remember_selected_tab(service, origin, next.page);
     }
     store::write(bots_dir, &next)?;
     Ok((next, outcome))
@@ -628,6 +1055,49 @@ mod tests {
         w.service.assign_agent_page(page).unwrap();
         link(&w.service, page, origin).unwrap();
         page
+    }
+
+    #[test]
+    fn implicit_calls_follow_the_selected_tab_of_this_thread_only() {
+        let w = world();
+        let origin = &w.thread_a;
+        let default = linked_tab(&w, origin);
+        let page = w.service.put_test_page(bot(&origin.bot), URL);
+        let tab = w.service.tab_id_of_page(page).unwrap();
+        let session = caller(origin).session;
+        w.service.bind_tab_owner(&tab, &session);
+        link(&w.service, page, origin).unwrap();
+        w.service.bind_session_tab(&session, &tab);
+        assert_ne!(page, default);
+        assert_eq!(resolve_page(&w.service, origin, &json!({})).unwrap(), page);
+        let other = &w.thread_b;
+        w.service.bind_session_tab(&caller(other).session, &tab);
+        assert!(resolve_page(&w.service, other, &json!({})).is_err());
+        assert!(resolve_page(&w.service, other, &json!({"tabId":tab})).is_err());
+    }
+
+    #[test]
+    fn a_mismatched_bot_caller_cannot_claim_a_thread_or_its_tabs() {
+        let w = world();
+        let origin = &w.thread_a;
+        let page = w.service.put_test_page(bot(&origin.bot), URL);
+        w.service.assign_agent_page(page).unwrap();
+        for tool in ["browser_list", "browser_network"] {
+            assert!(
+                run_tool(
+                    &agent(&w),
+                    &caller(&w.thread_b),
+                    &w.bots,
+                    origin,
+                    "wrong-thread",
+                    tool,
+                    &json!({}),
+                    UnixSecs::new(10)
+                )
+                .is_err()
+            );
+            assert!(w.service.thread_of(page).is_none());
+        }
     }
 
     fn open(w: &World, origin: &Origin, page: PageId, id: &str) -> Result<Checkpoint, RouteError> {
@@ -815,6 +1285,50 @@ mod tests {
         w.service.hand_back(page).unwrap();
 
         assert!(failed_text(navigate(&w, &w.thread_a, "call-2")).contains("resumed"));
+        let private = run_tool(
+            &agent(&w),
+            &caller(&w.thread_a),
+            &w.bots,
+            &w.thread_a,
+            "private-read",
+            "browser_console",
+            &serde_json::json!({}),
+            UnixSecs::new(41),
+        );
+        assert!(matches!(private, Err(ToolFailure::Refused(_))));
+        assert!(
+            !store::read(&w.bots, &w.thread_a)
+                .unwrap()
+                .unwrap()
+                .read_since_return
+        );
+        w.service.share_page(page).unwrap();
+        let other = w.service.put_test_page(bot(&w.thread_a.bot), URL);
+        link(&w.service, other, &w.thread_a).unwrap();
+        let other_id = w.service.tab_id_of_page(other).unwrap();
+        for (name, args) in [
+            ("browser_list", json!({})),
+            ("browser_console", json!({"tabId":other_id})),
+        ] {
+            run_tool(
+                &agent(&w),
+                &caller(&w.thread_a),
+                &w.bots,
+                &w.thread_a,
+                name,
+                name,
+                &args,
+                UnixSecs::new(41),
+            )
+            .unwrap();
+            assert!(
+                !store::read(&w.bots, &w.thread_a)
+                    .unwrap()
+                    .unwrap()
+                    .read_since_return,
+                "{name} did not read the paused page"
+            );
+        }
         let read = run_tool(
             &agent(&w),
             &caller(&w.thread_a),
@@ -827,7 +1341,7 @@ mod tests {
         );
         assert!(
             read.is_ok(),
-            "reading the console is allowed once the person gave the tab back"
+            "the person explicitly shared the page before the read"
         );
         assert!(
             effects::read(&w.bots, &w.thread_a)

@@ -96,10 +96,7 @@ fn prepare_cache_root(cache: &Path) -> Result<(), LinkError> {
         match std::fs::symlink_metadata(path) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() {
-                    return Err(cache_error(format!(
-                        "{} is a symlink",
-                        path.display()
-                    )));
+                    return Err(cache_error(format!("{} is a symlink", path.display())));
                 }
                 if !metadata.is_dir() {
                     return Err(cache_error(format!(

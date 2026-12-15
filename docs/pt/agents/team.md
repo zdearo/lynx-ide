@@ -67,6 +67,10 @@ Fluxo típico:
 
 Ferramentas principais: `lynx_member_add`, `lynx_worker_start`, `lynx_ask`, `lynx_assign`, `lynx_check`, `lynx_worker_land`. Um worker só reporta (`lynx_report`), pergunta a colegas (`lynx_member_ask`) e usa notas; ele nunca orquestra. Não há limite de workers, tempo ou custo: quem decide é você.
 
+### Abas do browser na Equipe
+
+Um orquestrador pode compartilhar uma aba de worktree que a própria sessão criou com outro membro real da Equipe do mesmo worktree, usando `browser_tab_share` (`tabId`, `memberId`) e tomá-la de volta com `browser_tab_revoke` (`tabId`, `memberId`). A pessoa também compartilha e revoga pelo menu **Share tab** da aba, sem depender do agente. O membro com quem a aba foi compartilhada a lista, seleciona ou usa pelo `tabId`, mas não pode fechá-la, duplicá-la, fechá-la no browser, compartilhá-la ou revogar. Revogar, encerrar a sessão ou fechar a aba remove o acesso na hora; a aba continua sendo do dono original. Abas personal e de bot não entram nesse compartilhamento. Detalhes, argumentos e limites em [Browser](../workspace/browser.md).
+
 Estado de cada worker no painel **Workers**: Waiting, Running, Needs you, Turn ended (no report), Done, Failed e Stopped.
 
 ## Perguntas entre membros

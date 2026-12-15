@@ -227,6 +227,35 @@ export const settingsCopy = {
         hint: "One site per line, like example.com. A site includes its subdomains. Leave empty to allow any site.",
         placeholder: "example.com",
       },
+      extras: {
+        group: "Additional agent powers",
+        intro:
+          "These are off by default. Each one asks for confirmation before it is turned on, because it gives agents a stronger hold on the pages they use.",
+        evaluate: {
+          label: "Run scripts in pages",
+          hint: "Lets an agent evaluate JavaScript inside the page it is working in. Off unless you trust the agent and the site with that access.",
+          riskTitle: "Allow agents to run scripts?",
+          riskDescription:
+            "An agent will be able to run JavaScript inside the page it works in. That can read what the page holds and act as you on that site, beyond clicking and typing. Turn it on only for agents and sites you trust.",
+          riskConfirm: "Allow scripts",
+        },
+        upload: {
+          label: "Upload files into pages",
+          hint: "Lets an agent choose a file from this computer and put it into a page, such as a form or a file field.",
+          riskTitle: "Allow agents to upload files?",
+          riskDescription:
+            "An agent will be able to send a file from this computer into a page. That can share documents or images with the site and with anyone who receives them. Turn it on only for agents and sites you trust.",
+          riskConfirm: "Allow uploads",
+        },
+        download: {
+          label: "Download files from pages",
+          hint: "Lets an agent save a file the page offers to a folder on this computer.",
+          riskTitle: "Allow agents to download files?",
+          riskDescription:
+            "An agent will be able to save files from a page to this computer. A downloaded file can be unsafe to open. Turn it on only for agents and sites you trust.",
+          riskConfirm: "Allow downloads",
+        },
+      },
     },
     notifications: {
       title: "Notifications",

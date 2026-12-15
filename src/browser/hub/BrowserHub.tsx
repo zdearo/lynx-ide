@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
+  ArrowCounterClockwiseIcon,
   ArrowLeftIcon,
   BrowsersIcon,
+  ClockCounterClockwiseIcon,
   CopyIcon,
   CrosshairIcon,
   PencilSimpleIcon,
@@ -13,11 +15,17 @@ import {
 } from "@phosphor-icons/react";
 
 import { commands, type BrowserInstanceInfo } from "@/bindings";
-import { PlusIcon } from "@/components/icons/line-icons";
+import { DotsThreeIcon, PlusIcon } from "@/components/icons/line-icons";
 import { SidebarSearch } from "@/components/SidebarSearch";
 import { SegmentedControl } from "@/components/SegmentedControl";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { ConnectedBrowserPane } from "@/browser/registry/ConnectedBrowserPane";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
@@ -32,6 +40,7 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import { BrowserCard } from "./BrowserCard";
 import { BrowserCreateDialog } from "./BrowserCreateDialog";
+import { BrowserHistoryDialog } from "./BrowserHistoryDialog";
 import { BrowserCloseDialog, BrowserRenameDialog } from "./BrowserHubDialogs";
 import {
   browserOwnerView,
@@ -39,6 +48,7 @@ import {
   displayTitle,
   ownerKindOf,
   ownerWorktreePath,
+  selectedInstanceTab,
   type BrowserHubContext,
   type BrowserHubFilter,
   type BrowserHubOwnerView,
@@ -83,6 +93,8 @@ export function BrowserHub({
   const [closeTarget, setCloseTarget] = useState<BrowserInstanceInfo | null>(
     null,
   );
+  const [historyTarget, setHistoryTarget] =
+    useState<BrowserInstanceInfo | null>(null);
 
   useEffect(() => {
     if (bots === null) void loadBots().catch(() => undefined);
@@ -125,10 +137,47 @@ export function BrowserHub({
     void registry.openInstance(instance.id).catch(() => undefined);
   }
 
-  function revealInCanvas(instance: BrowserInstanceInfo) {
+  function revealInCanvas(
+    instance: BrowserInstanceInfo,
+    tabId?: string | null,
+  ) {
     const path = ownerWorktreePath(instance);
     if (path === null) return;
-    useBrowserReveal.getState().reveal(path, instance.id);
+    const targetTabId = tabId ?? selectedInstanceTab(instance)?.id ?? null;
+    useBrowserReveal
+      .getState()
+      .reveal(path, instance.id, targetTabId ?? undefined);
+  }
+
+  async function reopenClosedTab(instance: BrowserInstanceInfo) {
+    try {
+      useBrowserRegistry.getState().clearError();
+      const tab = await unwrap(commands.browserTabReopen(instance.id));
+      if (tab === null) {
+        toast.info(copy.reopen.none);
+        return;
+      }
+      useBrowserRegistry.getState().applyTabCreated(tab);
+      setOpenedId(instance.id);
+    } catch (failure) {
+      toast.error(copy.reopen.failed, {
+        description: errorMessage(failure),
+      });
+    }
+  }
+
+  async function openHistoryEntry(instance: BrowserInstanceInfo, url: string) {
+    try {
+      useBrowserRegistry.getState().clearError();
+      const tab = await unwrap(
+        commands.browserTabCreate(instance.id, url, true),
+      );
+      useBrowserRegistry.getState().applyTabCreated(tab);
+      setOpenedId(instance.id);
+    } catch (failure) {
+      useBrowserRegistry.getState().setFailure(failure);
+      throw failure;
+    }
   }
 
   async function duplicate(instance: BrowserInstanceInfo) {
@@ -151,6 +200,8 @@ export function BrowserHub({
   const cardActions = {
     onOpen: openHere,
     onReveal: revealInCanvas,
+    onReopen: (instance: BrowserInstanceInfo) => void reopenClosedTab(instance),
+    onHistory: (instance: BrowserInstanceInfo) => setHistoryTarget(instance),
     onRename: (instance: BrowserInstanceInfo) => setRenameTarget(instance),
     onDuplicate: (instance: BrowserInstanceInfo) => void duplicate(instance),
     onClose: (instance: BrowserInstanceInfo) => setCloseTarget(instance),
@@ -167,6 +218,8 @@ export function BrowserHub({
               onBack={() => setOpenedId(null)}
               onToggleSidebar={onToggleSidebar}
               onReveal={revealInCanvas}
+              onReopen={(instance) => void reopenClosedTab(instance)}
+              onHistory={(instance) => setHistoryTarget(instance)}
               onRename={(instance) => setRenameTarget(instance)}
               onDuplicate={(instance) => void duplicate(instance)}
               onClose={(instance) => setCloseTarget(instance)}
@@ -362,6 +415,14 @@ export function BrowserHub({
           }}
         />
       )}
+      {historyTarget !== null && (
+        <BrowserHistoryDialog
+          key={historyTarget.id}
+          instance={historyTarget}
+          onClose={() => setHistoryTarget(null)}
+          onOpenEntry={(url) => openHistoryEntry(historyTarget, url)}
+        />
+      )}
     </main>
   );
 }
@@ -413,6 +474,8 @@ function OpenHeader({
   onBack,
   onToggleSidebar,
   onReveal,
+  onReopen,
+  onHistory,
   onRename,
   onDuplicate,
   onClose,
@@ -422,6 +485,8 @@ function OpenHeader({
   onBack: () => void;
   onToggleSidebar: () => void;
   onReveal: (instance: BrowserInstanceInfo) => void;
+  onReopen: (instance: BrowserInstanceInfo) => void;
+  onHistory: (instance: BrowserInstanceInfo) => void;
   onRename: (instance: BrowserInstanceInfo) => void;
   onDuplicate: (instance: BrowserInstanceInfo) => void;
   onClose: (instance: BrowserInstanceInfo) => void;
@@ -447,7 +512,7 @@ function OpenHeader({
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
-        {owner.revealPath !== null && (
+        {owner.revealPath !== null && instance.tabs.length > 0 && (
           <TooltipIconButton
             label={copy.open.reveal}
             onClick={() => onReveal(instance)}
@@ -455,6 +520,25 @@ function OpenHeader({
             <CrosshairIcon />
           </TooltipIconButton>
         )}
+        <TooltipIconButton
+          label={copy.open.history}
+          onClick={() => onHistory(instance)}
+        >
+          <ClockCounterClockwiseIcon />
+        </TooltipIconButton>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <TooltipIconButton label={copy.open.actions}>
+              <DotsThreeIcon />
+            </TooltipIconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-48">
+            <DropdownMenuItem onSelect={() => onReopen(instance)}>
+              <ArrowCounterClockwiseIcon aria-hidden="true" />
+              {copy.open.reopen}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <TooltipIconButton
           label={copy.open.rename}
           onClick={() => onRename(instance)}

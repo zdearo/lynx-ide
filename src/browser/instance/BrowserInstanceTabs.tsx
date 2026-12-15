@@ -5,9 +5,14 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SparkleIcon, SpinnerGapIcon } from "@phosphor-icons/react";
+import {
+  SparkleIcon,
+  SpinnerGapIcon,
+  UsersThreeIcon,
+} from "@phosphor-icons/react";
 
 import type { BrowserInstanceInfo, BrowserTabState } from "@/bindings";
+import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { DotsThreeIcon, PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -59,6 +64,56 @@ function relatedTabId(target: EventTarget | null): string | null {
   }
   const item = target.closest<HTMLElement>("[data-browser-tab-item]");
   return item?.dataset.browserTabItem ?? null;
+}
+
+function TabTeamMark({
+  tabId,
+  instanceId,
+}: {
+  tabId: string;
+  instanceId: string;
+}) {
+  const state = useBrowserRegistry((current) => {
+    const candidate = current.states[tabId];
+    return candidate !== undefined &&
+      candidate.tabId === tabId &&
+      candidate.instanceId === instanceId
+      ? candidate
+      : null;
+  });
+  if (state === null) return null;
+  const owner = state.ownerSessionId != null;
+  const shared = state.sharedMemberIds?.length ?? 0;
+  if (!owner && shared === 0) return null;
+  const title = [
+    owner ? copy.sharing.workerTab : null,
+    shared > 0 ? copy.sharing.sharedCount(shared) : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+  return (
+    <span
+      data-browser-tab-team=""
+      data-browser-tab-owner={owner ? "true" : undefined}
+      data-browser-tab-shared={shared > 0 ? String(shared) : undefined}
+      title={title}
+      className="flex shrink-0 items-center gap-0.5 text-meta text-muted-foreground"
+    >
+      {owner && (
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-agent"
+        />
+      )}
+      {shared > 0 && (
+        <>
+          <UsersThreeIcon aria-hidden="true" className="size-3" />
+          <span className="tabular-nums">{shared}</span>
+        </>
+      )}
+      <span className="sr-only">{title}</span>
+    </span>
+  );
 }
 
 function revealTabInStrip(strip: HTMLDivElement | null, tabId: string): void {
@@ -623,6 +678,7 @@ export function BrowserInstanceTabs({
                     <span className="sr-only">{copy.tabs.agentTab}</span>
                   </span>
                 )}
+                <TabTeamMark tabId={tab.id} instanceId={instance.id} />
                 {loading && (
                   <span className="sr-only">{copy.tabs.loading}</span>
                 )}

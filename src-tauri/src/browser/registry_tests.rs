@@ -137,3 +137,74 @@ fn profile_identity_is_stable_opaque_and_scoped_by_owner_and_profile() {
     }
     assert_ne!(key, profile_key_for(&owner, "temporary"));
 }
+
+#[test]
+fn history_is_redacted_persistent_and_scoped_to_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = persistent(dir.path());
+    let create = |profile: &str| {
+        service
+            .create_instance(PageOwner::Personal, None, Some(profile.into()), None)
+            .unwrap()
+    };
+    let first = create("work");
+    let other = create("other");
+    let temporary = create("temporary");
+    let database = service.database.as_ref().unwrap();
+    let key = profile_key_for(&first.owner, "work");
+    for time in 1..=2 {
+        database
+            .record_browser_history(
+                &key,
+                "https://user:secret@example.org/path?token=secret#secret",
+                "https://example.org/?token=secret",
+                time,
+            )
+            .unwrap();
+    }
+    drop(service);
+    let service = persistent(dir.path());
+    let entries = service.history_list(&first.id, "example", 10).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].url, "https://example.org/path");
+    assert!(!entries[0].title.contains("secret"));
+    assert_eq!(entries[0].visits, 2);
+    for browser in [other, temporary] {
+        assert!(
+            service
+                .history_list(&browser.id, "", 10)
+                .unwrap()
+                .is_empty()
+        );
+        service.history_clear(&browser.id).unwrap();
+    }
+    assert_eq!(service.history_list(&first.id, "", 10).unwrap().len(), 1);
+    service.history_delete(&first.id, &entries[0].url).unwrap();
+    assert!(service.history_list(&first.id, "", 10).unwrap().is_empty());
+}
+
+#[test]
+fn reopening_without_an_engine_preserves_the_closed_tab_and_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = persistent(dir.path());
+    let browser = service
+        .create_instance(PageOwner::Personal, None, None, None)
+        .unwrap();
+    assert!(service.reopen_tab(&browser.id).unwrap().is_none());
+    let tab = service
+        .create_tab(
+            &browser.id,
+            Some("https://example.org/closed".into()),
+            false,
+        )
+        .unwrap();
+    service.delete_tab(&tab.id).unwrap();
+    let before = service.instance_get(&browser.id).unwrap();
+    for _ in 0..2 {
+        assert!(service.reopen_tab(&browser.id).is_err());
+        let after = service.instance_get(&browser.id).unwrap();
+        assert_eq!(after.selected_tab_id, before.selected_tab_id);
+        assert_eq!(after.tabs.len(), before.tabs.len());
+        assert!(service.pages().is_empty());
+    }
+}

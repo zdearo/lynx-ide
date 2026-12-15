@@ -1,11 +1,6 @@
 //! The commands of a bot thread's browser tab, for the bot panel: what the thread's tab is doing, and the
-//! person's own choices on it. The panel names the bot and the thread; the origin is checked the way the
-//! bots' folders check their ids. Every choice is checked by the route under the tab's lock, as a call is.
-
-#![expect(
-    dead_code,
-    reason = "the bot tab panel commands are not registered with IPC yet"
-)]
+//! person's own choices on it. The panel names the bot and the thread; the origin is checked against a
+//! real bot and thread and every choice is checked by the route under the tab's lock, as a call is.
 
 use std::sync::Arc;
 
@@ -37,6 +32,8 @@ pub struct BotTabView {
     pub unknown: Vec<String>,
     /// The bot's tabs no thread has linked yet, which the person may give to this thread.
     pub candidates: Vec<u32>,
+    /// Whether the bot read the paused page after the person gave it back; false without a pause.
+    pub read_since_return: bool,
 }
 
 /// The person's own choice on a bot thread's tab. The bot never sends one.
@@ -136,6 +133,7 @@ impl From<TabView> for BotTabView {
             host: view.host,
             unknown: view.unknown,
             candidates: view.candidates,
+            read_since_return: view.read_since_return,
         }
     }
 }

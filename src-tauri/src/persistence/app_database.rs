@@ -381,8 +381,8 @@ impl AppDatabase {
                 created_at,
                 updated_at,
             ) = row?;
-            let owner = owner_from_columns(&owner_kind, &owner_id)
-                .map_err(DatabaseError::InvalidData)?;
+            let owner =
+                owner_from_columns(&owner_kind, &owner_id).map_err(DatabaseError::InvalidData)?;
             instances.push(BrowserInstanceRow {
                 id,
                 owner,
@@ -476,12 +476,7 @@ impl AppDatabase {
         let url = persisted_address(&tab.url);
         transaction.execute(
             "UPDATE browser_tabs SET title = ?2, url = ?3, updated_at = ?4 WHERE id = ?1",
-            params![
-                tab.id,
-                tab.title,
-                url,
-                i64::from(tab.updated_at),
-            ],
+            params![tab.id, tab.title, url, i64::from(tab.updated_at),],
         )?;
         transaction.execute(
             "UPDATE browser_instances SET updated_at = ?2 WHERE id = ?1",
@@ -533,10 +528,7 @@ impl AppDatabase {
                    ORDER BY visited_at DESC, visit_order DESC, url ASC
                    LIMIT ?2
                )",
-            params![
-                profile_key,
-                i64::from(MAX_BROWSER_HISTORY_ENTRIES),
-            ],
+            params![profile_key, i64::from(MAX_BROWSER_HISTORY_ENTRIES),],
         )?;
         transaction.commit()?;
         Ok(())
@@ -598,7 +590,11 @@ impl AppDatabase {
         Ok(entries)
     }
 
-    pub fn delete_browser_history(&self, profile_key: &str, url: &str) -> Result<(), DatabaseError> {
+    pub fn delete_browser_history(
+        &self,
+        profile_key: &str,
+        url: &str,
+    ) -> Result<(), DatabaseError> {
         validate_history_profile_key(profile_key)?;
         let url = history_address(url).ok_or_else(|| {
             DatabaseError::InvalidData("invalid browser history address".to_owned())

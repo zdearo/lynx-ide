@@ -263,7 +263,10 @@ fn release_context(state: &mut State, profile_key: &str) -> Option<RequestContex
         None => false,
     };
     if remove {
-        state.contexts.remove(profile_key).map(|entry| entry.context)
+        state
+            .contexts
+            .remove(profile_key)
+            .map(|entry| entry.context)
     } else {
         None
     }
@@ -383,6 +386,7 @@ pub fn pages_closed() -> bool {
 /// Releases any request contexts still held before CEF shuts down, so it can flush profile
 /// preferences and cookies. Profiles on disk are never removed.
 pub fn release_contexts() {
+    crate::downloads::forget_all();
     let contexts: Vec<RequestContext> = with_state(|state| {
         state
             .contexts
@@ -427,6 +431,8 @@ fn release_slot(slot: u8) {
 fn command_description(command: &PageCommand) -> String {
     match command {
         PageCommand::Find { .. } => "Find { text: <redacted> }".to_owned(),
+        PageCommand::ArmDownload { .. } => "ArmDownload { <redacted> }".to_owned(),
+        PageCommand::CancelDownload { .. } => "CancelDownload { <redacted> }".to_owned(),
         _ => format!("{command:?}"),
     }
 }
@@ -534,6 +540,23 @@ fn handle_page(page: PageId, command: PageCommand) {
         PageCommand::Focus { focused } => host.set_focus(i32::from(focused)),
         PageCommand::Cdp { id, method, params } => send_cdp(page, &host, id, &method, params),
         PageCommand::Edit { command } => edit(&browser, command),
+        PageCommand::ArmDownload {
+            token,
+            file_name,
+            directory,
+            allowed_sites,
+            max_bytes,
+            timeout_ms,
+        } => crate::downloads::arm(
+            page,
+            token,
+            file_name,
+            directory,
+            allowed_sites,
+            max_bytes,
+            timeout_ms,
+        ),
+        PageCommand::CancelDownload { token } => crate::downloads::cancel(page, &token),
         input_command => input::apply(&host, input_command),
     }
 }
@@ -625,6 +648,7 @@ const FORWARDED_EVENTS: &[&str] = &[
     "Log.entryAdded",
     "Network.requestWillBeSent",
     "Network.responseReceived",
+    "Network.loadingFinished",
     "Network.loadingFailed",
     "Page.frameNavigated",
 ];
@@ -755,19 +779,73 @@ wrap_download_handler! {
     }
 
     impl DownloadHandler {
-        // Nothing is saved to the person's disk on a page's say-so.
+        // Only a download armed by an explicit tool call may proceed; everything else is still
+        // saved nowhere and reported to the person as blocked.
         fn can_download(
             &self,
             _browser: Option<&mut Browser>,
             url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> std::os::raw::c_int {
+            let address = url.map(ToString::to_string).unwrap_or_default();
+            if crate::downloads::can_download(self.page, &address) {
+                return 1;
+            }
             notice(
                 self.page,
                 NoticeKind::Download,
                 format!("A download from {} was blocked.", quoted(url)),
             );
             0
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> std::os::raw::c_int {
+            let Some(item) = download_item else {
+                return 1;
+            };
+            let item_id = item.id();
+            let url = item.url();
+            let original = item.original_url();
+            crate::downloads::before_download(
+                self.page,
+                item_id,
+                Some(&CefString::from(&url)),
+                Some(&CefString::from(&original)),
+                callback,
+            );
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let item_id = item.id();
+            let url = item.url();
+            let original = item.original_url();
+            crate::downloads::updated(
+                self.page,
+                item_id,
+                Some(&CefString::from(&url)),
+                Some(&CefString::from(&original)),
+                item.received_bytes(),
+                item.total_bytes(),
+                item.is_complete() == 1,
+                item.is_canceled() == 1,
+                item.is_interrupted() == 1,
+                callback,
+            );
         }
     }
 }
@@ -897,6 +975,7 @@ wrap_life_span_handler! {
                 let (removed, released) = remove_page(state, page_id);
                 (page_id, removed, released)
             });
+            crate::downloads::forget_page(page_id);
             drop(released);
             if removed.is_some() {
                 emit(FromHost::PageClosed { page: page_id });

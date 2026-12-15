@@ -104,13 +104,11 @@ impl BotBridge {
         arguments: &Value,
         ask: bool,
     ) -> Result<String, String> {
-        let definitions = if session
-            .parse::<SessionKey>()
-            .is_ok_and(|s| s.is_trigger_thread())
-        {
+        let key = session.parse::<SessionKey>().ok();
+        let definitions = if key.as_ref().is_some_and(SessionKey::is_trigger_thread) {
             super::bot_trigger_runtime::definitions()
         } else {
-            bot_tools::definitions()
+            bot_tools::definitions_for(key.as_ref())
         };
         if !arguments.is_object()
             || !definitions

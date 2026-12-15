@@ -141,6 +141,10 @@ export const commands = {
 	botsThreadRename: (id: string, thread: string, title: string) => typedError<ThreadSummary, IpcError>(__TAURI_INVOKE("bots_thread_rename", { id, thread, title })),
 	/**  Removes a thread with its conversation. Refused while the bot is answering. */
 	botsThreadDelete: (id: string, thread: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_thread_delete", { id, thread })),
+	/**  The tab view of a bot thread. */
+	botsTabView: (bot: string, thread: string) => typedError<BotTabView, IpcError>(__TAURI_INVOKE("bots_tab_view", { bot, thread })),
+	/**  The person's choice on a bot thread's tab. */
+	botsTabAct: (bot: string, thread: string, choice: BotTabChoice) => typedError<BotTabOutcome, IpcError>(__TAURI_INVOKE("bots_tab_act", { bot, thread, choice })),
 	/**  Stops the answer a bot is writing in a thread. What it had written stays there, marked as stopped. */
 	botsStop: (id: string, thread: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_stop", { id, thread })),
 	/**  The turns of a bot's thread that are not finished, oldest first: queued, running, or interrupted. */
@@ -297,6 +301,24 @@ export const commands = {
 	 *  with `false` the live page is created and selected in the registry only.
 	 */
 	browserTabOpen: (tabId: string, show: boolean) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_tab_open", { tabId, show })),
+	/**
+	 *  Reopens the most recently closed tab of an instance in its original profile, selected and
+	 *  with a fresh live page. Returns null when that instance has no closed tab to reopen.
+	 */
+	browserTabReopen: (instanceId: string) => typedError<{
+	id: string,
+	instanceId: string,
+	position: number,
+	title: string,
+	url: string,
+	/**  The live engine page bound to this tab in the current run, if it has been opened. */
+	page: number | null,
+	selected: boolean,
+	/**  Whether the live page is the owner's active agent tab in this run. */
+	agentPage: boolean,
+	createdAt: number,
+	updatedAt: number,
+} | null, IpcError>(__TAURI_INVOKE("browser_tab_reopen", { instanceId })),
 	/**  Selects a tab, lazily restoring and showing its page (legacy single-page view). */
 	browserTabSelect: (tabId: string) => typedError<BrowserTabState, IpcError>(__TAURI_INVOKE("browser_tab_select", { tabId })),
 	browserTabRename: (tabId: string, title: string) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_rename", { tabId, title })),
@@ -310,9 +332,17 @@ export const commands = {
 	browserTabSplit: (tabId: string, title: string | null, profileId: string | null) => typedError<BrowserInstanceInfo, IpcError>(__TAURI_INVOKE("browser_tab_split", { tabId, title, profileId })),
 	/**
 	 *  Duplicates a logical tab in the same instance. The duplicate restores lazily: no live page,
-	 *  cookies, form values, recordings or control state are copied.
+	 *  cookies, form values or control state are copied.
 	 */
 	browserTabDuplicate: (tabId: string) => typedError<BrowserTabInfo, IpcError>(__TAURI_INVOKE("browser_tab_duplicate", { tabId })),
+	/**
+	 *  Shares one tab with a real member of the same worktree's team. The person is the authority
+	 *  here; the agent-side tool additionally requires the caller to be that team's orchestrator.
+	 */
+	browserTabShare: (tabId: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_tab_share", { tabId, memberId })),
+	browserTabRevoke: (tabId: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_tab_revoke", { tabId, memberId })),
+	/**  The members a tab is shared with right now, so the interface can show each tab's assignments. */
+	browserTabSharedWith: (tabId: string) => typedError<string[], IpcError>(__TAURI_INVOKE("browser_tab_shared_with", { tabId })),
 	/**  Navigates one explicit page, without touching the global shown page. */
 	browserPageNavigate: (page: number, url: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_navigate", { page, url })),
 	browserPageBack: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_back", { page })),
@@ -324,28 +354,19 @@ export const commands = {
 	browserPageStopFind: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_stop_find", { page })),
 	browserPageSetZoom: (page: number, percent: number | null) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_set_zoom", { page, percent })),
 	browserPageSetMuted: (page: number, muted: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_set_muted", { page, muted })),
+	/**  Drops an agent's explicit viewport on one page, so it follows the person's surface canvas again. */
+	browserPageClearViewport: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_clear_viewport", { page })),
+	browserHistoryList: (instanceId: string, query: string, limit: number) => typedError<BrowserHistoryEntry[], IpcError>(__TAURI_INVOKE("browser_history_list", { instanceId, query, limit })),
+	browserHistoryDelete: (instanceId: string, url: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_history_delete", { instanceId, url })),
+	browserHistoryClear: (instanceId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_history_clear", { instanceId })),
 	browserSurfaceView: (page: number, width: number, height: number, visible: boolean, fps: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_view", { page, width, height, visible, fps })),
 	browserSurfaceFrame: (page: number, after: number) => typedError<SurfaceFrameBytes, IpcError>(__TAURI_INVOKE("browser_surface_frame", { page, after })),
 	browserSurfaceInput: (page: number, input: SurfaceInput) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_input", { page, input })),
-	/**  Reads the recording of a tab. Fails when the tab is gone. */
-	browserPageRecordingState: (page: number) => typedError<RecordingState, IpcError>(__TAURI_INVOKE("browser_page_recording_state", { page })),
-	/**  Starts recording what the person does on the tab they hold. */
-	browserPageRecordingStart: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_start", { page })),
-	/**  Stops the recording: its steps become the draft to review. Nothing is saved yet. */
-	browserPageRecordingStop: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_stop", { page })),
-	/**  Drops the running recording and the draft. Nothing is kept. */
-	browserPageRecordingDiscard: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_recording_discard", { page })),
 	/**
 	 *  The person shares the page with the agent, so it may read the page again. Only the person's own
 	 *  action does this; nothing in the browser does it for them.
 	 */
 	browserPageShare: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_share", { page })),
-	/**
-	 *  Saves the reviewed steps of this tab as a skill. The bot is the one the tab belongs to, or the one
-	 *  the person chose for a worktree tab. Refuses to overwrite a skill of that name, and writes nothing
-	 *  outside the bots folder.
-	 */
-	browserPageRecordingSaveSkill: (page: number, bot: string | null, name: string, description: string, body: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("browser_page_recording_save_skill", { page, bot, name, description, body })),
 	/**  Stops the engine. The next open starts a new one, and every tab window closes with it. */
 	browserClose: () => typedError<null, IpcError>(__TAURI_INVOKE("browser_close")),
 	browserEngineStatus: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_status")),
@@ -945,6 +966,30 @@ export type BotSummary = {
 	team: string | null,
 };
 
+/**  The person's own choice on a bot thread's tab. The bot never sends one. */
+export type BotTabChoice = { kind: "resume" } | { kind: "linkNewTab"; page: number } | { kind: "discard" } | { kind: "authorizeTab"; page: number } | { kind: "settleUnknown"; callId: string; happened: boolean };
+
+/**  What the panel shows after a choice: the text the bot reads next, where there is one. */
+export type BotTabOutcome = {
+	noteForBot: string | null,
+};
+
+/**  What the panel shows of a bot thread's tab. */
+export type BotTabView = {
+	/**  The tab the thread uses, if it has one. */
+	tab: number | null,
+	/**  Where the thread's pause stands, when there is one. */
+	stage: Stage | null,
+	/**  The host the pause began on, when there is one. Never a path or a query. */
+	host: string | null,
+	/**  Actions whose result is unknown: the person says what happened to each. */
+	unknown: string[],
+	/**  The bot's tabs no thread has linked yet, which the person may give to this thread. */
+	candidates: number[],
+	/**  Whether the bot read the paused page after the person gave it back; false without a pause. */
+	readSinceReturn: boolean,
+};
+
 export type BotTriggerView = BotTriggerView_Serialize | BotTriggerView_Deserialize;
 
 export type BotTriggerView_Deserialize = {
@@ -1039,6 +1084,12 @@ export type BrowserConfig = {
 	agentAccess: AgentBrowserAccess,
 	/**  Sites agents may visit, each covering its subdomains. Empty means any site. */
 	allowedSites: string[],
+	/**  Whether an agent may evaluate scripts in a page. Off unless the person turns it on. */
+	agentEvaluate: boolean,
+	/**  Whether an agent may upload a file into a page. Off unless the person turns it on. */
+	agentUpload: boolean,
+	/**  Whether an agent may download a file from a page. Off unless the person turns it on. */
+	agentDownload: boolean,
 };
 
 /**  Sent when the person takes a tab from the agent, or gives it back. */
@@ -1050,6 +1101,14 @@ export type BrowserControlChanged = {
 /**  Sent while the engine downloads and unpacks. */
 export type BrowserEngineProgress = {
 	progress: EngineProgress,
+};
+
+/**  One persisted history row as the interface sees it. */
+export type BrowserHistoryEntry = {
+	url: string,
+	title: string,
+	visitedAt: number,
+	visits: number,
 };
 
 /**  One logical browser window/group of tabs, as the interface lists it. */
@@ -1088,6 +1147,11 @@ export type BrowserPageInfo = {
 	agentPage: boolean,
 	/**  Who may act on the tab now: the agent, or the person who took it over. */
 	holder: Holder,
+	/**
+	 *  Whether the agent may read the page now. It is false once the person typed, navigated or
+	 *  took the page, until the agent navigates to a page of its own or the person shares the page.
+	 */
+	agentReadsPage: boolean,
 };
 
 /**  Sent when the list of pages changes, for every owner. */
@@ -1169,10 +1233,24 @@ export type BrowserTabState = {
 	detached: boolean,
 	agent: string | null,
 	holder: Holder | null,
+	/**
+	 *  Whether the agent may read the page now. It is false once the person typed, navigated or
+	 *  took the page, until the agent navigates to a page of its own or the person shares the page.
+	 */
+	agentReadsPage: boolean,
 	agentPage: boolean,
 	open: boolean,
 	zoomPercent: number | null,
 	muted: boolean,
+	/**
+	 *  The explicit engine viewport a tool set for this tab. None means the engine follows the
+	 *  person's surface canvas.
+	 */
+	viewport: PageViewport | null,
+	/**  The worker session that created this tab, if it belongs to one. None for the person's tabs. */
+	ownerSessionId: string | null,
+	/**  The members this tab is shared with right now. */
+	sharedMemberIds: string[],
 };
 
 /**  Sent when one logical tab's live page state changes (or when it is opened/restored). */
@@ -1983,13 +2061,21 @@ export type OrchestrationConfig = {
  */
 export type OutputBytes = number[];
 
-export type PageOwner =
-/**  The person's private browser: no agent may use its pages. */
-{ kind: "personal" } |
-/**  A project's worktree: the pages its own terminals and agents open. */
-{ kind: "workspace"; worktreePath: string } |
-/**  A bot, which lives outside any project. */
-{ kind: "bot"; id: string };
+/**
+ *  Personal pages are private. Workspace pages belong to the launching worktree,
+ *  and bot pages belong to the bot independently of the project it uses.
+ */
+export type PageOwner = { kind: "personal" } | { kind: "workspace"; worktreePath: string } | { kind: "bot"; id: string };
+
+/**
+ *  An explicit engine viewport for one page, set by a tool instead of the person's surface canvas.
+ *  The engine keeps this size even while the surface canvas changes; the canvas scales the frames.
+ */
+export type PageViewport = {
+	width: number,
+	height: number,
+	deviceScaleFactor: number | null,
+};
 
 /**  A request the person can answer. Built only for the screen that answers it. */
 export type PendingView = {
@@ -2153,23 +2239,6 @@ export type QueryView = {
 	display: QueryDisplay,
 };
 
-/**  What the recording panel shows about a tab. */
-export type RecordingState = {
-	status: RecordingStatus,
-	/**  The steps of the last recording stopped, as Markdown for the person to review and edit. */
-	markdown: string | null,
-	/**
-	 *  Whether the agent may read this tab now. It is false once the person typed, navigated or took
-	 *  the tab, until the agent navigates to a page of its own or the person shares the page.
-	 */
-	agentReadsPage: boolean,
-	/**  The bot the tab belongs to, whose skills a draft from this tab goes to. None for a worktree tab. */
-	bot: string | null,
-};
-
-/**  Where a person's recording of a tab stands. */
-export type RecordingStatus = "idle" | "recording" | "draft";
-
 export type RemoteCheckout = {
 	path: string,
 	gitCommonDir: string,
@@ -2303,6 +2372,12 @@ export type ServerRule = {
 };
 
 export type SidebarIconKind = "project" | "host";
+
+/**
+ *  Where a pause stands. The stages a page id cannot survive (a closed tab, a new engine run, a lost
+ *  control) stay put until the person acts; the others follow the tab.
+ */
+export type Stage = "paused" | "returned" | "resumed" | "discarded" | "tabClosed" | "restarted" | "controlLost";
 
 /**  What became of a message the person sent: answered now, or waiting in the thread's queue. */
 export type Submitted = { status: "answered"; reply: BotReply } | { status: "queued" };

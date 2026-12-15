@@ -171,11 +171,7 @@ impl PageSurface {
 
     fn memory_bytes(&self) -> usize {
         self.reserved_bytes
-            .saturating_add(
-                self.pending
-                    .as_ref()
-                    .map_or(0, |frame| frame.pixels.len()),
-            )
+            .saturating_add(self.pending.as_ref().map_or(0, |frame| frame.pixels.len()))
             .saturating_add(
                 self.committed
                     .as_ref()
@@ -327,8 +323,7 @@ fn can_store(page: PageId, incoming: usize) -> bool {
         return false;
     }
     let (needed, clearable) = budget_usage(&map, page, incoming);
-    needed <= MAX_FRAME_MEMORY_BYTES
-        || needed.saturating_sub(clearable) <= MAX_FRAME_MEMORY_BYTES
+    needed <= MAX_FRAME_MEMORY_BYTES || needed.saturating_sub(clearable) <= MAX_FRAME_MEMORY_BYTES
 }
 
 fn store_raw(page: PageId, width: u32, height: u32, pixels: Vec<u8>) {
@@ -625,11 +620,7 @@ pub(crate) fn input_to_command(page: PageId, input: &SurfaceInput) -> Option<Pag
                 return None;
             }
             Some(PageCommand::Key {
-                kind: if *pressed {
-                    KeyKind::Down
-                } else {
-                    KeyKind::Up
-                },
+                kind: if *pressed { KeyKind::Down } else { KeyKind::Up },
                 windows_code,
                 native_code: windows_code,
                 modifiers: protocol_modifiers(*modifiers),

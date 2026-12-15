@@ -5,14 +5,8 @@
 //! Lynx; the person says whether it happened, and only then can the bot try again. Nothing kept here is the
 //! typed text, the page, or the address's path.
 
-// The ledger is used through the tab routes, which are not registered with IPC yet.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the ledger is used through the tab routes, which are not registered with IPC yet"
-    )
-)]
+// The ledger is used through the bots' browser route.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::fs;
 use std::io::ErrorKind;

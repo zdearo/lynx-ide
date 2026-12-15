@@ -67,6 +67,10 @@ Typical flow:
 
 Main tools: `lynx_member_add`, `lynx_worker_start`, `lynx_ask`, `lynx_assign`, `lynx_check`, `lynx_worker_land`. A worker only reports (`lynx_report`), asks teammates (`lynx_member_ask`) and uses notes; it never orchestrates. There is no limit on workers, time or cost: you decide.
 
+### Browser tabs in the Team
+
+An orchestrator can share a worktree tab that its own session created with another real member of the same worktree's Team using `browser_tab_share` (`tabId`, `memberId`) and take it back with `browser_tab_revoke` (`tabId`, `memberId`). The person can also share and revoke from the tab's **Share tab** menu without the agent. The member the tab is shared with can list, select or use it by `tabId`, but cannot close it, duplicate it, close its browser, share it or revoke a share. Revoking, ending a session or closing the tab removes access at once; the tab still belongs to its original owner. Personal and bot tabs are outside this sharing. Details, arguments and limits in [Browser](../workspace/browser.md).
+
 Each worker's state in the **Workers** panel: Waiting, Running, Needs you, Turn ended (no report), Done, Failed and Stopped.
 
 ## Questions between members

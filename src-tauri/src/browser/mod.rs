@@ -19,8 +19,6 @@ pub(crate) use browser_service::surface;
 mod browser_state;
 #[cfg(any(target_os = "linux", windows))]
 mod click_counter;
-mod demonstration;
-mod demonstration_skill;
 mod detached_window;
 pub mod engine_commands;
 mod engine_files;
@@ -33,7 +31,6 @@ mod key_codes;
 mod key_names;
 #[cfg(target_os = "linux")]
 mod native_view;
-pub mod recording_commands;
 #[cfg(windows)]
 mod windows_view;
 
@@ -47,6 +44,7 @@ mod overlay_renderer;
 mod page_control;
 mod page_log;
 mod page_owner;
+pub mod page_share_commands;
 mod page_snapshot;
 mod page_thumbnail;
 mod web_address;

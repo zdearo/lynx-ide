@@ -1,5 +1,7 @@
 import {
+  ArrowCounterClockwiseIcon,
   CheckIcon,
+  ClockCounterClockwiseIcon,
   CopyIcon,
   CrosshairIcon,
   GlobeSimpleIcon,
@@ -101,7 +103,9 @@ function StatusMark({ status }: { status: BrowserCardStatus }) {
 export interface BrowserCardProps {
   card: BrowserHubCardInfo;
   onOpen: (instance: BrowserInstanceInfo, tabId?: string | null) => void;
-  onReveal: (instance: BrowserInstanceInfo) => void;
+  onReveal: (instance: BrowserInstanceInfo, tabId?: string | null) => void;
+  onReopen: (instance: BrowserInstanceInfo) => void;
+  onHistory: (instance: BrowserInstanceInfo) => void;
   onRename: (instance: BrowserInstanceInfo) => void;
   onDuplicate: (instance: BrowserInstanceInfo) => void;
   onClose: (instance: BrowserInstanceInfo) => void;
@@ -111,6 +115,8 @@ export function BrowserCard({
   card,
   onOpen,
   onReveal,
+  onReopen,
+  onHistory,
   onRename,
   onDuplicate,
   onClose,
@@ -148,10 +154,13 @@ export function BrowserCard({
   const harness =
     status.agent !== null && isHarnessId(status.agent) ? status.agent : null;
   const showAgentTab = status.kind !== "working" && status.agentPage;
+  const sharedCount = selectedState?.sharedMemberIds.length ?? 0;
+  const workerOwned = selectedState?.ownerSessionId != null;
   const profileLabel =
     instance.profileId !== DEFAULT_BROWSER_PROFILE_ID
       ? copy.card.profile(instance.profileId)
       : null;
+  const revealTabId = directTabId ?? selectedTab?.id ?? null;
 
   return (
     <li className="min-w-0">
@@ -228,6 +237,18 @@ export function BrowserCard({
                 <span className="min-w-0 truncate">{copy.card.agentTab}</span>
               </span>
             )}
+            {workerOwned && (
+              <span className="inline-flex min-w-0 items-center rounded-sm bg-muted px-1.5 py-px text-meta">
+                <span className="truncate">{copy.card.workerOwned}</span>
+              </span>
+            )}
+            {sharedCount > 0 && (
+              <span className="inline-flex min-w-0 items-center rounded-sm bg-muted px-1.5 py-px text-meta">
+                <span className="truncate">
+                  {copy.card.shared(sharedCount)}
+                </span>
+              </span>
+            )}
             {status.holderPerson && (
               <span className="inline-flex min-w-0 items-center rounded-sm bg-muted px-1.5 py-px text-meta text-foreground">
                 <span className="truncate">
@@ -291,6 +312,16 @@ export function BrowserCard({
                                 {copy.card.agentTab}
                               </span>
                             )}
+                            {tab.workerOwned && (
+                              <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-meta">
+                                {copy.card.workerOwned}
+                              </span>
+                            )}
+                            {tab.sharedCount > 0 && (
+                              <span className="shrink-0 rounded-sm bg-muted px-1 py-px text-meta">
+                                {copy.card.shared(tab.sharedCount)}
+                              </span>
+                            )}
                             {tab.detached && (
                               <span className="shrink-0">
                                 {copy.card.status.detached}
@@ -313,8 +344,18 @@ export function BrowserCard({
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               )}
-              {owner.revealPath !== null && (
-                <DropdownMenuItem onSelect={() => onReveal(instance)}>
+              <DropdownMenuItem onSelect={() => onReopen(instance)}>
+                <ArrowCounterClockwiseIcon aria-hidden="true" />
+                {copy.card.menu.reopen}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onHistory(instance)}>
+                <ClockCounterClockwiseIcon aria-hidden="true" />
+                {copy.card.menu.history}
+              </DropdownMenuItem>
+              {owner.revealPath !== null && revealTabId !== null && (
+                <DropdownMenuItem
+                  onSelect={() => onReveal(instance, revealTabId)}
+                >
                   <CrosshairIcon aria-hidden="true" />
                   {copy.card.menu.reveal}
                 </DropdownMenuItem>

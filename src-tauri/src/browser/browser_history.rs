@@ -92,5 +92,7 @@ fn title_looks_private(title: &str) -> bool {
         "bearer ",
         "credit card",
     ];
-    CREDENTIAL_MARKERS.iter().any(|marker| lower.contains(marker))
+    CREDENTIAL_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
 }

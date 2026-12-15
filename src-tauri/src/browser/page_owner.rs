@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Personal pages are private. Workspace pages belong to the launching worktree,
+/// and bot pages belong to the bot independently of the project it uses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(
     tag = "kind",
@@ -15,11 +17,8 @@ use specta::Type;
     rename_all_fields = "camelCase"
 )]
 pub enum PageOwner {
-    /// The person's private browser: no agent may use its pages.
     Personal,
-    /// A project's worktree: the pages its own terminals and agents open.
     Workspace { worktree_path: String },
-    /// A bot, which lives outside any project.
     Bot { id: String },
 }
 

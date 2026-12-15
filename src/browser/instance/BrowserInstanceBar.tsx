@@ -14,9 +14,15 @@ import {
   SpeakerHighIcon,
   SpeakerSlashIcon,
   SparkleIcon,
+  UsersThreeIcon,
 } from "@phosphor-icons/react";
 
 import type { BrowserInstanceInfo, BrowserTabState } from "@/bindings";
+import {
+  browserOwnerMember,
+  browserSharedMembers,
+  type BrowserShareMember,
+} from "@/browser/registry/browser-sharing";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import {
   CaretRightIcon,
@@ -40,6 +46,7 @@ import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/platform-shortcuts";
 import { browserInstanceCopy } from "@/ui-copy/browser-instance";
 
+import { BrowserTabShareMenu } from "./BrowserTabShareMenu";
 import {
   BROWSER_VIEWPORT_LIST,
   BROWSER_ZOOM_MAX,
@@ -72,7 +79,10 @@ export interface BrowserInstanceBarProps {
   onActivate: () => void;
   onViewportPreset: (preset: BrowserViewportPreset) => void;
   canAssignAgent?: boolean;
+  profileId?: string;
+  shareMembers?: readonly BrowserShareMember[];
   onFind?: () => void;
+  onCloseTab?: () => void;
 }
 
 export function BrowserInstanceBar({
@@ -85,7 +95,10 @@ export function BrowserInstanceBar({
   onActivate,
   onViewportPreset,
   canAssignAgent = true,
+  profileId = "default",
+  shareMembers = [],
   onFind,
+  onCloseTab,
 }: BrowserInstanceBarProps) {
   const [typed, setTyped] = useState<string | null>(null);
   const composingRef = useRef(false);
@@ -112,8 +125,22 @@ export function BrowserInstanceBar({
   const agentHarness = agent && isHarnessId(agent) ? agent : null;
   const zoomPercent = clampBrowserZoom(matchingState?.zoomPercent ?? 100);
   const muted = matchingState?.muted === true;
+  const ownerMember = browserOwnerMember(matchingState, shareMembers);
+  const ownerHarnessValue = ownerMember?.harness ?? null;
+  const ownerHarness =
+    ownerHarnessValue !== null && isHarnessId(ownerHarnessValue)
+      ? ownerHarnessValue
+      : null;
+  const sharedMembers = browserSharedMembers(matchingState, shareMembers);
+  const sharedCount = matchingState?.sharedMemberIds.length ?? 0;
+  const agentViewport = matchingState?.viewport ?? null;
+  const canShare =
+    tab !== null &&
+    matchingState?.owner.kind === "workspace" &&
+    actions.shareTab !== undefined &&
+    actions.revokeTab !== undefined;
 
-  const fire = (result: BrowserInstanceActionResult) => {
+  const fire = (result: BrowserInstanceActionResult | undefined) => {
     if (result && typeof result.then === "function") {
       void Promise.resolve(result).catch(() => {});
     }
@@ -136,6 +163,7 @@ export function BrowserInstanceBar({
     <div
       role="toolbar"
       aria-label={copy.bar.label}
+      data-browser-profile={profileId}
       className="flex h-9 shrink-0 items-center gap-0.5 border-b border-hairline bg-sidebar px-1.5"
     >
       <TooltipIconButton
@@ -237,6 +265,49 @@ export function BrowserInstanceBar({
           autoComplete="off"
         />
       </form>
+      {profileId !== "default" && (
+        <span
+          data-browser-profile-label={profileId}
+          title={copy.profile(profileId)}
+          className="flex h-6 max-w-24 min-w-0 shrink items-center rounded-md bg-muted px-1.5 font-mono text-meta text-muted-foreground"
+        >
+          <span className="min-w-0 truncate">{copy.profile(profileId)}</span>
+        </span>
+      )}
+      {ownerMember !== null && (
+        <span
+          data-browser-owner-member={ownerMember.id}
+          aria-label={copy.sharing.ownedBy(ownerMember.role)}
+          title={copy.sharing.ownedBy(ownerMember.role)}
+          className="flex h-6 max-w-28 min-w-0 shrink items-center gap-1.5 rounded-md bg-agent/15 px-2 text-meta text-foreground"
+        >
+          {ownerHarness !== null ? (
+            <AgentBrandIcon
+              harness={ownerHarness}
+              aria-hidden="true"
+              className="size-3 shrink-0"
+            />
+          ) : (
+            <UsersThreeIcon aria-hidden="true" className="size-3 shrink-0" />
+          )}
+          <span className="min-w-0 truncate">{ownerMember.role}</span>
+        </span>
+      )}
+      {sharedCount > 0 && (
+        <span
+          data-browser-shared-members={sharedMembers
+            .map((member) => member.id)
+            .join(",")}
+          aria-label={copy.sharing.sharedWithRoles(
+            sharedMembers.map((member) => member.role).join(", "),
+          )}
+          title={sharedMembers.map((member) => member.role).join(", ")}
+          className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted px-1.5 text-meta text-muted-foreground"
+        >
+          <UsersThreeIcon aria-hidden="true" className="size-3" />
+          <span className="tabular-nums">{sharedCount}</span>
+        </span>
+      )}
       {showAgent && (
         <span
           title={
@@ -297,6 +368,16 @@ export function BrowserInstanceBar({
           </TooltipIconButton>
         </>
       )}
+      {canShare && tab !== null && matchingState !== null && (
+        <BrowserTabShareMenu
+          tab={tab}
+          owner={matchingState.owner}
+          state={matchingState}
+          members={shareMembers}
+          actions={actions}
+          onActivate={onActivate}
+        />
+      )}
       {matchingState?.detached ? (
         <TooltipIconButton
           label={copy.bar.attach}
@@ -324,11 +405,39 @@ export function BrowserInstanceBar({
       )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <TooltipIconButton label={copy.viewport.label}>
+          <TooltipIconButton
+            label={copy.viewport.label}
+            data-browser-viewport-override={
+              agentViewport !== null ? "true" : undefined
+            }
+            className={cn(agentViewport !== null && "text-agent")}
+          >
             <MonitorIcon />
           </TooltipIconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-48">
+          {agentViewport !== null && (
+            <>
+              <DropdownMenuLabel className="tabular-nums">
+                {copy.viewport.agent(
+                  agentViewport.width,
+                  agentViewport.height,
+                  agentViewport.deviceScaleFactor ?? 1,
+                )}
+              </DropdownMenuLabel>
+              <DropdownMenuItem
+                disabled={!canUsePage || actions.clearViewport === undefined}
+                onSelect={() => {
+                  if (page === null || !canUsePage) return;
+                  activateThen(() => fire(actions.clearViewport?.(page)));
+                }}
+              >
+                {copy.viewport.followCanvas}
+                <span className="sr-only">{copy.viewport.clearAgent}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
           {BROWSER_VIEWPORT_LIST.map((preset) => (
             <DropdownMenuItem
               key={preset}
@@ -344,6 +453,24 @@ export function BrowserInstanceBar({
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+      {agentViewport !== null && (
+        <span
+          role="status"
+          data-browser-viewport=""
+          title={copy.viewport.agent(
+            agentViewport.width,
+            agentViewport.height,
+            agentViewport.deviceScaleFactor ?? 1,
+          )}
+          className="flex h-6 shrink-0 items-center rounded-md bg-agent/15 px-1.5 font-mono text-meta text-foreground tabular-nums"
+        >
+          {copy.viewport.agentCompact(
+            agentViewport.width,
+            agentViewport.height,
+            agentViewport.deviceScaleFactor ?? 1,
+          )}
+        </span>
+      )}
       {canUsePage && muted && (
         <span
           role="status"
@@ -476,6 +603,17 @@ export function BrowserInstanceBar({
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      {onCloseTab && (
+        <TooltipIconButton
+          label={copy.tabs.close(tab?.title || copy.tabs.untitled)}
+          shortcut={copy.shortcuts.closeTab(mac)}
+          aria-keyshortcuts="Control+W Meta+W"
+          className="shrink-0"
+          onClick={onCloseTab}
+        >
+          <XIcon />
+        </TooltipIconButton>
+      )}
     </div>
   );
 }

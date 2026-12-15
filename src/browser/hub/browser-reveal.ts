@@ -10,12 +10,13 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 export interface BrowserRevealPending {
   worktreePath: string;
   instanceId: string;
+  tabId?: string;
 }
 
 interface BrowserRevealState {
   /** Set by the gallery; the canvas consumes it when the worktree and its node are ready. */
   pending: BrowserRevealPending | null;
-  reveal: (worktreePath: string, instanceId: string) => void;
+  reveal: (worktreePath: string, instanceId: string, tabId?: string) => void;
   clear: (instanceId: string) => void;
 }
 
@@ -34,8 +35,13 @@ function isWideLayout(): boolean {
 export const useBrowserReveal = create<BrowserRevealState>((set, get) => ({
   pending: null,
 
-  reveal(worktreePath, instanceId) {
-    set({ pending: { worktreePath, instanceId } });
+  reveal(worktreePath, instanceId, tabId) {
+    set({
+      pending:
+        tabId === undefined
+          ? { worktreePath, instanceId }
+          : { worktreePath, instanceId, tabId },
+    });
     useWorkspaceStore.getState().selectWorktree(worktreePath);
     useEditorStore.getState().show(worktreePath, null);
     useBrowserStore.getState().setOpen(false);

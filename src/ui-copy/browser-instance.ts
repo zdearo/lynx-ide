@@ -62,6 +62,30 @@ export const browserInstanceCopy = {
         tablet: "Tablet · 768 × 1024",
         mobile: "Mobile · 390 × 844",
       },
+      agent: (width: number, height: number, scale: number) =>
+        `Agent viewport · ${width} × ${height} · ${scale}×`,
+      agentCompact: (width: number, height: number, scale: number) =>
+        scale === 1 ? `${width}×${height}` : `${width}×${height} @${scale}×`,
+      followCanvas: "Follow the canvas",
+      clearAgent: "Clear the agent viewport",
+    },
+    profile: (profileId: string) => `Profile · ${profileId}`,
+    sharing: {
+      action: "Share tab",
+      label: (title: string) => `Share ${title || "tab"}`,
+      owner: "Owner",
+      workerTab: "Worker's tab",
+      sharedCount: (count: number) =>
+        count === 1 ? "Shared with 1 member" : `Shared with ${count} members`,
+      ownedBy: (role: string) => `Owned by ${role}`,
+      noOwner: "No worker owns this tab",
+      sharedWith: "Shared with",
+      sharedWithRoles: (roles: string) => `Shared with ${roles}`,
+      shareWith: "Share with",
+      share: (role: string) => `Share with ${role}`,
+      revoke: (role: string) => `Revoke from ${role}`,
+      unknownMember: "Unknown team member",
+      empty: "No other team members in this worktree",
     },
     agent: {
       names: {

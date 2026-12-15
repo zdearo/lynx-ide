@@ -200,6 +200,12 @@ pub struct BrowserConfig {
     pub agent_access: AgentBrowserAccess,
     /// Sites agents may visit, each covering its subdomains. Empty means any site.
     pub allowed_sites: Vec<String>,
+    /// Whether an agent may evaluate scripts in a page. Off unless the person turns it on.
+    pub agent_evaluate: bool,
+    /// Whether an agent may upload a file into a page. Off unless the person turns it on.
+    pub agent_upload: bool,
+    /// Whether an agent may download a file from a page. Off unless the person turns it on.
+    pub agent_download: bool,
 }
 
 /// How the footer shows a plan's share: the percentage used, or what is left.
@@ -451,6 +457,9 @@ pub(super) const SETTINGS: &[Setting] = &[
         key: "browser.allowedSites",
         kind: Kind::Sites,
     },
+    flag("browser.agentEvaluate"),
+    flag("browser.agentUpload"),
+    flag("browser.agentDownload"),
     flag("usage.visible"),
     Setting {
         key: "usage.providers",
@@ -855,6 +864,9 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
         r#"["example.com"]"#,
         r#""example.com""#,
     ),
+    ("browser.agentEvaluate", "true", r#""no""#),
+    ("browser.agentUpload", "true", "1"),
+    ("browser.agentDownload", "true", r#""yes""#),
     ("usage.visible", "false", r#""no""#),
     ("usage.providers", r#"["codex"]"#, r#"["cursor"]"#),
     ("usage.showNames", "false", "1"),

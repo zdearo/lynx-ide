@@ -340,7 +340,23 @@ await session("?mock=full", 1600, 900, async (p) => {
 
   const handle = card.getByRole("button", { name: "Link note to a member" });
   await handle.dragTo(lead);
-  console.log("NOTE_GRAPHS", JSON.stringify(await p.evaluate(() => Array.from(document.querySelectorAll("[data-team-lines]")).map(el => { const r=el.getBoundingClientRect(); const cy=el._cyreg?.cy; return {rect:[r.x,r.y,r.width,r.height], visible:getComputedStyle(el).display!=="none", nodes:cy?.nodes().map(n=>n.id()), edges:cy?.edges().map(e=>e.id())}; }))));
+  console.log(
+    "NOTE_GRAPHS",
+    JSON.stringify(
+      await p.evaluate(() =>
+        Array.from(document.querySelectorAll("[data-team-lines]")).map((el) => {
+          const r = el.getBoundingClientRect();
+          const cy = el._cyreg?.cy;
+          return {
+            rect: [r.x, r.y, r.width, r.height],
+            visible: getComputedStyle(el).display !== "none",
+            nodes: cy?.nodes().map((n) => n.id()),
+            edges: cy?.edges().map((e) => e.id()),
+          };
+        }),
+      ),
+    ),
+  );
   await p.waitForFunction(() => {
     const surface = document.querySelector("[data-team-lines]");
     const edge = surface?._cyreg?.cy.getElementById("note:Review notes->lead");
@@ -486,7 +502,6 @@ await session("?mock=full", 1600, 900, async (p) => {
   await overwrite.click();
   await card.getByText("Keep my draft.", { exact: true }).waitFor();
 });
-
 
 await runQueuedSessions();
 console.log(results.join("\n"));

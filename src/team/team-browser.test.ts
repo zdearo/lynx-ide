@@ -8,6 +8,8 @@ import {
   resolveBrowserCorner,
   saveBrowserNodeLayout,
   workspaceBrowserInstances,
+  workspaceBrowserTabs,
+  resolveBrowserTabId,
 } from "./team-browser";
 
 const api = vi.hoisted(() => ({
@@ -57,6 +59,31 @@ test("workspace includes its agent browsers exactly once and excludes private, b
       "/first",
     ),
   ).toEqual([a]);
+});
+test("one node per tab survives selection changes and reveals a specific sibling", () => {
+  const instance = browser("one");
+  instance.tabs = ["dashboard", "docs", "saved"].map((id, position) => ({
+    id,
+    instanceId: instance.id,
+    position,
+    title: id,
+    url: "https://example.org/" + id,
+    page: position === 2 ? null : position + 1,
+    selected: position === 0,
+    agentPage: position === 1,
+    createdAt: 1,
+    updatedAt: 1,
+  }));
+  instance.selectedTabId = "dashboard";
+  const nodes = () =>
+    workspaceBrowserTabs([instance, instance, browser("empty")], "/first");
+  const ids = ["dashboard", "docs", "saved"];
+  expect(nodes().map((node) => node.id)).toEqual(ids);
+  expect(resolveBrowserTabId(instance, "docs")).toBe("docs");
+  instance.selectedTabId = "saved";
+  expect(resolveBrowserTabId(instance)).toBe("saved");
+  expect(nodes().map((node) => node.id)).toEqual(ids);
+  expect([...placeBrowserNodes(nodes(), {}, []).keys()]).toEqual(ids);
 });
 test("empty canvas creation requests just one reveal and leaves opening to the receiving canvas", async () => {
   const a = browser("one");

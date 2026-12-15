@@ -16,12 +16,22 @@ use super::agent_pointer::{Controller, CursorShape, Sweep};
 use super::agent_tool_definitions::Tool;
 use super::browser_error::BrowserError;
 use super::browser_service::BrowserService;
+use super::browser_service::surface;
 use super::key_names;
 use super::page_control::Holder;
 use super::page_log::Level;
 use super::page_owner::PageOwner;
 use super::page_snapshot::{RefTable, render};
 use super::web_address::normalize;
+
+#[path = "agent_diagnostics.rs"]
+mod agent_diagnostics;
+#[path = "agent_files.rs"]
+mod agent_files;
+#[path = "agent_interactions.rs"]
+mod agent_interactions;
+#[path = "agent_management.rs"]
+mod agent_management;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -35,6 +45,21 @@ const POLL: Duration = Duration::from_millis(250);
 pub trait AgentBrowserPolicy: Send + Sync + 'static {
     fn access(&self) -> AgentBrowserAccess;
     fn allowed_sites(&self) -> Vec<String>;
+
+    /// Whether the person lets an agent evaluate scripts in the page. Off unless turned on.
+    fn evaluate_allowed(&self) -> bool {
+        false
+    }
+
+    /// Whether the person lets an agent upload a file into the page. Off unless turned on.
+    fn upload_allowed(&self) -> bool {
+        false
+    }
+
+    /// Whether the person lets an agent download a file from the page. Off unless turned on.
+    fn download_allowed(&self) -> bool {
+        false
+    }
 }
 
 /// Where the interface hears that an agent is using the browser, so it can show the page.
@@ -127,8 +152,8 @@ impl AgentBrowser {
         }
     }
 
-    /// Runs one tool for the agent that is calling, on the page its owner uses. Blocks while the
-    /// page works, so call it off the async runtime.
+    /// Runs one tool for the agent that is calling: on the tab it names, otherwise on the page its
+    /// owner uses. Blocks while the page works, so call it off the async runtime.
     pub fn call(
         &self,
         caller: &Caller,
@@ -139,7 +164,16 @@ impl AgentBrowser {
         let tool =
             Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
         self.check_access(tool)?;
-        let page = self.service.page_for(owner)?;
+        // Managing browsers and tabs works on whole instances, never on one guessed page.
+        if tool.is_management() {
+            // Nothing here holds a page's turn, so the limits are read once more right before the
+            // call: a setting changed since the first check still applies.
+            self.check_access(tool)?;
+            return self.manage(caller, owner, tool, arguments);
+        }
+        // A page tool acts on the tab it names when it names one, otherwise on this session's tab.
+        tab_id_argument(arguments)?;
+        let page = self.resolve_tab(caller, owner, arguments)?;
         self.run_under_turn(caller, page, tool, name, arguments, |_, _| Ok(()), |_| {})
     }
 
@@ -158,6 +192,60 @@ impl AgentBrowser {
         let tool =
             Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
         self.check_access(tool)?;
+        // A private page is refused before anything else, whether or not a tabId was named.
+        let owner = self
+            .service
+            .owner_of(page)
+            .ok_or(BrowserError::NotRunning)?;
+        if owner.is_personal() {
+            return Err(BrowserError::PersonalPagePrivate.into());
+        }
+        // Management tools do not act on one page, but they still run under the page's turn and the
+        // caller's gate, so a bot thread whose access was just revoked cannot manage anything.
+        if tool.is_management() {
+            let turn = self.service.turn_of(page).ok_or(BrowserError::NotRunning)?;
+            let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let owner = self
+                .service
+                .owner_of(page)
+                .ok_or(BrowserError::NotRunning)?;
+            // Under the turn, read the limits again and refuse a private page, even though the
+            // management tools do not name one.
+            self.check_access(tool)?;
+            if owner.is_personal() {
+                return Err(BrowserError::PersonalPagePrivate.into());
+            }
+            before(&self.service, page)?;
+            // For a workspace session the already-resolved page must still belong to it. A refusal
+            // and the limit check right before acting are outcomes for the caller's gate, so they
+            // reach `after` too.
+            let revalidated = if matches!(owner, PageOwner::Workspace { .. }) {
+                self.revalidate_tab(caller, &owner, page)
+            } else {
+                Ok(())
+            };
+            let outcome = match revalidated.and_then(|()| self.check_access(tool)) {
+                Ok(()) => self.manage(caller, &owner, tool, arguments),
+                Err(failure) => Err(failure),
+            };
+            after(&outcome);
+            return outcome;
+        }
+        // A tabId in the arguments must agree with the page this call was routed to. It is never
+        // silently ignored, or a bot could act on one tab while naming another. Compare the stable
+        // id already bound to this page: resolving the named tab here would open or hydrate another
+        // tab before the gate. A divergence is refused before any callback runs.
+        if let Some(requested) = tab_id_argument(arguments)? {
+            let matches = self
+                .service
+                .tab_id_of_page(page)
+                .is_some_and(|bound| bound == requested);
+            if !matches {
+                return Err(ToolFailure::BadArguments(
+                    "tabId names a different tab than the one this call targets".to_owned(),
+                ));
+            }
+        }
         self.run_under_turn(caller, page, tool, name, arguments, before, after)
     }
 
@@ -168,8 +256,21 @@ impl AgentBrowser {
 
     fn check_access(&self, tool: Tool) -> Result<(), ToolFailure> {
         match self.policy.access() {
-            AgentBrowserAccess::Off => Err(Refusal::Off.into()),
-            AgentBrowserAccess::ReadOnly if tool.interacts() => Err(Refusal::ReadOnly.into()),
+            AgentBrowserAccess::Off => return Err(Refusal::Off.into()),
+            AgentBrowserAccess::ReadOnly if tool.interacts() => {
+                return Err(Refusal::ReadOnly.into());
+            }
+            _ => {}
+        }
+        // Each of these is its own opt-in, so one being on never turns another on.
+        match tool {
+            Tool::Evaluate if !self.policy.evaluate_allowed() => {
+                Err(Refusal::EvaluateNotAllowed.into())
+            }
+            Tool::Upload if !self.policy.upload_allowed() => Err(Refusal::UploadNotAllowed.into()),
+            Tool::Download if !self.policy.download_allowed() => {
+                Err(Refusal::DownloadNotAllowed.into())
+            }
             _ => Ok(()),
         }
     }
@@ -191,15 +292,40 @@ impl AgentBrowser {
         // One tool at a time on a page: two agents sharing it must not interleave their clicks.
         let turn = self.service.turn_of(page).ok_or(BrowserError::NotRunning)?;
         let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let owner = self
+            .service
+            .owner_of(page)
+            .ok_or(BrowserError::NotRunning)?;
+        // With the turn held, read the limits again: a setting changed while this call waited
+        // applies now. A private page is always refused, even when no tabId was named.
+        self.check_access(tool)?;
+        if owner.is_personal() {
+            return Err(BrowserError::PersonalPagePrivate.into());
+        }
         before(&self.service, page)?;
-        let call = PageCall {
-            service: Arc::clone(&self.service),
-            policy: Arc::clone(&self.policy),
-            activity: Arc::clone(&self.activity),
-            page,
-            refs: self.refs_of(page),
+        // Everything checked after the caller's gate is still an outcome that `after` records, so a
+        // revoked tab or a changed limit is reported as a refusal rather than lost. For a workspace
+        // session, the tab resolved before the turn must still be one this session may use: only the
+        // already-resolved page is checked, nothing is created, hydrated or resolved again.
+        let revalidated = if matches!(owner, PageOwner::Workspace { .. }) {
+            self.revalidate_tab(caller, &owner, page)
+        } else {
+            Ok(())
         };
-        let outcome = call.serve(caller, tool, name, arguments);
+        // Immediately before executing, after the caller's gate, read the limits once more.
+        let outcome = match revalidated.and_then(|()| self.check_access(tool)) {
+            Ok(()) => {
+                let call = PageCall {
+                    service: Arc::clone(&self.service),
+                    policy: Arc::clone(&self.policy),
+                    activity: Arc::clone(&self.activity),
+                    page,
+                    refs: self.refs_of(page),
+                };
+                call.serve(caller, tool, name, arguments)
+            }
+            Err(failure) => Err(failure),
+        };
         after(&outcome);
         outcome
     }
@@ -251,9 +377,10 @@ impl PageCall {
             // Moving to an element, typing, scrolling and choosing show themselves in the pointer.
             if shows_itself(tool) { "" } else { &label },
         );
-        // The interface shows what an agent does on the page the person sees; an agent's own page
-        // is not shown, so saying what it does there would be wrong.
-        if self.service.is_shown(self.page) {
+        // The interface shows what an agent does on any page it can see: the person's own page or a
+        // page on the team canvas. Several browser nodes can be on the canvas at once, so every such
+        // page reports its own activity, not only the one the person has selected.
+        if self.service.is_shown(self.page) || surface::wants_visible(self.page) {
             self.activity.used(&caller.name, self.page, name, &label);
         }
 
@@ -261,7 +388,7 @@ impl PageCall {
             .service
             .take_returned(self.page)
             .then(|| self.returned_notice());
-        let mut output = self.run(tool, arguments);
+        let mut output = self.dispatch(caller, tool, arguments);
         if let Some(notice) = returned {
             match &mut output {
                 Ok(output) => output.content.insert(0, Content::Text(notice)),
@@ -287,6 +414,32 @@ impl PageCall {
         output
     }
 
+    /// Sends a page tool to the module that owns it. The management tools were handled before a
+    /// page was chosen, so they never reach here.
+    fn dispatch(
+        &self,
+        caller: &Caller,
+        tool: Tool,
+        arguments: &Value,
+    ) -> Result<ToolOutput, ToolFailure> {
+        match tool {
+            Tool::Hover
+            | Tool::Drag
+            | Tool::DoubleClick
+            | Tool::RightClick
+            | Tool::FillForm
+            | Tool::Find => self.run_interaction(tool, arguments),
+            Tool::Evaluate
+            | Tool::Inspect
+            | Tool::NetworkDetails
+            | Tool::Performance
+            | Tool::Viewport
+            | Tool::ScreenshotElement => self.run_diagnostic(tool, arguments),
+            Tool::Upload | Tool::Download => self.run_file(tool, arguments, caller),
+            other => self.run(other, arguments),
+        }
+    }
+
     fn run(&self, tool: Tool, arguments: &Value) -> Result<ToolOutput, ToolFailure> {
         Ok(match tool {
             Tool::Snapshot => {
@@ -304,6 +457,38 @@ impl PageCall {
             Tool::SelectOption => self.select_option(arguments)?,
             Tool::Console => self.console(arguments)?,
             Tool::Network => self.network(arguments)?,
+            Tool::List
+            | Tool::Create
+            | Tool::Close
+            | Tool::TabList
+            | Tool::TabCreate
+            | Tool::TabClose
+            | Tool::TabSelect
+            | Tool::TabDuplicate
+            | Tool::TabShare
+            | Tool::TabRevoke => {
+                return Err(ToolFailure::BadArguments(
+                    "this tool works on browsers and tabs, not on one page".to_owned(),
+                ));
+            }
+            Tool::Hover
+            | Tool::Drag
+            | Tool::DoubleClick
+            | Tool::RightClick
+            | Tool::FillForm
+            | Tool::Find
+            | Tool::Upload
+            | Tool::Download
+            | Tool::Evaluate
+            | Tool::Inspect
+            | Tool::NetworkDetails
+            | Tool::Performance
+            | Tool::Viewport
+            | Tool::ScreenshotElement => {
+                return Err(ToolFailure::BadArguments(
+                    "this tool is run by its own module".to_owned(),
+                ));
+            }
         })
     }
 
@@ -350,6 +535,30 @@ impl PageCall {
             Tool::SelectOption => format!("Choosing \"{}\"", detail("value")),
             Tool::Console => "Reading the console".to_owned(),
             Tool::Network => "Checking the network".to_owned(),
+            Tool::List => "Listing browsers".to_owned(),
+            Tool::Create => "Opening a browser".to_owned(),
+            Tool::Close => "Closing a browser".to_owned(),
+            Tool::TabList => "Listing tabs".to_owned(),
+            Tool::TabCreate => "Opening a tab".to_owned(),
+            Tool::TabClose => "Closing a tab".to_owned(),
+            Tool::TabSelect => "Selecting a tab".to_owned(),
+            Tool::TabDuplicate => "Duplicating a tab".to_owned(),
+            Tool::TabShare => "Sharing a tab".to_owned(),
+            Tool::TabRevoke => "Taking back a shared tab".to_owned(),
+            Tool::Hover => format!("Hovering over {}", element("ref")),
+            Tool::Drag => format!("Dragging {} to {}", element("fromRef"), element("toRef")),
+            Tool::DoubleClick => format!("Double-clicking {}", element("ref")),
+            Tool::RightClick => format!("Right-clicking {}", element("ref")),
+            Tool::FillForm => "Filling the form".to_owned(),
+            Tool::Find => format!("Finding \"{}\"", detail("text")),
+            Tool::Upload => format!("Uploading a file to {}", element("ref")),
+            Tool::Download => format!("Downloading from {}", element("ref")),
+            Tool::Evaluate => "Running a script on the page".to_owned(),
+            Tool::Inspect => format!("Inspecting {}", element("ref")),
+            Tool::NetworkDetails => "Reading a network request".to_owned(),
+            Tool::Performance => "Measuring the page".to_owned(),
+            Tool::Viewport => "Resizing the page".to_owned(),
+            Tool::ScreenshotElement => format!("Taking a screenshot of {}", element("ref")),
         }
     }
 
@@ -862,6 +1071,18 @@ fn text_argument(arguments: &Value, name: &str) -> Result<String, ToolFailure> {
         .ok_or_else(|| ToolFailure::BadArguments(format!("{name} is required and must be text")))
 }
 
+/// The optional stable tab a page tool names. A null is the same as absent; anything but text is
+/// refused here, so a malformed id can never be mistaken for "this session's tab".
+fn tab_id_argument(arguments: &Value) -> Result<Option<&str>, ToolFailure> {
+    match arguments.get("tabId") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(tab_id)) => Ok(Some(tab_id.as_str())),
+        Some(_) => Err(ToolFailure::BadArguments(
+            "tabId must be text, from browser_tab_list".to_owned(),
+        )),
+    }
+}
+
 fn unknown_key() -> ToolFailure {
     ToolFailure::Failed("that key is not known".to_owned())
 }
@@ -877,7 +1098,15 @@ fn host_of(address: &str) -> String {
 fn shows_itself(tool: Tool) -> bool {
     matches!(
         tool,
-        Tool::Click | Tool::Type | Tool::Scroll | Tool::SelectOption
+        Tool::Click
+            | Tool::Type
+            | Tool::Scroll
+            | Tool::SelectOption
+            | Tool::Hover
+            | Tool::Drag
+            | Tool::DoubleClick
+            | Tool::RightClick
+            | Tool::FillForm
     )
 }
 
@@ -954,7 +1183,7 @@ mod tests {
     }
 
     /// No engine lives here; these tests stop before one would start.
-    fn service_without_engine() -> Arc<BrowserService> {
+    pub(super) fn service_without_engine() -> Arc<BrowserService> {
         Arc::new(BrowserService::new(
             std::env::temp_dir().join("lynx-no-engine"),
             Arc::new(Nowhere),
@@ -997,12 +1226,549 @@ mod tests {
         }
     }
 
+    fn team_browser(home: &std::path::Path) -> (AgentBrowser, PageOwner) {
+        team_browser_at(home, home)
+    }
+
+    fn team_browser_at(
+        home: &std::path::Path,
+        engine: &std::path::Path,
+    ) -> (AgentBrowser, PageOwner) {
+        let database =
+            Arc::new(crate::persistence::AppDatabase::open(&home.join("team.db")).unwrap());
+        let path = home.to_str().unwrap();
+        for (member, session, worktree) in [
+            ("lead", "s1", path),
+            ("worker", "s2", path),
+            ("other", "s3", path),
+            ("outside", "s4", "/different-worktree"),
+        ] {
+            database.lock().execute(
+                "INSERT INTO team_members (id,worktree,kind,role,harness,session_id,orchestrator,dispatch_state)
+                 VALUES (?1,?2,'agent',?1,'opencode',?3,?4,'running')",
+                rusqlite::params![member,worktree,session,member=="lead"],
+            ).unwrap();
+        }
+        let service = BrowserService::new(engine.into(), Arc::new(Nowhere), Arc::new(Nowhere))
+            .with_registry_database(database)
+            .unwrap();
+        let browser = AgentBrowser::new(
+            Arc::new(service),
+            Arc::new(Policy(
+                AgentBrowserAccess::Full,
+                vec!["allowed.test".into()],
+            )),
+            Arc::new(Silent),
+        );
+        (
+            browser,
+            PageOwner::Workspace {
+                worktree_path: path.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn explicit_session_selection_wins_over_the_workspace_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let default = service.put_test_page(owner.clone(), "https://allowed.test/default");
+        service.assign_agent_page(default).unwrap();
+        let mine = service.put_test_page(owner.clone(), "https://allowed.test/own");
+        let tab = service.tab_id_of_page(mine).unwrap();
+        service.bind_tab_owner(&tab, "s1");
+        service.bind_session_tab("s1", &tab);
+        assert_eq!(
+            browser.resolve_tab(&caller(), &owner, &json!({})).unwrap(),
+            mine
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a browser engine in an isolated LYNX_HOME"]
+    fn agent_management_drives_real_browsers() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = std::path::PathBuf::from(std::env::var_os("LYNX_HOME").unwrap());
+        let (browser, owner) = team_browser_at(dir.path(), &engine);
+        let lead = caller();
+        let worker = Caller {
+            session: "s2".into(),
+            ..caller()
+        };
+        let run = |who: &Caller, name: &str, args: Value| browser.call(who, &owner, name, &args);
+        let create = |name: &str, args: Value| {
+            let out = run(&lead, name, args).unwrap();
+            let Content::Text(body) = &out.content[0] else {
+                panic!("expected browser ids")
+            };
+            serde_json::from_str::<Value>(body).unwrap()
+        };
+        let first = create("browser_create", json!({}));
+        let second = create("browser_create", json!({}));
+        assert_ne!(first["instanceId"], second["instanceId"]);
+        let extra = create(
+            "browser_tab_create",
+            json!({"instanceId":first["instanceId"]}),
+        );
+        let target = json!({"tabId":extra["tabId"]});
+        let duplicate = create("browser_tab_duplicate", target.clone());
+        assert_ne!(extra["tabId"], duplicate["tabId"]);
+        run(&lead, "browser_tab_select", target.clone()).unwrap();
+        assert!(run(&worker, "browser_network", target.clone()).is_err());
+        let share = json!({"tabId":extra["tabId"],"memberId":"worker"});
+        run(&lead, "browser_tab_share", share.clone()).unwrap();
+        run(&worker, "browser_tab_select", target.clone()).unwrap();
+        run(&worker, "browser_network", json!({})).unwrap();
+        run(&lead, "browser_tab_revoke", share).unwrap();
+        assert!(run(&worker, "browser_network", target.clone()).is_err());
+        run(&lead, "browser_tab_close", target).unwrap();
+        for item in [first, second] {
+            run(
+                &lead,
+                "browser_close",
+                json!({"instanceId":item["instanceId"]}),
+            )
+            .unwrap();
+        }
+        assert!(browser.service().instance_list().is_empty());
+        browser.service().shutdown();
+    }
+
+    #[test]
+    fn router_denies_personal_pages_before_running_either_gate() {
+        let browser = tools(AgentBrowserAccess::Full);
+        let page = browser
+            .service()
+            .put_test_page(PageOwner::Personal, "https://private.test/");
+        for name in ["browser_list", "browser_network"] {
+            let result = browser.call_on_page(
+                &caller(),
+                page,
+                name,
+                &json!({}),
+                |_, _| panic!("private page reached the bot gate"),
+                |_| panic!("unexpected outcome"),
+            );
+            assert!(matches!(
+                result,
+                Err(ToolFailure::Browser(BrowserError::PersonalPagePrivate))
+            ));
+        }
+    }
+
+    #[test]
+    fn router_rechecks_policy_after_a_bot_gate_and_records_the_refusal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Switch(AtomicBool);
+        impl AgentBrowserPolicy for Switch {
+            fn access(&self) -> AgentBrowserAccess {
+                if self.0.load(Ordering::SeqCst) {
+                    AgentBrowserAccess::Off
+                } else {
+                    AgentBrowserAccess::Full
+                }
+            }
+            fn allowed_sites(&self) -> Vec<String> {
+                Vec::new()
+            }
+        }
+        let policy = Arc::new(Switch(AtomicBool::new(false)));
+        let browser = AgentBrowser::new(service_without_engine(), policy.clone(), Arc::new(Silent));
+        let page = agent_tab(browser.service(), "https://example.test/");
+        for name in ["browser_network", "browser_list"] {
+            policy.0.store(false, Ordering::SeqCst);
+            let mut recorded = false;
+            let result = browser.call_on_page(
+                &caller(),
+                page,
+                name,
+                &json!({}),
+                |_, _| {
+                    policy.0.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                |outcome| {
+                    recorded = matches!(outcome, Err(ToolFailure::Refused(Refusal::Off)));
+                },
+            );
+            assert!(
+                matches!(result, Err(ToolFailure::Refused(Refusal::Off))) && recorded,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn router_refuses_a_queued_action_if_the_grant_was_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let page = service.put_test_page(owner.clone(), "https://allowed.test/");
+        let tab = service.tab_id_of_page(page).unwrap();
+        service.grant_tab_access(&tab, "worker");
+        let worker = Caller {
+            session: "s2".into(),
+            ..caller()
+        };
+        let turn = service.turn_of(page).unwrap();
+        let held = turn.lock().unwrap();
+        let baseline = Arc::strong_count(&turn);
+        std::thread::scope(|scope| {
+            let queued = scope
+                .spawn(|| browser.call(&worker, &owner, "browser_network", &json!({"tabId":tab})));
+            // Resolving the page takes its own turn handle before waiting for our lock.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Arc::strong_count(&turn) == baseline
+                && Instant::now() < deadline
+                && !queued.is_finished()
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let waiting = Arc::strong_count(&turn) > baseline;
+            service.revoke_tab_access(&tab, "worker");
+            drop(held);
+            let outcome = queued.join().unwrap();
+            assert!(waiting, "the call did not queue: {outcome:?}");
+            assert!(outcome.is_err(), "{outcome:?}");
+        });
+    }
+
+    #[test]
+    fn router_rechecks_a_workspace_grant_after_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let page = service.put_test_page(owner.clone(), "https://allowed.test/");
+        let tab = service.tab_id_of_page(page).unwrap();
+        let user = Caller {
+            session: "s2".into(),
+            ..caller()
+        };
+        for name in ["browser_network", "browser_list"] {
+            service.grant_tab_access(&tab, "worker");
+            browser.revalidate_tab(&user, &owner, page).unwrap();
+            let mut recorded = false;
+            let result = browser.call_on_page(
+                &user,
+                page,
+                name,
+                &json!({}),
+                |service, _| {
+                    service.revoke_tab_access(&tab, "worker");
+                    Ok(())
+                },
+                |outcome| {
+                    recorded = outcome.is_err();
+                },
+            );
+            assert!(result.is_err() && recorded, "{name}");
+            assert_eq!(service.pages().len(), 1);
+        }
+    }
+
+    #[test]
+    fn router_rejects_a_mismatched_tab_without_opening_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let page = service.put_test_page(owner.clone(), "https://allowed.test/");
+        let target = service
+            .create_instance(owner, None, None, Some("https://allowed.test/other".into()))
+            .unwrap();
+        let tab = &target.tabs[0].id;
+        service.bind_tab_owner(tab, "s1");
+        let result = browser.call_on_page(
+            &caller(),
+            page,
+            "browser_network",
+            &json!({"tabId":tab}),
+            |_, _| panic!("wrong tab reached gate"),
+            |_| panic!("unexpected after"),
+        );
+        assert!(
+            matches!(result, Err(ToolFailure::BadArguments(_))),
+            "{result:?}"
+        );
+        assert_eq!(service.tab_state(tab).unwrap().page, None);
+    }
+
+    #[test]
+    fn agent_management_keeps_multiple_browsers_and_protects_human_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let instance = service
+                .create_instance(owner.clone(), None, None, None)
+                .unwrap();
+            service.bind_session_instance(&caller().session, &instance.id);
+            service.bind_tab_owner(&instance.tabs[0].id, &caller().session);
+            ids.push(instance.id);
+        }
+        let call = |name, args: Value| browser.call(&caller(), &owner, name, &args);
+        let listing = call("browser_list", json!({})).unwrap();
+        let Content::Text(text) = &listing.content[0] else {
+            panic!("missing list")
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["browsers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let human = service.create_tab(&ids[0], None, false).unwrap();
+        assert!(call("browser_tab_close", json!({"tabId":human.id})).is_err());
+        assert!(call("browser_close", json!({"instanceId":ids[0]})).is_err());
+        assert_eq!(service.tab_list(&ids[0]).unwrap().len(), 2);
+        assert!(service.tab_get(&human.id).is_ok());
+        call("browser_close", json!({"instanceId":ids[1]})).unwrap();
+        assert!(service.instance_get(&ids[1]).is_err());
+    }
+
+    #[test]
+    fn agent_management_allows_independent_takeover_without_promoting_a_global_agent_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        for (session, url) in [
+            ("s1", "https://allowed.test/one"),
+            ("s2", "https://allowed.test/two"),
+        ] {
+            let page = service.put_test_page(owner.clone(), url);
+            let tab = service.tab_id_of_page(page).unwrap();
+            service.bind_tab_owner(&tab, session);
+            assert!(service.tab_state(&tab).unwrap().agent_page);
+            assert_eq!(service.agent_page_of(&owner), None);
+            service.take_control(page).unwrap();
+            let who = Caller {
+                session: session.into(),
+                ..caller()
+            };
+            assert!(matches!(
+                browser.call(&who, &owner, "browser_snapshot", &json!({"tabId":tab})),
+                Err(ToolFailure::Refused(Refusal::PersonInControl))
+            ));
+            let listing = browser
+                .call(&who, &owner, "browser_list", &json!({}))
+                .unwrap();
+            let Content::Text(text) = &listing.content[0] else {
+                panic!("missing list")
+            };
+            assert!(!text.contains(url));
+            assert!(
+                browser
+                    .call(&who, &owner, "browser_tab_close", &json!({"tabId":tab}))
+                    .is_err()
+            );
+            service.hand_back(page).unwrap();
+            assert!(!service.tab_state(&tab).unwrap().agent_reads_page);
+        }
+    }
+
+    #[test]
+    fn a_replacement_session_requires_a_fresh_share_and_cleanup_survives_member_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let page = service.put_test_page(owner.clone(), "https://allowed.test/");
+        let tab = service.tab_id_of_page(page).unwrap();
+        service.bind_tab_owner(&tab, "s1");
+        service.grant_tab_access(&tab, "worker");
+        let state = service.tab_state(&tab).unwrap();
+        assert_eq!(state.owner_session_id.as_deref(), Some("s1"));
+        assert_eq!(state.shared_member_ids, ["worker"]);
+        let db = crate::persistence::AppDatabase::open(&dir.path().join("team.db")).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE team_members SET session_id='replacement' WHERE id='worker'",
+                [],
+            )
+            .unwrap();
+        let replacement = Caller {
+            session: "replacement".into(),
+            ..caller()
+        };
+        assert!(browser.revalidate_tab(&replacement, &owner, page).is_err());
+        assert!(
+            browser
+                .revalidate_tab(
+                    &Caller {
+                        session: "s2".into(),
+                        ..caller()
+                    },
+                    &owner,
+                    page
+                )
+                .is_err()
+        );
+        service.grant_tab_access(&tab, "worker");
+        service.forget_session("s2");
+        browser.revalidate_tab(&replacement, &owner, page).unwrap();
+        db.lock()
+            .execute("DELETE FROM team_members WHERE id='worker'", [])
+            .unwrap();
+        service.forget_session("replacement");
+        assert!(
+            service
+                .tab_state(&tab)
+                .unwrap()
+                .shared_member_ids
+                .is_empty()
+        );
+        service.take_control(page).unwrap();
+        service.forget_session("s1");
+        let state = service.tab_state(&tab).unwrap();
+        assert_eq!(state.owner_session_id, None);
+        assert!(!state.agent_page);
+        assert!(!state.agent_reads_page);
+        assert!(service.tab_get(&tab).is_ok());
+    }
+
+    #[test]
+    fn agent_management_rechecks_grants_and_only_revokes_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        let service = browser.service();
+        let page = service.put_test_page(owner.clone(), "https://allowed.test/");
+        let tab = service.tab_id_of_page(page).unwrap();
+        service.bind_tab_owner(&tab, "s1");
+        let worker = Caller {
+            session: "s2".into(),
+            ..caller()
+        };
+        let other = Caller {
+            session: "s3".into(),
+            ..caller()
+        };
+        let share = |who: &Caller, member: &str| {
+            browser.call(
+                who,
+                &owner,
+                "browser_tab_share",
+                &json!({"tabId":tab,"memberId":member}),
+            )
+        };
+        assert!(share(&caller(), "outside").is_err());
+        assert!(share(&worker, "other").is_err());
+        assert!(browser.revalidate_tab(&worker, &owner, page).is_err());
+        share(&caller(), "worker").unwrap();
+        share(&caller(), "other").unwrap();
+        for user in [&worker, &other] {
+            service.bind_session_tab(&user.session, &tab);
+            assert_eq!(browser.resolve_tab(user, &owner, &json!({})).unwrap(), page);
+            browser.revalidate_tab(user, &owner, page).unwrap();
+        }
+        browser
+            .call(
+                &caller(),
+                &owner,
+                "browser_tab_revoke",
+                &json!({"tabId":tab,"memberId":"worker"}),
+            )
+            .unwrap();
+        assert!(browser.revalidate_tab(&worker, &owner, page).is_err());
+        assert!(
+            browser
+                .resolve_tab(&worker, &owner, &json!({"tabId":tab}))
+                .is_err()
+        );
+        assert_eq!(service.session_tab("s2"), None);
+        assert_eq!(service.session_tab("s3").as_deref(), Some(tab.as_str()));
+        browser.revalidate_tab(&other, &owner, page).unwrap();
+        service.forget_session("s1");
+        assert!(browser.revalidate_tab(&other, &owner, page).is_err());
+    }
+
+    #[test]
+    fn denied_or_failed_creation_leaves_no_browser_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (browser, owner) = team_browser(dir.path());
+        for url in ["https://blocked.test/", "https://allowed.test/"] {
+            let error = browser
+                .call(&caller(), &owner, "browser_create", &json!({"url":url}))
+                .unwrap_err();
+            if url.contains("blocked") {
+                assert!(
+                    matches!(error, ToolFailure::Refused(Refusal::SiteNotAllowed(_))),
+                    "{error}"
+                );
+            } else {
+                assert!(matches!(error, ToolFailure::Browser(_)), "{error}");
+            }
+            assert!(
+                browser.service().instance_list().is_empty(),
+                "left a browser after failing to create {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_only_rejects_management_mutations_before_resolving_a_target() {
+        let browser = tools(AgentBrowserAccess::ReadOnly);
+        for name in [
+            "browser_create",
+            "browser_close",
+            "browser_tab_create",
+            "browser_tab_close",
+            "browser_tab_share",
+            "browser_tab_revoke",
+            "browser_viewport",
+        ] {
+            assert!(
+                matches!(
+                    browser.call(&caller(), &owner(), name, &json!({})),
+                    Err(ToolFailure::Refused(Refusal::ReadOnly))
+                ),
+                "{name}"
+            );
+        }
+        assert!(browser.service().instance_list().is_empty());
+    }
+
+    #[test]
+    fn personal_browsers_are_never_agent_targets() {
+        let browser = tools(AgentBrowserAccess::Full);
+        for name in [
+            "browser_list",
+            "browser_create",
+            "browser_snapshot",
+            "browser_tab_list",
+        ] {
+            assert!(
+                matches!(
+                    browser.call(&caller(), &PageOwner::Personal, name, &json!({})),
+                    Err(ToolFailure::Browser(BrowserError::PersonalPagePrivate))
+                ),
+                "{name}"
+            );
+        }
+        assert!(browser.service().instance_list().is_empty());
+    }
+
     #[test]
     fn an_unknown_tool_is_named_in_the_error() {
         let error = tools(AgentBrowserAccess::Full)
-            .call(&caller(), &owner(), "browser_evaluate", &json!({}))
+            .call(&caller(), &owner(), "browser_unknown", &json!({}))
             .unwrap_err();
-        assert_eq!(error.to_string(), "unknown tool browser_evaluate");
+        assert_eq!(error.to_string(), "unknown tool browser_unknown");
+    }
+
+    #[test]
+    fn full_access_alone_does_not_enable_scripts_or_file_transfers() {
+        let browser = tools(AgentBrowserAccess::Full);
+        for (tool, refusal) in [
+            (Tool::Evaluate, Refusal::EvaluateNotAllowed),
+            (Tool::Upload, Refusal::UploadNotAllowed),
+            (Tool::Download, Refusal::DownloadNotAllowed),
+        ] {
+            let error = browser
+                .call(&caller(), &owner(), tool.name(), &json!({}))
+                .unwrap_err();
+            assert_eq!(error.to_string(), refusal.to_string());
+        }
     }
 
     #[test]
@@ -1046,7 +1812,7 @@ mod tests {
             <a href='/download'>Get the file</a>\
             <button onclick=\"navigator.geolocation.getCurrentPosition(() => {}, () => {})\">Locate me</button>\
             <button onclick=\"document.getElementById('f').click()\">Pick a file</button>\
-            <input id='f' type='file' style='display:none'>\
+            <input id='f' type='file' style='display:none'><input type='file' aria-label='Attach fixture' onchange='document.title=this.files[0].name'>\
             <button id='del' onclick=\"document.title = confirm('Delete everything?') ? 'deleted' : 'kept'\">Delete</button>\
             <div style='height:3000px'>tall</div><p id='end'>The end</p>\
             <script>console.error('boom', 42); fetch('/missing.json');\
@@ -1077,7 +1843,29 @@ mod tests {
                         );
                         return;
                     }
-                    let body = if request.starts_with("GET /second") {
+                    let body = if request.starts_with("GET /interactions") {
+                        r#"<!doctype html><title>Interactions</title>
+                        <button id="source" style="width:130px">Source</button>
+                        <button id="dest" style="width:130px">Destination</button>
+                        <input aria-label="Message" id="message" value="initial">
+                        <select aria-label="Color" id="color"><option>Red</option><option>Blue</option><optgroup disabled label="Unavailable"><option>Gray</option></optgroup></select>
+                        <input type="checkbox" aria-label="Enable" id="enabled">
+                        <p>First Needle</p><p hidden>Hidden Needle</p><p>Final Needle</p>
+                        <p>__MATCH_CASE__</p><p>İstanbul 🌍 [sample].*</p>
+                        <input maxlength="1" aria-label="Short field" id="shortField">
+                        <input type="number" aria-label="Quantity" id="quantity">
+                        <fieldset disabled><input aria-label="Inactive" id="inactive"></fieldset>
+                        <script>
+                        window.seen = [];
+                        fetch("/missing.json?ticket=private123");
+                        for (const type of ['mouseover','dblclick','contextmenu','mousedown','mouseup','mousemove']) {
+                            document.addEventListener(type, e => {
+                                if(type==='contextmenu') e.preventDefault();
+                                seen.push([type,e.target.id,e.buttons,e.isTrusted]);
+                            });
+                        }
+                        </script>"#
+                    } else if request.starts_with("GET /second") {
                         "<!doctype html><title>Second</title><h1>Second page</h1>"
                     } else {
                         FORM
@@ -1415,6 +2203,213 @@ mod tests {
             ToolFailure::Refused(Refusal::SiteNotAllowed(_))
         ));
 
+        struct LocalTools;
+        impl AgentBrowserPolicy for LocalTools {
+            fn evaluate_allowed(&self) -> bool {
+                true
+            }
+            fn access(&self) -> AgentBrowserAccess {
+                AgentBrowserAccess::Full
+            }
+            fn allowed_sites(&self) -> Vec<String> {
+                vec!["127.0.0.1".into()]
+            }
+            fn upload_allowed(&self) -> bool {
+                true
+            }
+            fn download_allowed(&self) -> bool {
+                true
+            }
+        }
+        let transfers =
+            AgentBrowser::new(Arc::clone(&service), Arc::new(LocalTools), Arc::new(Silent));
+        let root = tempfile::tempdir().unwrap();
+        let workspace = PageOwner::Workspace {
+            worktree_path: root.path().to_string_lossy().into_owned(),
+        };
+        let run = |name, args: Value| transfers.call(&caller(), &workspace, name, &args);
+        let form = text_of(
+            &run(
+                "browser_navigate",
+                json!({"url":format!("http://127.0.0.1:{port}/")}),
+            )
+            .unwrap(),
+        );
+        let file_ref = find_ref(&form, "button", "Attach fixture");
+        std::fs::write(root.path().join("fixture.txt"), "fixture").unwrap();
+        run(
+            "browser_upload",
+            json!({"ref":file_ref, "path":"fixture.txt"}),
+        )
+        .unwrap();
+        let attached = text_of(&run("browser_snapshot", json!({})).unwrap());
+        assert!(attached.contains("Page: fixture.txt"), "{attached}");
+        let download_ref = find_ref(&attached, "link", "Get the file");
+        let name = format!("transfer-{}.bin", std::process::id());
+        let args = json!({"ref":download_ref, "fileName":name});
+        let response = text_of(&run("browser_download", args.clone()).unwrap());
+        let directory = service.lynx_home().join("browser-downloads");
+        let file = std::fs::read_dir(directory)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path().join(&name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("{response}"));
+        assert!(run("browser_download", args).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+        std::fs::remove_file(file).unwrap();
+
+        let page = service.page_for(&owner()).unwrap();
+        let act = |name, args: Value| browser.call(&caller(), &owner(), name, &args);
+        let fixture = text_of(
+            &act(
+                "browser_navigate",
+                json!({"url":format!("http://127.0.0.1:{port}/interactions")}),
+            )
+            .unwrap(),
+        );
+        let inspect = |expression: &str| {
+            call_on(&service, page, vec![])
+                .cdp(
+                    "Runtime.evaluate",
+                    json!({
+                        "expression":expression, "returnByValue":true
+                    }),
+                )
+                .unwrap()["result"]["value"]
+                .clone()
+        };
+        let source = find_ref(&fixture, "button", "Source");
+        let dest = find_ref(&fixture, "button", "Destination");
+        let expression = json!({"expression":"Promise.resolve(6 * 7)"});
+        assert!(matches!(
+            act("browser_evaluate", expression.clone()),
+            Err(ToolFailure::Refused(Refusal::EvaluateNotAllowed))
+        ));
+        let evaluated = transfers
+            .call(&caller(), &owner(), "browser_evaluate", &expression)
+            .unwrap();
+        assert!(text_of(&evaluated).contains("42"));
+        let details = text_of(&act("browser_inspect", json!({"ref":source})).unwrap());
+        assert!(
+            details.contains("<button>") && details.contains("130.0"),
+            "{details}"
+        );
+        let metrics = text_of(&act("browser_performance", json!({})).unwrap());
+        assert!(
+            metrics.contains("Viewport:") && metrics.contains("DOM counters:"),
+            "{metrics}"
+        );
+        let requests = text_of(&act("browser_network", json!({"all":true})).unwrap());
+        let request_id = requests
+            .lines()
+            .find(|line| line.contains("/missing.json"))
+            .and_then(|line| line.strip_prefix('['))
+            .and_then(|line| line.split_once(']'))
+            .unwrap()
+            .0;
+        let response =
+            text_of(&act("browser_network_details", json!({"requestId":request_id})).unwrap());
+        assert!(
+            response.contains("404")
+                && !response.contains("private123")
+                && !requests.contains("private123"),
+            "{response}"
+        );
+        let shot = act("browser_screenshot_element", json!({"ref":source})).unwrap();
+        let Content::Image { base64, .. } = &shot.content[1] else {
+            panic!("expected PNG")
+        };
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64)
+            .unwrap();
+        let crop = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(crop.width(), 130);
+        assert_eq!(
+            crop.height(),
+            inspect("source.offsetHeight").as_u64().unwrap() as u32
+        );
+        for name in [
+            "browser_hover",
+            "browser_double_click",
+            "browser_right_click",
+        ] {
+            act(name, json!({"ref":source})).unwrap();
+        }
+        act("browser_drag", json!({"fromRef":source,"toRef":dest})).unwrap();
+        let events = inspect("window.seen");
+        for event in [
+            json!(["mouseover", "source", 0, true]),
+            json!(["dblclick", "source", 0, true]),
+            json!(["contextmenu", "source", 2, true]),
+            json!(["mousemove", "dest", 1, true]),
+            json!(["mouseup", "dest", 0, true]),
+        ] {
+            assert!(
+                events.as_array().unwrap().contains(&event),
+                "missing {event} in {events}"
+            );
+        }
+        let msg = find_ref(&fixture, "textbox", "Message");
+        let color = find_ref(&fixture, "combobox", "Color");
+        let enabled = find_ref(&fixture, "checkbox", "Enable");
+        let values = "[message.value,color.value,enabled.checked]";
+        let fields = |option| json!({"fields":[{"ref":msg,"value":"changed"},{"ref":color,"value":option},{"ref":enabled,"value":true}]});
+        let invalid = act("browser_fill_form", fields("Invalid")).unwrap_err();
+        assert!(!invalid.to_string().contains("Invalid"));
+        assert!(act("browser_fill_form", fields("Gray")).is_err());
+        for (field, value) in [
+            (find_ref(&fixture, "textbox", "Short field"), "🌍"),
+            (find_ref(&fixture, "spinbutton", "Quantity"), "NaN"),
+            (find_ref(&fixture, "textbox", "Inactive"), "not allowed"),
+            (msg.clone(), "duplicate"),
+        ] {
+            let invalid =
+                json!({"fields":[{"ref":msg,"value":"changed"},{"ref":field,"value":value}]});
+            assert!(act("browser_fill_form", invalid).is_err(), "{field}");
+            assert_eq!(inspect(values), json!(["initial", "Red", false]));
+        }
+        assert_eq!(inspect(values), json!(["initial", "Red", false]));
+        act("browser_fill_form", fields("Blue")).unwrap();
+        assert_eq!(inspect(values), json!(["changed", "Blue", true]));
+        act(
+            "browser_fill_form",
+            json!({"fields":[{"ref":msg,"value":""},{"ref":enabled,"value":true}]}),
+        )
+        .unwrap();
+        assert_eq!(inspect(values), json!(["", "Blue", true]));
+        act("browser_find", json!({"text":"[SAMPLE].*"})).unwrap();
+        assert_eq!(inspect("String(getSelection())"), "[sample].*");
+        assert!(act("browser_find", json!({"text":"needle","matchCase":true})).is_err());
+        for (backwards, expected) in [(false, "First Needle"), (true, "Final Needle")] {
+            act(
+                "browser_find",
+                json!({"text":"needle","backwards":backwards}),
+            )
+            .unwrap();
+            assert_eq!(inspect("getSelection().anchorNode.textContent"), expected);
+        }
+        act("browser_find", json!({"text":"__MATCH_CASE__"})).unwrap();
+
+        let viewport = |width, height, dpr| {
+            act(
+                "browser_viewport",
+                json!({"width":width,"height":height,"deviceScaleFactor":dpr}),
+            )
+        };
+        let size = "[innerWidth,innerHeight,devicePixelRatio]";
+        let before = inspect(size);
+        assert!(matches!(
+            viewport(1440, 960, 3),
+            Err(ToolFailure::BadArguments(_))
+        ));
+        assert_eq!(inspect(size), before);
+        viewport(390, 844, 2).unwrap();
+        assert_eq!(inspect(size), json!([390, 844, 2]));
+        service.clear_page_viewport(page).unwrap();
+        assert_eq!(inspect(size), before);
+        viewport(800, 600, 1).unwrap();
         service.shutdown();
     }
 
@@ -1426,7 +2421,11 @@ mod tests {
     }
 
     /// One call on `page` past the gate that `call` holds for it, with the sites the user allows.
-    fn call_on(service: &Arc<BrowserService>, page: PageId, sites: Vec<String>) -> PageCall {
+    pub(super) fn call_on(
+        service: &Arc<BrowserService>,
+        page: PageId,
+        sites: Vec<String>,
+    ) -> PageCall {
         PageCall {
             service: Arc::clone(service),
             policy: Arc::new(Policy(AgentBrowserAccess::Full, sites)),
@@ -1436,21 +2435,6 @@ mod tests {
         }
     }
 
-    const EVERY_TOOL: [&str; 12] = [
-        "browser_snapshot",
-        "browser_navigate",
-        "browser_history",
-        "browser_click",
-        "browser_type",
-        "browser_press_key",
-        "browser_scroll",
-        "browser_wait",
-        "browser_screenshot",
-        "browser_select_option",
-        "browser_console",
-        "browser_network",
-    ];
-
     #[test]
     fn while_the_person_holds_the_tab_every_tool_is_refused() {
         let service = service_without_engine();
@@ -1458,8 +2442,12 @@ mod tests {
         service.take_control(page).unwrap();
         let call = call_on(&service, page, Vec::new());
 
-        for name in EVERY_TOOL {
+        for entry in lynx_core::agents::agent_tool_definitions::list() {
+            let name = entry["name"].as_str().unwrap();
             let tool = Tool::from_name(name).unwrap();
+            if tool.is_management() {
+                continue;
+            }
             let error = call.serve(&caller(), tool, name, &json!({})).unwrap_err();
             assert!(
                 matches!(error, ToolFailure::Refused(Refusal::PersonInControl)),
@@ -1495,11 +2483,27 @@ mod tests {
     }
 
     #[test]
+    fn hand_back_alone_does_not_authorize_a_snapshot() {
+        let service = service_without_engine();
+        let page = agent_tab(&service, "https://example.com/");
+        service.take_control(page).unwrap();
+        service.hand_back(page).unwrap();
+        let error = call_on(&service, page, Vec::new())
+            .serve(&caller(), Tool::Snapshot, "browser_snapshot", &json!({}))
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ToolFailure::Refused(Refusal::TypedByPerson)
+        ));
+    }
+
+    #[test]
     fn a_failed_call_after_the_tab_came_back_still_says_so() {
         let service = service_without_engine();
         let page = agent_tab(&service, "https://example.com/");
         service.take_control(page).unwrap();
         service.hand_back(page).unwrap();
+        service.share_page(page).unwrap();
 
         let error = call_on(&service, page, Vec::new())
             .serve(&caller(), Tool::Snapshot, "browser_snapshot", &json!({}))
@@ -1513,6 +2517,7 @@ mod tests {
         let page = agent_tab(&service, "https://bank.example/account");
         service.take_control(page).unwrap();
         service.hand_back(page).unwrap();
+        service.share_page(page).unwrap();
 
         let error = call_on(&service, page, vec!["example.com".to_owned()])
             .serve(&caller(), Tool::Snapshot, "browser_snapshot", &json!({}))

@@ -6,7 +6,7 @@ import {
   UserIcon,
 } from "@phosphor-icons/react";
 
-import type { BrowserInstanceInfo, TeamNote } from "@/bindings";
+import type { TeamNote } from "@/bindings";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import {
   PencilSimpleIcon,
@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { TeamMember } from "@/team/team-fixtures";
+import type { WorkspaceBrowserTab } from "@/team/team-browser";
 import { copy } from "@/ui-copy";
 import { teamBrowserCopy } from "@/ui-copy/team-browser";
 
@@ -36,7 +37,7 @@ export function TeamNodeSearch({
 }: {
   members: readonly TeamMember[];
   notes: readonly TeamNote[];
-  browsers?: readonly BrowserInstanceInfo[];
+  browsers?: readonly WorkspaceBrowserTab[];
   onPick: (target: TeamSearchTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -76,21 +77,17 @@ export function TeamNodeSearch({
           target: { note: note.name },
           icon: <PencilSimpleIcon />,
         })),
-        ...browsers.map((instance) => {
-          const selectedTab =
-            instance.tabs.find(
-              (tab) => tab.id === instance.selectedTabId || tab.selected,
-            ) ?? instance.tabs[0];
+        ...browsers.map((node) => {
           const name =
-            instance.title.trim() ||
-            selectedTab?.title.trim() ||
+            node.tab.title.trim() ||
+            node.instance.title.trim() ||
             teamBrowserCopy.teamBrowser.untitled;
           return {
-            key: `browser:${instance.id}`,
+            key: `browser:${node.tabId}`,
             name,
             kind: teamBrowserCopy.teamBrowser.searchKind,
-            detail: selectedTab?.url ?? "",
-            target: { browser: instance.id },
+            detail: node.tab.url ?? "",
+            target: { browser: node.tabId },
             icon: <BrowsersIcon />,
           };
         }),

@@ -129,7 +129,9 @@ export function WorktreePreviewDialog() {
         );
         useBrowserRegistry.getState().applyTabState(opened);
       }
-      useBrowserReveal.getState().reveal(ownerPath, target.instanceId);
+      useBrowserReveal
+        .getState()
+        .reveal(ownerPath, target.instanceId, target.tabId);
       close();
     } catch (caught) {
       setError(errorMessage(caught));

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use lynx_browser_protocol::message::{PageCommand, PageId, ToHost};
 
 use crate::browser::BrowserError;
+use crate::browser::browser_registry::PageViewport;
 
 use super::surface::{self, SurfaceInput};
 use super::{BrowserService, View};
@@ -51,22 +52,33 @@ impl BrowserService {
         Ok(())
     }
 
-    /// Sends one person's input to `page` through the same privacy, recording and control path as
+    /// Sends one person's input to `page` through the same privacy and control path as
     /// the native view.
     pub(crate) fn surface_input(
         self: &Arc<Self>,
         page: PageId,
         input: SurfaceInput,
     ) -> Result<(), BrowserError> {
-        let created = self.lock().pages.get(&page).map(|entry| entry.created);
-        match created {
-            None => {
-                surface::forget(page);
-                return Err(BrowserError::NotRunning);
+        let (created, viewport, canvas) = {
+            let inner = self.lock();
+            match inner.pages.get(&page) {
+                None => {
+                    drop(inner);
+                    surface::forget(page);
+                    return Err(BrowserError::NotRunning);
+                }
+                Some(entry) => (entry.created, entry.viewport, entry.view.or(inner.view)),
             }
-            Some(false) => return Err(BrowserError::NotRunning),
-            Some(true) => {}
+        };
+        if !created {
+            return Err(BrowserError::NotRunning);
         }
+        let input = match (viewport, canvas) {
+            (Some(viewport), Some(canvas)) if canvas.width > 0 && canvas.height > 0 => {
+                scale_input(input, canvas, viewport)
+            }
+            _ => input,
+        };
         let Some(command) = surface::input_to_command(page, &input) else {
             return Ok(());
         };
@@ -94,9 +106,13 @@ impl BrowserService {
                 height,
                 scale,
             };
+            let engine_before = entry.engine_view();
             entry.view = Some(view);
             if entry.created && changed {
-                resize = Some(view);
+                let engine = entry.engine_view().unwrap_or(view);
+                if engine_before != Some(engine) {
+                    resize = Some(engine);
+                }
             }
         }
         drop(inner);
@@ -127,5 +143,52 @@ impl BrowserService {
                 command: PageCommand::Visible { visible },
             });
         }
+    }
+}
+
+fn scale_input(input: SurfaceInput, canvas: View, viewport: PageViewport) -> SurfaceInput {
+    let scale_x = f64::from(viewport.width) / f64::from(canvas.width);
+    let scale_y = f64::from(viewport.height) / f64::from(canvas.height);
+    match input {
+        SurfaceInput::MouseMove {
+            x,
+            y,
+            modifiers,
+            leave,
+        } => SurfaceInput::MouseMove {
+            x: x * scale_x,
+            y: y * scale_y,
+            modifiers,
+            leave,
+        },
+        SurfaceInput::MouseButton {
+            x,
+            y,
+            modifiers,
+            button,
+            pressed,
+            clicks,
+        } => SurfaceInput::MouseButton {
+            x: x * scale_x,
+            y: y * scale_y,
+            modifiers,
+            button,
+            pressed,
+            clicks,
+        },
+        SurfaceInput::Wheel {
+            x,
+            y,
+            modifiers,
+            delta_x,
+            delta_y,
+        } => SurfaceInput::Wheel {
+            x: x * scale_x,
+            y: y * scale_y,
+            modifiers,
+            delta_x,
+            delta_y,
+        },
+        other => other,
     }
 }

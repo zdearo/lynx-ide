@@ -9,6 +9,8 @@ export const teamBrowserCopy = {
     focus: (title: string) => `Focus ${title}`,
     exitFocus: "Exit browser focus",
     agentTab: "Agent's tab",
+    ownedBy: (role: string) => `Owned by ${role}`,
+    sharedWith: (roles: string) => `Shared with ${roles}`,
     hidden: "Browser hidden",
     resize: "Resize browser",
     searchKind: "Browser",

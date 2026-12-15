@@ -59,17 +59,20 @@ import { canOrchestrate, linkOf } from "@/team/team-hierarchy";
 import { cn } from "@/lib/utils";
 import { TeamMapActions, TeamZoomControls } from "@/team/TeamMapControls";
 import {
-  browserInstanceIdOf,
   browserLayoutSize,
   browserNodeId,
   browserNodeSize,
+  browserTabIdOf,
   clampBrowserSize,
-  openBrowserInstance,
+  openBrowserTab,
   placeBrowserNodes,
   resolveBrowserCorner,
+  resolveBrowserTabId,
   saveBrowserNodeLayout,
   useBrowserMapStore,
-  useWorkspaceBrowserInstances,
+  useBrowserMemberLinks,
+  useWorkspaceBrowserTabs,
+  type BrowserMemberLink,
   type BrowserNodeLayout,
   type BrowserObstacle,
 } from "@/team/team-browser";
@@ -122,6 +125,7 @@ const FIT_MAX_ZOOM = 1.1;
 const CONTEXT_PANEL_WIDTH = 282;
 const CONTEXT_PANEL_EDGE = 17;
 const NO_BROWSER_LAYOUTS: Record<string, BrowserNodeLayout> = {};
+const NO_LINKED_MEMBERS: TeamMember[] = [];
 /** The map's dots: one every 22 px, offset by 11 px, fixed to the map. */
 const DOT_GRID: CSSProperties = {
   backgroundImage:
@@ -307,6 +311,7 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
     "color-mix(in oklab, var(--agent) 55%, var(--muted-foreground))",
     "#b89575",
   );
+  const agentLine = cssColor("var(--agent)", "#b89575");
   const ink = cssColor("var(--foreground)", "#ffffff");
   return [
     // Cards are drawn over the canvas; a node here is only where a line starts and ends, so it is the card's size.
@@ -364,6 +369,28 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
     {
       selector: "edge[kind = 'note'].member-right",
       style: { "target-endpoint": "50% 0%" },
+    },
+    // A browser belongs to a worker or is shared with members: a quiet dashed tie, solid for its owner.
+    {
+      selector: "edge[kind = 'browser']",
+      style: {
+        width: 1.1,
+        "curve-style": "straight",
+        "line-color": agentLine,
+        "line-style": "dashed",
+        "line-dash-pattern": [3, 4],
+        "target-arrow-shape": "none",
+        "source-arrow-shape": "none",
+        opacity: 0.75,
+      },
+    },
+    {
+      selector: "edge[kind = 'browser'][linkKind = 'owner']",
+      style: {
+        width: 1.35,
+        "line-style": "solid",
+        opacity: 0.9,
+      },
     },
     // A wait is a straight line with an arrow head: the hierarchy has none, and a note link is dashed and thin.
     {
@@ -555,13 +582,14 @@ export function TeamCanvas({
   const focusedTerminalId = useTeamStore((state) => state.focusedTerminalId);
   const focusedRef = useRef<string | null>(null);
   const browserFocusedRef = useRef<string | null>(null);
+  const knownBrowserTabIds = useRef<ReadonlySet<string>>(new Set());
   const consumedReveal = useRef<BrowserRevealPending | null>(null);
   const revealFrame = useRef<number | null>(null);
   const closedInFocus = useRef(false);
   const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const root = useRef<HTMLDivElement>(null);
 
-  const browsers = useWorkspaceBrowserInstances(worktree);
+  const browsers = useWorkspaceBrowserTabs(worktree);
   const browserLayouts = useBrowserMapStore(
     (state) => state.layouts[worktree] ?? NO_BROWSER_LAYOUTS,
   );
@@ -581,6 +609,25 @@ export function TeamCanvas({
   } | null>(null);
   const pendingReveal = useBrowserReveal((state) => state.pending);
   const selectedNote = useTeamStore((state) => state.selectedNote);
+
+  // The browser-to-worker ties follow the signed state, only when an owner or a share changes.
+  const browserLinks = useBrowserMemberLinks(browsers, members);
+  const browserLinkMembers = useMemo(() => {
+    const links = new Map<
+      string,
+      {
+        owner: BrowserMemberLink["member"] | null;
+        shared: BrowserMemberLink["member"][];
+      }
+    >();
+    for (const link of browserLinks) {
+      const entry = links.get(link.browserId) ?? { owner: null, shared: [] };
+      if (link.kind === "owner") entry.owner = link.member;
+      else entry.shared.push(link.member);
+      links.set(link.browserId, entry);
+    }
+    return links;
+  }, [browserLinks]);
 
   const cardSizes = useTeamStore((state) => state.cardSizes);
   const terminalSizes = useTeamStore((state) => state.terminalSizes);
@@ -603,7 +650,7 @@ export function TeamCanvas({
   );
   const sizeNowOf = useCallback(
     (id: string): CardSize => {
-      const browserId = browserInstanceIdOf(id);
+      const browserId = browserTabIdOf(id);
       if (browserId !== null) return browserSizeOf(browserId);
       if (resizing?.id === id) return resizing.size;
       return openIds.includes(id)
@@ -1316,7 +1363,7 @@ export function TeamCanvas({
       const size = sizeNowOf(id);
       const from = scaledSizes.current.get(id);
       scaledSizes.current.set(id, size);
-      const browserId = browserInstanceIdOf(id);
+      const browserId = browserTabIdOf(id);
       const browserLive =
         browserId !== null && browserResizing?.instanceId === browserId;
       if (
@@ -1372,7 +1419,7 @@ export function TeamCanvas({
         if (
           drawnAt.has(node.id()) ||
           noteNameOf(node.id()) !== null ||
-          browserInstanceIdOf(node.id()) !== null
+          browserTabIdOf(node.id()) !== null
         )
           return;
         sizesDrawn.current.delete(node.id());
@@ -1436,8 +1483,8 @@ export function TeamCanvas({
         }
       }
       cy.nodes().forEach((node) => {
-        const instanceId = browserInstanceIdOf(node.id());
-        if (instanceId !== null && !browserPlaces.has(instanceId)) {
+        const tabId = browserTabIdOf(node.id());
+        if (tabId !== null && !browserPlaces.has(tabId)) {
           sizesDrawn.current.delete(node.id());
           node.remove();
         }
@@ -1453,6 +1500,30 @@ export function TeamCanvas({
     cy.batch(() => {
       cy.edges().remove();
       cy.add(linesOf(members, base, pairs));
+      const browserEdges = browserLinks.flatMap((link) => {
+        const browserId = browserNodeId(link.browserId);
+        if (
+          cy.getElementById(browserId).empty() ||
+          cy.getElementById(link.member.id).empty()
+        ) {
+          return [];
+        }
+        return [
+          {
+            group: "edges" as const,
+            data: {
+              id: `browser:${link.browserId}:${link.member.id}`,
+              source: browserId,
+              target: link.member.id,
+              kind: "browser",
+              linkKind: link.kind,
+            },
+            selectable: false,
+            grabbable: false,
+          },
+        ];
+      });
+      if (browserEdges.length > 0) cy.add(browserEdges);
       // The notes' links are drawn after the team's own lines; they are not counted as them.
       cy.add(
         noteEdgesOf(noteLinks, worktree, (id) =>
@@ -1480,9 +1551,9 @@ export function TeamCanvas({
     // The lines the canvas draws, for the tests: the canvas draws them itself, so they are not in the DOM.
     cy.container()?.setAttribute(
       "data-team-lines",
-      String(cy.edges("[kind != 'note'][kind != 'wait']").length),
+      String(cy.edges("[kind = 'tree'], [kind = 'pair']").length),
     );
-  }, [members, base, pairs, noteLinks, notes, worktree]);
+  }, [members, base, pairs, noteLinks, notes, worktree, browserLinks]);
 
   // Route after structural changes; moving cards are rerouted by the glide.
   useEffect(() => {
@@ -1512,7 +1583,7 @@ export function TeamCanvas({
         focus.has(edge.target().id());
       edge.toggleClass("focus", inFocus);
     });
-  }, [focus, members, base, pairs]);
+  }, [focus, members, base, pairs, browserLinks]);
 
   // Fit the map only when it is first shown. Adding or removing closed cards and notes must not move an
   // existing camera; the explicit Fit to screen control is always available.
@@ -1573,16 +1644,16 @@ export function TeamCanvas({
         store.selectNote({ worktree, name: target.note });
         setSearchFocus({ id: noteNodeId(target.note) });
       } else {
-        const instanceId = target.browser;
-        const layout = browserLatest.current.browserLayouts[instanceId];
+        const tabId = target.browser;
+        const layout = browserLatest.current.browserLayouts[tabId];
         if (layout?.minimized) {
-          saveBrowserNodeLayout(worktree, instanceId, {
+          saveBrowserNodeLayout(worktree, tabId, {
             ...layout,
             minimized: false,
           });
         }
-        selectBrowser(instanceId);
-        setSearchFocus({ id: browserNodeId(instanceId) });
+        selectBrowser(tabId);
+        setSearchFocus({ id: browserNodeId(tabId) });
       }
     },
     [worktree, selectBrowser],
@@ -1596,14 +1667,34 @@ export function TeamCanvas({
   useEffect(() => {
     if (!pendingReveal || pendingReveal.worktreePath !== worktree || !selected)
       return;
-    const instanceId = pendingReveal.instanceId;
-    if (!browsers.some((browser) => browser.id === instanceId)) return;
+    const explicitTabId = pendingReveal.tabId;
+    if (
+      explicitTabId !== undefined &&
+      !browsers.some((browser) => browser.id === explicitTabId)
+    ) {
+      if (knownBrowserTabIds.current.has(explicitTabId)) {
+        consumedReveal.current = pendingReveal;
+        useBrowserReveal.getState().clear(pendingReveal.instanceId);
+      }
+      return;
+    }
+    const source =
+      explicitTabId === undefined
+        ? browsers.find(
+            (browser) => browser.instanceId === pendingReveal.instanceId,
+          )
+        : undefined;
+    if (explicitTabId === undefined && !source) return;
+    const tabId =
+      explicitTabId ?? (source ? resolveBrowserTabId(source.instance) : null);
+    if (tabId === null || !browsers.some((browser) => browser.id === tabId))
+      return;
     if (consumedReveal.current !== pendingReveal) {
       consumedReveal.current = pendingReveal;
-      useBrowserReveal.getState().clear(instanceId);
-      const layout = browserLatest.current.browserLayouts[instanceId];
+      useBrowserReveal.getState().clear(pendingReveal.instanceId);
+      const layout = browserLatest.current.browserLayouts[tabId];
       if (layout?.minimized) {
-        saveBrowserNodeLayout(worktree, instanceId, {
+        saveBrowserNodeLayout(worktree, tabId, {
           ...layout,
           minimized: false,
         });
@@ -1613,17 +1704,19 @@ export function TeamCanvas({
         team.select(null);
       if (team.focusedTerminalId !== null) team.focusTerminal(null);
       useBrowserMapStore.getState().focus(worktree, null);
-      useBrowserMapStore.getState().select(worktree, instanceId);
-      openBrowserInstance(instanceId);
+      useBrowserMapStore.getState().select(worktree, tabId);
+      void openBrowserTab(pendingReveal.instanceId, tabId);
     }
     if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
     revealFrame.current = requestAnimationFrame(() => {
       revealFrame.current = null;
-      if (useBrowserMapStore.getState().selected[worktree] !== instanceId)
-        return;
-      setSearchFocus({ id: browserNodeId(instanceId) });
+      if (useBrowserMapStore.getState().selected[worktree] !== tabId) return;
+      setSearchFocus({ id: browserNodeId(tabId) });
     });
   }, [pendingReveal, worktree, selected, browsers]);
+  useEffect(() => {
+    knownBrowserTabIds.current = new Set(browsers.map((browser) => browser.id));
+  }, [browsers]);
   useEffect(
     () => () => {
       if (revealFrame.current !== null) {
@@ -1941,8 +2034,8 @@ export function TeamCanvas({
     targetHandle: string;
   }) => {
     if (
-      browserInstanceIdOf(connection.source) !== null ||
-      browserInstanceIdOf(connection.target) !== null
+      browserTabIdOf(connection.source) !== null ||
+      browserTabIdOf(connection.target) !== null
     ) {
       return;
     }
@@ -2045,7 +2138,7 @@ export function TeamCanvas({
         return;
       }
       const cy = canvas.current;
-      const picked = cy?.edges(":selected[kind != 'wait']");
+      const picked = cy?.edges(":selected[kind != 'wait'][kind != 'browser']");
       if (!cy || !picked || picked.empty()) return;
       const store = useTeamStore.getState();
       picked.forEach((edge) => {
@@ -2085,7 +2178,9 @@ export function TeamCanvas({
     <div
       ref={root}
       role="group"
-      className="relative size-full"
+      inert={!selected}
+      aria-hidden={!selected || undefined}
+      className={cn("relative size-full", !selected && "invisible")}
       style={DOT_GRID}
       aria-label={copy.team.mapLabel}
       onKeyDownCapture={(event) => {
@@ -2360,6 +2455,7 @@ export function TeamCanvas({
           const minimized = layout?.minimized === true;
           const focused = browserFocusedId === browser.id;
           const hiddenInFocus = anyFocused && !focused;
+          const linked = browserLinkMembers.get(browser.id);
           const renderPane =
             selected &&
             focusedId === null &&
@@ -2370,6 +2466,7 @@ export function TeamCanvas({
               key={id}
               data-owner={id}
               data-browser-node-shell={browser.id}
+              data-browser-instance-shell={browser.instanceId}
               inert={hiddenInFocus}
               ref={(element) => {
                 if (element) cards.current.set(id, element);
@@ -2399,7 +2496,10 @@ export function TeamCanvas({
               )}
             >
               <TeamBrowserNode
-                instance={browser}
+                instance={browser.instance}
+                tab={browser.tab}
+                ownerMember={linked?.owner ?? null}
+                sharedMembers={linked?.shared ?? NO_LINKED_MEMBERS}
                 selected={selectedBrowser === browser.id}
                 minimized={minimized}
                 focused={focused}
@@ -2447,7 +2547,7 @@ export function TeamCanvas({
           ];
         })}
       </div>
-      {!anyFocused && (
+      {selected && !anyFocused && (
         <>
           <MemoTeamMapActions worktree={worktree} />
           <MemoTeamNodeSearch
@@ -2456,14 +2556,12 @@ export function TeamCanvas({
             browsers={browsers}
             onPick={pickSearch}
           />
+          <MemoTeamZoomControls
+            percent={zoomPercent}
+            onZoom={zoomBy}
+            onFit={fitMap}
+          />
         </>
-      )}
-      {!anyFocused && (
-        <MemoTeamZoomControls
-          percent={zoomPercent}
-          onZoom={zoomBy}
-          onFit={fitMap}
-        />
       )}
     </div>
   );

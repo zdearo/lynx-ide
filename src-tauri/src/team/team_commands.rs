@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
+use crate::browser::BrowserService;
 use crate::changes::turn_changes::TurnChanges;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::member_queries::QueryView;
@@ -128,8 +129,25 @@ pub async fn team_dismiss_member(
 ) -> Result<Option<String>, IpcError> {
     let service = Arc::clone(service.inner());
     let terminals = terminals.inner().clone();
+    let browser = app
+        .try_state::<Arc<BrowserService>>()
+        .map(|state| Arc::clone(state.inner()));
     change(&app, move || {
+        // Forget the browser session while the member is still in the database, so shares given
+        // to the member are removed by both its session and its id; it also works after removal.
+        let session_before = service.members().ok().and_then(|members| {
+            members
+                .into_iter()
+                .find(|member| member.id == member_id)
+                .and_then(|member| member.session_id)
+        });
+        if let (Some(browser), Some(session)) = (&browser, session_before.as_deref()) {
+            browser.forget_session(session);
+        }
         let session = service.dismiss_member(&member_id)?;
+        if let (Some(browser), Some(session)) = (&browser, session.as_deref()) {
+            browser.forget_session(session);
+        }
         // The member's terminal closes with it. The screen confirms a running one before it asks for this.
         if let Some(session) = &session {
             let _ = terminals.close_and_announce(session);

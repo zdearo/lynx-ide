@@ -6,6 +6,7 @@ use tauri_specta::{Builder, collect_commands, collect_events};
 use crate::agents::agent_commands as agents;
 use crate::app_info;
 use crate::bots::bot_home;
+use crate::bots::bot_tab_commands as bot_tab;
 use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
@@ -13,12 +14,13 @@ use crate::bots::bots_events::{
     ChatMessageAdded,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
-use crate::browser::recording_commands as recording;
+use crate::browser::page_share_commands as page_share;
 use crate::browser::{
     BrowserAgentActivity, BrowserAgentReleased, BrowserControlChanged, BrowserEngineProgress,
     BrowserPagesChanged, BrowserRegistryChanged, BrowserStateChanged, BrowserTabStateChanged,
-    BrowserThumbnailChanged, browser_commands as browser, browser_history_commands as browser_history,
-    browser_registry_commands as browser_registry, engine_commands as engine,
+    BrowserThumbnailChanged, browser_commands as browser,
+    browser_history_commands as browser_history, browser_registry_commands as browser_registry,
+    engine_commands as engine,
 };
 use crate::changes::change_tracker::WorktreeChangesChanged;
 use crate::changes::changes_commands as changes;
@@ -129,6 +131,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_thread_create,
             bots::bots_thread_rename,
             bots::bots_thread_delete,
+            bot_tab::bots_tab_view,
+            bot_tab::bots_tab_act,
             bots::bots_stop,
             bots::bots_turns,
             bots::bots_queue_send,
@@ -205,6 +209,9 @@ pub fn builder() -> Builder<tauri::Wry> {
             browser_registry::browser_tab_move,
             browser_registry::browser_tab_split,
             browser_registry::browser_tab_duplicate,
+            browser_registry::browser_tab_share,
+            browser_registry::browser_tab_revoke,
+            browser_registry::browser_tab_shared_with,
             browser_registry::browser_page_navigate,
             browser_registry::browser_page_back,
             browser_registry::browser_page_forward,
@@ -214,18 +221,14 @@ pub fn builder() -> Builder<tauri::Wry> {
             browser_registry::browser_page_stop_find,
             browser_registry::browser_page_set_zoom,
             browser_registry::browser_page_set_muted,
+            browser_registry::browser_page_clear_viewport,
             browser_history::browser_history_list,
             browser_history::browser_history_delete,
             browser_history::browser_history_clear,
             crate::browser::surface::browser_surface_view,
             crate::browser::surface::browser_surface_frame,
             crate::browser::surface::browser_surface_input,
-            recording::browser_page_recording_state,
-            recording::browser_page_recording_start,
-            recording::browser_page_recording_stop,
-            recording::browser_page_recording_discard,
-            recording::browser_page_share,
-            recording::browser_page_recording_save_skill,
+            page_share::browser_page_share,
             browser::browser_close,
             engine::browser_engine_status,
             engine::browser_engine_install,

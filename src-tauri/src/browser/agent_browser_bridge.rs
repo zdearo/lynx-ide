@@ -12,7 +12,9 @@ use tauri_specta::Event;
 use lynx_browser_protocol::message::PageId;
 
 use crate::agents::hook_hub::ToolHandler;
+use crate::bots::bot_tab_route;
 use crate::config::ConfigStore;
+use crate::unix_secs::UnixSecs;
 
 use super::agent_browser::{
     AgentBrowser, AgentBrowserActivity, AgentBrowserPolicy, Caller, ToolOutput,
@@ -51,6 +53,18 @@ impl AgentBrowserPolicy for ConfigPolicy {
 
     fn allowed_sites(&self) -> Vec<String> {
         self.config.config().browser.allowed_sites
+    }
+
+    fn evaluate_allowed(&self) -> bool {
+        self.config.config().browser.agent_evaluate
+    }
+
+    fn upload_allowed(&self) -> bool {
+        self.config.config().browser.agent_upload
+    }
+
+    fn download_allowed(&self) -> bool {
+        self.config.config().browser.agent_download
     }
 }
 
@@ -97,17 +111,43 @@ impl AgentToolBridge {
 
 impl ToolHandler for AgentToolBridge {
     fn call(&self, session_id: &str, agent: &str, tool: &str, arguments: Value) -> Value {
+        let caller = Caller {
+            session: session_id.to_owned(),
+            harness: agent.to_owned(),
+            name: agent_name(agent),
+        };
+        // A bot thread's browser calls go through its own tab route, which links the tab to the
+        // thread, enforces the pause and the effects ledger, and derives the owner from the
+        // authenticated session. The caller is never taken from an argument.
+        if let Ok(origin) = bot_tab_route::origin_of_call(Some(session_id)) {
+            let bots_dir = self.browser.service().lynx_home().join("bots");
+            let call_id = uuid::Uuid::new_v4().to_string();
+            return match bot_tab_route::run_tool(
+                &self.browser,
+                &caller,
+                &bots_dir,
+                &origin,
+                &call_id,
+                tool,
+                &arguments,
+                UnixSecs::now(),
+            ) {
+                Ok(output) => output.to_mcp(false),
+                Err(failure) => ToolOutput::text(failure.to_string()).to_mcp(true),
+            };
+        }
+        if crate::bots::bot_bridge::bot_of_session(session_id).is_some() {
+            return ToolOutput::text(
+                "browser tools for a bot are available only in a direct thread with its own tab",
+            )
+            .to_mcp(true);
+        }
         // A session without an owner was not started from a Lynx terminal, so it has no pages.
         let Some(owner) = self.owners.get(session_id) else {
             return ToolOutput::text(
                 "this agent's session has no browser owner; start the agent from a Lynx terminal",
             )
             .to_mcp(true);
-        };
-        let caller = Caller {
-            session: session_id.to_owned(),
-            harness: agent.to_owned(),
-            name: agent_name(agent),
         };
         match self.browser.call(&caller, &owner, tool, &arguments) {
             Ok(output) => output.to_mcp(false),

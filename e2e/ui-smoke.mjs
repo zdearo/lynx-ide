@@ -3463,6 +3463,33 @@ await session("?mock=full", 1200, 760, async (p) => {
     ) && (await p.locator("#browser-allowed-sites").inputValue()) === "",
   );
 
+  for (const [key, confirm] of [
+    ["evaluate", "Allow scripts"],
+    ["upload", "Allow uploads"],
+    ["download", "Allow downloads"],
+  ]) {
+    const toggle = p.locator("#browser-agent-" + key);
+    const dialog = p.getByRole("alertdialog");
+    check(key + " defaults to off", !(await toggle.isChecked()));
+    await toggle.click();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    check(key + " stays off after cancellation", !(await toggle.isChecked()));
+    await toggle.click();
+    await dialog.getByRole("button", { name: confirm, exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await p
+      .locator("#browser-agent-" + key + '[aria-checked="true"]')
+      .waitFor();
+    await toggle.click();
+    await p
+      .locator("#browser-agent-" + key + '[aria-checked="false"]')
+      .waitFor();
+    check(
+      key + " can be revoked without another prompt",
+      !(await dialog.count()),
+    );
+  }
   await p.locator("#browser-agent-access").click();
   await p.getByRole("option", { name: "Read only", exact: true }).click();
   await settle(p, 400);
@@ -3544,6 +3571,129 @@ const browserAxe = async (p, label) => {
   );
   check("axe: " + label, issues.length === 0, issues.join(" | "));
 };
+await session("?mock=full", 1400, 800, async (p) => {
+  const pane = await openBrowserCard(p, "feat-auth");
+  const share = browserButton(pane, "Share tab");
+  await share.click();
+  const target = p.locator("[data-browser-share-member]").first();
+  await target.waitFor({ timeout: 5000 });
+  const id = await target.getAttribute("data-browser-share-member");
+  await target.click();
+  const badge = pane.locator('[data-browser-share-count="1"]');
+  await badge.waitFor({ timeout: 5000 });
+  await pane.getByRole("tab", { name: /API tokens/ }).click();
+  check("sharing applies to one tab only", !(await badge.count()));
+  const viewport = pane.locator("[data-browser-viewport-override]");
+  await viewport.click({ timeout: 5000 });
+  await p
+    .getByRole("menuitem", { name: /Follow the canvas/ })
+    .click({ timeout: 5000 });
+  await viewport.waitFor({ state: "hidden", timeout: 5000 });
+  check(
+    "clearing the agent viewport removes its indicator",
+    !(await pane.locator("[data-browser-viewport]").count()),
+  );
+  await pane.getByRole("tab", { name: /Dashboard/ }).click();
+  await share.click();
+  await p
+    .locator('[data-browser-shared-member="' + id + '"]')
+    .click({ timeout: 5000 });
+  await badge.waitFor({ state: "hidden", timeout: 5000 });
+  check("revocation clears the same worker's share", !(await badge.count()));
+});
+await session("?mock=full", 1400, 800, async (p) => {
+  const pane = await openBrowserCard(p, "feat-auth");
+  const address = pane.getByRole("textbox", { name: "Web address or search" });
+  await address.press("Control+f");
+  const find = pane.getByPlaceholder("Find in page");
+  await find.fill("synthetic");
+  await find.press("Shift+Enter");
+  await find.press("Escape");
+  await find.waitFor({ state: "hidden" });
+  await address.press("Control+=");
+  await browserButton(pane, "Browser actions").click();
+  await p.getByText(/^Zoom · (?!100)/).waitFor();
+  await p.getByText("Mute tab", { exact: true }).click();
+  await pane.locator("[data-browser-muted]").waitFor();
+  await pane.getByRole("tab", { name: /API tokens/ }).click();
+  check(
+    "mute stays on its own page",
+    (await pane.locator("[data-browser-muted]").count()) === 0,
+  );
+  await browserButton(pane, "Take over this tab").click();
+  await browserButton(pane, "Give back to the agent").click();
+  const share = browserButton(pane, "Share with the agent");
+  await share.click();
+  await share.waitFor({ state: "hidden" });
+  check("find, zoom, mute and explicit sharing", true);
+  await pane.getByRole("tab", { name: /Dashboard/ }).click();
+  await address.press("Control+w");
+  await pane
+    .getByRole("tab", { name: /Dashboard/ })
+    .waitFor({ state: "detached" });
+  await browserButton(p, "Back to browsers").click();
+  await browserButton(p, "Actions for feat-auth").click();
+  await p.getByRole("menuitem", { name: "Reopen closed tab" }).click();
+  await pane.getByRole("tab", { name: /Dashboard/, selected: true }).waitFor();
+  check("gallery reopens the closed tab and selects it", true);
+});
+await session("?mock=full", 1400, 760, async (p) => {
+  await openBrowserCard(p, "feat-auth");
+  await p.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    let rows = ["Alpha", "Beta"].map((title) => ({
+      title,
+      url: "https://example.org/" + title,
+      visitedAt: 1700000000,
+      visits: 1,
+    }));
+    ipc.invoke = async (command, args, ...rest) => {
+      if (command === "browser_history_list") {
+        const result = rows.filter((row) => row.title.includes(args.query));
+        if (args.query === "Alpha") {
+          await new Promise((resolve) => {
+            window.finishOldHistoryQuery = resolve;
+          });
+        }
+        return result;
+      }
+      if (command === "browser_history_delete") {
+        rows = rows.filter((row) => row.url !== args.url);
+        return null;
+      }
+      if (command === "browser_history_clear") {
+        rows = [];
+        return null;
+      }
+      return invoke(command, args, ...rest);
+    };
+  });
+  await browserButton(p, "History").click();
+  const dialog = p.getByRole("dialog", { name: "History", exact: true });
+  const search = dialog.getByPlaceholder("Search history");
+  await dialog.getByText("Alpha", { exact: true }).waitFor();
+  await browserAxe(p, "browser history");
+  await search.fill("Alpha");
+  await p.waitForFunction(() => !!window.finishOldHistoryQuery);
+  await search.fill("Beta");
+  await browserButton(dialog, "Delete Beta from history").click();
+  await p.evaluate(() => window.finishOldHistoryQuery());
+  await dialog.getByText("No history matches").waitFor();
+  await search.fill("");
+  await dialog.getByText("Alpha", { exact: true }).waitFor();
+  check(
+    "deleting a visit survives a late search response",
+    !(await dialog.getByText("Beta", { exact: true }).count()),
+  );
+  await browserButton(dialog, "Clear history").click();
+  await browserButton(p.getByRole("alertdialog"), "Clear history").click();
+  await dialog.getByText("No history yet").waitFor();
+  check(
+    "clearing the history empties this profile",
+    !(await dialog.getByText("Alpha", { exact: true }).count()),
+  );
+});
 await session("?mock=full", 1400, 760, async (p) => {
   await browserButton(p, "Browsers").click();
   await browserButton(p, "Open feat-auth").waitFor();
@@ -3598,6 +3748,12 @@ await session("?mock=full", 1400, 760, async (p) => {
     };
   });
   const before = await nodes.count();
+  check(
+    "the three workspace tabs have independent nodes without tab strips",
+    before === 3 &&
+      (await nodes.locator("[data-browser-instance-pane]").count()) === 3 &&
+      (await nodes.getByRole("tablist").count()) === 0,
+  );
   await browserButton(p, "New browser").click();
   await nodes.nth(before).waitFor({ timeout: 8000 });
   const selected = p.locator("[data-browser-node][data-selected=true]:visible");
@@ -3630,10 +3786,17 @@ await session("?mock=full", 1400, 760, async (p) => {
     .fill("localhost:5173");
   await browserButton(p, "Open feat-auth").click();
   await browserButton(p, "Reveal in canvas").click();
-  await p
-    .locator("[data-browser-node][data-selected=true]")
-    .getByRole("tab", { name: /Dashboard/ })
+  await selected
+    .getByRole("textbox", { name: "Web address or search" })
     .waitFor({ timeout: 8000 });
+  check(
+    "the revealed node is the Dashboard tab",
+    (
+      await selected
+        .getByRole("textbox", { name: "Web address or search" })
+        .inputValue()
+    ).includes("localhost:5173"),
+  );
   check(
     "revealing selects the existing browser without creating a duplicate",
     (await nodes.count()) === before + 1,
@@ -3661,6 +3824,32 @@ await session("?mock=full", 1400, 760, async (p) => {
         (view) => view.page === 1 || !view.visible || view.fps <= 10,
       ),
     JSON.stringify(views.slice(-10)),
+  );
+  const address = selected.getByRole("textbox", {
+    name: "Web address or search",
+  });
+  const dashboardId = await selected.getAttribute("data-browser-node");
+  await address.press("Control+t");
+  await nodes.nth(before + 1).waitFor({ timeout: 8000 });
+  await p.waitForFunction(
+    (id) => {
+      const node = document.querySelector(
+        "[data-terminal-worktree]:not([inert]) [data-browser-node][data-selected=true]",
+      );
+      return node && node.dataset.browserNode !== id;
+    },
+    dashboardId,
+    { timeout: 8000 },
+  );
+  const siblingId = await selected.getAttribute("data-browser-node");
+  await address.press("Control+w");
+  await p
+    .locator(`[data-browser-node="${siblingId}"]`)
+    .waitFor({ state: "detached", timeout: 8000 });
+  check(
+    "Ctrl+T opens a sibling node and Ctrl+W closes only that node",
+    (await nodes.count()) === before + 1 &&
+      (await p.locator(`[data-browser-node="${dashboardId}"]`).count()) === 1,
   );
 });
 await session("?mock=full", 1400, 760, async (p) => {
@@ -5552,6 +5741,89 @@ await session("?mock=full", 1380, 820, async (p) => {
   );
 });
 
+// Browser pauses belong to one bot conversation. No action may send a chat message.
+for (const path of ["resume", "discard", "replace"]) {
+  await session("?mock=full", 1200, 780, async (p) => {
+    p.setDefaultTimeout(6000);
+    await p.getByRole("button", { name: "Bots", exact: true }).click();
+    await p
+      .getByRole("list", { name: "Bots" })
+      .getByRole("button", { name: "Lead", exact: true })
+      .click();
+    const panel = p.locator("[data-bot-browser-tab]");
+    const toggle = panel.locator("[data-bot-browser-tab-actions-toggle]");
+    const action = (name) =>
+      panel.locator('[data-bot-browser-tab-action="' + name + '"]');
+    const stage = (name) =>
+      p.locator('[data-bot-browser-tab-stage="' + name + '"]').waitFor();
+    const mock = (op) =>
+      p.evaluate((op) => {
+        const b = window.__lynxMock.botBrowser;
+        return b[op]("lead", b.defaultThread("lead"));
+      }, op);
+    await panel.waitFor();
+    await mock("takeControl");
+    await stage("paused");
+    await toggle.click();
+    check(
+      "paused bot cannot resume while the person holds the tab (" + path + ")",
+      !(await action("resume").count()),
+    );
+    if (path === "discard") {
+      await action("discard").click();
+      const dialog = p.getByRole("alertdialog");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await stage("paused");
+      await action("discard").click();
+      await dialog
+        .getByRole("button", { name: "Discard", exact: true })
+        .click();
+      await stage("discarded");
+      check("discard requires confirmation", true);
+    } else if (path === "replace") {
+      await toggle.click();
+      await mock("closeTab");
+      await toggle.click();
+      await stage("tabClosed");
+      await action("linkNewTab").click();
+      await stage("returned");
+      check(
+        "linking a free tab leaves the bot waiting for explicit resumption",
+        (await mock("view")).tab !== null,
+      );
+    } else {
+      await p.evaluate(() => {
+        const b = window.__lynxMock.botBrowser;
+        b.setUnknown("lead", b.defaultThread("lead"), ["call-1"]);
+      });
+      await mock("handBack");
+      await stage("returned");
+      check(
+        "handing back the tab does not authorize resumption before a fresh read",
+        await action("resume").isDisabled(),
+      );
+      await mock("readTab");
+      await toggle.click();
+      await toggle.click();
+      await panel
+        .locator('[data-bot-browser-tab-action="resume"]:enabled')
+        .waitFor();
+      await panel
+        .getByRole("button", { name: "It happened", exact: true })
+        .click();
+      await action("settleUnknown").first().waitFor({ state: "hidden" });
+      check(
+        "settling an unknown action does not resume the bot",
+        (await mock("view")).stage === "returned",
+      );
+      await action("resume").click();
+      await stage("resumed");
+      check("the person can resume the returned tab", true);
+      await browserAxe(p, "bot browser actions");
+    }
+  });
+}
+
 // Bot image round trip uses the same chat and IPC bindings as the desktop. The mock echoes a
 // fixture as a *different* attachment card; it does not simulate an image-capable model.
 await session("?mock=full", 1200, 780, async (p) => {
@@ -7281,10 +7553,14 @@ await session("?mock=full", 1360, 600, async (p) => {
 // The team is a prototype of a coordinator's run, so only the mock offers it. The map draws the team's cards on a
 // canvas, a member's panel opens over it, and a member's terminal opens in its own card in terminal mode.
 const teamNodes = (p) =>
-  p.locator('[aria-label="Team map"] [data-team-id]').count();
+  p.locator('[aria-label="Team map"]:not([inert]) [data-team-id]').count();
 // The canvas draws its lines itself, so their count is kept on the canvas for the tests.
 const teamEdges = async (p) =>
-  Number(await p.locator("[data-team-lines]").getAttribute("data-team-lines"));
+  Number(
+    await p
+      .locator("[data-terminal-worktree]:not([inert]) [data-team-lines]")
+      .getAttribute("data-team-lines"),
+  );
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
@@ -7441,7 +7717,7 @@ const mapZoom = (p) =>
 const cardRects = (p) =>
   p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     const out = {};
     for (const el of document.querySelectorAll("[data-team-id]")) {
@@ -7579,11 +7855,11 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the centered tool box offers the three creation actions and the map has its own fit control",
+    "the centered tool box offers the four creation actions and the map has its own fit control",
     (await p
       .getByRole("group", { name: "Team actions" })
       .getByRole("button")
-      .count()) === 3 &&
+      .count()) === 4 &&
       (await p
         .getByRole("button", { name: /^(Open|Close) all terminals$/ })
         .count()) === 0 &&
@@ -7667,7 +7943,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   await untilAnimationsEnd(p);
   const placed = await p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     const root = document.querySelector('[data-team-id="builder"]');
     const box = root.getBoundingClientRect();
@@ -7983,7 +8259,7 @@ await session("?mock=full&perf=team12", 1400, 860, async (p) => {
     // Drive Cytoscape's real viewport without depending on the mock team's layout or mouse coordinates.
     const map = document
       .querySelector('[data-team-id="builder"]')
-      .closest('[aria-label="Team map"]');
+      .closest('[aria-label="Team map"]:not([inert])');
     const surface = [...map.querySelectorAll("div")].find(
       (node) => node._cyreg,
     );
@@ -8079,7 +8355,7 @@ await session("?mock=full", 1400, 860, async (p) => {
           }),
         ),
       );
-  const map = p.locator('[aria-label="Team map"]');
+  const map = p.locator('[aria-label="Team map"]:not([inert])');
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 300);
   const beforeTeam = await resizes();
@@ -8843,14 +9119,18 @@ await session("?mock=full", 1600, 900, async (p) => {
   const handle = card.getByRole("button", { name: "Link note to a member" });
   await handle.dragTo(lead);
   await p.waitForFunction(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const edge = surface?._cyreg?.cy.getElementById("note:Review notes->lead");
     return edge?.nonempty();
   });
   check(
     "the note link starts at the centre of its handle",
     await handle.evaluate((element) => {
-      const surface = document.querySelector("[data-team-lines]");
+      const surface = document.querySelector(
+        "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+      );
       const cy = surface._cyreg.cy;
       const start = cy
         .getElementById("note:Review notes->lead")
@@ -8879,14 +9159,18 @@ await session("?mock=full", 1600, 900, async (p) => {
     });
   });
   await p.waitForFunction(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     return surface?._cyreg?.cy
       .getElementById("note:Review notes->reviewer")
       .nonempty();
   });
   await settle(p, 300);
   const detour = await p.evaluate(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const cy = surface._cyreg.cy;
     const edge = cy.getElementById("note:Review notes->reviewer");
     const terminal = cy.getElementById("lead").boundingBox({
@@ -8925,7 +9209,9 @@ await session("?mock=full", 1600, 900, async (p) => {
   const movedNote = await card.boundingBox();
   const movedLead = await lead.boundingBox();
   const ends = await p.evaluate(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const origin = surface.getBoundingClientRect();
     const edge = surface._cyreg.cy.getElementById("note:Review notes->lead");
     const start = edge.renderedSourceEndpoint();
@@ -8946,9 +9232,9 @@ await session("?mock=full", 1600, 900, async (p) => {
   await title.click();
   const sidebar = p.getByRole("complementary", { name: "Side panel" });
   await sidebar.getByRole("button", { name: "Edit note" }).click();
-  await sidebar
-    .getByRole("textbox", { name: "Note Review notes" })
-    .fill("Review the empty state too.");
+  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
+  await draft.press("Control+a");
+  await draft.pressSequentially("Review the empty state too.");
   await sidebar.getByRole("button", { name: "Save", exact: true }).click();
   const updated = "Review the empty state too.";
   await card.getByText(updated, { exact: true }).waitFor();
@@ -8961,8 +9247,8 @@ await session("?mock=full", 1600, 900, async (p) => {
   );
 
   await sidebar.getByRole("button", { name: "Edit note" }).click();
-  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
-  await draft.fill("Keep my draft.");
+  await draft.press("Control+a");
+  await draft.pressSequentially("Keep my draft.");
   await p.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const { notes } = await invoke("team_snapshot");
@@ -9233,7 +9519,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   await settle(p, 900);
   const outside = await p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     return [...document.querySelectorAll("[data-team-id]")].filter((el) => {
       const r = el.parentElement.getBoundingClientRect();
@@ -9300,8 +9586,9 @@ await session("?mock=full", 1000, 860, async (p) => {
   check(
     "a narrow window shows the team as the map, with no panel over it",
     // Seven nodes: the five members, and the loose Claude and shell sessions of this worktree.
-    (await p.locator('[aria-label="Team map"] [data-team-id]').count()) === 7 &&
-      (await p.getByRole("dialog").count()) === 0,
+    (await p
+      .locator('[aria-label="Team map"]:not([inert]) [data-team-id]')
+      .count()) === 7 && (await p.getByRole("dialog").count()) === 0,
   );
   check(
     "no horizontal scroll with the team in a narrow window",

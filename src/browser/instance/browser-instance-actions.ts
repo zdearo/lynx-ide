@@ -60,6 +60,12 @@ export interface BrowserInstanceActions {
   giveBack(page: number): BrowserInstanceActionResult;
   /** Makes the tab the owner's agent tab. Optional: omitted hides the agent assignment button. */
   assignAgent?(page: number): BrowserInstanceActionResult;
+  /** Shares a tab with one worker of its worktree. Optional: omitted hides the per-tab sharing menu. */
+  shareTab?(tabId: string, memberId: string): BrowserInstanceActionResult;
+  /** Revokes one worker's share of a tab. */
+  revokeTab?(tabId: string, memberId: string): BrowserInstanceActionResult;
+  /** Drops an agent's explicit viewport, so the page follows the surface canvas again. */
+  clearViewport?(page: number): BrowserInstanceActionResult;
 }
 
 /** A lightweight target for the tab menu's "Move to …" list. */

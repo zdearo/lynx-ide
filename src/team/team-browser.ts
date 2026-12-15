@@ -1,10 +1,18 @@
 import { useMemo } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
-import type { BrowserInstanceInfo } from "@/bindings";
+import {
+  commands,
+  type BrowserInstanceInfo,
+  type BrowserTabInfo,
+  type BrowserTabState,
+} from "@/bindings";
 import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
+import { unwrap } from "@/lib/ipc-result";
 import type { CardSize } from "@/team/team-canvas-model";
+import type { TeamMember } from "@/team/team-fixtures";
 import type { TeamPosition } from "@/team/team-layout";
 
 const BROWSER_NODE_PREFIX = "browser:";
@@ -36,14 +44,19 @@ export interface BrowserPlacement {
   minimized: boolean;
 }
 
-export function browserNodeId(instanceId: string): string {
-  return `${BROWSER_NODE_PREFIX}${instanceId}`;
+export function browserNodeId(tabId: string): string {
+  return `${BROWSER_NODE_PREFIX}${tabId}`;
 }
 
-export function browserInstanceIdOf(nodeId: string): string | null {
+export function browserTabIdOf(nodeId: string): string | null {
   return nodeId.startsWith(BROWSER_NODE_PREFIX)
     ? nodeId.slice(BROWSER_NODE_PREFIX.length)
     : null;
+}
+
+/** @deprecated Browser nodes are keyed by tab id now. */
+export function browserInstanceIdOf(nodeId: string): string | null {
+  return browserTabIdOf(nodeId);
 }
 
 function isWorkspaceBrowserInstance(
@@ -83,6 +96,174 @@ export function useWorkspaceBrowserInstances(
     () => workspaceBrowserInstances(instances, worktree),
     [instances, worktree],
   );
+}
+
+/** One workspace browser tab, the independent node the canvas draws. */
+export interface WorkspaceBrowserTab {
+  /** The stable tab id, which is also the browser node's identity. */
+  id: string;
+  tabId: string;
+  instanceId: string;
+  instance: BrowserInstanceInfo;
+  tab: BrowserTabInfo;
+}
+
+export function orderedBrowserTabs(
+  instance: BrowserInstanceInfo,
+): BrowserTabInfo[] {
+  return [...instance.tabs].sort(
+    (a, b) => a.position - b.position || a.id.localeCompare(b.id),
+  );
+}
+
+/** Every workspace tab of one worktree, deduplicated by tab id, in registry order. */
+export function workspaceBrowserTabs(
+  instances: readonly BrowserInstanceInfo[],
+  worktree: string,
+): WorkspaceBrowserTab[] {
+  const seen = new Set<string>();
+  const result: WorkspaceBrowserTab[] = [];
+  for (const instance of workspaceBrowserInstances(instances, worktree)) {
+    for (const tab of orderedBrowserTabs(instance)) {
+      if (seen.has(tab.id)) continue;
+      seen.add(tab.id);
+      result.push({
+        id: tab.id,
+        tabId: tab.id,
+        instanceId: instance.id,
+        instance,
+        tab,
+      });
+    }
+  }
+  return result;
+}
+
+export function useWorkspaceBrowserTabs(
+  worktree: string,
+): WorkspaceBrowserTab[] {
+  const instances = useBrowserRegistry((state) => state.instances);
+  return useMemo(
+    () => workspaceBrowserTabs(instances, worktree),
+    [instances, worktree],
+  );
+}
+
+/** A browser tab's link to one team member: the worker whose session owns it, or a member it is shared with. */
+export interface BrowserMemberLink {
+  browserId: string;
+  member: TeamMember;
+  kind: "owner" | "shared";
+}
+
+export type BrowserLinkState = Pick<
+  BrowserTabState,
+  "ownerSessionId" | "sharedMemberIds"
+>;
+
+function browserLinkKeys(
+  tabs: readonly WorkspaceBrowserTab[],
+  states: Readonly<Record<string, BrowserLinkState | undefined>>,
+): string[] {
+  return tabs.map((browser) => {
+    const state = states[browser.tabId];
+    return JSON.stringify([
+      browser.tabId,
+      state?.ownerSessionId ?? null,
+      state?.sharedMemberIds ?? [],
+    ]);
+  });
+}
+
+function browserLinkStatesFromKeys(
+  keys: readonly string[],
+): Record<string, BrowserLinkState> {
+  const states: Record<string, BrowserLinkState> = {};
+  for (const key of keys) {
+    const [tabId, ownerSessionId, sharedMemberIds] = JSON.parse(key) as [
+      string,
+      string | null,
+      string[],
+    ];
+    states[tabId] = { ownerSessionId, sharedMemberIds };
+  }
+  return states;
+}
+
+/**
+ * The visual links between browser nodes and team members: a tab's owning worker first, then the members
+ * it is shared with. A session or member that is no longer on the team draws no link.
+ */
+export function browserMemberLinks(
+  tabs: readonly WorkspaceBrowserTab[],
+  states: Readonly<Record<string, BrowserLinkState | undefined>>,
+  members: readonly TeamMember[],
+): BrowserMemberLink[] {
+  const byId = new Map(members.map((member) => [member.id, member]));
+  const bySession = new Map(
+    members.flatMap((member) =>
+      member.kind === "agent" && member.sessionId !== null
+        ? [[member.sessionId, member] as const]
+        : [],
+    ),
+  );
+  const links: BrowserMemberLink[] = [];
+  const seen = new Set<string>();
+  const add = (
+    browserId: string,
+    member: TeamMember | undefined,
+    kind: BrowserMemberLink["kind"],
+  ) => {
+    if (member === undefined) return;
+    const key = `${browserId}\u0000${member.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    links.push({ browserId, member, kind });
+  };
+  for (const browser of tabs) {
+    const state = states[browser.tabId];
+    if (state === undefined) continue;
+    if (state.ownerSessionId !== null) {
+      add(browser.tabId, bySession.get(state.ownerSessionId), "owner");
+    }
+    for (const memberId of state.sharedMemberIds) {
+      add(browser.tabId, byId.get(memberId), "shared");
+    }
+  }
+  return links;
+}
+
+/**
+ * The links of the browser nodes on the signed registry state. Only ownership or shares change the
+ * selection, so tab repaints do not rerender the canvas.
+ */
+export function useBrowserMemberLinks(
+  tabs: readonly WorkspaceBrowserTab[],
+  members: readonly TeamMember[],
+): BrowserMemberLink[] {
+  const keys = useBrowserRegistry(
+    useShallow((state) => browserLinkKeys(tabs, state.states)),
+  );
+  return useMemo(
+    () => browserMemberLinks(tabs, browserLinkStatesFromKeys(keys), members),
+    [tabs, members, keys],
+  );
+}
+
+/** The tab a reveal asks for, or the instance's selected tab when the reveal names none. */
+export function resolveBrowserTabId(
+  instance: BrowserInstanceInfo,
+  requested?: string | null,
+): string | null {
+  const tabs = orderedBrowserTabs(instance);
+  if (requested !== undefined && requested !== null) {
+    return tabs.find((tab) => tab.id === requested)?.id ?? null;
+  }
+  if (instance.selectedTabId !== null) {
+    const selected = tabs.find((tab) => tab.id === instance.selectedTabId);
+    if (selected) return selected.id;
+  }
+  return tabs.find((tab) => tab.selected)?.id ?? tabs[0]?.id ?? null;
 }
 
 export function clampBrowserSize(size: CardSize): CardSize {
@@ -300,7 +481,7 @@ export function resolveBrowserCorner(
 
 /** Places each browser node without overlapping another node, keeping saved corners when possible. */
 export function placeBrowserNodes(
-  instances: readonly BrowserInstanceInfo[],
+  nodes: readonly { id: string }[],
   layouts: Readonly<Record<string, BrowserNodeLayout>>,
   obstacles: readonly BrowserObstacle[],
   dragged: { instanceId: string; position: TeamPosition } | null = null,
@@ -318,14 +499,14 @@ export function placeBrowserNodes(
     : 0;
   let freshIndex = 0;
 
-  for (const instance of instances) {
-    const layout = layouts[instance.id];
+  for (const node of nodes) {
+    const layout = layouts[node.id];
     const size = browserNodeSize(
       layout,
-      resizing?.instanceId === instance.id ? resizing.size : null,
+      resizing?.instanceId === node.id ? resizing.size : null,
     );
     let desired: TeamPosition;
-    if (dragged?.instanceId === instance.id) {
+    if (dragged?.instanceId === node.id) {
       desired = dragged.position;
     } else if (layout) {
       desired = { x: layout.x, y: layout.y };
@@ -337,12 +518,12 @@ export function placeBrowserNodes(
       freshIndex += 1;
     }
     const corner = resolveBrowserCorner(desired, size, boxes);
-    placed.set(instance.id, {
+    placed.set(node.id, {
       corner,
       size,
       minimized: layout?.minimized === true,
     });
-    boxes.push({ id: browserNodeId(instance.id), corner, size });
+    boxes.push({ id: browserNodeId(node.id), corner, size });
   }
   return placed;
 }
@@ -352,6 +533,48 @@ export function openBrowserInstance(instanceId: string): void {
     .getState()
     .openInstance(instanceId)
     .catch(() => {});
+}
+
+const tabOpenInFlight = new Map<string, Promise<void>>();
+
+async function openBrowserTabNow(
+  instanceId: string,
+  tabId: string,
+): Promise<void> {
+  const initial = useBrowserRegistry.getState();
+  const instance = initial.instances.find((entry) => entry.id === instanceId);
+  const tab = instance?.tabs.find((entry) => entry.id === tabId);
+  if (!instance || !tab) return;
+  const existing = initial.states[tabId];
+  if (existing?.open === true && existing.page !== null) return;
+  initial.clearError();
+  try {
+    const state = await unwrap(commands.browserTabOpen(tabId, false));
+    if (state.tabId !== tabId || state.instanceId !== instanceId) return;
+    const store = useBrowserRegistry.getState();
+    if (store.states[tabId] !== existing) return;
+    const owner = store.instances.find((entry) => entry.id === instanceId);
+    if (!owner?.tabs.some((entry) => entry.id === tabId)) return;
+    store.applyTabState(state);
+  } catch (error) {
+    const store = useBrowserRegistry.getState();
+    if (store.states[tabId] !== existing) return;
+    store.setFailure(error);
+  }
+}
+
+/** Opens only one logical tab, lazily restoring it without opening its siblings. */
+export function openBrowserTab(
+  instanceId: string,
+  tabId: string,
+): Promise<void> {
+  const pending = tabOpenInFlight.get(tabId);
+  if (pending !== undefined) return pending;
+  const task = openBrowserTabNow(instanceId, tabId).finally(() => {
+    tabOpenInFlight.delete(tabId);
+  });
+  tabOpenInFlight.set(tabId, task);
+  return task;
 }
 
 export async function createWorkspaceBrowser(
@@ -364,6 +587,9 @@ export async function createWorkspaceBrowser(
     worktreePath: worktree,
   });
   if (!instance) return null;
-  useBrowserReveal.getState().reveal(worktree, instance.id);
+  const tabId = resolveBrowserTabId(instance);
+  const reveal = useBrowserReveal.getState();
+  if (tabId === null) reveal.reveal(worktree, instance.id);
+  else reveal.reveal(worktree, instance.id, tabId);
   return instance;
 }

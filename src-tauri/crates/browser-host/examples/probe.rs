@@ -4,6 +4,8 @@
 //!   cargo run -p lynx-browser-host --example probe [path to lynx-browser-host]
 
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -49,6 +51,33 @@ const INPUT: &str = r#"<!doctype html><body style="margin:0;background:#fff">
 const i = document.getElementById('i');
 i.addEventListener('input', () => { document.title = 'text:' + i.value; });
 i.addEventListener('keydown', (e) => { if (e.key === 'Enter') document.title = 'enter:' + i.value; });</script></body>"#;
+
+/// A valid opaque SHA-256 key for the shared probe profile.
+const PROFILE_KEY: &str = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+/// A second valid key for a temporary profile.
+const TEMPORARY_PROFILE_KEY: &str =
+    "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d";
+
+const ISOLATION: &str = "<!doctype html><title>isolation</title><body>isolation</body>";
+
+fn start_http_server(body: &'static str) -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind isolation server");
+    let port = listener.local_addr().expect("local address").port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    port
+}
 
 fn data_url(html: &str) -> String {
     let mut url = String::from("data:text/html;charset=utf-8,");
@@ -176,6 +205,14 @@ impl Probe {
     fn send(&self, command: PageCommand) {
         let page = self.page;
         let _ = self.link.send(&ToHost::Page { page, command });
+    }
+
+    fn eval(&mut self, expression: &str) -> Option<serde_json::Value> {
+        let (ok, result) = self.call(
+            "Runtime.evaluate",
+            serde_json::json!({ "expression": expression, "returnByValue": true }),
+        )?;
+        ok.then(|| result["result"]["value"].clone())
     }
 
     fn click(&self, x: i32, y: i32) {
@@ -332,7 +369,11 @@ fn probe_two_pages(probe: &mut Probe) {
     });
     probe.check(sized, "page 1 paints at 600x400");
 
-    let _ = probe.link.send(&ToHost::CreatePage { page: 2 });
+    let _ = probe.link.send(&ToHost::CreatePage {
+        page: 2,
+        profile_key: PROFILE_KEY.to_owned(),
+        temporary: false,
+    });
     let made = probe.wait(Duration::from_secs(10), |probe| probe.created.contains(&2));
     probe.check(made, "a second page is created while the first paints");
     probe.page = 2;
@@ -436,7 +477,11 @@ fn probe_two_pages(probe: &mut Probe) {
     probe.check(unknown, "closing a page that does not exist is answered");
 
     // A page made after another closed works the same.
-    let _ = probe.link.send(&ToHost::CreatePage { page: 3 });
+    let _ = probe.link.send(&ToHost::CreatePage {
+        page: 3,
+        profile_key: PROFILE_KEY.to_owned(),
+        temporary: false,
+    });
     let third = probe.wait(Duration::from_secs(10), |probe| probe.created.contains(&3));
     probe.check(third, "a page made after another one closed is created");
     probe.page = 3;
@@ -452,6 +497,61 @@ fn probe_two_pages(probe: &mut Probe) {
     probe.check(third_title, "and it reports its own title");
     let _ = probe.link.send(&ToHost::ClosePage { page: 3 });
     probe.wait(Duration::from_secs(5), |probe| probe.closed.contains(&3));
+    probe.page = 1;
+}
+
+/// Pages of the same profile key share cookies/storage; a different key is isolated.
+fn probe_profiles(probe: &mut Probe, url: &str) {
+    let make = |probe: &mut Probe, page: PageId, key: &str| {
+        let _ = probe.link.send(&ToHost::CreatePage {
+            page,
+            profile_key: key.to_owned(),
+            temporary: false,
+        });
+        let made = probe.wait(Duration::from_secs(10), |probe| {
+            probe.created.contains(&page)
+        });
+        probe.check(made, &format!("page {page} is created for its profile"));
+        probe.page = page;
+        probe.send(PageCommand::Resize {
+            width: 400,
+            height: 300,
+            scale: 1.0,
+        });
+        probe.send(PageCommand::Visible { visible: true });
+        probe.send(PageCommand::Navigate {
+            url: url.to_owned(),
+        });
+        probe.wait(Duration::from_secs(5), |probe| probe.title() == "isolation")
+    };
+    let first = make(probe, 5, PROFILE_KEY);
+    probe.check(first, "profile A loads the isolation page");
+    let stored =
+        probe.eval("localStorage.setItem('probe', 'alpha'); localStorage.getItem('probe')");
+    probe.check(
+        stored == Some(serde_json::json!("alpha")),
+        &format!("profile A stores origin data ({stored:?})"),
+    );
+    let isolated = make(probe, 6, TEMPORARY_PROFILE_KEY);
+    probe.check(isolated, "profile B loads the isolation page");
+    let other = probe.eval("localStorage.getItem('probe')");
+    probe.check(
+        other == Some(serde_json::Value::Null),
+        &format!("profile B does not see profile A storage ({other:?})"),
+    );
+    let reused = make(probe, 7, PROFILE_KEY);
+    probe.check(reused, "a second page of profile A loads");
+    let shared = probe.eval("localStorage.getItem('probe')");
+    probe.check(
+        shared == Some(serde_json::json!("alpha")),
+        &format!("pages of one profile reuse its context ({shared:?})"),
+    );
+    for page in [5, 6, 7] {
+        let _ = probe.link.send(&ToHost::ClosePage { page });
+    }
+    probe.wait(Duration::from_secs(5), |probe| {
+        [5, 6, 7].iter().all(|page| probe.closed.contains(page))
+    });
     probe.page = 1;
 }
 
@@ -536,7 +636,27 @@ fn main() {
             started.elapsed().as_millis()
         ),
     );
-    let _ = probe.link.send(&ToHost::CreatePage { page: 1 });
+    let _ = probe.link.send(&ToHost::CreatePage {
+        page: 90,
+        profile_key: "../not-a-profile-key".to_owned(),
+        temporary: false,
+    });
+    let refused = probe.wait(Duration::from_secs(3), |probe| probe.closed.contains(&90));
+    probe.check(refused, "a page with a non-SHA-256 profile key is refused");
+    let _ = probe.link.send(&ToHost::CreatePage {
+        page: 4,
+        profile_key: TEMPORARY_PROFILE_KEY.to_owned(),
+        temporary: true,
+    });
+    let temporary = probe.wait(Duration::from_secs(10), |probe| probe.created.contains(&4));
+    probe.check(temporary, "a temporary profile creates an in-memory page");
+    let _ = probe.link.send(&ToHost::ClosePage { page: 4 });
+    probe.wait(Duration::from_secs(5), |probe| probe.closed.contains(&4));
+    let _ = probe.link.send(&ToHost::CreatePage {
+        page: 1,
+        profile_key: PROFILE_KEY.to_owned(),
+        temporary: false,
+    });
     let made = probe.wait(Duration::from_secs(10), |probe| probe.created.contains(&1));
     probe.check(made, "the first page is created on request");
     probe.send(PageCommand::Resize {
@@ -565,6 +685,23 @@ fn main() {
         probe.title()
     );
     probe.check(fps > 20.0, "at least 20 frames per second reach Lynx");
+
+    probe.send(PageCommand::FrameRate { fps: 5 });
+    probe.wait(Duration::from_millis(400), |_| false);
+    let (limited_before, limited_timer) = (probe.frames(), Instant::now());
+    probe.wait(Duration::from_secs(2), |_| false);
+    let limited_fps =
+        (probe.frames() - limited_before) as f64 / limited_timer.elapsed().as_secs_f64();
+    probe.check(
+        limited_fps <= 15.0,
+        &format!("a 5 fps frame budget lowers engine output ({limited_fps:.1}/s)"),
+    );
+    probe.send(PageCommand::FrameRate { fps: 60 });
+    let resumed_before = probe.frames();
+    let resumed = probe.wait(Duration::from_secs(3), |probe| {
+        probe.frames() > resumed_before + 10
+    });
+    probe.check(resumed, "restoring 60 fps resumes full-rate painting");
 
     if let Some((width, height, bgra)) = &probe.last_frame() {
         let rgba: Vec<u8> = bgra
@@ -681,6 +818,8 @@ fn main() {
     );
 
     probe_two_pages(&mut probe);
+    let isolation_port = start_http_server(ISOLATION);
+    probe_profiles(&mut probe, &format!("http://127.0.0.1:{isolation_port}/"));
 
     drop(probe);
     std::thread::sleep(Duration::from_millis(500));

@@ -5,13 +5,14 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use lynx_browser_protocol::message::PROTOCOL_VERSION;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use url::Url;
 
 use super::engine_install_error::EngineInstallError;
 
-/// Where the manifests of the latest engine are published, one per platform, next to the archives.
+/// Where the manifests of the latest engine are published, one per platform and protocol, next to the archives.
 /// `LYNX_ENGINE_MANIFEST_URL` replaces the address, for a mirror or a build under test.
 const ENGINE_DOWNLOADS: &str = "https://lynx.zdearo.dev/downloads/engine";
 pub const MANIFEST_URL_ENV: &str = "LYNX_ENGINE_MANIFEST_URL";
@@ -87,7 +88,7 @@ pub fn manifest_url() -> String {
 }
 
 fn default_manifest_url(platform: &str) -> String {
-    format!("{ENGINE_DOWNLOADS}/browser-engine-manifest-{platform}.json")
+    format!("{ENGINE_DOWNLOADS}/browser-engine-manifest-{platform}-p{PROTOCOL_VERSION}.json")
 }
 
 impl EngineManifest {
@@ -199,7 +200,7 @@ mod tests {
     fn the_default_manifest_is_published_next_to_the_engine_archives() {
         assert_eq!(
             default_manifest_url("linux-x64"),
-            "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-linux-x64.json"
+            "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-linux-x64-p4.json"
         );
     }
 

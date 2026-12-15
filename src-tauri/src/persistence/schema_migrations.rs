@@ -395,6 +395,47 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (kind, id)
      );
      CREATE INDEX window_claims_label ON window_claims (label);",
+    // Persistent logical browser instances and their multi-tab layout. Stable string ids are kept
+    // apart from the live engine PageId; no secrets, cookies, page content or agent access are stored.
+    "CREATE TABLE browser_instances (
+         id              TEXT PRIMARY KEY,
+         owner_kind      TEXT NOT NULL CHECK (owner_kind IN ('personal', 'workspace', 'bot')),
+         owner_id        TEXT NOT NULL DEFAULT '',
+         title           TEXT NOT NULL DEFAULT '',
+         profile_id      TEXT NOT NULL DEFAULT 'default',
+         selected_tab_id TEXT,
+         agent_tab_id    TEXT,
+         created_at      INTEGER NOT NULL,
+         updated_at      INTEGER NOT NULL,
+         CHECK (
+             (owner_kind = 'personal' AND owner_id = '')
+             OR (owner_kind <> 'personal' AND owner_id <> '')
+         ),
+         CHECK (owner_kind <> 'personal' OR agent_tab_id IS NULL)
+     );
+     CREATE TABLE browser_tabs (
+         id          TEXT PRIMARY KEY,
+         instance_id TEXT NOT NULL REFERENCES browser_instances(id) ON DELETE CASCADE,
+         position    INTEGER NOT NULL DEFAULT 0 CHECK (position >= 0),
+         title       TEXT NOT NULL DEFAULT '',
+         url         TEXT NOT NULL DEFAULT '',
+         created_at  INTEGER NOT NULL,
+         updated_at  INTEGER NOT NULL
+     );
+     CREATE INDEX browser_tabs_instance ON browser_tabs(instance_id, position);",
+    // Sanitized navigation history scoped by opaque owner/profile identity. No page contents,
+    // cookies, passwords, query strings or temporary-profile rows are stored.
+    "CREATE TABLE browser_history (
+         profile_key TEXT NOT NULL CHECK (length(profile_key) = 64),
+         url         TEXT NOT NULL,
+         title       TEXT NOT NULL DEFAULT '',
+         visited_at  INTEGER NOT NULL CHECK (visited_at >= 0),
+         visits      INTEGER NOT NULL DEFAULT 1 CHECK (visits > 0),
+         visit_order INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (profile_key, url)
+     );
+     CREATE INDEX browser_history_recent
+         ON browser_history(profile_key, visited_at DESC, visit_order DESC);",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (
@@ -573,6 +614,34 @@ mod tests {
             assert_eq!(counts, (host_count, history_count));
             assert_eq!(version(&connection), MIGRATIONS.len() as u32);
         }
+    }
+
+    #[test]
+    fn browser_upgrade_preserves_stable_window_claims() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().take(25).enumerate() {
+            apply(&mut connection, index as u32 + 1, sql).expect("stable migration");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO app_windows (label, number, created_at) VALUES ('main', 1, 0);
+                 INSERT INTO window_claims (kind, id, label) VALUES ('worktree', '/repo', 'main');",
+            )
+            .expect("persist stable window state");
+
+        migrate(&mut connection).expect("upgrade from 0.9.19");
+        migrate(&mut connection).expect("reopen upgraded database");
+        let saved: (u32, u32) = connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM window_claims WHERE id = '/repo'),
+                        (SELECT count(*) FROM sqlite_master
+                         WHERE type = 'table' AND name IN ('browser_instances', 'browser_tabs', 'browser_history'))",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("preserve windows and add browser tables");
+        assert_eq!(saved, (1, 3));
+        assert_eq!(version(&connection), 27);
     }
 
     #[test]

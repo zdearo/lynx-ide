@@ -42,6 +42,14 @@ In both cases read the worker with `lynx_worker_read` before you ask again.
 
 `lynx_member_ask` (`memberId`: a teammate's id or role; `text`; `waitSeconds`, optional) asks a teammate of your own team. Without `waitSeconds` the question is typed into the teammate's terminal and the call answers at once: the teammate answers it with `lynx_report`, starting the summary with the question's mark (the `[q-...]` the typed question carries). Only a report with that mark closes the question; it reaches your orchestrator. If the teammate's turn ends without an answer, it is reminded once for its task; a question still open after that ends, and your orchestrator hears it. With `waitSeconds` (up to 540) the call waits for the answer and returns it to you. The call is refused at once, without waiting, when the teammate is outside your team, is you, has no worker, or already waits for you, directly or through others: neither could answer the other. The question reaches your orchestrator at its next `lynx_check`.
 
+## Browser
+
+The browser tools above act on the Lynx browser. Read a page with `browser_snapshot` and act with the refs it returns; refs stay valid only while the element exists, so take a new snapshot after the page changes. A page tool accepts an optional `tabId` (the stable id from `browser_tab_list`); without it, it acts on this session's agent tab. `browser_list`, `browser_create`, `browser_tab_list`, `browser_tab_create`, `browser_tab_select`, `browser_tab_duplicate`, `browser_tab_close` and `browser_close` work on whole browsers and tabs; a session can only close or duplicate tabs and close browsers it created.
+
+The owner comes from the authenticated session (a worktree or a bot), never from arguments; **Personal** pages are always refused. `instanceId`, `tabId` and `memberId` only select among what this session already has access to, and ownership, a live share or the owner's agent tab is rechecked on every call. `browser_tab_share` (`tabId`, `memberId`) and `browser_tab_revoke` (`tabId`, `memberId`) are for a worktree Team orchestrator sharing a tab its own session created with a real member of the same worktree's Team, or taking it back. A shared member can read and act on that tab but cannot close, duplicate, share or revoke it; revoking, ending the session or closing the tab removes access at once, and nothing restores a revoked share.
+
+`browser_evaluate`, `browser_upload` and `browser_download` are each off by default in Settings > Browser and also require Full control, never Read only or Nothing. Evaluate runs one JavaScript expression in the page, not a shell or raw DevTools. Upload attaches a regular, non-secret file inside the worktree that owns the tab and is refused on Personal and bot pages. Download saves under a simple file name in the private per-owner folder `LYNX_HOME/browser-downloads`, never overwriting an existing file. The site list, person control, page privacy, permissions and the share are checked on every call and while a download waits; when a call is refused, report the reason instead of trying to get around it.
+
 ## Ending your turn
 
 Once you have started the workers, tell the person what you delegated and end your turn. Each worker's report reaches you as a message, and you go on with it then. `lynx_check` answers at once and waits only when `waitSeconds` asks for it (up to 90): call it for the details of a report, never in a loop, and never to wait for a worker, since a turn that waits holds the person up.
@@ -104,8 +112,8 @@ Check the exit status and report the `id` from the JSON on stdout. If the execut
 pub const AGENT_PURPOSE: &str =
     "to create a local Lynx bot, start and follow Team workers, and drive the Lynx browser";
 
-/// What a bot uses the skill for. A bot has no browser, so the description does not name one.
-pub const BOT_PURPOSE: &str = "to ask the person for permissions, run the commands they allowed, keep your memory, and start and follow the workers of your team";
+/// What a bot uses the skill for: its own tools, its Team workers, and its browser tab in a thread.
+pub const BOT_PURPOSE: &str = "to ask the person for permissions, run the commands they allowed, keep your memory, start and follow the workers of your team, and drive the Lynx browser in a thread";
 
 /// The skill text for `tools`. The description is one line, which the harnesses require.
 pub fn render(executable: &Path, purpose: &str, tools: &[Value], instructions: &str) -> String {

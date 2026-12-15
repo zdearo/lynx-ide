@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 /** The views the primary bar can show in the side panel. */
-export type NavigationViewId = "projects" | "bots" | "remote";
+export type NavigationViewId = "projects" | "browsers" | "bots" | "remote";
 
 const ACTIVE_VIEW_KEY = "lynx-ide.activeView";
 const PANEL_COLLAPSED_KEY = "lynx-ide.panelCollapsed";
@@ -18,7 +18,8 @@ interface NavigationState {
 
   /** Clicking the active view again hides the panel, like the VS Code activity bar. */
   selectView: (view: NavigationViewId, wide: boolean) => void;
-  showProjects: (wide: boolean) => void;
+  /** Shows Projects. With keepPanel, leaves the wide sidebar collapsed/expanded as it was. */
+  showProjects: (wide: boolean, keepPanel?: boolean) => void;
   togglePanel: (wide: boolean) => void;
   setDrawerOpen: (open: boolean) => void;
   openSettings: (section?: string) => void;
@@ -45,12 +46,16 @@ export const useNavigationStore = create<NavigationState>((set, get) => ({
     remember(PANEL_COLLAPSED_KEY, String(get().panelCollapsed));
   },
 
-  showProjects(wide) {
+  showProjects(wide, keepPanel = false) {
+    const panelCollapsed = get().panelCollapsed;
     set({
       activeView: "projects",
-      ...(wide ? { panelCollapsed: false } : { drawerOpen: true }),
+      ...(wide
+        ? { panelCollapsed: keepPanel ? panelCollapsed : false }
+        : { drawerOpen: true }),
     });
-    if (wide) remember(PANEL_COLLAPSED_KEY, "false");
+    if (wide && !keepPanel) remember(PANEL_COLLAPSED_KEY, "false");
+    remember(ACTIVE_VIEW_KEY, "projects");
   },
 
   togglePanel(wide) {

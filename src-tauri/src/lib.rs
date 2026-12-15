@@ -294,11 +294,15 @@ pub fn run() {
             ));
 
             let browser_home = lynx_home(app.path().home_dir()?);
-            let browser_service = Arc::new(browser::BrowserService::new(
-                browser_home,
-                Arc::new(browser::TauriBrowserEvents::new(app.handle().clone())),
-                browser::frame_sink(app.handle().clone()),
-            ));
+            let browser_database = Arc::new(AppDatabase::open(&database_file)?);
+            let browser_service = Arc::new(
+                browser::BrowserService::new(
+                    browser_home,
+                    Arc::new(browser::TauriBrowserEvents::new(app.handle().clone())),
+                    browser::frame_sink(app.handle().clone()),
+                )
+                .with_registry_database(browser_database)?,
+            );
             let browser_for_events = Arc::clone(&browser_service);
             app.manage(Arc::clone(&browser_service));
 

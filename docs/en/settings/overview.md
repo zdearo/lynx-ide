@@ -18,18 +18,18 @@ Settings open full screen, without unmounting the workspace. They apply to this 
 
 ## Sections
 
-| Section          | What it controls                                                                                                                               |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview         | Common shortcuts and anything that needs attention                                                                                             |
-| Terminal         | Appearance (font, size, theme, text colours) and behavior (shell, scrollback, copy on release, bell, closing, terminals in a separate process) |
-| Projects         | **Worktrees**: where new worktrees live. **Git**: agent, style and instructions for commit messages                                            |
-| Agents & Team    | **Setup**: turn agents on, launch mode and arguments. **Team**: orchestration. **Plan limits**: plan usage in the footer                       |
-| Bots & accounts  | Providers for bots, memory and model routing                                                                                                   |
-| Connections      | Apps connected once; each bot picks what it uses                                                                                               |
-| Browser & access | **Permissions**: what agents do in the browser and on which sites. **Browser engine**: install or update the engine                            |
-| System           | System notifications                                                                                                                           |
-| Advanced         | Performance capture and the config file path                                                                                                   |
-| Updates          | Check for and install new versions                                                                                                             |
+| Section          | What it controls                                                                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview         | Common shortcuts and anything that needs attention                                                                                                                           |
+| Terminal         | Appearance (font, size, theme, text colours) and behavior (shell, scrollback, copy on release, bell, closing, terminals in a separate process)                               |
+| Projects         | **Worktrees**: where new worktrees live. **Git**: agent, style and instructions for commit messages                                                                          |
+| Agents & Team    | **Setup**: turn agents on, launch mode and arguments. **Team**: orchestration. **Plan limits**: plan usage in the footer                                                     |
+| Bots & accounts  | Providers for bots, memory and model routing                                                                                                                                 |
+| Connections      | Apps connected once; each bot picks what it uses                                                                                                                             |
+| Browser & access | **Permissions**: what agents do in the browser, on which sites, and the additional script, upload and download permissions. **Browser engine**: install or update the engine |
+| System           | System notifications                                                                                                                                                         |
+| Advanced         | Performance capture and the config file path                                                                                                                                 |
+| Updates          | Check for and install new versions                                                                                                                                           |
 
 Details: agents in [Agents](../agents/overview.md), orchestration in [Team](../agents/team.md), browser in [Browser](../workspace/browser.md).
 
@@ -39,6 +39,7 @@ Details: agents in [Agents](../agents/overview.md), orchestration in [Team](../a
 - **Shell** (Terminal): program for new terminals; the default is the login shell.
 - **Launch mode** (Agents): Manual or YOLO. See [Agents](../agents/overview.md).
 - **Commit message agent**: Automatic uses the first one installed among Claude Code, Codex and OpenCode.
+- **Browser permissions**: **Full control**, **Read only** or **Nothing** and the site list. The additional powers (**Run scripts in pages**, **Upload files into pages**, **Download files from pages**) start off, ask for confirmation and still require Full control. See [Browser](../workspace/browser.md).
 - **Notifications**: alerts for agent finished, agent needs you and new version, only while the window is not in front. Your system must allow notifications for Lynx.
 - **Updates**: automatic check on start and every few hours. Updating replaces only the app; projects, worktrees and settings stay. On Linux, self-update works for the AppImage only.
 
@@ -60,7 +61,13 @@ Example, only to illustrate the keys:
     "launchMode": "manual",
     "launchArguments": { "claude": "--model opus" }
   },
-  "browser": { "agentAccess": "readOnly", "allowedSites": ["example.com"] },
+  "browser": {
+    "agentAccess": "readOnly",
+    "allowedSites": ["example.com"],
+    "agentEvaluate": false,
+    "agentUpload": false,
+    "agentDownload": false
+  },
   "orchestration": { "enabled": true }
 }
 ```

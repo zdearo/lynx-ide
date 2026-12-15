@@ -2,11 +2,8 @@
 //! thread's folder. The turns file is not read or written here. A file that does not read is never
 //! overwritten: the caller hears of it first.
 
-// Nothing calls this until the pause is wired into the bots' router; the integration comes later.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pause is not wired into the bots' router yet")
-)]
+// The pause store is wired into the bots' browser route.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::fs;
 use std::io::ErrorKind;

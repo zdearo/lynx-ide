@@ -4,6 +4,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -31,6 +34,9 @@ pub enum Event {
 pub static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
 static CONTEXT_READY: AtomicBool = AtomicBool::new(false);
 
+const MIN_FRAME_RATE: u32 = 1;
+const MAX_FRAME_RATE: u32 = 60;
+
 pub fn context_ready() -> bool {
     CONTEXT_READY.load(Ordering::Acquire)
 }
@@ -39,25 +45,39 @@ pub fn context_ready() -> bool {
 struct Page {
     /// None until the engine has made the browser, and again once it is being closed.
     browser: Option<Browser>,
+    /// The opaque profile key whose request context this page uses.
+    profile_key: String,
     closing: bool,
     width: i32,
     height: i32,
     scale: f32,
+    visible: bool,
+    frame_rate: i32,
     /// Keeps the DevTools observer attached; dropping it would stop the answers.
     devtools: Option<Registration>,
 }
 
-impl Default for Page {
-    fn default() -> Self {
+impl Page {
+    fn new(profile_key: String) -> Self {
         Self {
             browser: None,
+            profile_key,
             closing: false,
             width: 800,
             height: 600,
             scale: 1.0,
+            visible: true,
+            frame_rate: MAX_FRAME_RATE as i32,
             devtools: None,
         }
     }
+}
+
+/// One isolated CEF request context, shared by the pages of the same profile key.
+struct ContextEntry {
+    context: RequestContext,
+    pages: usize,
+    temporary: bool,
 }
 
 #[derive(Default)]
@@ -65,6 +85,10 @@ struct State {
     pages: HashMap<PageId, Page>,
     /// The engine's own id for each browser, so a callback that only names the browser finds its page.
     by_browser: HashMap<i32, PageId>,
+    /// Request contexts by opaque profile key. A context lives while at least one page uses it.
+    contexts: HashMap<String, ContextEntry>,
+    /// The CEF root cache folder; persistent profiles are its direct `<profile_key>` children.
+    cache_root: Option<PathBuf>,
     /// The frame slots are shared by every page.
     pool: SlotPool,
     /// Pages whose frame was dropped for lack of a free slot; they paint again once one is back.
@@ -83,10 +107,11 @@ fn with_state<T>(read: impl FnOnce(&mut State) -> T) -> T {
 }
 
 /// Gives the engine the way back to Lynx. Call once, before telling Lynx it is ready.
-pub fn connect(frames: FrameBuffer, link: Connection) {
+pub fn connect(frames: FrameBuffer, link: Connection, cache_root: PathBuf) {
     with_state(|state| {
         state.frames = Some(frames);
         state.link = Some(link);
+        state.cache_root = Some(cache_root);
     });
 }
 
@@ -113,16 +138,173 @@ fn browser_of(page: PageId) -> Option<Browser> {
     with_state(|state| state.pages.get(&page).and_then(|page| page.browser.clone()))
 }
 
+fn valid_profile_key(profile_key: &str) -> bool {
+    profile_key.len() == 64
+        && profile_key
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn path_string(path: &Path) -> CefString {
+    CefString::from(path.to_string_lossy().as_ref())
+}
+
+fn ensure_plain_dir(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+        Ok(_) => Err(format!("{} is not a plain directory", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(path)
+                .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => Ok(()),
+                _ => Err(format!("{} is not a plain directory", path.display())),
+            }
+        }
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn ensure_profile_dir(cache_root: &Path, profile_key: &str) -> Result<PathBuf, String> {
+    if !valid_profile_key(profile_key) {
+        return Err("the profile key is not a SHA-256 hex digest".to_owned());
+    }
+    if !cache_root.is_absolute() {
+        return Err("the cache root is not an absolute path".to_owned());
+    }
+    ensure_plain_dir(cache_root)?;
+    let profile_dir = cache_root.join(profile_key);
+    if profile_dir.parent() != Some(cache_root) {
+        return Err("the profile path escapes the cache root".to_owned());
+    }
+    ensure_plain_dir(&profile_dir)?;
+    Ok(profile_dir)
+}
+
+fn acquire_context(profile_key: &str, temporary: bool) -> Result<RequestContext, String> {
+    if !valid_profile_key(profile_key) {
+        return Err("the profile key is not a SHA-256 hex digest".to_owned());
+    }
+    let existing = with_state(|state| -> Result<Option<RequestContext>, String> {
+        match state.contexts.get(profile_key) {
+            Some(entry) if entry.temporary != temporary => Err(
+                "the profile key is already bound to another kind of request context".to_owned(),
+            ),
+            Some(entry) => Ok(Some(entry.context.clone())),
+            None => Ok(None),
+        }
+    })?;
+    if let Some(context) = existing {
+        with_state(|state| {
+            if let Some(entry) = state.contexts.get_mut(profile_key) {
+                entry.pages += 1;
+            }
+        });
+        return Ok(context);
+    }
+    let cache_root = if temporary {
+        None
+    } else {
+        with_state(|state| state.cache_root.clone())
+    };
+    let settings = if temporary {
+        RequestContextSettings::default()
+    } else {
+        let root = cache_root.ok_or_else(|| "the cache root is not set".to_owned())?;
+        let profile_dir = ensure_profile_dir(&root, profile_key)?;
+        RequestContextSettings {
+            cache_path: path_string(&profile_dir),
+            persist_session_cookies: 1,
+            ..Default::default()
+        }
+    };
+    let context = request_context_create_context(Some(&settings), None).ok_or_else(|| {
+        format!("the engine could not create the request context for profile {profile_key}")
+    })?;
+    if context.is_global() != 0 {
+        return Err("the engine returned the shared global request context".to_owned());
+    }
+    let cache_path = context.cache_path();
+    let actual_cache = CefString::from(&cache_path).to_string();
+    if temporary {
+        if !actual_cache.is_empty() {
+            return Err("a temporary profile got a persistent request context".to_owned());
+        }
+    } else if actual_cache.is_empty()
+        || Path::new(&actual_cache)
+            .file_name()
+            .and_then(|name| name.to_str())
+            != Some(profile_key)
+    {
+        return Err(format!(
+            "the engine did not accept the profile cache path for {profile_key} ({actual_cache:?})"
+        ));
+    }
+    let stored = context.clone();
+    with_state(|state| {
+        state.contexts.insert(
+            profile_key.to_owned(),
+            ContextEntry {
+                context: stored,
+                pages: 1,
+                temporary,
+            },
+        );
+    });
+    Ok(context)
+}
+
+fn release_context(state: &mut State, profile_key: &str) -> Option<RequestContext> {
+    let remove = match state.contexts.get_mut(profile_key) {
+        Some(entry) => {
+            entry.pages = entry.pages.saturating_sub(1);
+            entry.pages == 0
+        }
+        None => false,
+    };
+    if remove {
+        state
+            .contexts
+            .remove(profile_key)
+            .map(|entry| entry.context)
+    } else {
+        None
+    }
+}
+
+fn remove_page(state: &mut State, page: PageId) -> (Option<Page>, Option<RequestContext>) {
+    let removed = state.pages.remove(&page);
+    let released = removed
+        .as_ref()
+        .and_then(|entry| release_context(state, &entry.profile_key));
+    (removed, released)
+}
+
 /// Makes one blank page. `PageCreated` goes out once the engine has it.
-fn create_page(page: PageId) {
+fn create_page(page: PageId, profile_key: String, temporary: bool) {
     if with_state(|state| state.pages.contains_key(&page)) {
         eprintln!("lynx-browser-host: page {page} already exists");
         return;
     }
-    with_state(|state| state.pages.insert(page, Page::default()));
+    if !valid_profile_key(&profile_key) {
+        eprintln!("lynx-browser-host: page {page} has an invalid profile key");
+        emit(FromHost::PageClosed { page });
+        return;
+    }
+    let mut context = match acquire_context(&profile_key, temporary) {
+        Ok(context) => context,
+        Err(error) => {
+            eprintln!("lynx-browser-host: page {page} has no request context: {error}");
+            emit(FromHost::PageClosed { page });
+            return;
+        }
+    };
+    with_state(|state| {
+        state.pages.insert(page, Page::new(profile_key));
+    });
     let window = WindowInfo::default().set_as_windowless(Default::default());
     let settings = BrowserSettings {
-        windowless_frame_rate: 60,
+        windowless_frame_rate: MAX_FRAME_RATE as i32,
         ..Default::default()
     };
     let mut client = HostClient::new(page);
@@ -133,11 +315,14 @@ fn create_page(page: PageId) {
         Some(&url),
         Some(&settings),
         None,
-        None,
+        Some(&mut context),
     );
+    drop(context);
     if answer != 1 {
         eprintln!("lynx-browser-host: the engine refused to create page {page} ({answer})");
-        with_state(|state| state.pages.remove(&page));
+        let (removed, released) = with_state(|state| remove_page(state, page));
+        drop(released);
+        drop(removed);
         emit(FromHost::PageClosed { page });
     }
 }
@@ -150,26 +335,33 @@ fn close_page(page: PageId) {
         NotMadeYet,
         Close(Browser),
     }
-    let step = with_state(|state| match state.pages.get_mut(&page) {
-        None => Step::Unknown,
-        Some(page) if page.closing => Step::Closing,
-        Some(page) => match page.browser.take() {
-            Some(browser) => {
-                page.closing = true;
-                Step::Close(browser)
-            }
-            None => Step::NotMadeYet,
-        },
+    let (step, removed, released) = with_state(|state| {
+        let step = match state.pages.get_mut(&page) {
+            None => Step::Unknown,
+            Some(entry) if entry.closing => Step::Closing,
+            Some(entry) => match entry.browser.take() {
+                Some(browser) => {
+                    entry.closing = true;
+                    Step::Close(browser)
+                }
+                None => Step::NotMadeYet,
+            },
+        };
+        let (removed, released) = if matches!(&step, Step::NotMadeYet) {
+            remove_page(state, page)
+        } else {
+            (None, None)
+        };
+        (step, removed, released)
     });
+    drop(released);
+    drop(removed);
     match step {
         Step::Closing => {}
         // Closing a page that is already gone is not an error; Lynx just wants to hear it is gone.
         Step::Unknown => emit(FromHost::PageClosed { page }),
         // The browser is still being made: it closes itself when `on_after_created` finds no page.
-        Step::NotMadeYet => {
-            with_state(|state| state.pages.remove(&page));
-            emit(FromHost::PageClosed { page });
-        }
+        Step::NotMadeYet => emit(FromHost::PageClosed { page }),
         Step::Close(browser) => {
             if let Some(host) = browser.host() {
                 host.close_browser(1);
@@ -191,10 +383,28 @@ pub fn pages_closed() -> bool {
     with_state(|state| state.pages.is_empty())
 }
 
+/// Releases any request contexts still held before CEF shuts down, so it can flush profile
+/// preferences and cookies. Profiles on disk are never removed.
+pub fn release_contexts() {
+    crate::downloads::forget_all();
+    let contexts: Vec<RequestContext> = with_state(|state| {
+        state
+            .contexts
+            .drain()
+            .map(|(_, entry)| entry.context)
+            .collect()
+    });
+    drop(contexts);
+}
+
 /// Applies one command from Lynx.
 pub fn handle(command: ToHost) {
     match command {
-        ToHost::CreatePage { page } => create_page(page),
+        ToHost::CreatePage {
+            page,
+            profile_key,
+            temporary,
+        } => create_page(page, profile_key, temporary),
         ToHost::ClosePage { page } => close_page(page),
         ToHost::FrameDone { slot } => release_slot(slot),
         ToHost::Page { page, command } => handle_page(page, command),
@@ -218,9 +428,39 @@ fn release_slot(slot: u8) {
     }
 }
 
+fn command_description(command: &PageCommand) -> String {
+    match command {
+        PageCommand::Find { .. } => "Find { text: <redacted> }".to_owned(),
+        PageCommand::ArmDownload { .. } => "ArmDownload { <redacted> }".to_owned(),
+        PageCommand::CancelDownload { .. } => "CancelDownload { <redacted> }".to_owned(),
+        _ => format!("{command:?}"),
+    }
+}
+
 fn handle_page(page: PageId, command: PageCommand) {
+    if let PageCommand::FrameRate { fps } = &command {
+        let frame_rate = (*fps).clamp(MIN_FRAME_RATE, MAX_FRAME_RATE) as i32;
+        let host = with_state(|state| {
+            let Some(entry) = state.pages.get_mut(&page) else {
+                return Err(());
+            };
+            entry.frame_rate = frame_rate;
+            Ok(entry.browser.as_ref().and_then(|browser| browser.host()))
+        });
+        match host {
+            Ok(Some(host)) => host.set_windowless_frame_rate(frame_rate),
+            Ok(None) => {}
+            Err(()) => eprintln!(
+                "lynx-browser-host: page {page} cannot take a command: FrameRate ({frame_rate})"
+            ),
+        }
+        return;
+    }
     let Some(browser) = browser_of(page) else {
-        eprintln!("lynx-browser-host: page {page} cannot take a command: {command:?}");
+        eprintln!(
+            "lynx-browser-host: page {page} cannot take a command: {}",
+            command_description(&command)
+        );
         return;
     };
     let Some(host) = browser.host() else { return };
@@ -245,20 +485,78 @@ fn handle_page(page: PageId, command: PageCommand) {
             height,
             scale,
         } => {
-            with_state(|state| {
+            let visible = with_state(|state| {
                 if let Some(page) = state.pages.get_mut(&page) {
                     page.width = width.max(1) as i32;
                     page.height = height.max(1) as i32;
                     page.scale = scale.max(1.0);
+                    page.visible
+                } else {
+                    false
                 }
             });
             host.notify_screen_info_changed();
             host.was_resized();
+            if visible {
+                host.invalidate(PaintElementType::VIEW);
+            }
         }
-        PageCommand::Visible { visible } => host.was_hidden(i32::from(!visible)),
+        PageCommand::Visible { visible } => {
+            with_state(|state| {
+                if let Some(page) = state.pages.get_mut(&page) {
+                    page.visible = visible;
+                }
+            });
+            host.was_hidden(i32::from(!visible));
+            if visible {
+                host.invalidate(PaintElementType::VIEW);
+            }
+        }
+        PageCommand::Find {
+            text,
+            forward,
+            match_case,
+            find_next,
+        } => {
+            let search = CefString::from(text.as_str());
+            host.find(
+                Some(&search),
+                i32::from(forward),
+                i32::from(match_case),
+                i32::from(find_next),
+            );
+        }
+        PageCommand::StopFind { clear_selection } => {
+            host.stop_finding(i32::from(clear_selection));
+        }
+        PageCommand::SetZoom { percent } => {
+            if percent.is_finite() {
+                let percent = percent.clamp(25.0, 500.0);
+                let zoom = (percent / 100.0).ln() / 1.2_f64.ln();
+                host.set_zoom_level(zoom);
+            }
+        }
+        PageCommand::SetMuted { muted } => host.set_audio_muted(i32::from(muted)),
         PageCommand::Focus { focused } => host.set_focus(i32::from(focused)),
         PageCommand::Cdp { id, method, params } => send_cdp(page, &host, id, &method, params),
         PageCommand::Edit { command } => edit(&browser, command),
+        PageCommand::ArmDownload {
+            token,
+            file_name,
+            directory,
+            allowed_sites,
+            max_bytes,
+            timeout_ms,
+        } => crate::downloads::arm(
+            page,
+            token,
+            file_name,
+            directory,
+            allowed_sites,
+            max_bytes,
+            timeout_ms,
+        ),
+        PageCommand::CancelDownload { token } => crate::downloads::cancel(page, &token),
         input_command => input::apply(&host, input_command),
     }
 }
@@ -350,6 +648,7 @@ const FORWARDED_EVENTS: &[&str] = &[
     "Log.entryAdded",
     "Network.requestWillBeSent",
     "Network.responseReceived",
+    "Network.loadingFinished",
     "Network.loadingFailed",
     "Page.frameNavigated",
 ];
@@ -480,19 +779,73 @@ wrap_download_handler! {
     }
 
     impl DownloadHandler {
-        // Nothing is saved to the person's disk on a page's say-so.
+        // Only a download armed by an explicit tool call may proceed; everything else is still
+        // saved nowhere and reported to the person as blocked.
         fn can_download(
             &self,
             _browser: Option<&mut Browser>,
             url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> std::os::raw::c_int {
+            let address = url.map(ToString::to_string).unwrap_or_default();
+            if crate::downloads::can_download(self.page, &address) {
+                return 1;
+            }
             notice(
                 self.page,
                 NoticeKind::Download,
                 format!("A download from {} was blocked.", quoted(url)),
             );
             0
+        }
+
+        fn on_before_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            _suggested_name: Option<&CefString>,
+            callback: Option<&mut BeforeDownloadCallback>,
+        ) -> std::os::raw::c_int {
+            let Some(item) = download_item else {
+                return 1;
+            };
+            let item_id = item.id();
+            let url = item.url();
+            let original = item.original_url();
+            crate::downloads::before_download(
+                self.page,
+                item_id,
+                Some(&CefString::from(&url)),
+                Some(&CefString::from(&original)),
+                callback,
+            );
+            1
+        }
+
+        fn on_download_updated(
+            &self,
+            _browser: Option<&mut Browser>,
+            download_item: Option<&mut DownloadItem>,
+            callback: Option<&mut DownloadItemCallback>,
+        ) {
+            let Some(item) = download_item else {
+                return;
+            };
+            let item_id = item.id();
+            let url = item.url();
+            let original = item.original_url();
+            crate::downloads::updated(
+                self.page,
+                item_id,
+                Some(&CefString::from(&url)),
+                Some(&CefString::from(&original)),
+                item.received_bytes(),
+                item.total_bytes(),
+                item.is_complete() == 1,
+                item.is_canceled() == 1,
+                item.is_interrupted() == 1,
+                callback,
+            );
         }
     }
 }
@@ -584,11 +937,19 @@ wrap_life_span_handler! {
             let browser = browser.clone();
             let page = self.page;
             // Lynx closed the page while the engine was still making it.
-            if !with_state(|state| state.pages.contains_key(&page)) {
+            let Some(frame_rate) = with_state(|state| {
+                state
+                    .pages
+                    .get(&page)
+                    .map(|entry| entry.frame_rate)
+            }) else {
                 if let Some(host) = browser.host() {
                     host.close_browser(1);
                 }
                 return;
+            };
+            if let Some(host) = browser.host() {
+                host.set_windowless_frame_rate(frame_rate);
             }
             let registration = browser.host().and_then(|host| {
                 host.add_dev_tools_message_observer(Some(&mut HostDevTools::new(page)))
@@ -606,16 +967,20 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let identifier = browser.map(|browser| browser.identifier());
-            let page = with_state(|state| {
-                let page = identifier
+            let (page_id, removed, released) = with_state(|state| {
+                let page_id = identifier
                     .and_then(|identifier| state.by_browser.remove(&identifier))
                     .unwrap_or(self.page);
-                state.starved.remove(&page);
-                state.pages.remove(&page).map(|_| page)
+                state.starved.remove(&page_id);
+                let (removed, released) = remove_page(state, page_id);
+                (page_id, removed, released)
             });
-            if let Some(page) = page {
-                emit(FromHost::PageClosed { page });
+            crate::downloads::forget_page(page_id);
+            drop(released);
+            if removed.is_some() {
+                emit(FromHost::PageClosed { page: page_id });
             }
+            drop(removed);
         }
 
         // A window that would pop up has nowhere to be shown: load it in the page instead.

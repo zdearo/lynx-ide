@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  BrowsersIcon,
   MagnifyingGlassIcon,
   RobotIcon,
   UserIcon,
@@ -21,17 +22,22 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { TeamMember } from "@/team/team-fixtures";
+import type { WorkspaceBrowserTab } from "@/team/team-browser";
 import { copy } from "@/ui-copy";
+import { teamBrowserCopy } from "@/ui-copy/team-browser";
 
-export type TeamSearchTarget = { member: string } | { note: string };
+export type TeamSearchTarget =
+  { member: string } | { note: string } | { browser: string };
 
 export function TeamNodeSearch({
   members,
   notes,
+  browsers = [],
   onPick,
 }: {
   members: readonly TeamMember[];
   notes: readonly TeamNote[];
+  browsers?: readonly WorkspaceBrowserTab[];
   onPick: (target: TeamSearchTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -71,6 +77,20 @@ export function TeamNodeSearch({
           target: { note: note.name },
           icon: <PencilSimpleIcon />,
         })),
+        ...browsers.map((node) => {
+          const name =
+            node.tab.title.trim() ||
+            node.instance.title.trim() ||
+            teamBrowserCopy.teamBrowser.untitled;
+          return {
+            key: `browser:${node.tabId}`,
+            name,
+            kind: teamBrowserCopy.teamBrowser.searchKind,
+            detail: node.tab.url ?? "",
+            target: { browser: node.tabId },
+            icon: <BrowsersIcon />,
+          };
+        }),
       ].filter(({ name, kind, detail }) =>
         `${name} ${kind} ${detail}`.toLowerCase().includes(pattern),
       )
@@ -112,7 +132,11 @@ export function TeamNodeSearch({
           <Input
             autoFocus
             aria-label={text.input}
-            placeholder={text.placeholder}
+            placeholder={
+              browsers.length > 0
+                ? teamBrowserCopy.teamBrowser.searchPlaceholder
+                : text.placeholder
+            }
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />

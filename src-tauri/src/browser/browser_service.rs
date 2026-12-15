@@ -3,7 +3,11 @@
 //! the next use starts a new one. Every page has an owner (see `page_owner.rs`). The person sees
 //! one page at a time, the shown page; an agent works on the page its owner uses.
 
-use std::collections::HashMap;
+#[path = "surface.rs"]
+pub(crate) mod surface;
+mod surface_access;
+
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -11,14 +15,25 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use lynx_browser_protocol::link::{HostLink, LinkEvent};
-use lynx_browser_protocol::message::{FromHost, PageCommand, PageEvent, PageId, ToHost};
+use lynx_browser_protocol::message::{FromHost, KeyKind, PageCommand, PageEvent, PageId, ToHost};
+
+use crate::persistence::AppDatabase;
+use crate::team::team_model::TeamMember;
+use crate::unix_secs::UnixSecs;
 
 use super::agent_pointer::{AgentPointer, Controller, CursorShape, Sweep};
 use super::browser_error::BrowserError;
+use super::browser_history::{
+    BrowserHistoryEntry, history_address, history_title, valid_history_profile_key,
+};
+use super::browser_registry::{
+    BrowserInstanceInfo, BrowserInstanceRow, BrowserRegistry, BrowserRegistrySnapshot,
+    BrowserTabInfo, BrowserTabRow, BrowserTabState, PageViewport, persisted_address,
+};
 use super::browser_state::{BrowserPageInfo, BrowserState, BrowserStatus, BrowserThumbnail};
-use super::demonstration::{Step, press_point, step_of, target_at};
 use super::engine_files::{self, EngineStatus};
 use super::engine_install_error::EngineInstallError;
 use super::engine_installer::{EngineInstallLock, EngineProgress, install};
@@ -43,50 +58,14 @@ impl Drop for AgentLoading<'_> {
     }
 }
 
-/// How long the page has to say what a click landed on, before the step is kept without it.
-const CLICK_TARGET_TIMEOUT: Duration = Duration::from_secs(2);
-
 impl BrowserService {
-    /// The person starts recording what they do on the tab they hold.
-    pub fn start_recording(&self, page: PageId) -> Result<(), BrowserError> {
-        let address = self
-            .lock()
-            .pages
-            .get(&page)
-            .map(|entry| entry.content.url.clone())
-            .ok_or(BrowserError::NotRunning)?;
-        let started = self
-            .with_control(page, |control| control.start_recording(address))
-            .ok_or(BrowserError::NotRunning)?;
-        if started {
-            Ok(())
-        } else {
-            Err(BrowserError::NotHeldByPerson)
-        }
-    }
-
-    /// Stops the recording: what it kept is the draft to review.
-    pub fn stop_recording(&self, page: PageId) -> Result<(), BrowserError> {
-        self.with_control(page, PageControl::stop_recording)
-            .ok_or(BrowserError::NotRunning)
-    }
-
-    /// Drops the recording and the draft, if any.
-    pub fn discard_recording(&self, page: PageId) -> Result<(), BrowserError> {
-        self.with_control(page, PageControl::discard_recording)
-            .ok_or(BrowserError::NotRunning)
-    }
-
     /// The person shares the page with the agent: it may read the page again.
     pub fn share_page(&self, page: PageId) -> Result<(), BrowserError> {
         self.with_control(page, PageControl::share)
-            .ok_or(BrowserError::NotRunning)
-    }
-
-    /// Whether the agent may read this tab now. False once the person typed, navigated or took it,
-    /// until the agent navigates to a page of its own or the person shares the page.
-    pub fn agent_may_read(&self, page: PageId) -> bool {
-        !self.hides_values(page)
+            .ok_or(BrowserError::NotRunning)?;
+        let mut inner = self.lock();
+        self.publish(&mut inner);
+        Ok(())
     }
 
     /// The run of this service: the identity a pause keeps for the page ids it holds.
@@ -154,7 +133,7 @@ impl BrowserService {
         }
     }
 
-    /// The owner of a tab. A skill kept from its script goes to a bot, so the owner says where it can go.
+    /// The owner of a tab.
     pub fn owner_of(&self, page: PageId) -> Option<PageOwner> {
         self.lock()
             .pages
@@ -162,18 +141,269 @@ impl BrowserService {
             .map(|entry| entry.owner.clone())
     }
 
-    /// Whether the person is recording on this tab.
-    pub fn is_recording(&self, page: PageId) -> bool {
-        self.with_control(page, |control| control.is_recording())
-            .unwrap_or(false)
+    /// The team member whose worker runs in `session`, if any. Reads the team from the database on
+    /// each call, so a session that ends or is reassigned is seen at once.
+    pub(crate) fn team_member_for_session(&self, session: &str) -> Option<TeamMember> {
+        let database = self.database.as_ref()?;
+        database
+            .team_members()
+            .ok()?
+            .into_iter()
+            .find(|member| member.session_id.as_deref() == Some(session))
     }
 
-    /// The draft of the last recording stopped on this tab, as the Markdown the person reviews.
-    pub fn draft_markdown(&self, page: PageId) -> Option<String> {
-        self.with_control(page, |control| {
-            control.draft().map(|draft| draft.to_markdown())
-        })
-        .flatten()
+    /// A real team member by its id, if one exists.
+    pub(crate) fn team_member(&self, member_id: &str) -> Option<TeamMember> {
+        let database = self.database.as_ref()?;
+        database
+            .team_members()
+            .ok()?
+            .into_iter()
+            .find(|member| member.id == member_id)
+    }
+
+    /// Whether two worktree paths name the same directory. Both are canonicalized when they exist,
+    /// so a symlinked checkout and its target count as one.
+    pub(crate) fn same_worktree(&self, first: &str, second: &str) -> bool {
+        if first == second {
+            return true;
+        }
+        matches!(
+            (std::fs::canonicalize(first), std::fs::canonicalize(second)),
+            (Ok(first), Ok(second)) if first == second
+        )
+    }
+
+    /// The tab a session selected when it has no explicit tab id. Selection alone never grants
+    /// access; every use revalidates ownership or a live share.
+    pub(crate) fn session_tab(&self, session: &str) -> Option<String> {
+        self.lock().session_tabs.get(session).cloned()
+    }
+
+    pub(crate) fn bind_session_tab(&self, session: &str, tab_id: &str) {
+        self.lock()
+            .session_tabs
+            .insert(session.to_owned(), tab_id.to_owned());
+    }
+
+    pub(crate) fn unbind_session_tab(&self, session: &str, tab_id: &str) {
+        let mut inner = self.lock();
+        if inner
+            .session_tabs
+            .get(session)
+            .is_some_and(|linked| linked == tab_id)
+        {
+            inner.session_tabs.remove(session);
+        }
+    }
+
+    /// Whether this session created `instance` for itself. A session may have several browsers.
+    pub(crate) fn session_owns_instance(&self, session: &str, instance_id: &str) -> bool {
+        self.lock()
+            .session_instances
+            .get(session)
+            .is_some_and(|owned| owned.contains(instance_id))
+    }
+
+    pub(crate) fn bind_session_instance(&self, session: &str, instance_id: &str) {
+        self.lock()
+            .session_instances
+            .entry(session.to_owned())
+            .or_default()
+            .insert(instance_id.to_owned());
+    }
+
+    pub(crate) fn unbind_session_instance(&self, session: &str, instance_id: &str) {
+        let mut inner = self.lock();
+        let empty = match inner.session_instances.get_mut(session) {
+            Some(owned) => {
+                owned.remove(instance_id);
+                owned.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            inner.session_instances.remove(session);
+        }
+    }
+
+    /// Whether this session created the tab, as opposed to a tab a person added to its browser or
+    /// a tab another member shared with it.
+    pub(crate) fn tab_owned_by(&self, tab_id: &str, session: &str) -> bool {
+        self.lock()
+            .tab_owners
+            .get(tab_id)
+            .is_some_and(|owner| owner == session)
+    }
+
+    pub(crate) fn bind_tab_owner(&self, tab_id: &str, session: &str) {
+        let mut inner = self.lock();
+        inner
+            .tab_owners
+            .insert(tab_id.to_owned(), session.to_owned());
+        self.publish(&mut inner);
+    }
+
+    /// The logical tab bound to a live page, if any. Used to revalidate access without hydrating.
+    pub(crate) fn tab_id_of_page(&self, page: PageId) -> Option<String> {
+        self.lock()
+            .registry
+            .tab_id_for_page(page)
+            .map(str::to_owned)
+    }
+
+    /// Lets a real member of the tab's worktree use it, until the share is revoked or either
+    /// session ends. The share is bound to the member's current session, never to future ones.
+    pub(crate) fn grant_tab_access(&self, tab_id: &str, member_id: &str) {
+        let session_id = self
+            .team_member(member_id)
+            .and_then(|member| member.session_id);
+        let mut inner = self.lock();
+        if let Some(grant) = inner
+            .tab_grants
+            .iter_mut()
+            .find(|grant| grant.tab_id.as_str() == tab_id && grant.member_id.as_str() == member_id)
+        {
+            grant.session_id = session_id;
+        } else {
+            inner.tab_grants.push(TabGrant {
+                tab_id: tab_id.to_owned(),
+                member_id: member_id.to_owned(),
+                session_id,
+            });
+        }
+        self.publish(&mut inner);
+    }
+
+    /// Revokes a share and clears only its target session's selection of that tab, so other
+    /// authorized members keep working. If the tab stops being an agent tab, a stuck person hold
+    /// is released.
+    pub(crate) fn revoke_tab_access(&self, tab_id: &str, member_id: &str) {
+        let fallback_session = self
+            .team_member(member_id)
+            .and_then(|member| member.session_id);
+        let mut inner = self.lock();
+        let mut target_sessions: Vec<String> = inner
+            .tab_grants
+            .iter()
+            .filter(|grant| {
+                grant.tab_id.as_str() == tab_id && grant.member_id.as_str() == member_id
+            })
+            .filter_map(|grant| grant.session_id.clone())
+            .collect();
+        if let Some(session) = fallback_session {
+            target_sessions.push(session);
+        }
+        inner.tab_grants.retain(|grant| {
+            !(grant.tab_id.as_str() == tab_id && grant.member_id.as_str() == member_id)
+        });
+        let owner = inner.tab_owners.get(tab_id).cloned();
+        inner.session_tabs.retain(|session, selected| {
+            selected.as_str() != tab_id
+                || owner.as_deref() == Some(session.as_str())
+                || !target_sessions
+                    .iter()
+                    .any(|target| target.as_str() == session.as_str())
+        });
+        let released = release_stuck_holder(&mut inner, tab_id);
+        self.publish(&mut inner);
+        drop(inner);
+        if let Some(page) = released {
+            self.events.control_changed(page, Holder::Agent);
+        }
+    }
+
+    /// Whether this exact session holds the share of the tab; an unbound grant is claimed by the
+    /// first session that uses it and stays bound to it.
+    pub(crate) fn tab_granted_to_session(
+        &self,
+        tab_id: &str,
+        member_id: &str,
+        session: &str,
+    ) -> bool {
+        let mut inner = self.lock();
+        let Some(grant) = inner
+            .tab_grants
+            .iter_mut()
+            .find(|grant| grant.tab_id.as_str() == tab_id && grant.member_id.as_str() == member_id)
+        else {
+            return false;
+        };
+        match grant.session_id.clone() {
+            Some(bound) => bound == session,
+            None => {
+                grant.session_id = Some(session.to_owned());
+                true
+            }
+        }
+    }
+
+    /// The members a tab is shared with right now, for the interface's per-tab assignment list.
+    pub fn tab_shared_with(&self, tab_id: &str) -> Vec<String> {
+        let mut members: Vec<String> = self
+            .lock()
+            .tab_grants
+            .iter()
+            .filter(|grant| grant.tab_id.as_str() == tab_id)
+            .map(|grant| grant.member_id.clone())
+            .collect();
+        members.sort();
+        members.dedup();
+        members
+    }
+
+    /// Drops everything a finished session held: its selections, its browsers, the tabs it owned
+    /// and the shares it was given or made on those tabs. Works even after the member is gone from
+    /// the database, because the session binding and ownership are in memory.
+    pub(crate) fn forget_session(&self, session: &str) {
+        let member_id = self
+            .team_member_for_session(session)
+            .map(|member| member.id);
+        let mut inner = self.lock();
+        inner.session_tabs.remove(session);
+        inner.session_instances.remove(session);
+        let owned_tabs: Vec<String> = inner
+            .tab_owners
+            .iter()
+            .filter(|(_, owner)| owner.as_str() == session)
+            .map(|(tab, _)| tab.clone())
+            .collect();
+        let mut affected_tabs = owned_tabs.clone();
+        for grant in &inner.tab_grants {
+            if grant.session_id.as_deref() == Some(session)
+                || member_id
+                    .as_deref()
+                    .is_some_and(|id| grant.member_id.as_str() == id)
+            {
+                affected_tabs.push(grant.tab_id.clone());
+            }
+        }
+        for tab_id in &owned_tabs {
+            inner.tab_owners.remove(tab_id);
+        }
+        inner.tab_grants.retain(|grant| {
+            !owned_tabs.iter().any(|tab| tab == &grant.tab_id)
+                && grant.session_id.as_deref() != Some(session)
+                && !member_id
+                    .as_deref()
+                    .is_some_and(|id| grant.member_id.as_str() == id)
+        });
+        inner.session_tabs.retain(|_, selected| {
+            !owned_tabs
+                .iter()
+                .any(|tab| tab.as_str() == selected.as_str())
+        });
+        affected_tabs.sort();
+        affected_tabs.dedup();
+        let released: Vec<PageId> = affected_tabs
+            .iter()
+            .filter_map(|tab_id| release_stuck_holder(&mut inner, tab_id))
+            .collect();
+        self.publish(&mut inner);
+        drop(inner);
+        for page in released {
+            self.events.control_changed(page, Holder::Agent);
+        }
     }
 }
 
@@ -197,6 +427,13 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(2);
 /// The shortest time between two pictures of one page in the list.
 const THUMBNAIL_INTERVAL: Duration = Duration::from_secs(1);
+/// The windowless paint rates CEF accepts.
+const MIN_FRAME_RATE: u32 = 1;
+const MAX_FRAME_RATE: u32 = 60;
+/// The profile id whose request context stays in memory.
+const TEMPORARY_PROFILE_ID: &str = "temporary";
+/// How many closed tabs each instance can reopen, newest first.
+const MAX_CLOSED_TABS: usize = 20;
 
 /// The DevTools domains the page log reads, turned on for every page.
 const DIAGNOSTIC_DOMAINS: [&str; 4] = [
@@ -229,6 +466,12 @@ pub trait BrowserEvents: Send + Sync + 'static {
 
     /// Who may act on a page changed: the person took it, or gave it back.
     fn control_changed(&self, _page: PageId, _holder: Holder) {}
+
+    /// Logical instances, tabs, order, selection or persisted tab metadata changed.
+    fn registry_changed(&self, _instances: &[BrowserInstanceInfo]) {}
+
+    /// One logical tab's per-page state changed, or it was opened.
+    fn tab_state_changed(&self, _state: &BrowserTabState) {}
 }
 
 /// Where frames go to be shown. Called on the link's thread, so it must not block.
@@ -240,7 +483,7 @@ pub trait FrameSink: Send + Sync + 'static {
     fn pointer_changed(&self) {}
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct View {
     width: u32,
     height: u32,
@@ -250,6 +493,12 @@ struct View {
 /// One page of the engine, as Lynx knows it.
 struct Page {
     owner: PageOwner,
+    /// The stable logical tab this live page is bound to, when the registry knows it.
+    tab_id: Option<String>,
+    /// Opaque SHA-256 identity of the page's owner and profile, sent to the host.
+    profile_key: String,
+    /// Whether the profile uses an in-memory request context.
+    temporary: bool,
     /// The engine has said the page exists; commands sent before that would be lost.
     created: bool,
     /// What the page shows: its address, title, loading and history.
@@ -267,6 +516,17 @@ struct Page {
     detached: bool,
     /// The size the person's area of this page has, once a view has given one.
     view: Option<View>,
+    /// An explicit engine viewport for this page, set by a tool. When set, the engine keeps this
+    /// size across surface resizes; the surface still transports frames at its canvas size.
+    viewport: Option<PageViewport>,
+    /// The windowless frame rate last sent to the engine for this page.
+    frame_rate: u32,
+    /// The frame rate budget last requested by a surface view of this page.
+    surface_fps: Option<u32>,
+    /// The page zoom percentage last requested, 100 by default.
+    zoom_percent: f64,
+    /// Whether the page audio is muted.
+    muted: bool,
     /// Who may act on the page: the agent, or the person who took it over.
     control: PageControl,
     /// The harness of the agent in control of the page, while it is.
@@ -276,12 +536,39 @@ struct Page {
     thumbnail_at: Option<Instant>,
     /// The bot thread the tab is linked to, once that thread has used it. A tab belongs to one thread.
     thread: Option<String>,
+    /// Canonical address of the last effective visit recorded for this live page.
+    last_history_url: Option<String>,
 }
 
 impl Page {
-    fn new(owner: PageOwner) -> Self {
+    fn engine_view(&self) -> Option<View> {
+        self.viewport
+            .map(|viewport| View {
+                width: viewport.width,
+                height: viewport.height,
+                scale: viewport.device_scale_factor,
+            })
+            .or(self.view)
+    }
+
+    #[cfg(test)]
+    fn new(owner: PageOwner, tab_id: Option<String>) -> Self {
+        Self::new_for_profile(owner, tab_id, "default")
+    }
+
+    fn new_for_profile(owner: PageOwner, tab_id: Option<String>, profile_id: &str) -> Self {
+        let profile_key = profile_key_for(&owner, profile_id);
+        let temporary = profile_id == TEMPORARY_PROFILE_ID;
+        let mut control = PageControl::default();
+        // A personal page starts held by the person: no agent may act on it.
+        if owner.is_personal() {
+            control.take();
+        }
         Self {
             owner,
+            tab_id,
+            profile_key,
+            temporary,
             created: false,
             content: BrowserState::default(),
             loads_started: 0,
@@ -289,13 +576,19 @@ impl Page {
             pointer: Arc::new(AgentPointer::default()),
             turn: Arc::new(Mutex::new(())),
             watching: Arc::new(AtomicBool::new(false)),
-            control: PageControl::default(),
+            control,
             agent: None,
             thumbnail: None,
             thumbnail_at: None,
             thread: None,
             detached: false,
             view: None,
+            viewport: None,
+            frame_rate: MAX_FRAME_RATE,
+            surface_fps: None,
+            zoom_percent: 100.0,
+            muted: false,
+            last_history_url: None,
         }
     }
 
@@ -310,6 +603,7 @@ impl Page {
             detached: self.detached,
             agent_page,
             holder: self.control.holder(),
+            agent_reads_page: !self.owner.is_personal() && !self.control.hides_values(),
         }
     }
 }
@@ -333,6 +627,40 @@ struct Inner {
     published: HashMap<Option<PageId>, BrowserState>,
     /// The page list the interface was last told about, for the same reason.
     published_pages: Vec<BrowserPageInfo>,
+    /// Persistent logical instances and tabs, with the live page bindings of this run.
+    registry: BrowserRegistry,
+    /// The logical instance list the interface was last told about.
+    published_registry: Vec<BrowserInstanceInfo>,
+    /// The per-tab state the interface was last told about, by stable tab id.
+    published_tab_states: HashMap<String, BrowserTabState>,
+    /// Closed tabs per instance, for the person to reopen. In-memory only, newest last.
+    closed_tabs: HashMap<String, Vec<ClosedTab>>,
+    /// The tab each agent session selected, when the session has its own browsers. In-memory only.
+    /// Selection is a pointer, never an authorization.
+    session_tabs: HashMap<String, String>,
+    /// Every browser an agent session created for itself. In-memory only.
+    session_instances: HashMap<String, HashSet<String>>,
+    /// The session that created each tab of an agent browser, for per-tab ownership.
+    tab_owners: HashMap<String, String>,
+    /// Tabs an orchestrator shared with other real members of its worktree. Ephemeral.
+    tab_grants: Vec<TabGrant>,
+}
+
+/// A tab one member of a worktree may use at another member's invitation. The share is bound to
+/// the target member's session when it is given (or on its first use), so a later session of the
+/// same member never inherits an old share.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TabGrant {
+    tab_id: String,
+    member_id: String,
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ClosedTab {
+    url: String,
+    title: String,
+    profile_id: String,
 }
 
 impl Inner {
@@ -356,6 +684,27 @@ impl Inner {
         }
     }
 
+    /// Whether a live page belongs to a tab an agent may act on: the legacy owner agent page, an
+    /// explicitly assigned tab, a worker-created tab or a shared tab. Personal pages never are.
+    fn page_is_agent(&self, page: PageId) -> bool {
+        let Some(entry) = self.pages.get(&page) else {
+            return false;
+        };
+        if entry.owner.is_personal() {
+            return false;
+        }
+        let Some(tab_id) = self.registry.tab_id_for_page(page) else {
+            return self.agent_pages.get(&entry.owner) == Some(&page);
+        };
+        let Some(tab) = self.registry.tab(tab_id) else {
+            return false;
+        };
+        let Some(instance) = self.registry.instance(&tab.instance_id) else {
+            return false;
+        };
+        tab_agent_page(self, tab, instance, Some(page))
+    }
+
     fn page_list(&self) -> Vec<BrowserPageInfo> {
         let mut ids: Vec<PageId> = self.pages.keys().copied().collect();
         ids.sort_unstable();
@@ -368,6 +717,275 @@ impl Inner {
     }
 }
 
+fn typed_by_person(inner: &mut Inner, page: PageId) -> bool {
+    let Some(entry) = inner.pages.get_mut(&page) else {
+        return false;
+    };
+    let before = entry.control.hides_values();
+    entry.control.typed_by_person();
+    !before && entry.control.hides_values()
+}
+
+fn now_secs() -> u32 {
+    UnixSecs::now().get()
+}
+
+fn validate_owner(owner: &PageOwner) -> Result<(), BrowserError> {
+    match owner {
+        PageOwner::Personal => Ok(()),
+        PageOwner::Workspace { worktree_path } if !worktree_path.trim().is_empty() => Ok(()),
+        PageOwner::Bot { id } if !id.trim().is_empty() => Ok(()),
+        PageOwner::Workspace { .. } | PageOwner::Bot { .. } => Err(BrowserError::InvalidOwner),
+    }
+}
+
+/// An opaque SHA-256 identity for an owner and its logical profile. Each field is length-prefixed
+/// and domain-separated, so distinct owners or profile names can never serialize to the same bytes.
+pub(crate) fn profile_key_for(owner: &PageOwner, profile_id: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"lynx-browser-profile-v1\0");
+    match owner {
+        PageOwner::Personal => {
+            hash.update(b"personal\0");
+        }
+        PageOwner::Workspace { worktree_path } => {
+            hash.update(b"workspace\0");
+            hash.update((worktree_path.len() as u64).to_be_bytes());
+            hash.update(worktree_path.as_bytes());
+        }
+        PageOwner::Bot { id } => {
+            hash.update(b"bot\0");
+            hash.update((id.len() as u64).to_be_bytes());
+            hash.update(id.as_bytes());
+        }
+    }
+    hash.update(b"\0profile\0");
+    hash.update((profile_id.len() as u64).to_be_bytes());
+    hash.update(profile_id.as_bytes());
+    format!("{:x}", hash.finalize())
+}
+
+fn remember_closed_tab(inner: &mut Inner, instance_id: &str, tab: ClosedTab) {
+    let stack = inner.closed_tabs.entry(instance_id.to_owned()).or_default();
+    if stack.len() >= MAX_CLOSED_TABS {
+        let overflow = stack.len() + 1 - MAX_CLOSED_TABS;
+        stack.drain(..overflow);
+    }
+    stack.push(tab);
+}
+
+fn restore_closed_tab(inner: &mut Inner, instance_id: &str, tab: ClosedTab) {
+    if inner.registry.instance(instance_id).is_some() {
+        remember_closed_tab(inner, instance_id, tab);
+    }
+}
+
+/// Whether a tab is an agent tab of its owner's browser: explicitly assigned, the owner's legacy
+/// agent page, created by a worker session, or shared with another member. The legacy global
+/// assignment is kept apart and never promoted by the per-tab checks.
+fn tab_agent_page(
+    inner: &Inner,
+    tab: &BrowserTabRow,
+    instance: &BrowserInstanceRow,
+    page: Option<PageId>,
+) -> bool {
+    if instance.owner.is_personal() {
+        return false;
+    }
+    if instance.agent_tab_id.as_deref() == Some(tab.id.as_str()) {
+        return true;
+    }
+    if page.is_some_and(|page| inner.agent_pages.get(&instance.owner) == Some(&page)) {
+        return true;
+    }
+    if inner.tab_owners.contains_key(&tab.id) {
+        return true;
+    }
+    inner
+        .tab_grants
+        .iter()
+        .any(|grant| grant.tab_id.as_str() == tab.id.as_str())
+}
+
+fn tab_shared_member_ids(inner: &Inner, tab_id: &str) -> Vec<String> {
+    let mut members: Vec<String> = inner
+        .tab_grants
+        .iter()
+        .filter(|grant| grant.tab_id.as_str() == tab_id)
+        .map(|grant| grant.member_id.clone())
+        .collect();
+    members.sort();
+    members.dedup();
+    members
+}
+
+/// Releases a person's hold on a tab that is no longer an agent tab (after revoking its last share
+/// or ending its owner session), so the hold never stays stuck with nobody able to give it back.
+fn release_stuck_holder(inner: &mut Inner, tab_id: &str) -> Option<PageId> {
+    let page = inner.registry.page_for_tab(tab_id)?;
+    if !inner.pages.contains_key(&page) {
+        return None;
+    }
+    let still_agent = {
+        let tab = inner.registry.tab(tab_id)?;
+        let instance = inner.registry.instance(&tab.instance_id)?;
+        tab_agent_page(inner, tab, instance, Some(page))
+    };
+    if still_agent {
+        return None;
+    }
+    let entry = inner.pages.get_mut(&page)?;
+    if entry.control.holder() != Holder::Person {
+        return None;
+    }
+    entry.control.give_back();
+    let _ = entry.control.take_returned();
+    Some(page)
+}
+
+fn tab_info_of(
+    inner: &Inner,
+    tab: &BrowserTabRow,
+    instance: &BrowserInstanceRow,
+) -> BrowserTabInfo {
+    let page = inner
+        .registry
+        .page_for_tab(&tab.id)
+        .filter(|page| inner.pages.contains_key(page));
+    BrowserTabInfo {
+        id: tab.id.clone(),
+        instance_id: tab.instance_id.clone(),
+        position: tab.position,
+        title: tab.title.clone(),
+        url: tab.url.clone(),
+        page,
+        selected: instance.selected_tab_id.as_deref() == Some(tab.id.as_str()),
+        agent_page: tab_agent_page(inner, tab, instance, page),
+        created_at: tab.created_at,
+        updated_at: tab.updated_at,
+    }
+}
+
+fn instance_info_of(inner: &Inner, instance: &BrowserInstanceRow) -> BrowserInstanceInfo {
+    let tabs = inner
+        .registry
+        .tabs_of(&instance.id)
+        .into_iter()
+        .map(|tab| tab_info_of(inner, tab, instance))
+        .collect();
+    BrowserInstanceInfo {
+        id: instance.id.clone(),
+        owner: instance.owner.clone(),
+        title: instance.title.clone(),
+        profile_id: instance.profile_id.clone(),
+        selected_tab_id: instance.selected_tab_id.clone(),
+        agent_tab_id: if instance.owner.is_personal() {
+            None
+        } else {
+            instance.agent_tab_id.clone()
+        },
+        tabs,
+        created_at: instance.created_at,
+        updated_at: instance.updated_at,
+    }
+}
+
+fn instance_infos_of(inner: &Inner) -> Vec<BrowserInstanceInfo> {
+    inner
+        .registry
+        .instances()
+        .into_iter()
+        .map(|instance| instance_info_of(inner, instance))
+        .collect()
+}
+
+fn find_instance_info<'a>(
+    inner: &'a Inner,
+    instance_id: &str,
+) -> Result<&'a BrowserInstanceRow, BrowserError> {
+    inner
+        .registry
+        .instance(instance_id)
+        .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))
+}
+
+fn tab_state_of(
+    inner: &Inner,
+    tab: &BrowserTabRow,
+    instance: &BrowserInstanceRow,
+) -> BrowserTabState {
+    let page = inner
+        .registry
+        .page_for_tab(&tab.id)
+        .filter(|page| inner.pages.contains_key(page));
+    if let Some(page) = page
+        && let Some(entry) = inner.pages.get(&page)
+    {
+        let url = if entry.content.url.is_empty() {
+            tab.url.clone()
+        } else {
+            entry.content.url.clone()
+        };
+        let title = if entry.content.title.is_empty() {
+            tab.title.clone()
+        } else {
+            entry.content.title.clone()
+        };
+        return BrowserTabState {
+            tab_id: tab.id.clone(),
+            instance_id: tab.instance_id.clone(),
+            owner: instance.owner.clone(),
+            page: Some(page),
+            url,
+            title,
+            loading: entry.content.loading,
+            can_go_back: entry.content.can_go_back,
+            can_go_forward: entry.content.can_go_forward,
+            error: entry.content.error.clone(),
+            detached: entry.detached,
+            agent: entry.agent.clone(),
+            holder: Some(entry.control.holder()),
+            agent_reads_page: !instance.owner.is_personal() && !entry.control.hides_values(),
+            agent_page: tab_agent_page(inner, tab, instance, Some(page)),
+            open: entry.created,
+            zoom_percent: entry.zoom_percent,
+            muted: entry.muted,
+            viewport: entry.viewport,
+            owner_session_id: inner.tab_owners.get(&tab.id).cloned(),
+            shared_member_ids: tab_shared_member_ids(inner, &tab.id),
+        };
+    }
+    BrowserTabState {
+        tab_id: tab.id.clone(),
+        instance_id: tab.instance_id.clone(),
+        owner: instance.owner.clone(),
+        page: None,
+        url: tab.url.clone(),
+        title: tab.title.clone(),
+        loading: false,
+        can_go_back: false,
+        can_go_forward: false,
+        error: None,
+        detached: false,
+        agent: None,
+        holder: None,
+        agent_reads_page: !instance.owner.is_personal(),
+        agent_page: tab_agent_page(inner, tab, instance, None),
+        open: false,
+        zoom_percent: 100.0,
+        muted: false,
+        viewport: None,
+        owner_session_id: inner.tab_owners.get(&tab.id).cloned(),
+        shared_member_ids: tab_shared_member_ids(inner, &tab.id),
+    }
+}
+
+fn registry_tab_state(inner: &Inner, tab_id: &str) -> Option<BrowserTabState> {
+    let tab = inner.registry.tab(tab_id)?;
+    let instance = inner.registry.instance(&tab.instance_id)?;
+    Some(tab_state_of(inner, tab, instance))
+}
+
 /// What the page answered to a DevTools call: its result, or the message of its error.
 type CdpAnswer = Result<Value, String>;
 
@@ -375,10 +993,13 @@ pub struct BrowserService {
     lynx_home: PathBuf,
     events: Arc<dyn BrowserEvents>,
     frames: Arc<dyn FrameSink>,
+    database: Option<Arc<AppDatabase>>,
     inner: Mutex<Inner>,
     /// Starting the engine takes a while and the lock is released meanwhile; this keeps two
     /// callers from starting two engines.
     starting: Mutex<()>,
+    /// One closed-tab reopen at a time, so a failed reopen restores its stack entry exactly once.
+    reopening: Mutex<()>,
     state_changed: Condvar,
     /// Set while the engine is being stopped on purpose, so its closing is not reported as a crash.
     stopping: AtomicBool,
@@ -402,6 +1023,7 @@ impl BrowserService {
             lynx_home,
             events,
             frames,
+            database: None,
             inner: Mutex::new(Inner {
                 link: None,
                 engine: BrowserStatus::Stopped,
@@ -414,8 +1036,17 @@ impl BrowserService {
                 visible: true,
                 published: HashMap::new(),
                 published_pages: Vec::new(),
+                registry: BrowserRegistry::default(),
+                published_registry: Vec::new(),
+                published_tab_states: HashMap::new(),
+                closed_tabs: HashMap::new(),
+                session_tabs: HashMap::new(),
+                session_instances: HashMap::new(),
+                tab_owners: HashMap::new(),
+                tab_grants: Vec::new(),
             }),
             starting: Mutex::new(()),
+            reopening: Mutex::new(()),
             state_changed: Condvar::new(),
             stopping: AtomicBool::new(false),
             cdp_waiting: Mutex::new(HashMap::new()),
@@ -423,6 +1054,61 @@ impl BrowserService {
             installing: EngineInstallLock::default(),
             run: new_run_id(),
         }
+    }
+
+    /// Attaches the app database and loads the persisted logical registry without restoring any
+    /// live page. Tabs stay lazily restorable until a person opens them.
+    pub fn with_registry_database(
+        mut self,
+        database: Arc<AppDatabase>,
+    ) -> Result<Self, crate::persistence::DatabaseError> {
+        let (instances, tabs) = database.load_browser_registry()?;
+        {
+            let mut inner = self.lock();
+            inner.registry = BrowserRegistry::load(instances, tabs);
+        }
+        self.database = Some(database);
+        Ok(self)
+    }
+
+    fn persist_registry(&self, registry: &BrowserRegistry) -> Result<(), BrowserError> {
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        let (instances, tabs) = registry.rows();
+        database
+            .replace_browser_registry(&instances, &tabs)
+            .map_err(|error| BrowserError::RegistryStorage(error.to_string()))
+    }
+
+    fn persist_registry_or_log(&self, registry: &BrowserRegistry) {
+        if let Err(error) = self.persist_registry(registry) {
+            log::error!("{error}");
+        }
+    }
+
+    fn persist_tab_page_update(&self, tab: &BrowserTabRow) -> Result<(), BrowserError> {
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        database
+            .update_browser_tab_page(tab)
+            .map_err(|error| BrowserError::RegistryStorage(error.to_string()))
+    }
+
+    fn commit_registry(
+        &self,
+        inner: &mut Inner,
+        next: BrowserRegistry,
+    ) -> Result<(), BrowserError> {
+        self.persist_registry(&next)?;
+        inner.registry = next;
+        Ok(())
+    }
+
+    fn commit_registry_or_log(&self, inner: &mut Inner, next: BrowserRegistry) {
+        self.persist_registry_or_log(&next);
+        inner.registry = next;
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -435,6 +1121,33 @@ impl BrowserService {
         self.cdp_waiting
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The app's Lynx home, for modules that need to confine files under it.
+    pub(crate) fn lynx_home(&self) -> &std::path::Path {
+        &self.lynx_home
+    }
+
+    /// The canonical root of a workspace-owned page's worktree, for confining a file transfer.
+    /// Personal and bot pages have no project root, and a path that is not an existing directory
+    /// is refused.
+    pub(crate) fn workspace_root_of(
+        &self,
+        owner: &PageOwner,
+    ) -> Result<std::path::PathBuf, BrowserError> {
+        let PageOwner::Workspace { worktree_path } = owner else {
+            return Err(BrowserError::Page(
+                "this page's owner has no project worktree".to_owned(),
+            ));
+        };
+        let root = std::fs::canonicalize(worktree_path)
+            .map_err(|_| BrowserError::Page("the page's worktree is not available".to_owned()))?;
+        if !root.is_dir() {
+            return Err(BrowserError::Page(
+                "the page's worktree is not a directory".to_owned(),
+            ));
+        }
+        Ok(root)
     }
 
     /// What engine is installed, and whether this app can run it.
@@ -536,7 +1249,46 @@ impl BrowserService {
             inner.published_pages = pages.clone();
             self.events.pages_changed(&pages);
         }
+        self.publish_registry(inner);
         self.state_changed.notify_all();
+    }
+
+    /// Tells the interface about changed logical instances and per-tab states, and only then.
+    fn publish_registry(&self, inner: &mut Inner) {
+        let instances = instance_infos_of(inner);
+        let changed_instances = instances != inner.published_registry;
+        if changed_instances {
+            inner.published_registry = instances.clone();
+        }
+        let mut tab_ids = Vec::new();
+        for instance in inner.registry.instances() {
+            tab_ids.extend(inner.registry.tab_ids_of(&instance.id));
+        }
+        let mut states = Vec::new();
+        for tab_id in tab_ids {
+            if let Some(state) = registry_tab_state(inner, &tab_id) {
+                states.push(state);
+            }
+        }
+        let current: HashSet<String> = states.iter().map(|state| state.tab_id.clone()).collect();
+        let mut changed_states = Vec::new();
+        for state in states {
+            if inner.published_tab_states.get(&state.tab_id) != Some(&state) {
+                inner
+                    .published_tab_states
+                    .insert(state.tab_id.clone(), state.clone());
+                changed_states.push(state);
+            }
+        }
+        inner
+            .published_tab_states
+            .retain(|tab_id, _| current.contains(tab_id));
+        if changed_instances {
+            self.events.registry_changed(&instances);
+        }
+        for state in changed_states {
+            self.events.tab_state_changed(&state);
+        }
     }
 
     fn fail_engine(&self, inner: &mut Inner, message: String) {
@@ -569,9 +1321,16 @@ impl BrowserService {
         let cell: Arc<OnceLock<Weak<HostLink>>> = Arc::new(OnceLock::new());
         let service = Arc::downgrade(self);
         let callback_cell = Arc::clone(&cell);
+        let cache_root = if self.lynx_home.is_absolute() {
+            self.lynx_home.join("browser-profiles")
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&self.lynx_home).join("browser-profiles"))
+                .unwrap_or_else(|_| self.lynx_home.join("browser-profiles"))
+        };
         // Starting the host takes a moment; do not hold the lock while it connects.
         drop(inner);
-        let link = HostLink::spawn(&host, move |event| {
+        let link = HostLink::spawn_with_cache(&host, &cache_root, move |event| {
             if let Some(service) = service.upgrade() {
                 service.on_link_event(event, callback_cell.get());
             }
@@ -614,8 +1373,11 @@ impl BrowserService {
     /// The page an owner's agents use, made the first time an agent needs one. Blocks until the
     /// engine has made it, so call it off the async runtime.
     pub fn page_for(self: &Arc<Self>, owner: &PageOwner) -> Result<PageId, BrowserError> {
+        if owner.is_personal() {
+            return Err(BrowserError::PersonalPagePrivate);
+        }
         self.ensure_running()?;
-        self.make_page(owner.clone(), true)
+        self.make_page(owner.clone(), true, None)
     }
 
     /// A new page for an owner, shown to the person and navigated to `url` when given. Blocks
@@ -627,7 +1389,7 @@ impl BrowserService {
     ) -> Result<BrowserPageInfo, BrowserError> {
         let address = url.map(normalize).transpose()?;
         self.ensure_running()?;
-        let page = self.make_page(owner, false)?;
+        let page = self.make_page(owner, false, address.as_deref())?;
         self.show_page(page)?;
         if let Some(address) = address {
             self.send(page, PageCommand::Navigate { url: address })?;
@@ -644,12 +1406,845 @@ impl BrowserService {
     ) -> Result<BrowserPageInfo, BrowserError> {
         let address = normalize(url)?;
         self.ensure_running()?;
-        let page = self.make_page(owner, false)?;
+        let page = self.make_page(owner, false, Some(&address))?;
         if let Err(error) = self.send(page, PageCommand::Navigate { url: address }) {
             let _ = self.close_page(page);
             return Err(error);
         }
         self.page_info(page).ok_or(BrowserError::NotRunning)
+    }
+
+    /// Everything the persistent registry knows, instances and per-tab states.
+    pub fn registry_snapshot(&self) -> BrowserRegistrySnapshot {
+        let inner = self.lock();
+        let instances = instance_infos_of(&inner);
+        let mut tab_ids = Vec::new();
+        for instance in inner.registry.instances() {
+            tab_ids.extend(inner.registry.tab_ids_of(&instance.id));
+        }
+        let tabs = tab_ids
+            .into_iter()
+            .filter_map(|tab_id| registry_tab_state(&inner, &tab_id))
+            .collect();
+        BrowserRegistrySnapshot { instances, tabs }
+    }
+
+    pub fn instance_list(&self) -> Vec<BrowserInstanceInfo> {
+        instance_infos_of(&self.lock())
+    }
+
+    pub fn instance_get(&self, instance_id: &str) -> Result<BrowserInstanceInfo, BrowserError> {
+        let inner = self.lock();
+        let instance = find_instance_info(&inner, instance_id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn tab_list(&self, instance_id: &str) -> Result<Vec<BrowserTabInfo>, BrowserError> {
+        let inner = self.lock();
+        let instance = find_instance_info(&inner, instance_id)?;
+        Ok(inner
+            .registry
+            .tabs_of(instance_id)
+            .into_iter()
+            .map(|tab| tab_info_of(&inner, tab, instance))
+            .collect())
+    }
+
+    pub fn tab_get(&self, tab_id: &str) -> Result<BrowserTabInfo, BrowserError> {
+        let inner = self.lock();
+        let tab = inner
+            .registry
+            .tab(tab_id)
+            .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+        let instance = find_instance_info(&inner, &tab.instance_id)?;
+        Ok(tab_info_of(&inner, tab, instance))
+    }
+
+    pub fn tab_state(&self, tab_id: &str) -> Result<BrowserTabState, BrowserError> {
+        let inner = self.lock();
+        registry_tab_state(&inner, tab_id)
+            .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))
+    }
+
+    fn history_key_for_instance(&self, instance_id: &str) -> Result<Option<String>, BrowserError> {
+        let inner = self.lock();
+        let instance = inner
+            .registry
+            .instance(instance_id)
+            .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))?;
+        if instance.profile_id == TEMPORARY_PROFILE_ID {
+            return Ok(None);
+        }
+        let key = profile_key_for(&instance.owner, &instance.profile_id);
+        if !valid_history_profile_key(&key) {
+            return Err(BrowserError::HistoryStorage(
+                "invalid browser profile key".to_owned(),
+            ));
+        }
+        Ok(Some(key))
+    }
+
+    pub fn history_list(
+        &self,
+        instance_id: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BrowserHistoryEntry>, BrowserError> {
+        let Some(profile_key) = self.history_key_for_instance(instance_id)? else {
+            return Ok(Vec::new());
+        };
+        let Some(database) = &self.database else {
+            return Ok(Vec::new());
+        };
+        database
+            .list_browser_history(&profile_key, query, limit)
+            .map_err(|error| BrowserError::HistoryStorage(error.to_string()))
+    }
+
+    pub fn history_delete(&self, instance_id: &str, url: &str) -> Result<(), BrowserError> {
+        let Some(profile_key) = self.history_key_for_instance(instance_id)? else {
+            return Ok(());
+        };
+        let url = history_address(url).ok_or(BrowserError::InvalidAddress)?;
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        database
+            .delete_browser_history(&profile_key, &url)
+            .map_err(|error| BrowserError::HistoryStorage(error.to_string()))
+    }
+
+    pub fn history_clear(&self, instance_id: &str) -> Result<(), BrowserError> {
+        let Some(profile_key) = self.history_key_for_instance(instance_id)? else {
+            return Ok(());
+        };
+        let Some(database) = &self.database else {
+            return Ok(());
+        };
+        database
+            .clear_browser_history(&profile_key)
+            .map_err(|error| BrowserError::HistoryStorage(error.to_string()))
+    }
+
+    fn record_history_visit(&self, profile_key: &str, url: &str) {
+        let Some(database) = &self.database else {
+            return;
+        };
+        if let Err(error) = database.record_browser_history(profile_key, url, "", now_secs()) {
+            log::error!("{error}");
+        }
+    }
+
+    fn record_history_title(&self, profile_key: &str, url: &str, title: &str) {
+        let Some(database) = &self.database else {
+            return;
+        };
+        if let Err(error) = database.update_browser_history_title(profile_key, url, title) {
+            log::error!("{error}");
+        }
+    }
+
+    pub fn create_instance(
+        &self,
+        owner: PageOwner,
+        title: Option<String>,
+        profile_id: Option<String>,
+        url: Option<String>,
+    ) -> Result<BrowserInstanceInfo, BrowserError> {
+        validate_owner(&owner)?;
+        let address = url.map(|url| normalize(&url)).transpose()?;
+        let now = now_secs();
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        let instance = next.create_instance(owner, title, profile_id, now)?;
+        next.insert_tab(&instance.id, address.unwrap_or_default(), None, None, now)?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let instance = find_instance_info(&inner, &instance.id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn rename_instance(
+        &self,
+        instance_id: &str,
+        title: &str,
+    ) -> Result<BrowserInstanceInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        next.rename_instance(instance_id, title, now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let instance = find_instance_info(&inner, instance_id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn delete_instance(&self, instance_id: &str) -> Result<(), BrowserError> {
+        let (link, pages) = {
+            let mut inner = self.lock();
+            if inner.registry.instance(instance_id).is_none() {
+                return Err(BrowserError::InstanceNotFound(instance_id.to_owned()));
+            }
+            let pages: Vec<PageId> = inner
+                .registry
+                .tabs_of(instance_id)
+                .into_iter()
+                .filter_map(|tab| inner.registry.page_for_tab(&tab.id))
+                .collect();
+            let tab_ids: Vec<String> = inner
+                .registry
+                .tabs_of(instance_id)
+                .into_iter()
+                .map(|tab| tab.id.clone())
+                .collect();
+            let mut next = inner.registry.clone();
+            next.remove_instance(instance_id)
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))?;
+            self.commit_registry(&mut inner, next)?;
+            inner.closed_tabs.remove(instance_id);
+            for page in &pages {
+                inner.pages.remove(page);
+                inner.agent_pages.retain(|_, owned| owned != page);
+                if inner.shown == Some(*page) {
+                    inner.shown = None;
+                }
+            }
+            inner.session_instances.retain(|_, owned| {
+                owned.remove(instance_id);
+                !owned.is_empty()
+            });
+            inner
+                .session_tabs
+                .retain(|_, linked| !tab_ids.iter().any(|id| id == linked.as_str()));
+            inner
+                .tab_grants
+                .retain(|grant| !tab_ids.iter().any(|id| id == grant.tab_id.as_str()));
+            for tab_id in &tab_ids {
+                inner.tab_owners.remove(tab_id);
+            }
+            self.publish(&mut inner);
+            (inner.link.clone(), pages)
+        };
+        for page in pages {
+            surface::forget(page);
+            if let Some(link) = &link {
+                let _ = link.send(&ToHost::ClosePage { page });
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes one agent session's browser only when it owns the instance and every tab in it, and
+    /// no tab is held or private under the person. Checks and mutation share one lock, so a refusal
+    /// leaves every tab where it was.
+    pub fn close_agent_instance(
+        &self,
+        session: &str,
+        owner: &PageOwner,
+        instance_id: &str,
+    ) -> Result<(), BrowserError> {
+        let (link, pages) = {
+            let mut inner = self.lock();
+            let instance = inner
+                .registry
+                .instance(instance_id)
+                .cloned()
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))?;
+            if &instance.owner != owner || instance.owner.is_personal() {
+                return Err(BrowserError::Page(
+                    "that browser belongs to another owner".to_owned(),
+                ));
+            }
+            if inner
+                .session_instances
+                .get(session)
+                .is_none_or(|owned| !owned.contains(instance_id))
+            {
+                return Err(BrowserError::Page(
+                    "this session can only close the browser it created".to_owned(),
+                ));
+            }
+            let tab_ids: Vec<String> = inner
+                .registry
+                .tabs_of(instance_id)
+                .into_iter()
+                .map(|tab| tab.id.clone())
+                .collect();
+            for tab_id in &tab_ids {
+                if inner.tab_owners.get(tab_id).map(String::as_str) != Some(session) {
+                    return Err(BrowserError::Page(
+                        "this browser has tabs that belong to someone else".to_owned(),
+                    ));
+                }
+                if inner
+                    .registry
+                    .page_for_tab(tab_id)
+                    .and_then(|page| inner.pages.get(&page))
+                    .is_some_and(|entry| {
+                        entry.control.holder() == Holder::Person || entry.control.hides_values()
+                    })
+                {
+                    return Err(BrowserError::Page(
+                        "the person is using a tab of this browser; it cannot be closed now"
+                            .to_owned(),
+                    ));
+                }
+            }
+            let pages: Vec<PageId> = tab_ids
+                .iter()
+                .filter_map(|tab_id| inner.registry.page_for_tab(tab_id))
+                .collect();
+            let mut next = inner.registry.clone();
+            next.remove_instance(instance_id)
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))?;
+            self.commit_registry(&mut inner, next)?;
+            inner.closed_tabs.remove(instance_id);
+            for page in &pages {
+                inner.pages.remove(page);
+                inner.agent_pages.retain(|_, owned| owned != page);
+                if inner.shown == Some(*page) {
+                    inner.shown = None;
+                }
+            }
+            for owned in inner.session_instances.values_mut() {
+                owned.remove(instance_id);
+            }
+            inner.session_instances.retain(|_, owned| !owned.is_empty());
+            inner
+                .session_tabs
+                .retain(|_, linked| !tab_ids.iter().any(|id| id == linked.as_str()));
+            inner
+                .tab_grants
+                .retain(|grant| !tab_ids.iter().any(|id| id == grant.tab_id.as_str()));
+            for tab_id in &tab_ids {
+                inner.tab_owners.remove(tab_id);
+            }
+            self.publish(&mut inner);
+            (inner.link.clone(), pages)
+        };
+        for page in pages {
+            surface::forget(page);
+            if let Some(link) = &link {
+                let _ = link.send(&ToHost::ClosePage { page });
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes one tab only when this session created it and the person is not holding it. Under
+    /// one lock, a refusal changes nothing.
+    pub fn close_agent_tab(
+        &self,
+        session: &str,
+        owner: &PageOwner,
+        tab_id: &str,
+    ) -> Result<(), BrowserError> {
+        let (link, page) = {
+            let mut inner = self.lock();
+            let instance_id = inner
+                .registry
+                .tab(tab_id)
+                .map(|tab| tab.instance_id.clone())
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            let instance = inner
+                .registry
+                .instance(&instance_id)
+                .cloned()
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.clone()))?;
+            if &instance.owner != owner || instance.owner.is_personal() {
+                return Err(BrowserError::Page(
+                    "that tab belongs to another owner".to_owned(),
+                ));
+            }
+            if inner.tab_owners.get(tab_id).map(String::as_str) != Some(session) {
+                return Err(BrowserError::Page(
+                    "this session can only close tabs it created".to_owned(),
+                ));
+            }
+            if inner
+                .registry
+                .page_for_tab(tab_id)
+                .and_then(|page| inner.pages.get(&page))
+                .is_some_and(|entry| {
+                    entry.control.holder() == Holder::Person || entry.control.hides_values()
+                })
+            {
+                return Err(BrowserError::Page(
+                    "the person is using that tab; it cannot be closed now".to_owned(),
+                ));
+            }
+            let profile_id = instance.profile_id.clone();
+            let page = inner.registry.page_for_tab(tab_id);
+            let mut next = inner.registry.clone();
+            let removed = next
+                .remove_tab(tab_id, now_secs())
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            self.commit_registry(&mut inner, next)?;
+            remember_closed_tab(
+                &mut inner,
+                &instance_id,
+                ClosedTab {
+                    url: persisted_address(&removed.url),
+                    title: removed.title,
+                    profile_id,
+                },
+            );
+            if let Some(page) = page {
+                inner.pages.remove(&page);
+                inner.agent_pages.retain(|_, owned| *owned != page);
+                if inner.shown == Some(page) {
+                    inner.shown = None;
+                }
+            }
+            inner
+                .session_tabs
+                .retain(|_, linked| linked.as_str() != tab_id);
+            inner
+                .tab_grants
+                .retain(|grant| grant.tab_id.as_str() != tab_id);
+            inner.tab_owners.remove(tab_id);
+            self.publish(&mut inner);
+            (inner.link.clone(), page)
+        };
+        if let Some(page) = page {
+            surface::forget(page);
+            if let Some(link) = &link {
+                let _ = link.send(&ToHost::ClosePage { page });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn duplicate_instance(
+        &self,
+        instance_id: &str,
+    ) -> Result<BrowserInstanceInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        let duplicate = next.duplicate_instance(instance_id, now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let instance = find_instance_info(&inner, &duplicate.id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn create_tab(
+        self: &Arc<Self>,
+        instance_id: &str,
+        url: Option<String>,
+        activate: bool,
+    ) -> Result<BrowserTabInfo, BrowserError> {
+        let address = url.map(|url| normalize(&url)).transpose()?;
+        let tab_id = {
+            let mut inner = self.lock();
+            find_instance_info(&inner, instance_id)?;
+            let now = now_secs();
+            let mut next = inner.registry.clone();
+            let tab = next.insert_tab(instance_id, address.unwrap_or_default(), None, None, now)?;
+            next.select_tab(instance_id, Some(&tab.id), now)?;
+            self.commit_registry(&mut inner, next)?;
+            self.publish(&mut inner);
+            tab.id
+        };
+        if activate {
+            self.open_tab(&tab_id, false)?;
+        }
+        self.tab_get(&tab_id)
+    }
+
+    pub fn rename_tab(&self, tab_id: &str, title: &str) -> Result<BrowserTabInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        next.rename_tab(tab_id, title, now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let tab = inner
+            .registry
+            .tab(tab_id)
+            .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+        let instance = find_instance_info(&inner, &tab.instance_id)?;
+        Ok(tab_info_of(&inner, tab, instance))
+    }
+
+    pub fn delete_tab(&self, tab_id: &str) -> Result<(), BrowserError> {
+        let (link, page) = {
+            let mut inner = self.lock();
+            let instance_id = inner
+                .registry
+                .tab(tab_id)
+                .map(|tab| tab.instance_id.clone())
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            let profile_id = inner
+                .registry
+                .instance(&instance_id)
+                .map(|instance| instance.profile_id.clone())
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.clone()))?;
+            let page = inner.registry.page_for_tab(tab_id);
+            let mut next = inner.registry.clone();
+            let removed = next
+                .remove_tab(tab_id, now_secs())
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            self.commit_registry(&mut inner, next)?;
+            remember_closed_tab(
+                &mut inner,
+                &instance_id,
+                ClosedTab {
+                    url: persisted_address(&removed.url),
+                    title: removed.title,
+                    profile_id,
+                },
+            );
+            if let Some(page) = page {
+                inner.pages.remove(&page);
+                inner.agent_pages.retain(|_, owned| *owned != page);
+                if inner.shown == Some(page) {
+                    inner.shown = None;
+                }
+            }
+            inner
+                .session_tabs
+                .retain(|_, linked| linked.as_str() != tab_id);
+            inner
+                .tab_grants
+                .retain(|grant| grant.tab_id.as_str() != tab_id);
+            inner.tab_owners.remove(tab_id);
+            self.publish(&mut inner);
+            (inner.link.clone(), page)
+        };
+        if let Some(page) = page {
+            surface::forget(page);
+            if let Some(link) = &link {
+                let _ = link.send(&ToHost::ClosePage { page });
+            }
+        }
+        Ok(())
+    }
+
+    /// Reopens the most recently closed tab of an instance in its original profile, selected and
+    /// with a fresh live page. It is never assigned to an agent or linked to a bot thread.
+    pub fn reopen_tab(
+        self: &Arc<Self>,
+        instance_id: &str,
+    ) -> Result<Option<BrowserTabInfo>, BrowserError> {
+        let _reopening = self
+            .reopening
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (tab_id, previous_selected, closed) = {
+            let mut inner = self.lock();
+            let profile_id = inner
+                .registry
+                .instance(instance_id)
+                .map(|instance| instance.profile_id.clone())
+                .ok_or_else(|| BrowserError::InstanceNotFound(instance_id.to_owned()))?;
+            let Some(closed) = inner
+                .closed_tabs
+                .get_mut(instance_id)
+                .and_then(|stack| stack.pop())
+            else {
+                return Ok(None);
+            };
+            if closed.profile_id != profile_id {
+                restore_closed_tab(&mut inner, instance_id, closed);
+                return Err(BrowserError::ProfileMismatch);
+            }
+            let previous_selected = inner
+                .registry
+                .instance(instance_id)
+                .and_then(|instance| instance.selected_tab_id.clone());
+            let now = now_secs();
+            let title = (!closed.title.trim().is_empty()).then(|| closed.title.clone());
+            let mut next = inner.registry.clone();
+            let tab = match next.insert_tab(instance_id, closed.url.clone(), title, None, now) {
+                Ok(tab) => tab,
+                Err(error) => {
+                    restore_closed_tab(&mut inner, instance_id, closed);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = next.select_tab(instance_id, Some(&tab.id), now) {
+                restore_closed_tab(&mut inner, instance_id, closed);
+                return Err(error);
+            }
+            if let Err(error) = self.commit_registry(&mut inner, next) {
+                restore_closed_tab(&mut inner, instance_id, closed);
+                return Err(error);
+            }
+            self.publish(&mut inner);
+            (tab.id, previous_selected, closed)
+        };
+        let opened = self
+            .open_tab(&tab_id, false)
+            .and_then(|_| self.tab_get(&tab_id));
+        match opened {
+            Ok(tab) => Ok(Some(tab)),
+            Err(error) => {
+                self.rollback_reopened_tab(
+                    instance_id,
+                    &tab_id,
+                    previous_selected.as_deref(),
+                    &closed,
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn rollback_reopened_tab(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        previous_selected: Option<&str>,
+        closed: &ClosedTab,
+    ) {
+        let (link, page) = {
+            let mut inner = self.lock();
+            let page = inner.registry.page_for_tab(tab_id);
+            let now = now_secs();
+            let mut next = inner.registry.clone();
+            next.remove_tab(tab_id, now);
+            let restore_selection = previous_selected.is_some_and(|previous| {
+                next.tab(previous)
+                    .is_some_and(|tab| tab.instance_id == instance_id)
+            });
+            if restore_selection {
+                let _ = next.select_tab(instance_id, previous_selected, now);
+            }
+            if let Err(error) = self.persist_registry(&next) {
+                log::error!("{error}");
+            }
+            inner.registry = next;
+            if let Some(page) = page {
+                inner.pages.remove(&page);
+                inner.agent_pages.retain(|_, owned| *owned != page);
+                if inner.shown == Some(page) {
+                    inner.shown = None;
+                }
+            }
+            restore_closed_tab(&mut inner, instance_id, closed.clone());
+            self.publish(&mut inner);
+            (inner.link.clone(), page)
+        };
+        if let Some(page) = page {
+            surface::forget(page);
+            if let Some(link) = &link {
+                let _ = link.send(&ToHost::ClosePage { page });
+            }
+        }
+    }
+
+    pub fn move_tab(
+        &self,
+        tab_id: &str,
+        target_instance_id: &str,
+        position: Option<u32>,
+    ) -> Result<BrowserInstanceInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        next.move_tab(
+            tab_id,
+            target_instance_id,
+            position.map(|position| position as usize),
+            now_secs(),
+        )?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let instance = find_instance_info(&inner, target_instance_id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn split_tab(
+        &self,
+        tab_id: &str,
+        title: Option<String>,
+        profile_id: Option<String>,
+    ) -> Result<BrowserInstanceInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        let instance = next.split_tab(tab_id, title, profile_id, now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let instance = find_instance_info(&inner, &instance.id)?;
+        Ok(instance_info_of(&inner, instance))
+    }
+
+    pub fn duplicate_tab(&self, tab_id: &str) -> Result<BrowserTabInfo, BrowserError> {
+        let mut inner = self.lock();
+        let mut next = inner.registry.clone();
+        let duplicate = next.duplicate_tab(tab_id, now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        let tab = inner
+            .registry
+            .tab(&duplicate.id)
+            .ok_or_else(|| BrowserError::TabNotFound(duplicate.id.clone()))?;
+        let instance = find_instance_info(&inner, &tab.instance_id)?;
+        Ok(tab_info_of(&inner, tab, instance))
+    }
+
+    /// Restores one persisted tab lazily: creates a fresh live page for its saved address and
+    /// title only. It never restores cookies, inputs, holds, thread links or agent assignment,
+    /// and never adds the page to the owner's agent page map.
+    fn hydrate_tab(self: &Arc<Self>, tab_id: &str) -> Result<PageId, BrowserError> {
+        let existing = {
+            let inner = self.lock();
+            if inner.registry.tab(tab_id).is_none() {
+                return Err(BrowserError::TabNotFound(tab_id.to_owned()));
+            }
+            inner
+                .registry
+                .page_for_tab(tab_id)
+                .filter(|page| inner.pages.contains_key(page))
+        };
+        if let Some(page) = existing {
+            self.wait_created(page)?;
+            return Ok(page);
+        }
+        self.ensure_running()?;
+        let (page, link, url) = {
+            let mut inner = self.lock();
+            let tab = inner
+                .registry
+                .tab(tab_id)
+                .cloned()
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+            let instance = find_instance_info(&inner, &tab.instance_id)?;
+            let owner = instance.owner.clone();
+            let profile_id = instance.profile_id.clone();
+            if let Some(page) = inner
+                .registry
+                .page_for_tab(tab_id)
+                .filter(|page| inner.pages.contains_key(page))
+            {
+                drop(inner);
+                self.wait_created(page)?;
+                return Ok(page);
+            }
+            let Some(link) = inner.link.clone() else {
+                return Err(BrowserError::NotRunning);
+            };
+            let page = inner.next_page;
+            inner.next_page += 1;
+            let url = tab.url.clone();
+            let mut entry = Page::new_for_profile(owner, Some(tab_id.to_owned()), &profile_id);
+            entry.content.url = url.clone();
+            entry.content.title = tab.title;
+            let create = ToHost::CreatePage {
+                page,
+                profile_key: entry.profile_key.clone(),
+                temporary: entry.temporary,
+            };
+            inner.pages.insert(page, entry);
+            inner.registry.bind_page(tab_id, page);
+            if let Err(error) = link.send(&create) {
+                let mut next = inner.registry.clone();
+                next.unbind_page(page);
+                inner.registry = next;
+                inner.pages.remove(&page);
+                self.publish(&mut inner);
+                drop(inner);
+                surface::forget(page);
+                return Err(error.into());
+            }
+            (page, link, url)
+        };
+        if let Err(error) = self.wait_created(page) {
+            self.discard_hydrated_page(page, &link);
+            return Err(error);
+        }
+        if let Err(error) = self.require_hydrated_page(tab_id, page) {
+            self.discard_hydrated_page(page, &link);
+            return Err(error);
+        }
+        for method in DIAGNOSTIC_DOMAINS {
+            let _ = self.cdp(page, method, Value::Null, DIAGNOSTICS_TIMEOUT);
+        }
+        if !url.is_empty() && url != "about:blank" {
+            if let Err(error) = self.require_hydrated_page(tab_id, page) {
+                self.discard_hydrated_page(page, &link);
+                return Err(error);
+            }
+            if let Err(error) = self.send(page, PageCommand::Navigate { url }) {
+                self.discard_hydrated_page(page, &link);
+                return Err(error);
+            }
+        }
+        let mut inner = self.lock();
+        self.publish(&mut inner);
+        Ok(page)
+    }
+
+    fn require_hydrated_page(&self, tab_id: &str, page: PageId) -> Result<(), BrowserError> {
+        let inner = self.lock();
+        if inner.registry.tab(tab_id).is_none() {
+            return Err(BrowserError::TabNotFound(tab_id.to_owned()));
+        }
+        if !inner.pages.contains_key(&page) {
+            return Err(BrowserError::NotRunning);
+        }
+        Ok(())
+    }
+
+    fn discard_hydrated_page(&self, page: PageId, link: &Arc<HostLink>) {
+        self.forget_page(page, false);
+        let _ = link.send(&ToHost::ClosePage { page });
+    }
+
+    fn select_tab_metadata(&self, tab_id: &str) -> Result<(), BrowserError> {
+        let mut inner = self.lock();
+        let tab = inner
+            .registry
+            .tab(tab_id)
+            .cloned()
+            .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?;
+        let mut next = inner.registry.clone();
+        next.select_tab(&tab.instance_id, Some(tab_id), now_secs())?;
+        self.commit_registry(&mut inner, next)?;
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// Opens (or lazily restores) a logical tab. With `show`, it also becomes the page the person sees.
+    pub fn open_tab(
+        self: &Arc<Self>,
+        tab_id: &str,
+        show: bool,
+    ) -> Result<BrowserTabState, BrowserError> {
+        let page = self.hydrate_tab(tab_id)?;
+        if show {
+            self.show_page(page)?;
+        } else {
+            self.select_tab_metadata(tab_id)?;
+        }
+        self.tab_state(tab_id)
+    }
+
+    /// Selects an instance (optionally a tab in it), lazily restoring and showing its page.
+    pub fn instance_select(
+        self: &Arc<Self>,
+        instance_id: &str,
+        tab_id: Option<&str>,
+    ) -> Result<BrowserTabState, BrowserError> {
+        let tab_id = {
+            let mut inner = self.lock();
+            let mut next = inner.registry.clone();
+            let tab = next.select_tab(instance_id, tab_id, now_secs())?;
+            self.commit_registry(&mut inner, next)?;
+            self.publish(&mut inner);
+            tab.id
+        };
+        self.open_tab(&tab_id, true)
+    }
+
+    pub fn tab_select(self: &Arc<Self>, tab_id: &str) -> Result<BrowserTabState, BrowserError> {
+        let instance_id = {
+            let inner = self.lock();
+            inner
+                .registry
+                .tab(tab_id)
+                .map(|tab| tab.instance_id.clone())
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_owned()))?
+        };
+        self.instance_select(&instance_id, Some(tab_id))
     }
 
     /// The registry's view of one page.
@@ -664,14 +2259,17 @@ impl BrowserService {
     /// ordinary one.
     pub fn assign_agent_page(&self, page: PageId) -> Result<(), BrowserError> {
         let mut inner = self.lock();
-        let Some(owner) = inner
+        let Some((owner, tab_id)) = inner
             .pages
             .get(&page)
             .filter(|entry| entry.created)
-            .map(|entry| entry.owner.clone())
+            .map(|entry| (entry.owner.clone(), entry.tab_id.clone()))
         else {
             return Err(BrowserError::NotRunning);
         };
+        if owner.is_personal() {
+            return Err(BrowserError::PersonalPagePrivate);
+        }
         // A tab the person holds keeps its agent until they give it back: the agent could not act
         // on it, and the person could not give it back from a tab that is no longer the agent's.
         if let Some(current) = inner.agent_pages.get(&owner).copied()
@@ -682,36 +2280,87 @@ impl BrowserService {
         {
             return Err(BrowserError::HeldByPerson);
         }
+        if let Some(tab_id) = tab_id {
+            let mut next = inner.registry.clone();
+            next.assign_agent_tab(&owner, &tab_id, now_secs())?;
+            self.commit_registry(&mut inner, next)?;
+        }
         inner.agent_pages.insert(owner, page);
         self.publish(&mut inner);
         Ok(())
     }
 
+    fn prepare_registry_tab(
+        &self,
+        inner: &mut Inner,
+        owner: &PageOwner,
+        agent: bool,
+        url: Option<&str>,
+    ) -> Result<String, BrowserError> {
+        let now = now_secs();
+        let mut next = inner.registry.clone();
+        let instance_id = match next.find_instance_for_owner(owner) {
+            Some(instance) => instance.id.clone(),
+            None => next.create_instance(owner.clone(), None, None, now)?.id,
+        };
+        let tab = next.insert_tab(&instance_id, url.unwrap_or("").to_owned(), None, None, now)?;
+        if agent {
+            next.assign_agent_tab(owner, &tab.id, now)?;
+        }
+        self.commit_registry(inner, next)?;
+        Ok(tab.id)
+    }
+
     /// Makes a page for `owner`, or returns the owner's agent page when `agent` is set and it
     /// exists. The engine must be running.
-    fn make_page(self: &Arc<Self>, owner: PageOwner, agent: bool) -> Result<PageId, BrowserError> {
-        let page = {
+    fn make_page(
+        self: &Arc<Self>,
+        owner: PageOwner,
+        agent: bool,
+        url: Option<&str>,
+    ) -> Result<PageId, BrowserError> {
+        if agent && owner.is_personal() {
+            return Err(BrowserError::PersonalPagePrivate);
+        }
+        let (page, create) = {
             let mut inner = self.lock();
             if agent && let Some(existing) = inner.agent_pages.get(&owner).copied() {
                 drop(inner);
                 self.wait_created(existing)?;
                 return Ok(existing);
             }
+            let tab_id = self.prepare_registry_tab(&mut inner, &owner, agent, url)?;
+            let profile_id = inner
+                .registry
+                .tab(&tab_id)
+                .and_then(|tab| inner.registry.instance(&tab.instance_id))
+                .map(|instance| instance.profile_id.clone())
+                .unwrap_or_else(|| "default".to_owned());
             let page = inner.next_page;
             inner.next_page += 1;
-            inner.pages.insert(page, Page::new(owner.clone()));
+            let entry = Page::new_for_profile(owner.clone(), Some(tab_id.clone()), &profile_id);
+            let create = ToHost::CreatePage {
+                page,
+                profile_key: entry.profile_key.clone(),
+                temporary: entry.temporary,
+            };
+            inner.pages.insert(page, entry);
             if agent {
                 inner.agent_pages.insert(owner, page);
             }
-            page
+            inner.registry.bind_page(&tab_id, page);
+            (page, create)
         };
-        let link = self.lock().link.clone().ok_or(BrowserError::NotRunning)?;
-        if let Err(error) = link.send(&ToHost::CreatePage { page }) {
-            self.forget_page(page);
+        let Some(link) = self.lock().link.clone() else {
+            self.forget_page(page, true);
+            return Err(BrowserError::NotRunning);
+        };
+        if let Err(error) = link.send(&create) {
+            self.forget_page(page, true);
             return Err(error.into());
         }
         if let Err(error) = self.wait_created(page) {
-            self.forget_page(page);
+            self.forget_page(page, true);
             return Err(error);
         }
         // A request sent before the page log's domains are on is never seen, so they are awaited
@@ -742,14 +2391,31 @@ impl BrowserService {
         Err(BrowserError::EngineFailed(message.to_owned()))
     }
 
-    /// Drops a page Lynx has not got from the engine, so the owner can ask for a new one.
-    fn forget_page(&self, page: PageId) {
-        let mut inner = self.lock();
-        inner.pages.remove(&page);
-        inner.agent_pages.retain(|_, owned| *owned != page);
-        if inner.shown == Some(page) {
-            inner.shown = None;
+    /// Drops a page Lynx has not got from the engine, so the owner can ask for a new one. A tab
+    /// that was never restored keeps its logical row when `delete_tab` is false.
+    fn forget_page(&self, page: PageId, delete_tab: bool) {
+        {
+            let mut inner = self.lock();
+            let tab_id = inner.registry.tab_id_for_page(page).map(str::to_owned);
+            inner.pages.remove(&page);
+            inner.agent_pages.retain(|_, owned| *owned != page);
+            if inner.shown == Some(page) {
+                inner.shown = None;
+            }
+            if let Some(tab_id) = tab_id {
+                if delete_tab {
+                    let mut next = inner.registry.clone();
+                    next.remove_tab(&tab_id, now_secs());
+                    self.commit_registry_or_log(&mut inner, next);
+                } else {
+                    let mut next = inner.registry.clone();
+                    next.unbind_page(page);
+                    inner.registry = next;
+                }
+            }
+            self.publish(&mut inner);
         }
+        surface::forget(page);
     }
 
     /// Shows `page` to the person, and hides the page that was shown before.
@@ -758,6 +2424,21 @@ impl BrowserService {
             let mut inner = self.lock();
             if !inner.pages.get(&page).is_some_and(|entry| entry.created) {
                 return Err(BrowserError::NotRunning);
+            }
+            if let Some(tab_id) = inner.registry.tab_id_for_page(page).map(str::to_owned) {
+                let instance_id = inner
+                    .registry
+                    .tab(&tab_id)
+                    .map(|tab| tab.instance_id.clone());
+                if let Some(instance_id) = instance_id {
+                    let mut next = inner.registry.clone();
+                    if next
+                        .select_tab(&instance_id, Some(&tab_id), now_secs())
+                        .is_ok()
+                    {
+                        self.commit_registry_or_log(&mut inner, next);
+                    }
+                }
             }
             // A tab in its own window can be the shown one: the main view says where it is instead
             // of drawing it, and the window is brought forward by the caller.
@@ -822,19 +2503,19 @@ impl BrowserService {
     /// Tells the engine whether a page is painted: the shown page while the person sees the browser,
     /// and any page in its own window.
     fn apply_visibility(&self, page: PageId) {
-        let (link, visible) = {
-            let inner = self.lock();
-            if !inner.pages.get(&page).is_some_and(|entry| entry.created) {
-                return;
-            }
-            (inner.link.clone(), wants_visible(&inner, page))
-        };
+        let mut inner = self.lock();
+        if !inner.pages.get(&page).is_some_and(|entry| entry.created) {
+            return;
+        }
+        let link = inner.link.clone();
+        let visible = wants_visible(&inner, page);
         if let Some(link) = link {
             let _ = link.send(&ToHost::Page {
                 page,
                 command: PageCommand::Visible { visible },
             });
         }
+        sync_frame_rate(&mut inner, page);
     }
 
     /// Closes a page. Nothing is shown afterwards if it was the shown one. A page that does not
@@ -846,14 +2527,21 @@ impl BrowserService {
                 return Ok(());
             }
             let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let tab_id = inner.registry.tab_id_for_page(page).map(str::to_owned);
             if inner.shown == Some(page) {
                 inner.shown = None;
             }
             inner.pages.remove(&page);
             inner.agent_pages.retain(|_, owned| *owned != page);
+            if let Some(tab_id) = tab_id {
+                let mut next = inner.registry.clone();
+                next.remove_tab(&tab_id, now_secs());
+                self.commit_registry_or_log(&mut inner, next);
+            }
             self.publish(&mut inner);
             link
         };
+        surface::forget(page);
         link.send(&ToHost::ClosePage { page })
             .map_err(BrowserError::from)
     }
@@ -878,11 +2566,177 @@ impl BrowserService {
 
     /// Sends one command to the shown page.
     pub fn send_shown(&self, command: PageCommand) -> Result<(), BrowserError> {
-        let page = self.lock().shown.ok_or(BrowserError::NotRunning)?;
+        let mut inner = self.lock();
+        let page = inner.shown.ok_or(BrowserError::NotRunning)?;
         // The person's own navigation, from the address or the toolbar. Only the person sends these:
         // the agent sends to its own page. What they entered may show in the page's address.
-        self.with_control(page, PageControl::typed_by_person);
+        let touched = typed_by_person(&mut inner, page);
+        if touched {
+            self.publish(&mut inner);
+        }
+        drop(inner);
         self.send(page, command)
+    }
+
+    /// Sends a person's command to an explicit page, without touching the global shown page.
+    /// What the person navigates or reloads keeps the page private from its owner's agent.
+    pub fn page_command(&self, page: PageId, command: PageCommand) -> Result<(), BrowserError> {
+        let mut inner = self.lock();
+        if !inner.pages.contains_key(&page) {
+            return Err(BrowserError::NotRunning);
+        }
+        let touched = typed_by_person(&mut inner, page);
+        if touched {
+            self.publish(&mut inner);
+        }
+        drop(inner);
+        self.send(page, command)
+    }
+
+    /// Navigates one explicit page to what the person typed or opened.
+    pub fn navigate_page(&self, page: PageId, input: &str) -> Result<(), BrowserError> {
+        let url = normalize(input)?;
+        self.page_command(page, PageCommand::Navigate { url })
+    }
+
+    /// Finds text on one explicit page. The search term is sent only to the engine and never
+    /// stored, persisted or logged.
+    pub fn find_page(
+        &self,
+        page: PageId,
+        text: &str,
+        forward: bool,
+        match_case: bool,
+        find_next: bool,
+    ) -> Result<(), BrowserError> {
+        if text.is_empty() || text.len() > 4096 {
+            return Err(BrowserError::InvalidFindText);
+        }
+        let link = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let touched = {
+                let entry = inner
+                    .pages
+                    .get_mut(&page)
+                    .filter(|entry| entry.created)
+                    .ok_or(BrowserError::NotRunning)?;
+                let before = entry.control.hides_values();
+                entry.control.typed_by_person();
+                !before && entry.control.hides_values()
+            };
+            if touched {
+                self.publish(&mut inner);
+            }
+            link
+        };
+        link.send(&ToHost::Page {
+            page,
+            command: PageCommand::Find {
+                text: text.to_owned(),
+                forward,
+                match_case,
+                find_next,
+            },
+        })
+        .map_err(BrowserError::from)
+    }
+
+    /// Stops the search on one explicit page and clears its selection.
+    pub fn stop_find(&self, page: PageId) -> Result<(), BrowserError> {
+        let link = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let touched = {
+                let entry = inner
+                    .pages
+                    .get_mut(&page)
+                    .filter(|entry| entry.created)
+                    .ok_or(BrowserError::NotRunning)?;
+                let before = entry.control.hides_values();
+                entry.control.typed_by_person();
+                !before && entry.control.hides_values()
+            };
+            if touched {
+                self.publish(&mut inner);
+            }
+            link
+        };
+        link.send(&ToHost::Page {
+            page,
+            command: PageCommand::StopFind {
+                clear_selection: true,
+            },
+        })
+        .map_err(BrowserError::from)
+    }
+
+    /// Sets the zoom percentage of one explicit page (25 to 500). The same command may be sent
+    /// again to reapply a tab's zoom after navigating to a fresh origin; events fire only on change.
+    pub fn set_zoom(&self, page: PageId, percent: f64) -> Result<(), BrowserError> {
+        if !percent.is_finite() || !(25.0..=500.0).contains(&percent) {
+            return Err(BrowserError::InvalidZoom);
+        }
+        let link = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let (touched, changed) = {
+                let entry = inner
+                    .pages
+                    .get_mut(&page)
+                    .filter(|entry| entry.created)
+                    .ok_or(BrowserError::NotRunning)?;
+                let before = entry.control.hides_values();
+                entry.control.typed_by_person();
+                let touched = !before && entry.control.hides_values();
+                let changed = entry.zoom_percent != percent;
+                if changed {
+                    entry.zoom_percent = percent;
+                }
+                (touched, changed)
+            };
+            if touched || changed {
+                self.publish(&mut inner);
+            }
+            link
+        };
+        link.send(&ToHost::Page {
+            page,
+            command: PageCommand::SetZoom { percent },
+        })
+        .map_err(BrowserError::from)
+    }
+
+    /// Mutes or unmutes one explicit page. Events fire only when the value changes.
+    pub fn set_muted(&self, page: PageId, muted: bool) -> Result<(), BrowserError> {
+        let link = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let (touched, changed) = {
+                let entry = inner
+                    .pages
+                    .get_mut(&page)
+                    .filter(|entry| entry.created)
+                    .ok_or(BrowserError::NotRunning)?;
+                let before = entry.control.hides_values();
+                entry.control.typed_by_person();
+                let touched = !before && entry.control.hides_values();
+                let changed = entry.muted != muted;
+                if changed {
+                    entry.muted = muted;
+                }
+                (touched, changed)
+            };
+            if touched || changed {
+                self.publish(&mut inner);
+            }
+            link
+        };
+        link.send(&ToHost::Page {
+            page,
+            command: PageCommand::SetMuted { muted },
+        })
+        .map_err(BrowserError::from)
     }
 
     /// Sends one command to a page, if the engine is running.
@@ -959,51 +2813,46 @@ impl BrowserService {
     }
 
     /// Whether field values must be left out of what the agent reads: the person typed in the
-    /// page since it last loaded.
+    /// page since it last loaded. A personal page is always private from agents.
     pub fn hides_values(&self, page: PageId) -> bool {
+        if self
+            .lock()
+            .pages
+            .get(&page)
+            .is_some_and(|entry| entry.owner.is_personal())
+        {
+            return true;
+        }
         self.with_control(page, |control| control.hides_values())
             .unwrap_or(false)
     }
 
-    /// A command the person made on a page through its view. What they type, edit or navigate to keeps
-    /// the page from the agent until it navigates or the person shares it. While they record, what they
-    /// do is kept as a step, and a click is asked of the page what it landed on.
+    /// A command the person made on a page through its view. What they type, edit or navigate to
+    /// keeps the page from the agent until it navigates or the person shares it.
     pub fn person_input(
         self: &Arc<Self>,
         page: PageId,
         command: PageCommand,
     ) -> Result<(), BrowserError> {
-        let step = step_of(&command);
         // Keys, text and edits can change what a field holds; a click or a scroll cannot.
-        let changes_text = matches!(step, Some(Step::Typing | Step::Key(_) | Step::Edit(_)));
-        let kept = self
-            .with_control(page, |control| {
-                if changes_text {
-                    control.typed_by_person();
+        let changes_text = matches!(
+            &command,
+            PageCommand::Text { .. }
+                | PageCommand::Key {
+                    kind: KeyKind::Down,
+                    ..
                 }
-                step.and_then(|step| control.record(step))
-            })
-            .flatten();
-        if let (Some(at), Some(point)) = (kept, press_point(&command)) {
-            self.resolve_target(page, at, point);
+                | PageCommand::Edit { .. }
+        );
+        if changes_text {
+            let mut inner = self.lock();
+            let touched = typed_by_person(&mut inner, page);
+            if touched {
+                self.publish(&mut inner);
+            }
+            drop(inner);
         }
         self.send(page, command)
-    }
-
-    /// Asks the page what the person's click landed on, on a thread of its own: their input arrives on
-    /// the thread that must not wait for the engine. The answer fills the step only of its own hold.
-    fn resolve_target(self: &Arc<Self>, page: PageId, at: (u64, usize), point: (i32, i32)) {
-        let service = Arc::clone(self);
-        let _ = std::thread::Builder::new()
-            .name("browser-click-target".to_owned())
-            .spawn(move || {
-                let target = target_at(point, |method, params| {
-                    service.cdp(page, method, params, CLICK_TARGET_TIMEOUT)
-                });
-                if let Some(target) = target {
-                    service.with_control(page, |control| control.set_target(at, target));
-                }
-            });
     }
 
     /// The agent asks for a load of the page. While the guard lives, the load that begins is the
@@ -1021,13 +2870,11 @@ impl BrowserService {
     pub fn take_control(&self, page: PageId) -> Result<(), BrowserError> {
         let (taken, turn, pointer) = {
             let mut inner = self.lock();
-            let owner = inner
-                .pages
-                .get(&page)
-                .filter(|entry| entry.created)
-                .map(|entry| entry.owner.clone())
-                .ok_or(BrowserError::NotRunning)?;
-            if inner.agent_pages.get(&owner) != Some(&page) {
+            let ready = inner.pages.get(&page).is_some_and(|entry| entry.created);
+            if !ready {
+                return Err(BrowserError::NotRunning);
+            }
+            if !inner.page_is_agent(page) {
                 return Err(BrowserError::NotAgentTab);
             }
             let entry = inner.pages.get_mut(&page).ok_or(BrowserError::NotRunning)?;
@@ -1058,6 +2905,8 @@ impl BrowserService {
             // What the page said while the person held it is not shown to the agent.
             self.log_of(page).clear();
             self.events.control_changed(page, Holder::Agent);
+            let mut inner = self.lock();
+            self.publish(&mut inner);
         }
         Ok(())
     }
@@ -1065,19 +2914,31 @@ impl BrowserService {
     /// Takes a page out of the registry as the engine does when it closes the tab, for the tests of its callers.
     #[cfg(test)]
     pub(crate) fn remove_test_page(&self, page: PageId) {
-        self.lock().pages.remove(&page);
+        let mut inner = self.lock();
+        let tab_id = inner.registry.tab_id_for_page(page).map(str::to_owned);
+        inner.pages.remove(&page);
+        inner.agent_pages.retain(|_, owned| *owned != page);
+        if let Some(tab_id) = tab_id {
+            let mut next = inner.registry.clone();
+            next.remove_tab(&tab_id, now_secs());
+            self.commit_registry_or_log(&mut inner, next);
+        }
     }
 
     /// Puts a page in the registry as the engine would have made it, for the tests of its callers.
     #[cfg(test)]
     pub(crate) fn put_test_page(&self, owner: PageOwner, url: &str) -> PageId {
         let mut inner = self.lock();
+        let tab_id = self
+            .prepare_registry_tab(&mut inner, &owner, false, Some(url))
+            .expect("test page tab");
         let page = inner.next_page;
         inner.next_page += 1;
-        let mut entry = Page::new(owner);
+        let mut entry = Page::new(owner, Some(tab_id.clone()));
         entry.created = true;
         entry.content.url = url.to_owned();
         inner.pages.insert(page, entry);
+        inner.registry.bind_page(&tab_id, page);
         page
     }
 
@@ -1216,35 +3077,60 @@ impl BrowserService {
             }
             LinkEvent::Message(FromHost::PageCreated { page }) => self.on_page_created(page),
             LinkEvent::Message(FromHost::PageClosed { page }) => {
-                let mut inner = self.lock();
-                inner.pages.remove(&page);
-                inner.agent_pages.retain(|_, owned| *owned != page);
-                if inner.shown == Some(page) {
-                    inner.shown = None;
+                {
+                    let mut inner = self.lock();
+                    let tab_id = inner.registry.tab_id_for_page(page).map(str::to_owned);
+                    inner.pages.remove(&page);
+                    inner.agent_pages.retain(|_, owned| *owned != page);
+                    if inner.shown == Some(page) {
+                        inner.shown = None;
+                    }
+                    if let Some(tab_id) = tab_id {
+                        inner
+                            .session_tabs
+                            .retain(|_, linked| linked.as_str() != tab_id.as_str());
+                        inner
+                            .tab_grants
+                            .retain(|grant| grant.tab_id.as_str() != tab_id.as_str());
+                        inner.tab_owners.remove(&tab_id);
+                        let mut next = inner.registry.clone();
+                        next.remove_tab(&tab_id, now_secs());
+                        self.commit_registry_or_log(&mut inner, next);
+                    }
+                    self.publish(&mut inner);
                 }
-                self.publish(&mut inner);
+                surface::forget(page);
             }
             LinkEvent::Message(FromHost::Page { page, event }) => {
                 self.on_page_event(page, event, link);
             }
             LinkEvent::Closed => {
                 let stopping = self.stopping.load(Ordering::Acquire);
-                let mut inner = self.lock();
-                for entry in inner.pages.values() {
-                    entry.pointer.release();
-                }
-                inner.pages.clear();
-                inner.agent_pages.clear();
-                inner.shown = None;
-                inner.link = None;
-                inner.engine = if stopping {
-                    BrowserStatus::Stopped
-                } else {
-                    BrowserStatus::Failed
+                let pages: Vec<PageId> = {
+                    let mut inner = self.lock();
+                    let pages: Vec<PageId> = inner.pages.keys().copied().collect();
+                    for entry in inner.pages.values() {
+                        entry.pointer.release();
+                    }
+                    inner.pages.clear();
+                    inner.agent_pages.clear();
+                    inner.registry.clear_page_bindings();
+                    inner.shown = None;
+                    inner.link = None;
+                    inner.engine = if stopping {
+                        BrowserStatus::Stopped
+                    } else {
+                        BrowserStatus::Failed
+                    };
+                    inner.engine_error =
+                        (!stopping).then(|| "the browser engine stopped".to_owned());
+                    self.cdp_waiting().clear();
+                    self.publish(&mut inner);
+                    pages
                 };
-                inner.engine_error = (!stopping).then(|| "the browser engine stopped".to_owned());
-                self.cdp_waiting().clear();
-                self.publish(&mut inner);
+                for page in pages {
+                    surface::forget(page);
+                }
             }
         }
     }
@@ -1257,7 +3143,7 @@ impl BrowserService {
         let view = inner
             .pages
             .get(&page)
-            .and_then(|entry| entry.view)
+            .and_then(Page::engine_view)
             .or(inner.view);
         if let Some(link) = inner.link.clone() {
             let _ = link.send(&ToHost::Page {
@@ -1278,7 +3164,8 @@ impl BrowserService {
         if let Some(entry) = inner.pages.get_mut(&page) {
             entry.created = true;
         }
-        self.state_changed.notify_all();
+        sync_frame_rate(&mut inner, page);
+        self.publish(&mut inner);
     }
 
     fn on_page_event(&self, page: PageId, event: PageEvent, link: Option<&Weak<HostLink>>) {
@@ -1291,34 +3178,37 @@ impl BrowserService {
                 let Some(link) = link.and_then(Weak::upgrade) else {
                     return;
                 };
-                // A frame is copied only when the person sees it, or when the list needs a picture.
-                let (shown, due) = {
+                // A frame is copied only when the person sees it, the list needs a picture, or a
+                // remote surface is asking for frames of this page.
+                let (shown, due, wanted) = {
                     let inner = self.lock();
                     (
-                        inner.shown == Some(page)
+                        (inner.shown == Some(page) && inner.visible)
                             || inner.pages.get(&page).is_some_and(|entry| entry.detached),
                         inner.pages.get(&page).is_some_and(|entry| {
                             entry
                                 .thumbnail_at
                                 .is_none_or(|at| at.elapsed() >= THUMBNAIL_INTERVAL)
                         }),
+                        surface::wants_frame(page),
                     )
                 };
-                if shown || due {
+                if shown || due || wanted {
                     let mut pixels = Vec::new();
                     if link.copy_frame(slot, width, height, &mut pixels).is_ok() {
                         if due && let Some(png) = page_thumbnail::encode(width, height, &pixels) {
                             self.store_thumbnail(page, &png);
                         }
+                        let frame = Frame {
+                            width,
+                            height,
+                            pixels,
+                        };
                         if shown {
-                            self.frames.frame(
-                                page,
-                                Frame {
-                                    width,
-                                    height,
-                                    pixels,
-                                },
-                            );
+                            surface::publish(page, &frame);
+                            self.frames.frame(page, frame);
+                        } else if wanted {
+                            surface::publish(page, frame);
                         }
                     }
                 }
@@ -1346,15 +3236,79 @@ impl BrowserService {
             }
             PageEvent::DevToolsAttached => self.enable_diagnostics(page),
             other => {
+                let mut history_visit: Option<(String, String)> = None;
+                let mut history_title_update: Option<(String, String, String)> = None;
                 let mut inner = self.lock();
+                let mut page_metadata: Option<(String, bool, String)> = None;
                 if let Some(entry) = inner.pages.get_mut(&page) {
                     if matches!(other, PageEvent::Loading { loading: true, .. }) {
                         entry.loads_started = entry.loads_started.wrapping_add(1);
                         entry.control.loaded();
                     }
                     entry.content.apply(&other);
+                    match &other {
+                        PageEvent::Address { .. } => {
+                            let clean = history_address(&entry.content.url);
+                            let effective = clean.is_some() && entry.last_history_url != clean;
+                            entry.last_history_url = clean.clone();
+                            if effective
+                                && !entry.temporary
+                                && let Some(url) = clean
+                            {
+                                history_visit = Some((entry.profile_key.clone(), url));
+                            }
+                        }
+                        PageEvent::Title { .. } => {
+                            if !entry.temporary
+                                && let Some(url) = history_address(&entry.content.url)
+                                && let Some(title) = history_title(&entry.content.title)
+                            {
+                                history_title_update =
+                                    Some((entry.profile_key.clone(), url, title));
+                            }
+                        }
+                        _ => {}
+                    }
+                    if let Some(tab_id) = entry.tab_id.clone() {
+                        match &other {
+                            PageEvent::Address { .. } => {
+                                page_metadata = Some((tab_id, true, entry.content.url.clone()));
+                            }
+                            PageEvent::Title { .. } => {
+                                page_metadata = Some((tab_id, false, entry.content.title.clone()));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some((tab_id, is_address, value)) = page_metadata {
+                    let now = now_secs();
+                    let changed = if is_address {
+                        inner
+                            .registry
+                            .note_tab_page(&tab_id, Some(&value), None, now)
+                    } else {
+                        inner
+                            .registry
+                            .note_tab_page(&tab_id, None, Some(&value), now)
+                    };
+                    if changed {
+                        let tab = inner.registry.tab(&tab_id).cloned();
+                        if let Some(tab) = tab
+                            && let Err(error) = self.persist_tab_page_update(&tab)
+                        {
+                            log::error!("{error}");
+                        }
+                    }
                 }
                 self.publish(&mut inner);
+                drop(inner);
+                if let Some((profile_key, url)) = history_visit {
+                    self.record_history_visit(&profile_key, &url);
+                }
+                if let Some((profile_key, url, title)) = history_title_update {
+                    self.record_history_title(&profile_key, &url, &title);
+                }
             }
         }
     }
@@ -1468,28 +3422,354 @@ impl BrowserService {
             height,
             scale,
         };
-        let link = {
+        let (link, engine) = {
             let mut inner = self.lock();
             inner.view = Some(view);
-            let created = match inner.pages.get_mut(&page) {
+            let engine = match inner.pages.get_mut(&page) {
                 Some(entry) => {
                     entry.view = Some(view);
-                    entry.created
+                    entry.created.then(|| entry.engine_view().unwrap_or(view))
                 }
-                None => false,
+                None => None,
             };
-            created.then(|| inner.link.clone()).flatten()
+            (inner.link.clone(), engine)
+        };
+        if let (Some(link), Some(view)) = (link, engine) {
+            let _ = link.send(&ToHost::Page {
+                page,
+                command: PageCommand::Resize {
+                    width: view.width,
+                    height: view.height,
+                    scale: view.scale,
+                },
+            });
+        }
+    }
+
+    /// Sets an explicit engine viewport for `page`. The engine keeps this size when the surface
+    /// canvas resizes; the surface transport still uses the canvas size and scales input into it.
+    /// A CDP metrics override fixes the device scale factor when CEF Resize alone does not apply it.
+    pub fn set_page_viewport(
+        &self,
+        page: PageId,
+        width: u32,
+        height: u32,
+        device_scale_factor: f32,
+    ) -> Result<(), BrowserError> {
+        if width == 0
+            || height == 0
+            || !device_scale_factor.is_finite()
+            || device_scale_factor <= 0.0
+        {
+            return Err(BrowserError::Page(
+                "viewport width, height and scale must be positive".to_owned(),
+            ));
+        }
+        let viewport = PageViewport {
+            width: width.clamp(1, 8192),
+            height: height.clamp(1, 8192),
+            device_scale_factor: device_scale_factor.clamp(0.1, 10.0),
+        };
+        let (link, previous, created, changed) = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let entry = inner.pages.get_mut(&page).ok_or(BrowserError::NotRunning)?;
+            let previous = entry.viewport;
+            let changed = previous != Some(viewport);
+            if changed {
+                entry.viewport = Some(viewport);
+            }
+            (link, previous, entry.created, changed)
+        };
+        if !changed || !created {
+            let mut inner = self.lock();
+            self.publish(&mut inner);
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let bounded = || {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(500))
+        };
+        let read_viewport = || -> Option<(f64, f64, f64)> {
+            let timeout = deadline.saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return None;
+            }
+            let answer = self
+                .cdp(
+                    page,
+                    "Runtime.evaluate",
+                    serde_json::json!({
+                        "expression": "JSON.stringify({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })",
+                        "returnByValue": true,
+                        "silent": true,
+                    }),
+                    timeout.min(Duration::from_millis(250)),
+                )
+                .ok()?;
+            let parsed: Value = serde_json::from_str(answer["result"]["value"].as_str()?).ok()?;
+            Some((
+                parsed["width"].as_f64()?,
+                parsed["height"].as_f64()?,
+                parsed["dpr"].as_f64()?,
+            ))
+        };
+        let matches_viewport = |report: (f64, f64, f64), wanted: PageViewport| -> bool {
+            (report.0 - f64::from(wanted.width)).abs() < 0.5
+                && (report.1 - f64::from(wanted.height)).abs() < 0.5
+                && (report.2 - f64::from(wanted.device_scale_factor)).abs() < 0.01
+        };
+        let wait_for = |wanted: PageViewport| -> bool {
+            for _ in 0..30 {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                if read_viewport().is_some_and(|report| matches_viewport(report, wanted)) {
+                    return true;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(25).min(left));
+            }
+            false
+        };
+        let apply_metrics = |wanted: PageViewport, dont_set_visible_size: bool| -> bool {
+            let timeout = bounded();
+            if timeout.is_zero() {
+                return false;
+            }
+            self.cdp(
+                page,
+                "Emulation.setDeviceMetricsOverride",
+                serde_json::json!({
+                    "width": wanted.width,
+                    "height": wanted.height,
+                    "deviceScaleFactor": f64::from(wanted.device_scale_factor),
+                    "mobile": false,
+                    "dontSetVisibleSize": dont_set_visible_size,
+                }),
+                timeout,
+            )
+            .is_ok()
+        };
+        let _ = self.cdp(
+            page,
+            "Emulation.clearDeviceMetricsOverride",
+            serde_json::json!({}),
+            bounded(),
+        );
+        if let Err(error) = link.send(&ToHost::Page {
+            page,
+            command: PageCommand::Resize {
+                width: viewport.width,
+                height: viewport.height,
+                scale: viewport.device_scale_factor,
+            },
+        }) {
+            let mut inner = self.lock();
+            if let Some(entry) = inner.pages.get_mut(&page) {
+                entry.viewport = previous;
+            }
+            self.publish(&mut inner);
+            return Err(BrowserError::from(error));
+        }
+        let applied = wait_for(viewport)
+            || (apply_metrics(viewport, true) && wait_for(viewport))
+            || (apply_metrics(viewport, false) && wait_for(viewport));
+        if applied {
+            let mut inner = self.lock();
+            self.publish(&mut inner);
+            return Ok(());
+        }
+        let _ = self.cdp(
+            page,
+            "Emulation.clearDeviceMetricsOverride",
+            serde_json::json!({}),
+            bounded(),
+        );
+        let (link, target) = {
+            let mut inner = self.lock();
+            let default = inner.view;
+            let target = inner
+                .pages
+                .get_mut(&page)
+                .map(|entry| {
+                    entry.viewport = previous;
+                    entry.engine_view().or(default)
+                })
+                .flatten()
+                .unwrap_or(View {
+                    width: 800,
+                    height: 600,
+                    scale: 1.0,
+                });
+            (inner.link.clone(), target)
         };
         if let Some(link) = link {
             let _ = link.send(&ToHost::Page {
                 page,
                 command: PageCommand::Resize {
-                    width,
-                    height,
-                    scale,
+                    width: target.width,
+                    height: target.height,
+                    scale: target.scale,
                 },
             });
         }
+        let restored = PageViewport {
+            width: target.width,
+            height: target.height,
+            device_scale_factor: target.scale,
+        };
+        if !wait_for(restored) {
+            let _ = apply_metrics(restored, true) && wait_for(restored)
+                || apply_metrics(restored, false) && wait_for(restored);
+        }
+        let mut inner = self.lock();
+        self.publish(&mut inner);
+        Err(BrowserError::Page(format!(
+            "the page did not apply the viewport {width}x{height} at device scale factor {device_scale_factor}"
+        )))
+    }
+
+    /// Removes the explicit viewport of `page`, so the engine follows the surface canvas again.
+    pub fn clear_page_viewport(&self, page: PageId) -> Result<(), BrowserError> {
+        let (link, view, created) = {
+            let mut inner = self.lock();
+            let link = inner.link.clone().ok_or(BrowserError::NotRunning)?;
+            let default = inner.view;
+            let entry = inner.pages.get_mut(&page).ok_or(BrowserError::NotRunning)?;
+            entry.viewport = None;
+            let view = entry.engine_view().or(default).unwrap_or(View {
+                width: 800,
+                height: 600,
+                scale: 1.0,
+            });
+            (link, view, entry.created)
+        };
+        if created {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let bounded = || {
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(500))
+            };
+            let _ = self.cdp(
+                page,
+                "Emulation.clearDeviceMetricsOverride",
+                serde_json::json!({}),
+                bounded(),
+            );
+            link.send(&ToHost::Page {
+                page,
+                command: PageCommand::Resize {
+                    width: view.width,
+                    height: view.height,
+                    scale: view.scale,
+                },
+            })
+            .map_err(BrowserError::from)?;
+            let wanted = PageViewport {
+                width: view.width,
+                height: view.height,
+                device_scale_factor: view.scale,
+            };
+            let read_viewport = || -> Option<(f64, f64, f64)> {
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                if timeout.is_zero() {
+                    return None;
+                }
+                let answer = self
+                    .cdp(
+                        page,
+                        "Runtime.evaluate",
+                        serde_json::json!({
+                            "expression": "JSON.stringify({ width: innerWidth, height: innerHeight, dpr: devicePixelRatio })",
+                            "returnByValue": true,
+                            "silent": true,
+                        }),
+                        timeout.min(Duration::from_millis(250)),
+                    )
+                    .ok()?;
+                let parsed: Value =
+                    serde_json::from_str(answer["result"]["value"].as_str()?).ok()?;
+                Some((
+                    parsed["width"].as_f64()?,
+                    parsed["height"].as_f64()?,
+                    parsed["dpr"].as_f64()?,
+                ))
+            };
+            let wait_for = || -> bool {
+                for _ in 0..30 {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    if read_viewport().is_some_and(|(width, height, dpr)| {
+                        (width - f64::from(wanted.width)).abs() < 0.5
+                            && (height - f64::from(wanted.height)).abs() < 0.5
+                            && (dpr - f64::from(wanted.device_scale_factor)).abs() < 0.01
+                    }) {
+                        return true;
+                    }
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(25).min(left));
+                }
+                false
+            };
+            let apply_metrics = |dont_set_visible_size: bool| -> bool {
+                let timeout = bounded();
+                if timeout.is_zero() {
+                    return false;
+                }
+                self.cdp(
+                    page,
+                    "Emulation.setDeviceMetricsOverride",
+                    serde_json::json!({
+                        "width": wanted.width,
+                        "height": wanted.height,
+                        "deviceScaleFactor": f64::from(wanted.device_scale_factor),
+                        "mobile": false,
+                        "dontSetVisibleSize": dont_set_visible_size,
+                    }),
+                    timeout,
+                )
+                .is_ok()
+            };
+            let restored = wait_for()
+                || (apply_metrics(true) && wait_for())
+                || (apply_metrics(false) && wait_for());
+            if !restored {
+                let mut inner = self.lock();
+                self.publish(&mut inner);
+                return Err(BrowserError::Page(
+                    "the page did not restore its default viewport".to_owned(),
+                ));
+            }
+        }
+        let mut inner = self.lock();
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// The effective engine viewport of `page`: the explicit override when set, otherwise the size
+    /// the surface canvas gave it.
+    pub fn page_viewport(&self, page: PageId) -> Option<PageViewport> {
+        let inner = self.lock();
+        let entry = inner.pages.get(&page)?;
+        if let Some(viewport) = entry.viewport {
+            return Some(viewport);
+        }
+        entry.view.or(inner.view).map(|view| PageViewport {
+            width: view.width,
+            height: view.height,
+            device_scale_factor: view.scale,
+        })
     }
 
     /// Whether the person sees the browser now. The shown page follows it.
@@ -1543,13 +3823,21 @@ impl BrowserService {
         let link = self.lock().link.take();
         // Dropping the last handle stops the process, which can take a moment.
         drop(link);
-        let mut inner = self.lock();
-        inner.pages.clear();
-        inner.agent_pages.clear();
-        inner.shown = None;
-        inner.engine = BrowserStatus::Stopped;
-        inner.engine_error = None;
-        self.publish(&mut inner);
+        let pages: Vec<PageId> = {
+            let mut inner = self.lock();
+            let pages = inner.pages.keys().copied().collect();
+            inner.pages.clear();
+            inner.agent_pages.clear();
+            inner.registry.clear_page_bindings();
+            inner.shown = None;
+            inner.engine = BrowserStatus::Stopped;
+            inner.engine_error = None;
+            self.publish(&mut inner);
+            pages
+        };
+        for page in pages {
+            surface::forget(page);
+        }
     }
 }
 
@@ -1558,6 +3846,44 @@ impl BrowserService {
 fn wants_visible(inner: &Inner, page: PageId) -> bool {
     inner.pages.get(&page).is_some_and(|entry| entry.detached)
         || (inner.shown == Some(page) && inner.visible)
+        || surface::wants_visible(page)
+}
+
+/// The frame rate the engine should run for `page`: full rate for a native or detached view,
+/// otherwise the last surface budget, or 60 when no surface has set one.
+fn desired_frame_rate(inner: &Inner, page: PageId) -> Option<u32> {
+    let entry = inner.pages.get(&page)?;
+    if entry.detached || (inner.shown == Some(page) && inner.visible) {
+        Some(MAX_FRAME_RATE)
+    } else {
+        Some(
+            entry
+                .surface_fps
+                .unwrap_or(MAX_FRAME_RATE)
+                .clamp(MIN_FRAME_RATE, MAX_FRAME_RATE),
+        )
+    }
+}
+
+/// Sends a frame-rate command only when the engine's budget for the page changed.
+fn sync_frame_rate(inner: &mut Inner, page: PageId) {
+    let Some(desired) = desired_frame_rate(inner, page) else {
+        return;
+    };
+    let link = inner.link.clone();
+    let Some(entry) = inner.pages.get_mut(&page) else {
+        return;
+    };
+    if !entry.created || entry.frame_rate == desired {
+        return;
+    }
+    entry.frame_rate = desired;
+    if let Some(link) = link {
+        let _ = link.send(&ToHost::Page {
+            page,
+            command: PageCommand::FrameRate { fps: desired },
+        });
+    }
 }
 
 /// The message in a DevTools error object, which looks like `{"code": -32000, "message": "..."}`.
@@ -1570,6 +3896,9 @@ fn error_text(error: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod registry_tests {
+        include!("registry_tests.rs");
+    }
     use super::*;
 
     #[derive(Default)]
@@ -1773,60 +4102,6 @@ mod tests {
         );
     }
 
-    /// The script of the last hold, as the text the person would edit.
-    fn script_of(service: &BrowserService, page: PageId) -> Option<String> {
-        service.draft_markdown(page)
-    }
-
-    #[test]
-    fn what_the_person_types_is_left_out_of_the_script_and_their_steps_are_kept() {
-        let home = tempfile::tempdir().unwrap();
-        let (service, _) = service(home.path());
-        let page = made_page(&service, workspace("/work/a"), "https://example.com/login");
-        service.assign_agent_page(page).unwrap();
-        service.take_control(page).unwrap();
-        service.start_recording(page).unwrap();
-        let click = PageCommand::MouseClick {
-            x: 4,
-            y: 5,
-            button: lynx_browser_protocol::message::MouseButton::Left,
-            pressed: true,
-            clicks: 1,
-            modifiers: 0,
-        };
-        let _ = service.person_input(page, click);
-        let _ = service.person_input(
-            page,
-            PageCommand::Text {
-                text: "hunter2".to_owned(),
-            },
-        );
-        service.stop_recording(page).unwrap();
-        service.hand_back(page).unwrap();
-
-        let script = script_of(&service, page).expect("the stopped recording's draft");
-        assert!(script.contains("1. Open example.com\n"), "{script}");
-        assert!(script.contains("2. Click\n"), "{script}");
-        assert!(script.contains("3. Type (text not kept)\n"), "{script}");
-        assert!(!script.contains("hunter2"), "{script}");
-    }
-
-    #[test]
-    fn what_the_agent_holds_is_never_kept_as_a_script() {
-        let home = tempfile::tempdir().unwrap();
-        let (service, _) = service(home.path());
-        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
-        service.assign_agent_page(page).unwrap();
-        let _ = service.person_input(
-            page,
-            PageCommand::Text {
-                text: "typed while the agent holds".to_owned(),
-            },
-        );
-        service.hand_back(page).unwrap();
-        assert!(script_of(&service, page).is_none());
-    }
-
     #[test]
     fn the_persons_own_navigation_keeps_the_page_hidden_until_the_agent_loads_it() {
         let home = tempfile::tempdir().unwrap();
@@ -1838,29 +4113,6 @@ mod tests {
         // No engine runs here, so the address is not sent; it is still noted as the person's.
         let _ = service.navigate("example.com/private?token=1");
         assert!(service.hides_values(page));
-    }
-
-    #[test]
-    fn only_the_person_starts_a_recording_and_taking_the_tab_starts_none() {
-        let home = tempfile::tempdir().unwrap();
-        let (service, _) = service(home.path());
-        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
-        service.assign_agent_page(page).unwrap();
-        assert!(matches!(
-            service.start_recording(page),
-            Err(BrowserError::NotHeldByPerson)
-        ));
-
-        service.take_control(page).unwrap();
-        assert!(
-            !service.is_recording(page),
-            "taking the tab records nothing by itself"
-        );
-        service.start_recording(page).unwrap();
-        assert!(service.is_recording(page));
-        service.discard_recording(page).unwrap();
-        assert!(!service.is_recording(page));
-        assert!(script_of(&service, page).is_none());
     }
 
     #[test]
@@ -1895,22 +4147,6 @@ mod tests {
         service.with_control(page, PageControl::loaded);
         drop(load);
         assert!(!service.hides_values(page));
-    }
-
-    #[test]
-    fn a_closed_tab_keeps_no_script() {
-        let home = tempfile::tempdir().unwrap();
-        let (service, _) = service(home.path());
-        let page = made_page(&service, workspace("/work/a"), "https://example.com/");
-        service.assign_agent_page(page).unwrap();
-        service.take_control(page).unwrap();
-        service.start_recording(page).unwrap();
-        service.stop_recording(page).unwrap();
-        service.hand_back(page).unwrap();
-        assert!(script_of(&service, page).is_some());
-
-        service.lock().pages.remove(&page);
-        assert!(script_of(&service, page).is_none());
     }
 
     #[test]

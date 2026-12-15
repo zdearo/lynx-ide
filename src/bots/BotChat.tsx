@@ -2,6 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import type { BotSummary } from "@/bindings";
+import { BotBrowserTabPanel } from "@/bots/browser-pause/BotBrowserTabPanel";
 import { botThread, useBotChatStore } from "@/bots/bot-chat-store";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
 import { Conversation } from "@/bots/Conversation";
@@ -54,7 +55,16 @@ export function BotChat({
           loadFailed={text.loadFailed}
           botOf={() => bot}
           wideReplies={wideReplies}
-          approvals={approvals}
+          approvals={
+            <>
+              {approvals}
+              <BotBrowserTabPanel
+                key={`${bot.id}:${thread}`}
+                bot={bot.id}
+                thread={thread}
+              />
+            </>
+          }
         />
       </div>
     </div>

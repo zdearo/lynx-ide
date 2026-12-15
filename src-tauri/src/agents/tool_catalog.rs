@@ -16,7 +16,7 @@ pub fn list_for(caller: Option<&str>) -> Vec<Value> {
         Some(session) if session.is_trigger_thread() => {
             crate::bots::bot_trigger_runtime::definitions()
         }
-        Some(_) => bot_tools::definitions(),
+        Some(session) => bot_tools::definitions_for(Some(&session)),
         None => list(),
     }
 }

@@ -344,6 +344,7 @@ describe("taking the agent's tab", () => {
     agent: "claude",
     detached: false,
     agentPage: true,
+    agentReadsPage: holder === "agent",
     holder,
   });
 

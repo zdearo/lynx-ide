@@ -4,9 +4,11 @@ import { toast } from "sonner";
 
 import { useBotsStore } from "@/bots/bots-store";
 import { errorMessage } from "@/lib/error-message";
+import { cn } from "@/lib/utils";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
 import { TeamCanvas } from "@/team/TeamCanvas";
 import { TeamMapActions } from "@/team/TeamMapControls";
+import { useWorkspaceBrowserTabs } from "@/team/team-browser";
 import {
   isNoteOnMap,
   restoreOpenTerminals,
@@ -50,6 +52,7 @@ function TeamViewBase({
     [allNotes, noteMapVisibility, worktree],
   );
   const loadBots = useBotsStore((state) => state.load);
+  const browsers = useWorkspaceBrowserTabs(worktree);
 
   // The terminals saved as open reopen once the team is loaded, a few per frame.
   useEffect(() => {
@@ -67,7 +70,9 @@ function TeamViewBase({
 
   return (
     <div
-      className="relative flex h-full flex-col"
+      inert={!selected}
+      aria-hidden={!selected || undefined}
+      className={cn("relative flex h-full flex-col", !selected && "invisible")}
       onKeyDown={(event) => {
         // Keys from the dialog and the menus come through the portals, which are not inside here.
         if (
@@ -81,7 +86,7 @@ function TeamViewBase({
     >
       <div className="relative min-h-0 flex-1">
         {loaded &&
-          (members.length > 0 || notes.length > 0 ? (
+          (members.length > 0 || notes.length > 0 || browsers.length > 0 ? (
             <TeamCanvas
               members={members}
               expanded={expanded}

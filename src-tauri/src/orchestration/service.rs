@@ -163,6 +163,9 @@ pub trait WorkerHost: Send + Sync + 'static {
         Ok(())
     }
     fn close_one_task_session(&self, _session: &str) {}
+    /// Drops what the browser kept for a session that ended: selections, owned tabs and shares.
+    /// Called before a member leaves the team when possible, and again when its terminal closes.
+    fn forget_browser_session(&self, _session: &str) {}
     /// Whether the agent is on in Lynx's settings: its hooks and tools are in, so a worker can report back.
     fn agent_on(&self, _harness: HarnessId) -> bool {
         true
@@ -725,11 +728,19 @@ impl Orchestration {
         let parents = self.orchestrators(caller)?;
         let member = self.child_of(&parents, member_id)?;
         let members = self.team.members()?;
-        if let Some(running) = subtree(&members, &member.id)
-            .into_iter()
+        let subtree = subtree(&members, &member.id);
+        if let Some(running) = subtree
+            .iter()
+            .copied()
             .find(|candidate| self.is_running(candidate))
         {
             return Err(OrchestrationError::WorkerRunning(running.role.clone()));
+        }
+        for session in subtree
+            .iter()
+            .filter_map(|member| member.session_id.as_deref())
+        {
+            self.host.forget_browser_session(session);
         }
         if let Some(session) = self.team.dismiss_member(&member.id)?
             && self.host.running(&session)
@@ -1815,6 +1826,14 @@ impl Orchestration {
     /// Removes a deleted bot's team subtrees, then closes every session they held, including manually
     /// attached terminals and sessions under nested orchestrators.
     pub fn remove_bot_members(&self, bot: &str) -> Result<usize, OrchestrationError> {
+        for session in self
+            .team
+            .bot_members(bot)?
+            .iter()
+            .filter_map(|member| member.session_id.as_deref())
+        {
+            self.host.forget_browser_session(session);
+        }
         let removed = self.team.remove_bot(bot)?;
         for session in removed
             .iter()
@@ -1831,6 +1850,15 @@ impl Orchestration {
         bot: &str,
         worktree: &str,
     ) -> Result<usize, OrchestrationError> {
+        for session in self
+            .team
+            .bot_members(bot)?
+            .iter()
+            .filter(|member| member.worktree == worktree)
+            .filter_map(|member| member.session_id.as_deref())
+        {
+            self.host.forget_browser_session(session);
+        }
         let removed = self.team.remove_bot_from_worktree(bot, worktree)?;
         for session in removed
             .iter()

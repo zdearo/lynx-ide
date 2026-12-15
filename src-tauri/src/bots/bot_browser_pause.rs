@@ -5,11 +5,8 @@
 //! origin, the tab's host (never its path, query or fragment), the ids of the external actions the bot
 //! sent, and its stage. It never keeps typed text, page text or a picture.
 
-// Nothing calls this until the browser and the bots' router integrate; the integration comes later.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the pause is not wired into the bots' router yet")
-)]
+// The pause is wired into the bots' browser route and panel commands; some helpers remain for tests.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::unix_secs::UnixSecs;
 use serde::{Deserialize, Serialize};
@@ -31,6 +28,7 @@ pub enum Control {
 pub enum TabOwner {
     Bot(String),
     Worktree,
+    Personal,
 }
 
 /// Whose browser work this is: one bot, in one of its threads. A channel has several bots and no single
@@ -64,19 +62,19 @@ impl Origin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
-    /// The person holds the tab. The bot waits.
+    // The person holds the tab. The bot waits.
     Paused,
-    /// The person gave the tab back. The bot may resume after it has read the page again.
+    // The person gave the tab back. The bot may resume after it has read the page again.
     Returned,
-    /// The person resumed the bot. Final: a resumed checkpoint is never resumed again.
+    // The person resumed the bot. Final: a resumed checkpoint is never resumed again.
     Resumed,
-    /// The person discarded the pause. Final.
+    // The person discarded the pause. Final.
     Discarded,
-    /// The tab was closed, so the page id is gone.
+    // The tab was closed, so the page id is gone.
     TabClosed,
-    /// The engine started again, so the page id is gone with the run it belonged to.
+    // The engine started again, so the page id is gone with the run it belonged to.
     Restarted,
-    /// The tab is no longer the bot's agent tab, so the bot cannot act on it.
+    // The tab is no longer the bot's tab for this thread, so the bot cannot act on it.
     ControlLost,
 }
 
@@ -111,7 +109,7 @@ pub struct Observation {
     /// The engine run the tab belongs to now.
     pub session: String,
     pub control: Control,
-    /// The tab is still the bot's agent tab.
+    /// The tab is still owned by the bot and linked to this thread.
     pub still_agent_tab: bool,
 }
 

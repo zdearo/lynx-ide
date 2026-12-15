@@ -7,8 +7,6 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::demonstration::{Recording, Script, Step, Target};
-
 /// Who may act on a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -24,17 +22,11 @@ pub struct PageControl {
     holder: Holder,
     /// The person gave the page back, and the agent has not read it since.
     returned: bool,
-    /// Counts the person's holds of the page, so a late answer about one hold never reaches another.
-    holds: u64,
     /// The agent may not read the page: the person typed, navigated or took it, and neither the
     /// agent navigated to a page of its own choosing nor the person shared the page since.
     touched: bool,
     /// The agent asked for a page load that has not begun yet.
     agent_load: bool,
-    /// The recording the person started, while they keep it going.
-    recording: Option<Recording>,
-    /// The last recording they stopped, waiting for them to review and save it or discard it.
-    draft: Option<Script>,
 }
 
 impl PageControl {
@@ -42,82 +34,26 @@ impl PageControl {
         self.holder
     }
 
-    /// Gives the page to the person, and starts a new hold. False when they already hold it.
+    /// Gives the page to the person, starts a new hold and keeps it private from the agent.
+    /// False when they already hold it.
     pub fn take(&mut self) -> bool {
         let taken = self.holder == Holder::Agent;
         if taken {
             self.holder = Holder::Person;
-            self.holds += 1;
+            self.touched = true;
+            self.agent_load = false;
         }
         taken
     }
 
-    /// Gives the page back to the agent. A recording still running is discarded, a stopped draft
-    /// stays for review. False when it was not the person's.
+    /// Gives the page back to the agent. False when it was not the person's.
     pub fn give_back(&mut self) -> bool {
         let given = self.holder == Holder::Person;
         if given {
             self.holder = Holder::Agent;
             self.returned = true;
-            self.recording = None;
         }
         given
-    }
-
-    /// Starts recording what the person does on this hold, from `address`. False unless they hold
-    /// the page.
-    pub fn start_recording(&mut self, address: String) -> bool {
-        if self.holder != Holder::Person {
-            return false;
-        }
-        let hold = self.holds;
-        self.recording
-            .get_or_insert_with(|| Recording::started_at(address, hold));
-        true
-    }
-
-    /// Stops the recording: what it kept becomes the draft to review.
-    pub fn stop_recording(&mut self) {
-        if let Some(recording) = self.recording.take() {
-            self.draft = Some(recording.finish());
-        }
-    }
-
-    /// Drops the recording and the draft.
-    pub fn discard_recording(&mut self) {
-        self.recording = None;
-        self.draft = None;
-    }
-
-    /// Keeps one step of what the person does, while they record. Returns where it was kept, so
-    /// the page's answer about it can be filled in later.
-    pub fn record(&mut self, step: Step) -> Option<(u64, usize)> {
-        if self.holder != Holder::Person {
-            return None;
-        }
-        let holds = self.holds;
-        let recording = self.recording.as_mut()?;
-        recording.push(step).map(|index| (holds, index))
-    }
-
-    /// Fills in what the person clicked at a place the recording kept, in the hold that kept it.
-    pub fn set_target(&mut self, at: (u64, usize), target: Target) {
-        let (hold, index) = at;
-        if let Some(recording) = self.recording.as_mut() {
-            recording.set_target(hold, index, target.clone());
-        }
-        if let Some(draft) = self.draft.as_mut() {
-            draft.set_target(hold, index, target);
-        }
-    }
-
-    pub fn is_recording(&self) -> bool {
-        self.recording.is_some()
-    }
-
-    /// The draft of the last recording stopped, for the person to review.
-    pub fn draft(&self) -> Option<&Script> {
-        self.draft.as_ref()
     }
 
     /// The person typed, pressed a key or edited in the page.
@@ -175,6 +111,25 @@ mod tests {
     }
 
     #[test]
+    fn takeover_keeps_the_page_private_even_if_an_earlier_agent_load_finishes() {
+        let mut control = PageControl::default();
+        control.expect_agent_load();
+        assert!(control.take());
+        assert!(control.hides_values());
+        assert!(control.give_back());
+        control.loaded();
+        assert!(control.hides_values());
+        control.share();
+        assert!(!control.hides_values());
+        assert!(control.take());
+        assert!(control.give_back());
+        assert!(control.hides_values());
+        control.expect_agent_load();
+        control.loaded();
+        assert!(!control.hides_values());
+    }
+
+    #[test]
     fn giving_back_returns_the_page_and_the_agent_is_told_once() {
         let mut control = PageControl::default();
         assert!(!control.give_back(), "the agent holds it already");
@@ -183,59 +138,6 @@ mod tests {
         assert_eq!(control.holder(), Holder::Agent);
         assert!(control.take_returned());
         assert!(!control.take_returned(), "the agent is told once");
-    }
-
-    #[test]
-    fn taking_the_page_records_nothing_until_the_person_starts_recording() {
-        let mut control = PageControl::default();
-        control.take();
-        assert!(control.record(Step::Click(None)).is_none());
-        assert!(!control.is_recording());
-        assert!(control.draft().is_none());
-    }
-
-    #[test]
-    fn recording_starts_only_while_the_person_holds_the_page() {
-        let mut control = PageControl::default();
-        assert!(
-            !control.start_recording("https://example.com/".to_owned()),
-            "the agent holds it"
-        );
-        control.take();
-        assert!(control.start_recording("https://example.com/".to_owned()));
-        assert!(control.is_recording());
-    }
-
-    #[test]
-    fn a_stopped_recording_is_a_draft_and_giving_back_discards_only_a_running_one() {
-        let mut control = PageControl::default();
-        control.take();
-        control.start_recording("https://example.com/".to_owned());
-        control.record(Step::Click(None));
-        control.stop_recording();
-        assert!(control.draft().is_some());
-
-        control.take();
-        control.start_recording("https://example.com/".to_owned());
-        control.record(Step::Typing);
-        control.give_back();
-        assert!(!control.is_recording(), "the running one is discarded");
-        let text = control
-            .draft()
-            .expect("the stopped draft stays")
-            .to_markdown();
-        assert!(text.contains("2. Click\n"), "{text}");
-        assert!(!text.contains("Type (text not kept)"), "{text}");
-    }
-
-    #[test]
-    fn discarding_drops_the_draft_too() {
-        let mut control = PageControl::default();
-        control.take();
-        control.start_recording("https://example.com/".to_owned());
-        control.stop_recording();
-        control.discard_recording();
-        assert!(control.draft().is_none());
     }
 
     #[test]
@@ -280,30 +182,5 @@ mod tests {
         control.agent_load_done();
         control.loaded();
         assert!(control.hides_values());
-    }
-
-    #[test]
-    fn a_late_answer_only_fills_the_step_of_its_own_hold() {
-        let mut control = PageControl::default();
-        control.take();
-        control.start_recording("https://example.com/".to_owned());
-        let at = control.record(Step::Click(None)).unwrap();
-        control.stop_recording();
-        control.discard_recording();
-        control.give_back();
-        control.take();
-        control.start_recording("https://example.com/".to_owned());
-        control.record(Step::Click(None));
-        let save = Target {
-            role: "button".to_owned(),
-            name: Some("Save".to_owned()),
-        };
-        control.set_target(at, save);
-        control.stop_recording();
-        let text = control.draft().unwrap().to_markdown();
-        assert!(
-            !text.contains("Save"),
-            "the first hold was discarded and the second has no target: {text}"
-        );
     }
 }

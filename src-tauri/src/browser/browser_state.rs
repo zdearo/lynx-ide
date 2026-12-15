@@ -60,6 +60,9 @@ pub struct BrowserPageInfo {
     pub agent_page: bool,
     /// Who may act on the tab now: the agent, or the person who took it over.
     pub holder: Holder,
+    /// Whether the agent may read the page now. It is false once the person typed, navigated or
+    /// took the page, until the agent navigates to a page of its own or the person shares the page.
+    pub agent_reads_page: bool,
 }
 
 /// Sent when the person takes a tab from the agent, or gives it back.

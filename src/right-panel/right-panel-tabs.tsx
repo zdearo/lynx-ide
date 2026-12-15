@@ -1,10 +1,8 @@
 import type { ComponentType } from "react";
-import { BrowserTabPanel } from "@/browser/BrowserTabPanel";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import {
   GitDiffIcon,
   GitPullRequestIcon,
-  GlobeIcon,
   NoteIcon,
   TreeViewIcon,
 } from "@phosphor-icons/react";
@@ -47,13 +45,6 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
     label: copy.pullRequest.tab,
     icon: GitPullRequestIcon,
     panel: PullRequestPanel,
-  },
-  {
-    id: "browser",
-    label: copy.browser.tab,
-    icon: GlobeIcon,
-    panel: BrowserTabPanel,
-    separatorBefore: true,
   },
   {
     id: "notes",

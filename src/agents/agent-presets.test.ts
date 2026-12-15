@@ -49,7 +49,13 @@ const config: AppConfig = {
     decider: { enabled: false },
     memory: { capture: true },
   },
-  browser: { agentAccess: "full", allowedSites: [] },
+  browser: {
+    agentAccess: "full",
+    allowedSites: [],
+    agentEvaluate: false,
+    agentUpload: false,
+    agentDownload: false,
+  },
   usage: {
     visible: true,
     providers: ["claude", "codex"],

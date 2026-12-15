@@ -18,6 +18,7 @@ import {
   type WorktreeChangesChanged,
 } from "@/bindings";
 import { useBrowserStore } from "@/browser/browser-store";
+import { useBrowserRegistrySync } from "@/browser/registry/browser-registry-store";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
 import { invalidateBotActivity } from "@/bots/activity/bot-activity-store";
@@ -88,10 +89,17 @@ const RemoteHostWorkspace = lazy(() =>
     default: module.RemoteHostWorkspace,
   })),
 );
+const BrowserHub = lazy(() =>
+  import("@/browser/hub/BrowserHub").then((module) => ({
+    default: module.BrowserHub,
+  })),
+);
 
 function App() {
   const activeView = useNavigationStore((state) => state.activeView);
   const remoteOpen = activeView === "remote";
+  const browsersOpen = activeView === "browsers";
+  useBrowserRegistrySync();
   const selectedWorktreePath = useWorkspaceStore(
     (state) => state.selectedWorktreePath,
   );
@@ -121,6 +129,7 @@ function App() {
 
   const toggleSidebar = useCallback(() => {
     const navigation = useNavigationStore.getState();
+    if (navigation.activeView === "browsers" && wide) return;
     if (navigation.activeView === "bots" && useBotInspector.getState().drawer)
       useBotInspector.getState().closeDrawer();
     navigation.togglePanel(wide);
@@ -418,7 +427,7 @@ function App() {
     void closeSecondaryWindow(windowLabel);
   }, [secondary, windowReady, claims.length, windowLabel]);
 
-  const panelVisible = wide && !panelCollapsed;
+  const panelVisible = wide && !panelCollapsed && !browsersOpen;
   // A startup failure is visible and retryable; until bootstrap succeeds nothing is rendered.
   if (startupError) {
     return <WindowStartupError message={startupError} onRetry={retryStartup} />;
@@ -437,6 +446,7 @@ function App() {
       drawerOpen={drawerOpen}
       setDrawerOpen={setDrawerOpen}
       remoteOpen={remoteOpen}
+      browsersOpen={browsersOpen}
       toggleSidebar={toggleSidebar}
     />
   );
@@ -465,6 +475,7 @@ function WorkspaceFrame({
   drawerOpen,
   setDrawerOpen,
   remoteOpen,
+  browsersOpen,
   toggleSidebar,
 }: {
   wide: boolean;
@@ -472,6 +483,7 @@ function WorkspaceFrame({
   drawerOpen: boolean;
   setDrawerOpen: (open: boolean) => void;
   remoteOpen: boolean;
+  browsersOpen: boolean;
   toggleSidebar: () => void;
 }) {
   return (
@@ -488,7 +500,7 @@ function WorkspaceFrame({
             {wide && panelVisible && <NavigationPanel />}
             <TerminalWorkspace
               onToggleSidebar={toggleSidebar}
-              suspended={remoteOpen}
+              suspended={remoteOpen || browsersOpen}
             />
             {remoteOpen && (
               <Suspense fallback={null}>
@@ -496,6 +508,11 @@ function WorkspaceFrame({
                   onToggleSidebar={toggleSidebar}
                   hostsVisible={panelVisible || (!wide && drawerOpen)}
                 />
+              </Suspense>
+            )}
+            {browsersOpen && (
+              <Suspense fallback={null}>
+                <BrowserHub onToggleSidebar={toggleSidebar} />
               </Suspense>
             )}
           </div>
@@ -521,7 +538,11 @@ function WorkspaceFrame({
                 )
                 ?.focus();
             }}
-            className="gap-0 p-0 data-[side=left]:w-75 data-[side=left]:sm:max-w-75"
+            className={`gap-0 p-0 ${
+              browsersOpen
+                ? "data-[side=left]:w-[46px] data-[side=left]:sm:max-w-[46px]"
+                : "data-[side=left]:w-75 data-[side=left]:sm:max-w-75"
+            }`}
             showCloseButton={false}
           >
             <SheetTitle className="sr-only">{copy.sidebar.title}</SheetTitle>

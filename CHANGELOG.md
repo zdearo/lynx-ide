@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.0
+
+### pt
+
+Navegador no Lynx
+
+#### Novidades
+
+- Organize navegadores pessoais, de workspaces e de bots em uma área dedicada.
+- Use abas e perfis persistentes, ou abra páginas no canvas do Team e em previews remotos.
+- Compartilhe uma aba com o agente sem dar acesso às outras abas.
+
+### en
+
+Browser in Lynx
+
+#### Added
+
+- Organize personal, workspace and bot browsers in a dedicated area.
+- Use persistent tabs and profiles, or open pages on the Team canvas and in remote previews.
+- Share a tab with an agent without exposing the other tabs.
+
 ## 0.9.19
 
 ### pt

@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { EngineProgressBar } from "@/browser/EngineProgressBar";
 import { BrowserTabPanel } from "@/browser/BrowserTabPanel";
 import { useBrowserStore } from "@/browser/browser-store";
-import { RecordingSection } from "@/browser/demonstration/RecordingSection";
+import { PagePrivacySection } from "@/browser/instance/PagePrivacySection";
 import { isBrowserWindow } from "@/browser/browser-window";
 import { copy } from "@/ui-copy";
 import { remoteCopy } from "@/ui-copy/remote";
@@ -65,14 +65,15 @@ export function BrowserView({
     !previewRecovery &&
     !pageFailed;
   const page = state.page;
-  // The recording belongs to an agent's tab: the person records what they do on the tab they hold.
+  // Privacy belongs to an agent's tab: the person may share a page the agent cannot read.
   const agentTab = useBrowserStore(
     (s) =>
       s.pages.find((entry) => entry.id === s.state.page)?.agentPage === true,
   );
-  const holding = useBrowserStore(
+  const agentReadsPage = useBrowserStore(
     (s) =>
-      s.pages.find((entry) => entry.id === s.state.page)?.holder === "person",
+      s.pages.find((entry) => entry.id === s.state.page)?.agentReadsPage ??
+      true,
   );
 
   // Where the page goes follows this box. Polling every frame is deliberate: a resized window or
@@ -134,7 +135,11 @@ export function BrowserView({
         togglePicker={() => setPicker((open) => !open)}
       />
       {!previewOnly && showing && agentTab && page !== null && (
-        <RecordingSection page={page} holding={holding} />
+        <PagePrivacySection
+          key={`${page}:${String(agentReadsPage)}`}
+          page={page}
+          agentReadsPage={agentReadsPage}
+        />
       )}
       <div ref={slot} className="relative min-h-0 flex-1">
         {previewRecovery ? (

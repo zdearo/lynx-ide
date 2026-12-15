@@ -24,6 +24,7 @@ use crate::bots::bot_execution_policy::{
 use crate::bots::bot_folder::{BotFolder, BotsRoot};
 use crate::bots::bots_commands::ensure_bot_worktree_team;
 use crate::bots::conversation_key::SessionKey;
+use crate::browser::BrowserService;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
 use crate::config::ConfigStore;
 use crate::config::app_config::{AgentEffort, LaunchMode, OrchestrationConfig};
@@ -55,6 +56,12 @@ pub struct AppWorkers {
 
 impl AppWorkers {
     pub fn new(app: AppHandle, config: Arc<ConfigStore>) -> Self {
+        // The terminal's member lifecycle reaches the browser through this single service, so a
+        // person closing a terminal also drops its selections, owned tabs and shares. The service
+        // is managed before the orchestration on the app's startup path.
+        if let Some(browser) = app.try_state::<Arc<BrowserService>>() {
+            crate::team::team_session_members::attach_browser(Arc::clone(browser.inner()));
+        }
         Self {
             app,
             config,
@@ -343,17 +350,22 @@ impl WorkerHost for AppWorkers {
     }
 
     fn close_one_task_session(&self, session: &str) {
-        if self
+        let removed = self
             .one_task_workers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(session)
-            .is_some()
-        {
+            .is_some();
+        if removed {
+            forget_browser_session(&self.app, session);
             let app = self.app.clone();
             let session = session.to_owned();
             std::thread::spawn(move || close_expired_session(&app, &session, true));
         }
+    }
+
+    fn forget_browser_session(&self, session: &str) {
+        forget_browser_session(&self.app, session);
     }
 
     fn send(&self, session: &str, text: &str) -> Result<(), String> {
@@ -514,6 +526,7 @@ impl WorkerHost for AppWorkers {
     }
 
     fn stop_checked(&self, session: &str) -> Result<(), String> {
+        forget_browser_session(&self.app, session);
         self.one_task_workers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -536,7 +549,14 @@ impl WorkerHost for AppWorkers {
     }
 }
 
+fn forget_browser_session(app: &AppHandle, session: &str) {
+    if let Some(browser) = app.try_state::<Arc<BrowserService>>() {
+        browser.forget_session(session);
+    }
+}
+
 fn close_expired_session(app: &AppHandle, session: &str, notify_team: bool) {
+    forget_browser_session(app, session);
     match app.state::<TerminalManager>().expire_one_task(session) {
         Ok(()) => {
             let bots = app.state::<Arc<BotsRoot>>();

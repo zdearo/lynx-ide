@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+/// Personal pages are private. Workspace pages belong to the launching worktree,
+/// and bot pages belong to the bot independently of the project it uses.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(
     tag = "kind",
@@ -15,10 +17,15 @@ use specta::Type;
     rename_all_fields = "camelCase"
 )]
 pub enum PageOwner {
-    /// A project's worktree: the pages its own terminals and agents open.
+    Personal,
     Workspace { worktree_path: String },
-    /// A bot, which lives outside any project.
     Bot { id: String },
+}
+
+impl PageOwner {
+    pub fn is_personal(&self) -> bool {
+        matches!(self, Self::Personal)
+    }
 }
 
 /// Which owner each live terminal session acts for. The terminal manager fills it in as sessions
@@ -82,5 +89,7 @@ mod tests {
         assert_eq!(json, r#"{"kind":"workspace","worktreePath":"/a"}"#);
         let json = serde_json::to_string(&PageOwner::Bot { id: "b".into() }).unwrap();
         assert_eq!(json, r#"{"kind":"bot","id":"b"}"#);
+        let json = serde_json::to_string(&PageOwner::Personal).unwrap();
+        assert_eq!(json, r#"{"kind":"personal"}"#);
     }
 }

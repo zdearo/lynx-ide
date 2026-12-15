@@ -13,6 +13,7 @@ const page = (id: number, owner: PageOwner): BrowserPageInfo => ({
   agent: null,
   detached: false,
   agentPage: false,
+  agentReadsPage: owner.kind !== "personal",
   holder: "agent",
 });
 

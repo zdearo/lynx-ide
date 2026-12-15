@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { BrowserIcon } from "@phosphor-icons/react";
 
 import { commands } from "@/bindings";
-import { useBrowserStore } from "@/browser/browser-store";
+import { useBrowserReveal } from "@/browser/hub/browser-reveal";
+import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -14,9 +15,53 @@ import {
 } from "@/components/ui/dialog";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
+import { unwrap } from "@/lib/ipc-result";
 import { unwrapRemote } from "@/remote/remote-result";
+import { browserRegistryCopy } from "@/ui-copy/browser-registry";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
+
+const registryCopy = browserRegistryCopy.browserRegistry;
+
+interface PreviewTab {
+  instanceId: string;
+  tabId: string;
+}
+
+/** The registry tab of one live page, only inside a workspace instance of `ownerPath`. */
+function findPreviewTab(pageId: number, ownerPath: string): PreviewTab | null {
+  const store = useBrowserRegistry.getState();
+  for (const instance of store.instances) {
+    if (
+      instance.owner.kind !== "workspace" ||
+      instance.owner.worktreePath !== ownerPath
+    ) {
+      continue;
+    }
+    const tab = instance.tabs.find((candidate) => candidate.page === pageId);
+    if (tab !== undefined) return { instanceId: instance.id, tabId: tab.id };
+  }
+  for (const tabState of Object.values(store.states)) {
+    if (
+      tabState.page !== pageId ||
+      tabState.owner.kind !== "workspace" ||
+      tabState.owner.worktreePath !== ownerPath
+    ) {
+      continue;
+    }
+    const instance = store.instances.find(
+      (entry) =>
+        entry.id === tabState.instanceId &&
+        entry.owner.kind === "workspace" &&
+        entry.owner.worktreePath === ownerPath &&
+        entry.tabs.some((tab) => tab.id === tabState.tabId),
+    );
+    if (instance !== undefined) {
+      return { instanceId: instance.id, tabId: tabState.tabId };
+    }
+  }
+  return null;
+}
 
 /**
  * The ports a remote worktree's processes hold open on its host. Opening one
@@ -59,7 +104,34 @@ export function WorktreePreviewDialog() {
       const page = await unwrapRemote(
         commands.remoteWorktreePreviewOpen(worktree.path, port),
       );
-      await useBrowserStore.getState().showPage(page.id);
+      const ownerPath =
+        page.owner.kind === "workspace" ? page.owner.worktreePath : null;
+      if (ownerPath === null) throw new Error(registryCopy.tabNotFound);
+      let target = findPreviewTab(page.id, ownerPath);
+      if (target === null) {
+        await useBrowserRegistry.getState().loadSnapshot();
+        target = findPreviewTab(page.id, ownerPath);
+      }
+      if (target === null) throw new Error(registryCopy.tabNotFound);
+      const store = useBrowserRegistry.getState();
+      const instance = store.instances.find(
+        (entry) => entry.id === target.instanceId,
+      );
+      const tabState = store.states[target.tabId];
+      const needsSelect =
+        instance?.selectedTabId !== target.tabId ||
+        tabState === undefined ||
+        !tabState.open ||
+        tabState.page !== page.id;
+      if (needsSelect) {
+        const opened = await unwrap(
+          commands.browserTabOpen(target.tabId, false),
+        );
+        useBrowserRegistry.getState().applyTabState(opened);
+      }
+      useBrowserReveal
+        .getState()
+        .reveal(ownerPath, target.instanceId, target.tabId);
       close();
     } catch (caught) {
       setError(errorMessage(caught));

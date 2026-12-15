@@ -63,7 +63,7 @@ To see a development server from the host (for example Vite on port 5173) on you
 - On the host's **Previews** tab, enter the **Remote port** (1 to 65535) and use **Forward port**. Start the server on the host first.
 - Or, on a remote worktree, open the row menu in Projects (or the Team map's preview button) and choose **Preview…**: Lynx lists the ports opened by that worktree's processes, and **Open** creates the tunnel.
 
-The port is forwarded to this computer only (loopback). Each preview offers **Open in Lynx** (opens in the worktree's Browser tab, see [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** and **Reconnect**. If SSH drops, the preview becomes **Disconnected**, reconnects on its own and the open address does not change. If you see "The preview page didn't load", check that the server is running on the remote port.
+The port is forwarded to this computer only (loopback). Each preview offers **Open in Lynx** (opens a worktree browser with the page and reveals its tab on the map, see [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** and **Reconnect**. If SSH drops, the preview becomes **Disconnected**, reconnects on its own and the open address does not change. If you see "The preview page didn't load", check that the server is running on the remote port.
 
 ## Forget a host
 

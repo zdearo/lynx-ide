@@ -36,6 +36,12 @@ pub enum Refusal {
         "the person typed in this tab: until you load it yourself, you get its structure without what they typed, and no picture, console or network"
     )]
     TypedByPerson,
+    #[error("evaluating scripts in the page is off; the person turns it on in Settings > Browser")]
+    EvaluateNotAllowed,
+    #[error("uploading files to the page is off; the person turns it on in Settings > Browser")]
+    UploadNotAllowed,
+    #[error("downloading files from the page is off; the person turns it on in Settings > Browser")]
+    DownloadNotAllowed,
 }
 
 /// Whether an agent may visit `address` under the list of allowed sites. An empty list allows

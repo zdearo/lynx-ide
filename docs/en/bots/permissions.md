@@ -53,6 +53,12 @@ An exception gives the workers from the bot's direct chats access to the files a
 
 In **MCP approvals**, choose per server when to ask: **Bot default**, **Every tool** or **Selected tools** (up to 64 names, like `create_issue`). A call that needs an answer appears in the chat with the exact arguments; approving applies once to that call, and changing the arguments asks again. A configuration change needs its own card.
 
+## Browser
+
+A bot only gets the `browser_*` tools in a **direct chat** thread; channels and [triggers](./triggers.md) have no browser. The thread session is the identity: the pages are owned by the bot, the tab is linked to the thread the first time it uses it (the bot's agent tab or a tab it created), and another thread of the same bot cannot use or see that tab. The bot never chooses an owner or identity from arguments; **Personal** pages are always refused.
+
+Tab sharing (`browser_tab_share`/`browser_tab_revoke`) is only for a worktree Team orchestrator, not for bots. A bot also cannot upload (`browser_upload` requires a worktree root); it can use `browser_evaluate` and `browser_download` only with the corresponding opt-in and Full access, and downloads go to the bot owner's private folder. The same limits from [Settings > Browser & access](../settings/overview.md), the site list, person control and page privacy apply to every call. If the person takes over the tab, the bot's work is paused and mutating actions go into a ledger so they are not repeated on their own. The direct chat shows the **Browser tab** panel: the person gives the tab back, shares a private page with **Share with the agent** if needed, asks the bot to read the same tab, and only then enables **Resume**; the panel also links an eligible free tab, discards with confirmation and settles unknown action results without resending. See [Pause and resume a bot's browser](../workspace/browser.md#pause-and-resume-a-bots-browser).
+
 ## Triggers
 
 [Trigger](./triggers.md) turns have an even narrower scope and do not inherit commands, the browser or MCP; see that guide for what they can use.

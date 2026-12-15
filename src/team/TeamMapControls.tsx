@@ -1,8 +1,11 @@
 import {
   ArrowsOutIcon,
+  BrowsersIcon,
   LinkSimpleIcon,
   UserPlusIcon,
 } from "@phosphor-icons/react";
+import { useState } from "react";
+import { toast } from "sonner";
 
 import {
   MinusIcon,
@@ -12,21 +15,35 @@ import {
 } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { useDialogStore } from "@/dialog-store";
+import { createWorkspaceBrowser } from "@/team/team-browser";
 import { useTeamStore } from "@/team/team-store";
 import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { copy } from "@/ui-copy";
+import { teamBrowserCopy } from "@/ui-copy/team-browser";
 import { remoteCopy } from "@/ui-copy/remote";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 
 /** How much one zoom button changes the zoom: the reference's step. */
 const ZOOM_STEP = 1.16;
 
-export function TeamMapActions() {
+export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
   const selected = useSelectedWorktree();
+  const currentWorktree = worktree ?? selected?.worktree.path ?? null;
+  const [creatingBrowser, setCreatingBrowser] = useState(false);
   const remoteWorktree = selected?.worktree.destination
     ? selected.worktree
     : null;
   const control = "h-[30px] w-[34px] border border-hairline bg-sidebar px-0";
+  const addBrowser = () => {
+    if (!currentWorktree || creatingBrowser) return;
+    setCreatingBrowser(true);
+    void createWorkspaceBrowser(currentWorktree)
+      .then((instance) => {
+        if (!instance) toast.error(teamBrowserCopy.teamBrowser.createFailed);
+      })
+      .catch(() => toast.error(teamBrowserCopy.teamBrowser.createFailed))
+      .finally(() => setCreatingBrowser(false));
+  };
   return (
     <div
       role="group"
@@ -40,6 +57,15 @@ export function TeamMapActions() {
         onClick={() => void startShellInSelectedWorktree()}
       >
         <TerminalWindowIcon />
+      </TooltipIconButton>
+      <TooltipIconButton
+        label={teamBrowserCopy.teamBrowser.newBrowser}
+        size="default"
+        className={control}
+        disabled={!currentWorktree || creatingBrowser}
+        onClick={addBrowser}
+      >
+        <BrowsersIcon />
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.note.create}

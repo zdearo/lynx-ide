@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the messages change in a way an older host or app cannot follow. The installed
 /// engine records the version it speaks, and the app refuses one that speaks another. Version 3
-/// addressed every page command and event to a [`PageId`].
-pub const PROTOCOL_VERSION: u32 = 3;
+/// addressed every page command and event to a [`PageId`]. Version 4 requires an opaque profile
+/// key on every page and adds the windowless frame-rate command. Version 5 adds the download arm
+/// and cancel commands used by the file transfer tools.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Modifier bits. They have the values CEF uses for its event flags, so the host passes them on.
 pub mod modifiers {
@@ -105,8 +107,13 @@ pub type PageId = u32;
 )]
 pub enum ToHost {
     /// A new blank page. The host answers `PageCreated`, or `PageClosed` if the engine refused.
+    /// `profile_key` is an opaque 64-character lowercase SHA-256 hex identity; the host never
+    /// receives a raw owner or profile name. A `temporary` profile uses an in-memory request
+    /// context and never writes a profile folder.
     CreatePage {
         page: PageId,
+        profile_key: String,
+        temporary: bool,
     },
     /// Closes a page. The host answers `PageClosed`.
     ClosePage {
@@ -152,6 +159,29 @@ pub enum PageCommand {
     /// Hidden pages are told `visible: false`; they keep running but paint nothing.
     Visible {
         visible: bool,
+    },
+    /// Sets the maximum windowless paint rate for this page. Values outside 1..=60 are clamped.
+    FrameRate {
+        fps: u32,
+    },
+    /// Searches the page for `text`. `find_next` continues the current search.
+    Find {
+        text: String,
+        forward: bool,
+        match_case: bool,
+        find_next: bool,
+    },
+    /// Cancels the current find, optionally clearing the selection.
+    StopFind {
+        clear_selection: bool,
+    },
+    /// Sets the page zoom percentage. Values outside 25..=500 are clamped by the host.
+    SetZoom {
+        percent: f64,
+    },
+    /// Mutes or unmutes the page's audio.
+    SetMuted {
+        muted: bool,
     },
     Focus {
         focused: bool,
@@ -201,6 +231,22 @@ pub enum PageCommand {
         method: String,
         #[serde(default)]
         params: serde_json::Value,
+    },
+    /// Allows exactly one download from this page, started by the tool call that follows. The
+    /// host writes the result to `directory/.lynx-dl-<token>.json` and the file itself to a
+    /// simple `file_name` inside `directory`, refusing overwrites, other sites, redirects and
+    /// transfers over the limits.
+    ArmDownload {
+        token: String,
+        file_name: String,
+        directory: String,
+        allowed_sites: Vec<String>,
+        max_bytes: u64,
+        timeout_ms: u64,
+    },
+    /// Cancels one download, armed or in progress, and removes its partial file.
+    CancelDownload {
+        token: String,
     },
 }
 
@@ -319,7 +365,42 @@ mod tests {
 
     #[test]
     fn every_command_survives_the_wire() {
-        round_trip(ToHost::CreatePage { page: 1 });
+        round_trip(ToHost::CreatePage {
+            page: 1,
+            profile_key: "a".repeat(64),
+            temporary: true,
+        });
+        round_trip(on_page(2, PageCommand::FrameRate { fps: 10 }));
+        let token = "0123456789abcdef".to_owned();
+        round_trip(on_page(
+            2,
+            PageCommand::ArmDownload {
+                token: token.clone(),
+                file_name: "fixture.csv".to_owned(),
+                directory: "/tmp/fixture".to_owned(),
+                allowed_sites: vec!["example.test".to_owned()],
+                max_bytes: 1_024,
+                timeout_ms: 30_000,
+            },
+        ));
+        round_trip(on_page(2, PageCommand::CancelDownload { token }));
+        round_trip(on_page(
+            2,
+            PageCommand::Find {
+                text: "ação".into(),
+                forward: false,
+                match_case: true,
+                find_next: true,
+            },
+        ));
+        round_trip(on_page(
+            2,
+            PageCommand::StopFind {
+                clear_selection: true,
+            },
+        ));
+        round_trip(on_page(2, PageCommand::SetZoom { percent: 125.0 }));
+        round_trip(on_page(2, PageCommand::SetMuted { muted: true }));
         round_trip(ToHost::ClosePage { page: 1 });
         round_trip(on_page(
             2,
@@ -473,8 +554,19 @@ mod tests {
     #[test]
     fn the_spec_examples_are_the_exact_wire_format() {
         assert_eq!(
-            wire(&ToHost::CreatePage { page: 1 }),
-            "{\"type\":\"createPage\",\"page\":1}\n"
+            wire(&ToHost::CreatePage {
+                page: 1,
+                profile_key: "b".repeat(64),
+                temporary: false,
+            }),
+            format!(
+                "{{\"type\":\"createPage\",\"page\":1,\"profileKey\":\"{}\",\"temporary\":false}}\n",
+                "b".repeat(64)
+            )
+        );
+        assert_eq!(
+            wire(&on_page(2, PageCommand::FrameRate { fps: 10 })),
+            "{\"type\":\"page\",\"page\":2,\"command\":{\"type\":\"frameRate\",\"fps\":10}}\n"
         );
         assert_eq!(
             wire(&on_page(

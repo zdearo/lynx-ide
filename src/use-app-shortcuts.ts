@@ -9,6 +9,21 @@ import {
 } from "@/terminal/terminal-actions";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
+function focusInsideBrowserPane(event: KeyboardEvent): boolean {
+  const target = event.target;
+  if (
+    target instanceof Element &&
+    target.closest("[data-browser-instance-pane]") !== null
+  ) {
+    return true;
+  }
+  const active = document.activeElement;
+  return (
+    active instanceof Element &&
+    active.closest("[data-browser-instance-pane]") !== null
+  );
+}
+
 function openNewWorktreeForSelection() {
   const { repos, worktrees, selectedWorktreePath, openNewWorktree } =
     useWorkspaceStore.getState();
@@ -51,6 +66,26 @@ export function useAppShortcuts(
           if (action === "openSettings") navigation.openSettings();
           else toggleSidebar();
         }
+        return;
+      }
+      if (navigation.activeView === "browsers") {
+        // Browsers is a full-screen view; keep hidden terminals, the worktree
+        // dialog and the legacy side panel out of shortcuts while it is open.
+        if (action === "openSettings" || action === "toggleSidebar") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (action === "openSettings") navigation.openSettings();
+          else toggleSidebar();
+        }
+        return;
+      }
+      if (
+        (action === "newTerminal" ||
+          action === "closeTerminal" ||
+          action === "toggleTerminalFocus") &&
+        focusInsideBrowserPane(event)
+      ) {
+        // Browser pane shortcuts own this focus; never open, close or focus a hidden terminal.
         return;
       }
       const team = useTeamStore.getState();

@@ -3471,6 +3471,33 @@ await session("?mock=full", 1200, 760, async (p) => {
     ) && (await p.locator("#browser-allowed-sites").inputValue()) === "",
   );
 
+  for (const [key, confirm] of [
+    ["evaluate", "Allow scripts"],
+    ["upload", "Allow uploads"],
+    ["download", "Allow downloads"],
+  ]) {
+    const toggle = p.locator("#browser-agent-" + key);
+    const dialog = p.getByRole("alertdialog");
+    check(key + " defaults to off", !(await toggle.isChecked()));
+    await toggle.click();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    check(key + " stays off after cancellation", !(await toggle.isChecked()));
+    await toggle.click();
+    await dialog.getByRole("button", { name: confirm, exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await p
+      .locator("#browser-agent-" + key + '[aria-checked="true"]')
+      .waitFor();
+    await toggle.click();
+    await p
+      .locator("#browser-agent-" + key + '[aria-checked="false"]')
+      .waitFor();
+    check(
+      key + " can be revoked without another prompt",
+      !(await dialog.count()),
+    );
+  }
   await p.locator("#browser-agent-access").click();
   await p.getByRole("option", { name: "Read only", exact: true }).click();
   await settle(p, 400);
@@ -3533,241 +3560,422 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
 });
 
-// An agent works the browser in the background; whoever opens it sees who is in control.
-// Wide enough for the side panel to dock: as a drawer it is modal and hides the page from getByRole.
+// Browsers has its own activity view. Selecting a card does not change the worktree.
+const browserButton = (p, name) => p.getByRole("button", { name, exact: true });
+const openBrowserCard = async (p, title) => {
+  await browserButton(p, "Browsers").click();
+  await browserButton(p, "Open " + title).click();
+  const pane = p.locator("[data-browser-instance-pane]:visible");
+  await pane.waitFor({ timeout: 10000 });
+  return pane;
+};
+const browserAxe = async (p, label) => {
+  await settle(p, 400);
+  await p.evaluate(axeSource);
+  const issues = await p.evaluate(async () =>
+    (
+      await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] })
+    ).violations.map((v) => v.id + " " + v.nodes[0].target),
+  );
+  check("axe: " + label, issues.length === 0, issues.join(" | "));
+};
+await session("?mock=full", 1400, 800, async (p) => {
+  const pane = await openBrowserCard(p, "feat-auth");
+  const share = browserButton(pane, "Share tab");
+  await share.click();
+  const target = p.locator("[data-browser-share-member]").first();
+  await target.waitFor({ timeout: 5000 });
+  const id = await target.getAttribute("data-browser-share-member");
+  await target.click();
+  const badge = pane.locator('[data-browser-share-count="1"]');
+  await badge.waitFor({ timeout: 5000 });
+  await pane.getByRole("tab", { name: /API tokens/ }).click();
+  check("sharing applies to one tab only", !(await badge.count()));
+  const viewport = pane.locator("[data-browser-viewport-override]");
+  await viewport.click({ timeout: 5000 });
+  await p
+    .getByRole("menuitem", { name: /Follow the canvas/ })
+    .click({ timeout: 5000 });
+  await viewport.waitFor({ state: "hidden", timeout: 5000 });
+  check(
+    "clearing the agent viewport removes its indicator",
+    !(await pane.locator("[data-browser-viewport]").count()),
+  );
+  await pane.getByRole("tab", { name: /Dashboard/ }).click();
+  await share.click();
+  await p
+    .locator('[data-browser-shared-member="' + id + '"]')
+    .click({ timeout: 5000 });
+  await badge.waitFor({ state: "hidden", timeout: 5000 });
+  check("revocation clears the same worker's share", !(await badge.count()));
+});
+await session("?mock=full", 1400, 800, async (p) => {
+  const pane = await openBrowserCard(p, "feat-auth");
+  const address = pane.getByRole("textbox", { name: "Web address or search" });
+  await address.press("Control+f");
+  const find = pane.getByPlaceholder("Find in page");
+  await find.fill("synthetic");
+  await find.press("Shift+Enter");
+  await find.press("Escape");
+  await find.waitFor({ state: "hidden" });
+  await address.press("Control+=");
+  await browserButton(pane, "Browser actions").click();
+  await p.getByText(/^Zoom · (?!100)/).waitFor();
+  await p.getByText("Mute tab", { exact: true }).click();
+  await pane.locator("[data-browser-muted]").waitFor();
+  await pane.getByRole("tab", { name: /API tokens/ }).click();
+  check(
+    "mute stays on its own page",
+    (await pane.locator("[data-browser-muted]").count()) === 0,
+  );
+  await browserButton(pane, "Take over this tab").click();
+  await browserButton(pane, "Give back to the agent").click();
+  const share = browserButton(pane, "Share with the agent");
+  await share.click();
+  await share.waitFor({ state: "hidden" });
+  check("find, zoom, mute and explicit sharing", true);
+  await pane.getByRole("tab", { name: /Dashboard/ }).click();
+  await address.press("Control+w");
+  await pane
+    .getByRole("tab", { name: /Dashboard/ })
+    .waitFor({ state: "detached" });
+  await browserButton(p, "Back to browsers").click();
+  await browserButton(p, "Actions for feat-auth").click();
+  await p.getByRole("menuitem", { name: "Reopen closed tab" }).click();
+  await pane.getByRole("tab", { name: /Dashboard/, selected: true }).waitFor();
+  check("gallery reopens the closed tab and selects it", true);
+});
+await session("?mock=full", 1400, 760, async (p) => {
+  await openBrowserCard(p, "feat-auth");
+  await p.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    let rows = ["Alpha", "Beta"].map((title) => ({
+      title,
+      url: "https://example.org/" + title,
+      visitedAt: 1700000000,
+      visits: 1,
+    }));
+    ipc.invoke = async (command, args, ...rest) => {
+      if (command === "browser_history_list") {
+        const result = rows.filter((row) => row.title.includes(args.query));
+        if (args.query === "Alpha") {
+          await new Promise((resolve) => {
+            window.finishOldHistoryQuery = resolve;
+          });
+        }
+        return result;
+      }
+      if (command === "browser_history_delete") {
+        rows = rows.filter((row) => row.url !== args.url);
+        return null;
+      }
+      if (command === "browser_history_clear") {
+        rows = [];
+        return null;
+      }
+      return invoke(command, args, ...rest);
+    };
+  });
+  await browserButton(p, "History").click();
+  const dialog = p.getByRole("dialog", { name: "History", exact: true });
+  const search = dialog.getByPlaceholder("Search history");
+  await dialog.getByText("Alpha", { exact: true }).waitFor();
+  await browserAxe(p, "browser history");
+  await search.fill("Alpha");
+  await p.waitForFunction(() => !!window.finishOldHistoryQuery);
+  await search.fill("Beta");
+  await browserButton(dialog, "Delete Beta from history").click();
+  await p.evaluate(() => window.finishOldHistoryQuery());
+  await dialog.getByText("No history matches").waitFor();
+  await search.fill("");
+  await dialog.getByText("Alpha", { exact: true }).waitFor();
+  check(
+    "deleting a visit survives a late search response",
+    !(await dialog.getByText("Beta", { exact: true }).count()),
+  );
+  await browserButton(dialog, "Clear history").click();
+  await browserButton(p.getByRole("alertdialog"), "Clear history").click();
+  await dialog.getByText("No history yet").waitFor();
+  check(
+    "clearing the history empties this profile",
+    !(await dialog.getByText("Alpha", { exact: true }).count()),
+  );
+});
+await session("?mock=full", 1400, 760, async (p) => {
+  await browserButton(p, "Browsers").click();
+  await browserButton(p, "Open feat-auth").waitFor();
+  check(
+    "Browsers follows Projects without a second sidebar",
+    (await p.locator("nav li button").evaluateAll((bs) =>
+      bs
+        .slice(0, 2)
+        .map((b) => b.getAttribute("aria-label"))
+        .join(","),
+    )) === "Projects,Browsers" &&
+      !(await p.getByRole("button", { name: /^feat\/auth/ }).count()),
+  );
+  await browserAxe(p, "browser cards");
+  await browserButton(p, "New browser").click();
+  const dialog = p.getByRole("dialog");
+  await dialog.getByPlaceholder("Optional name").fill("Private QA");
+  await dialog.getByLabel("Profile", { exact: true }).selectOption("named");
+  await dialog.getByPlaceholder("e.g. work").fill("temporary");
+  check(
+    "reserved profiles are refused",
+    await browserButton(dialog, "Create browser").isDisabled(),
+  );
+  await dialog.getByPlaceholder("e.g. work").fill("sample-qa");
+  await browserButton(dialog, "Create browser").click();
+  await browserButton(p, "Back to browsers").waitFor();
+  check(
+    "personal browsers never offer agent assignment",
+    !(await browserButton(p, "Let the agent use this tab").count()),
+  );
+  await browserButton(p, "Back to browsers").click();
+  await p
+    .getByPlaceholder("Search browsers, tabs, or addresses")
+    .fill("Private QA");
+  check(
+    "the new personal card is searchable",
+    await browserButton(p, "Open Private QA").isVisible(),
+  );
+});
 await session("?mock=full", 1400, 760, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 400);
+  await settle(p, 500);
+  const nodes = p.locator("[data-browser-node]:visible");
+  await p.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const invoke = ipc.invoke;
+    window.browserViews = [];
+    ipc.invoke = (command, args, ...rest) => {
+      if (command === "browser_surface_view")
+        window.browserViews.push({ ...args });
+      return invoke(command, args, ...rest);
+    };
+  });
+  const before = await nodes.count();
   check(
-    "the browser is not on screen before an agent uses it",
-    (await p.getByRole("toolbar", { name: "Browser" }).count()) === 0,
+    "the three workspace tabs have independent nodes without tab strips",
+    before === 3 &&
+      (await nodes.locator("[data-browser-instance-pane]").count()) === 3 &&
+      (await nodes.getByRole("tablist").count()) === 0,
   );
-
+  await browserButton(p, "New browser").click();
+  await nodes.nth(before).waitFor({ timeout: 8000 });
+  const selected = p.locator("[data-browser-node][data-selected=true]:visible");
+  await selected.waitFor({ timeout: 5000 });
+  check(
+    "toolbox adds and selects one workspace browser",
+    (await nodes.count()) === before + 1,
+  );
+  await selected.getByRole("button", { name: /^Minimize / }).click();
+  check(
+    "a minimized browser has no live pane",
+    (await selected.locator("[data-browser-instance-pane]").count()) === 0,
+  );
+  await selected.getByRole("button", { name: /^Restore / }).click();
+  await selected
+    .locator("[data-browser-node-drag-handle]")
+    .getByRole("button", { name: /^Focus / })
+    .click();
+  await browserButton(p, "Exit browser focus").waitFor({ timeout: 5000 });
+  await selected
+    .getByRole("textbox", { name: "Web address or search" })
+    .press("Shift+Escape");
+  await browserButton(p, "Exit browser focus").waitFor({
+    state: "hidden",
+    timeout: 5000,
+  });
+  await browserButton(p, "Browsers").click();
+  await p
+    .getByPlaceholder("Search browsers, tabs, or addresses")
+    .fill("localhost:5173");
+  await browserButton(p, "Open feat-auth").click();
+  await browserButton(p, "Reveal in canvas").click();
+  await selected
+    .getByRole("textbox", { name: "Web address or search" })
+    .waitFor({ timeout: 8000 });
+  check(
+    "the revealed node is the Dashboard tab",
+    (
+      await selected
+        .getByRole("textbox", { name: "Web address or search" })
+        .inputValue()
+    ).includes("localhost:5173"),
+  );
+  check(
+    "revealing selects the existing browser without creating a duplicate",
+    (await nodes.count()) === before + 1,
+  );
+  await p
+    .waitForFunction(
+      () => {
+        const latest = window.browserViews
+          .filter((view) => view.page === 1)
+          .at(-1);
+        return latest?.visible && latest.fps > 10;
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .catch(() => {});
+  const views = await p.evaluate(() => window.browserViews);
+  const last = new Map(views.map((view) => [view.page, view]));
+  check(
+    "only the selected node can exceed 10 FPS after reveal",
+    views.some((view) => view.visible && view.page !== 1 && view.fps > 10) &&
+      last.get(1)?.visible &&
+      last.get(1).fps > 10 &&
+      [...last.values()].every(
+        (view) => view.page === 1 || !view.visible || view.fps <= 10,
+      ),
+    JSON.stringify(views.slice(-10)),
+  );
+  const address = selected.getByRole("textbox", {
+    name: "Web address or search",
+  });
+  const dashboardId = await selected.getAttribute("data-browser-node");
+  await address.press("Control+t");
+  await nodes.nth(before + 1).waitFor({ timeout: 8000 });
+  await p.waitForFunction(
+    (id) => {
+      const node = document.querySelector(
+        "[data-terminal-worktree]:not([inert]) [data-browser-node][data-selected=true]",
+      );
+      return node && node.dataset.browserNode !== id;
+    },
+    dashboardId,
+    { timeout: 8000 },
+  );
+  const siblingId = await selected.getAttribute("data-browser-node");
+  await address.press("Control+w");
+  await p
+    .locator(`[data-browser-node="${siblingId}"]`)
+    .waitFor({ state: "detached", timeout: 8000 });
+  check(
+    "Ctrl+T opens a sibling node and Ctrl+W closes only that node",
+    (await nodes.count()) === before + 1 &&
+      (await p.locator(`[data-browser-node="${dashboardId}"]`).count()) === 1,
+  );
+});
+await session("?mock=full", 1400, 760, async (p) => {
   await p.evaluate(() =>
     window.__lynxMock.agentUsesBrowser("Opening example.com"),
   );
-  await settle(p, 500);
+  await settle(p, 350);
   check(
-    "an agent using the browser does not take over the screen",
-    (await p.getByRole("toolbar", { name: "Browser" }).count()) === 0,
+    "background agent activity leaves Projects active",
+    (await browserButton(p, "Projects").getAttribute("aria-pressed")) ===
+      "true",
   );
-  // The browser opens from one of its pages in the Browser tab of the side panel.
-  await p.keyboard.press("Control+Shift+E");
-  await openSidePanelSection(p, "Browser");
-  await p.getByRole("button", { name: /^Dashboard · Vite/ }).click();
-  await settle(p, 500);
-  check(
-    "and the toolbar says what the agent is doing",
-    (await p
-      .getByRole("toolbar", { name: "Browser" })
-      .getByRole("status")
-      .textContent()) === "Claude Code is in control · Opening example.com",
+  const pane = await openBrowserCard(p, "feat-auth");
+  await pane.getByRole("tab", { name: /API tokens/ }).click();
+  const activity = pane.getByText(
+    "Claude Code is in control · Opening example.com",
+    { exact: true },
   );
-
-  await p.waitForTimeout(6400);
-  check(
-    "the mark goes away a few seconds after the agent stops",
-    (await p
-      .getByRole("toolbar", { name: "Browser" })
-      .getByRole("status")
-      .count()) === 0,
-  );
+  await activity.waitFor({ timeout: 4000 });
+  check("activity appears on the agent's tab", await activity.isVisible());
+  await activity.waitFor({ state: "hidden", timeout: 8500 });
+  check("release clears the activity mark", !(await activity.count()));
 });
-
-// A tab of the person can be the one agents use, and a tab in its own window is not drawn in the main view.
 await session("?mock=full", 1400, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  // The engine runs, as it does once an agent has used the browser.
-  await p.evaluate(() =>
-    window.__lynxMock.agentUsesBrowser("Reading the page"),
-  );
-  await p.keyboard.press("Control+Shift+E");
-  await openSidePanelSection(p, "Browser");
-  await p.getByRole("button", { name: /^Dashboard · Vite/ }).click();
-  const toolbar = p.getByRole("toolbar", { name: "Browser" });
-  const assign = toolbar.getByRole("button", {
-    name: "Let the agent use this tab",
+  const pane = await openBrowserCard(p, "feat-auth");
+  const toolbar = pane.getByRole("toolbar", { name: "Browser navigation" });
+  const assign = browserButton(toolbar, "Let the agent use this tab");
+  const address = toolbar.getByRole("textbox", {
+    name: "Web address or search",
   });
   await assign.waitFor();
-  // The agent's tab is marked in the browser's own tab selector, the surface the toolbar opens.
-  await toolbar
-    .getByRole("button", { name: "Select browser tab", exact: true })
-    .click();
-  const picker = p.locator("#browser-tab-picker");
-  // The address field mounts with the browser view: measure it once it is there.
-  await p
-    .getByRole("textbox", { name: "Web address" })
-    .waitFor({ timeout: 8000 });
   check(
-    "a tab that is not the agent's offers to become it, to the right of the address",
+    "one agent tab is marked and assignment follows the address",
     (await assign.getAttribute("aria-pressed")) === "false" &&
-      (await picker.getByText("Agent's tab").count()) === 1 &&
-      (await assign.evaluate(
-        (button) =>
-          button.getBoundingClientRect().left >=
-          document
-            .querySelector('input[aria-label="Web address"]')
-            .getBoundingClientRect().right,
-      )),
+      (await pane.getByRole("tab", { name: /Agent's tab/ }).count()) === 1 &&
+      (await assign.boundingBox()).x >=
+        (await address.boundingBox()).x +
+          (await address.boundingBox()).width -
+          1,
   );
-
   await assign.click();
-  await toolbar
-    .getByRole("button", { name: "The agent uses this tab" })
-    .waitFor();
-  const dashboard = picker.getByRole("button", { name: /^Dashboard · Vite/ });
+  const assigned = browserButton(toolbar, "The agent uses this tab");
+  await assigned.waitFor({ timeout: 5000 });
+  const dashboard = pane.getByRole("tab", { name: /Dashboard/ });
   check(
-    "making it the agent's moves the mark off the old agent tab",
-    (await toolbar
-      .getByRole("button", { name: "The agent uses this tab" })
-      .getAttribute("aria-pressed")) === "true" &&
-      (await picker.getByText("Agent's tab").count()) === 1 &&
+    "assignment moves the agent mark to Dashboard",
+    (await assigned.getAttribute("aria-pressed")) === "true" &&
+      (await pane.getByRole("tab", { name: /Agent's tab/ }).count()) === 1 &&
       (await dashboard.getByText("Agent's tab").count()) === 1,
   );
-
-  await toolbar
-    .getByRole("button", { name: "Open in a separate window" })
-    .click();
-  await p
-    .getByRole("heading", { name: "This tab is in its own window" })
-    .waitFor();
+  await browserButton(toolbar, "Open in separate window").click();
+  const notice = pane.getByRole("heading", {
+    name: "This tab is in another window",
+  });
+  await notice.waitFor({ timeout: 5000 });
   check(
-    "a tab in its own window shows a notice here, and the toolbar leaves it alone",
-    (await p.getByRole("textbox", { name: "Web address" }).isDisabled()) &&
-      (await toolbar
-        .getByRole("button", { name: "Open in a separate window" })
-        .isDisabled()),
+    "a detached tab disables navigation and releases its surface",
+    (await address.isDisabled()) && !(await pane.locator("canvas").count()),
   );
-
-  await p.getByRole("button", { name: /^Pull request #4/ }).click();
-  await settle(p, 300);
-  check(
-    "another tab takes the notice away",
-    (await p.getByText("This tab is in its own window").count()) === 0,
-  );
+  await pane.getByRole("tab", { name: /Pull request/ }).click();
+  await notice.waitFor({ state: "hidden" });
   await dashboard.click();
-  await p
-    .getByRole("heading", { name: "This tab is in its own window" })
-    .waitFor();
-  check(
-    "choosing the tab in its window brings the notice back",
-    (await p
-      .getByText("Close that window and the tab comes back here.")
-      .count()) === 1,
-  );
+  await notice.waitFor();
+  await browserButton(toolbar, "Return to main window").click();
+  await notice.waitFor({ state: "hidden" });
+  check("reattaching restores the tab's navigation", await address.isEnabled());
 });
-
-// The person takes the agent's tab over to sign in and gives it back. The agent's tab cannot move
-// to another tab while the person holds it.
 await session("?mock=full", 1400, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  // The engine runs, as it does once an agent has used the browser; the controls need it.
-  await p.evaluate(() =>
-    window.__lynxMock.agentUsesBrowser("Reading the page"),
-  );
-  await p.keyboard.press("Control+Shift+E");
-  await openSidePanelSection(p, "Browser");
-  await p.getByRole("button", { name: /^API tokens · Docs/ }).click();
-  const toolbar = p.getByRole("toolbar", { name: "Browser" });
-  const take = toolbar.getByRole("button", { name: "Take over this tab" });
-  await take.waitFor();
-  check(
-    "the agent's tab offers to be taken over, and nothing says the person holds it yet",
-    (await p.getByText("You are using this tab", { exact: true }).count()) ===
-      0,
-  );
-
+  const pane = await openBrowserCard(p, "feat-auth");
+  const api = pane.getByRole("tab", { name: /API tokens/ });
+  await api.click();
+  const take = browserButton(pane, "Take over this tab");
   await take.click();
-  const giveBack = toolbar.getByRole("button", {
-    name: "Give back to the agent",
-  });
-  await giveBack.waitFor();
+  const give = browserButton(pane, "Give back to the agent");
+  await give.waitFor();
   check(
-    "taking it over says so in the toolbar",
-    (await toolbar
-      .getByText(
-        "You are using this tab. The agent waits until you give it back.",
-      )
-      .count()) === 1,
+    "takeover is announced and marked",
+    (await give.getAttribute("aria-pressed")) === "true" &&
+      (await pane
+        .getByText(
+          "You are using this tab. The agent waits until you give it back.",
+        )
+        .count()) === 1,
   );
-  // The list of tabs is the browser's own selector: it marks the tab in hand there too.
-  await toolbar
-    .getByRole("button", { name: "Select browser tab", exact: true })
-    .click();
-  const picker = p.locator("#browser-tab-picker");
-  check(
-    "taking it over marks the tab in the tab selector",
-    (await picker
-      .getByText("You are using this tab", { exact: true })
-      .count()) === 1,
-  );
-  await picker.getByRole("button", { name: /^Dashboard · Vite/ }).click();
-  await toolbar
-    .getByRole("button", { name: "Let the agent use this tab" })
-    .click();
-  await p.getByRole("alert").waitFor();
-  check(
-    "another tab cannot become the agent's while the person holds this one",
-    ((await p.getByRole("alert").textContent()) ?? "").includes(
-      "they must give it back first",
-    ),
-  );
-
-  await p.getByRole("button", { name: /^API tokens · Docs/ }).click();
-  await giveBack.click();
+  await pane.getByRole("tab", { name: /Dashboard/ }).click();
+  await browserButton(pane, "Let the agent use this tab").click();
+  const blocked = p
+    .getByRole("alert")
+    .filter({ hasText: "they must give it back first" });
+  await blocked.waitFor({ timeout: 5000 });
+  check("a held agent tab cannot be reassigned", await blocked.isVisible());
+  await api.click();
+  await give.click();
   await take.waitFor();
-  check(
-    "giving it back returns the tab to the agent",
-    (await p.getByText("You are using this tab", { exact: true }).count()) ===
-      0,
-  );
+  check("giving back removes the hold", !(await give.count()));
 });
-
-// Without its engine the browser offers to download it, shows how it goes, and then opens.
 await session("?mock=full&engine=missing", 1400, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 400);
-  await p.keyboard.press("Control+Shift+E");
-  await openSidePanelSection(p, "Browser");
-  await p.getByRole("button", { name: /^Dashboard · Vite/ }).click();
-  // Nothing has started the engine yet: the page offers to try again, and that starts it.
-  await p.getByRole("button", { name: "Try again", exact: true }).click();
-  await settle(p, 500);
-
+  const pane = await openBrowserCard(p, "News");
+  const download = browserButton(p, "Download the engine");
+  await download.waitFor({ timeout: 5000 });
   check(
-    "a browser with no engine says so and offers the download",
-    (await p.getByText("The browser needs its engine").count()) === 1 &&
-      (await p.getByRole("button", { name: "Download the engine" }).count()) ===
-        1,
+    "the missing engine offers a download",
+    await p.getByText("The browser needs its engine").isVisible(),
   );
-  await settle(p, 300);
-  await p.evaluate(axeSource);
-  const axe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
+  await browserAxe(p, "engine notice");
+  await download.click();
+  await p.getByText(/Downloading \d+ MB of 139 MB/).waitFor({ timeout: 3000 });
   check(
-    "axe: no WCAG A/AA violations on the engine notice",
-    axe.length === 0,
-    axe.join(" || "),
+    "the engine download shows its size and progress",
+    await p.getByRole("progressbar").isVisible(),
   );
-
-  await p.getByRole("button", { name: "Download the engine" }).click();
-  await settle(p, 150);
-  const bar = p.getByRole("progressbar");
+  await download.waitFor({ state: "hidden", timeout: 5000 });
+  const restore = browserButton(pane, "Open tab");
+  if (await restore.isVisible()) await restore.click();
+  await pane.locator("canvas").waitFor({ timeout: 6000 });
   check(
-    "the download shows a progress bar with the size",
-    (await bar.count()) === 1 &&
-      (await p.getByText(/Downloading \d+ MB of 139 MB/).count()) === 1,
-  );
-
-  await p.waitForTimeout(2200);
-  check(
-    "when the engine is in, the browser the person asked for opens",
-    (await p.getByRole("toolbar", { name: "Browser" }).count()) === 1 &&
-      (await p.getByText("The browser needs its engine").count()) === 0,
+    "the requested browser can load after installation",
+    !(await p.getByText("The browser needs its engine").count()),
   );
 });
 
@@ -5542,6 +5750,89 @@ await session("?mock=full", 1380, 820, async (p) => {
   );
 });
 
+// Browser pauses belong to one bot conversation. No action may send a chat message.
+for (const path of ["resume", "discard", "replace"]) {
+  await session("?mock=full", 1200, 780, async (p) => {
+    p.setDefaultTimeout(6000);
+    await p.getByRole("button", { name: "Bots", exact: true }).click();
+    await p
+      .getByRole("list", { name: "Bots" })
+      .getByRole("button", { name: "Lead", exact: true })
+      .click();
+    const panel = p.locator("[data-bot-browser-tab]");
+    const toggle = panel.locator("[data-bot-browser-tab-actions-toggle]");
+    const action = (name) =>
+      panel.locator('[data-bot-browser-tab-action="' + name + '"]');
+    const stage = (name) =>
+      p.locator('[data-bot-browser-tab-stage="' + name + '"]').waitFor();
+    const mock = (op) =>
+      p.evaluate((op) => {
+        const b = window.__lynxMock.botBrowser;
+        return b[op]("lead", b.defaultThread("lead"));
+      }, op);
+    await panel.waitFor();
+    await mock("takeControl");
+    await stage("paused");
+    await toggle.click();
+    check(
+      "paused bot cannot resume while the person holds the tab (" + path + ")",
+      !(await action("resume").count()),
+    );
+    if (path === "discard") {
+      await action("discard").click();
+      const dialog = p.getByRole("alertdialog");
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await stage("paused");
+      await action("discard").click();
+      await dialog
+        .getByRole("button", { name: "Discard", exact: true })
+        .click();
+      await stage("discarded");
+      check("discard requires confirmation", true);
+    } else if (path === "replace") {
+      await toggle.click();
+      await mock("closeTab");
+      await toggle.click();
+      await stage("tabClosed");
+      await action("linkNewTab").click();
+      await stage("returned");
+      check(
+        "linking a free tab leaves the bot waiting for explicit resumption",
+        (await mock("view")).tab !== null,
+      );
+    } else {
+      await p.evaluate(() => {
+        const b = window.__lynxMock.botBrowser;
+        b.setUnknown("lead", b.defaultThread("lead"), ["call-1"]);
+      });
+      await mock("handBack");
+      await stage("returned");
+      check(
+        "handing back the tab does not authorize resumption before a fresh read",
+        await action("resume").isDisabled(),
+      );
+      await mock("readTab");
+      await toggle.click();
+      await toggle.click();
+      await panel
+        .locator('[data-bot-browser-tab-action="resume"]:enabled')
+        .waitFor();
+      await panel
+        .getByRole("button", { name: "It happened", exact: true })
+        .click();
+      await action("settleUnknown").first().waitFor({ state: "hidden" });
+      check(
+        "settling an unknown action does not resume the bot",
+        (await mock("view")).stage === "returned",
+      );
+      await action("resume").click();
+      await stage("resumed");
+      check("the person can resume the returned tab", true);
+      await browserAxe(p, "bot browser actions");
+    }
+  });
+}
+
 // Bot image round trip uses the same chat and IPC bindings as the desktop. The mock echoes a
 // fixture as a *different* attachment card; it does not simulate an image-capable model.
 await session("?mock=full", 1200, 780, async (p) => {
@@ -7272,10 +7563,14 @@ await session("?mock=full", 1360, 600, async (p) => {
 // The team is a prototype of a coordinator's run, so only the mock offers it. The map draws the team's cards on a
 // canvas, a member's panel opens over it, and a member's terminal opens in its own card in terminal mode.
 const teamNodes = (p) =>
-  p.locator('[aria-label="Team map"] [data-team-id]').count();
+  p.locator('[aria-label="Team map"]:not([inert]) [data-team-id]').count();
 // The canvas draws its lines itself, so their count is kept on the canvas for the tests.
 const teamEdges = async (p) =>
-  Number(await p.locator("[data-team-lines]").getAttribute("data-team-lines"));
+  Number(
+    await p
+      .locator("[data-terminal-worktree]:not([inert]) [data-team-lines]")
+      .getAttribute("data-team-lines"),
+  );
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
@@ -7432,7 +7727,7 @@ const mapZoom = (p) =>
 const cardRects = (p) =>
   p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     const out = {};
     for (const el of document.querySelectorAll("[data-team-id]")) {
@@ -7570,11 +7865,11 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the centered tool box offers the three creation actions and the map has its own fit control",
+    "the centered tool box offers the four creation actions and the map has its own fit control",
     (await p
       .getByRole("group", { name: "Team actions" })
       .getByRole("button")
-      .count()) === 3 &&
+      .count()) === 4 &&
       (await p
         .getByRole("button", { name: /^(Open|Close) all terminals$/ })
         .count()) === 0 &&
@@ -7658,7 +7953,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   await untilAnimationsEnd(p);
   const placed = await p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     const root = document.querySelector('[data-team-id="builder"]');
     const box = root.getBoundingClientRect();
@@ -7975,7 +8270,7 @@ await session("?mock=full&perf=team12", 1400, 860, async (p) => {
     // Drive Cytoscape's real viewport without depending on the mock team's layout or mouse coordinates.
     const map = document
       .querySelector('[data-team-id="builder"]')
-      .closest('[aria-label="Team map"]');
+      .closest('[aria-label="Team map"]:not([inert])');
     const surface = [...map.querySelectorAll("div")].find(
       (node) => node._cyreg,
     );
@@ -8069,7 +8364,7 @@ await session("?mock=full", 1400, 860, async (p) => {
           }),
         ),
       );
-  const map = p.locator('[aria-label="Team map"]');
+  const map = p.locator('[aria-label="Team map"]:not([inert])');
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await settle(p, 300);
   const beforeTeam = await resizes();
@@ -8833,14 +9128,18 @@ await session("?mock=full", 1600, 900, async (p) => {
   const handle = card.getByRole("button", { name: "Link note to a member" });
   await handle.dragTo(lead);
   await p.waitForFunction(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const edge = surface?._cyreg?.cy.getElementById("note:Review notes->lead");
     return edge?.nonempty();
   });
   check(
     "the note link starts at the centre of its handle",
     await handle.evaluate((element) => {
-      const surface = document.querySelector("[data-team-lines]");
+      const surface = document.querySelector(
+        "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+      );
       const cy = surface._cyreg.cy;
       const start = cy
         .getElementById("note:Review notes->lead")
@@ -8869,14 +9168,18 @@ await session("?mock=full", 1600, 900, async (p) => {
     });
   });
   await p.waitForFunction(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     return surface?._cyreg?.cy
       .getElementById("note:Review notes->reviewer")
       .nonempty();
   });
   await settle(p, 300);
   const detour = await p.evaluate(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const cy = surface._cyreg.cy;
     const edge = cy.getElementById("note:Review notes->reviewer");
     const terminal = cy.getElementById("lead").boundingBox({
@@ -8915,7 +9218,9 @@ await session("?mock=full", 1600, 900, async (p) => {
   const movedNote = await card.boundingBox();
   const movedLead = await lead.boundingBox();
   const ends = await p.evaluate(() => {
-    const surface = document.querySelector("[data-team-lines]");
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
     const origin = surface.getBoundingClientRect();
     const edge = surface._cyreg.cy.getElementById("note:Review notes->lead");
     const start = edge.renderedSourceEndpoint();
@@ -8936,9 +9241,9 @@ await session("?mock=full", 1600, 900, async (p) => {
   await title.click();
   const sidebar = p.getByRole("complementary", { name: "Side panel" });
   await sidebar.getByRole("button", { name: "Edit note" }).click();
-  await sidebar
-    .getByRole("textbox", { name: "Note Review notes" })
-    .fill("Review the empty state too.");
+  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
+  await draft.press("Control+a");
+  await draft.pressSequentially("Review the empty state too.");
   await sidebar.getByRole("button", { name: "Save", exact: true }).click();
   const updated = "Review the empty state too.";
   await card.getByText(updated, { exact: true }).waitFor();
@@ -8951,8 +9256,8 @@ await session("?mock=full", 1600, 900, async (p) => {
   );
 
   await sidebar.getByRole("button", { name: "Edit note" }).click();
-  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
-  await draft.fill("Keep my draft.");
+  await draft.press("Control+a");
+  await draft.pressSequentially("Keep my draft.");
   await p.evaluate(async () => {
     const invoke = window.__TAURI_INTERNALS__.invoke;
     const { notes } = await invoke("team_snapshot");
@@ -9115,7 +9420,10 @@ await session("?mock=full", 1400, 860, async (p) => {
 // Node search can find members inside collapsed branches.
 await session("?mock=full", 1400, 860, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await p.getByRole("button", { name: "Find a node", exact: true }).click();
+  await p
+    .getByRole("button", { name: "Find a node", exact: true })
+    .filter({ visible: true })
+    .click();
   const dialog = p.getByRole("dialog", { name: "Find a node" });
   const search = dialog.getByRole("textbox", { name: "Search team nodes" });
   await search.fill("no matching node fixture");
@@ -9220,7 +9528,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   await settle(p, 900);
   const outside = await p.evaluate(() => {
     const map = document
-      .querySelector('[aria-label="Team map"]')
+      .querySelector('[aria-label="Team map"]:not([inert])')
       .getBoundingClientRect();
     return [...document.querySelectorAll("[data-team-id]")].filter((el) => {
       const r = el.parentElement.getBoundingClientRect();
@@ -9287,8 +9595,9 @@ await session("?mock=full", 1000, 860, async (p) => {
   check(
     "a narrow window shows the team as the map, with no panel over it",
     // Seven nodes: the five members, and the loose Claude and shell sessions of this worktree.
-    (await p.locator('[aria-label="Team map"] [data-team-id]').count()) === 7 &&
-      (await p.getByRole("dialog").count()) === 0,
+    (await p
+      .locator('[aria-label="Team map"]:not([inert]) [data-team-id]')
+      .count()) === 7 && (await p.getByRole("dialog").count()) === 0,
   );
   check(
     "no horizontal scroll with the team in a narrow window",

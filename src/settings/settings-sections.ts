@@ -402,6 +402,27 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   ),
   target(
     "browser",
+    "access",
+    "browser-agent-evaluate",
+    b.extras.evaluate.label,
+    "javascript script scripts eval evaluate run avaliação executar",
+  ),
+  target(
+    "browser",
+    "access",
+    "browser-agent-upload",
+    b.extras.upload.label,
+    "upload file files enviar arquivo arquivos",
+  ),
+  target(
+    "browser",
+    "access",
+    "browser-agent-download",
+    b.extras.download.label,
+    "download file files baixar arquivo arquivos",
+  ),
+  target(
+    "browser",
     "engine",
     "browser-engine-label",
     b.engine.label,
@@ -573,6 +594,12 @@ export function settingValue(
       return browser.allowedSites.length
         ? page.sites(browser.allowedSites.length)
         : page.unrestricted;
+    case "browser-agent-evaluate":
+      return toggle(browser.agentEvaluate);
+    case "browser-agent-upload":
+      return toggle(browser.agentUpload);
+    case "browser-agent-download":
+      return toggle(browser.agentDownload);
     case "notifications-done":
       return toggle(notifications.onDone);
     case "notifications-needs-you":

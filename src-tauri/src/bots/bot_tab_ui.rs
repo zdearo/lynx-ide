@@ -1,16 +1,6 @@
-//! The person's actions on a bot thread's browser tab, as the panel asks for them. Nothing here is registered
-//! with IPC: the commands come with the integration window, and they call these functions. Each action is the
-//! person's own press; the bot has no way to make one, and every one is checked by the route under the same
-//! locks as a call.
-
-// The panel's commands are not registered with IPC yet; the integration window registers them.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the panel's commands are not registered with IPC yet"
-    )
-)]
+//! The person's actions on a bot thread's browser tab, as the panel asks for them. The IPC commands
+//! in `bot_tab_commands` call these functions. Each action is the person's own press; the bot has no
+//! way to make one, and every one is checked by the route under the same locks as a call.
 
 use crate::unix_secs::UnixSecs;
 use std::path::Path;
@@ -34,6 +24,8 @@ pub struct TabView {
     pub unknown: Vec<String>,
     /// The bot's tabs no thread has linked yet, which the person may authorize for this thread.
     pub candidates: Vec<PageId>,
+    /// Whether the bot read the paused page after the person gave it back; false without a pause.
+    pub read_since_return: bool,
 }
 
 /// What the person asks the thread's browser work to do.
@@ -68,16 +60,31 @@ pub fn tab_view(
     origin: &Origin,
     now: UnixSecs,
 ) -> Result<TabView, RouteError> {
+    route::require_thread(bots_dir, origin)?;
     let pause = route::read_state(service, bots_dir, origin, now)?;
     let owner = PageOwner::Bot {
         id: origin.bot.clone(),
     };
+    let tab = pause
+        .as_ref()
+        .filter(|checkpoint| matches!(checkpoint.stage, Stage::Paused | Stage::Returned))
+        .filter(|checkpoint| service.page_info(checkpoint.page).is_some())
+        .map(|checkpoint| checkpoint.page)
+        .or_else(|| route::tab_for_thread(service, origin));
+    let candidates = service
+        .unlinked_pages(&owner)
+        .into_iter()
+        .filter(|page| !route::page_from_other_session(service, origin, *page))
+        .collect();
     Ok(TabView {
-        tab: route::tab_for_thread(service, origin),
+        tab,
         stage: pause.as_ref().map(|checkpoint| checkpoint.stage),
         host: pause.as_ref().map(|checkpoint| checkpoint.host.clone()),
         unknown: route::unfinished_effects(bots_dir, origin)?,
-        candidates: service.unlinked_pages(&owner),
+        candidates,
+        read_since_return: pause
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.read_since_return),
     })
 }
 
@@ -89,6 +96,7 @@ pub fn act(
     action: UiAction,
     now: UnixSecs,
 ) -> Result<UiOutcome, RouteError> {
+    route::require_thread(bots_dir, origin)?;
     match action {
         UiAction::Resume => resumed(service, bots_dir, origin, PersonRequest::Resume, now),
         UiAction::LinkNewTab { page } => resumed(
@@ -167,6 +175,90 @@ mod tests {
         );
         service.assign_agent_page(page).unwrap();
         page
+    }
+
+    #[test]
+    fn a_deleted_thread_cannot_read_the_panel_or_claim_a_free_tab() {
+        let (_root, bots, service, origin) = setup();
+        let page = bot_tab(&service);
+        bot_thread::delete(&bots.join("ada"), &origin.thread).unwrap();
+        let now = UnixSecs::new(5);
+        assert!(tab_view(&service, &bots, &origin, now).is_err());
+        assert!(
+            act(
+                &service,
+                &bots,
+                &origin,
+                UiAction::AuthorizeTab { page },
+                now
+            )
+            .is_err()
+        );
+        assert!(service.thread_of(page).is_none());
+    }
+
+    #[test]
+    fn a_tab_reserved_by_another_thread_is_not_a_candidate_even_before_linking() {
+        let (_root, bots, service, origin) = setup();
+        let other = bot_thread::create(&bots.join("ada")).unwrap().id;
+        let page = bot_tab(&service);
+        let tab = service.tab_id_of_page(page).unwrap();
+        service.bind_tab_owner(&tab, &format!("bot:ada:{other}"));
+        let now = UnixSecs::new(5);
+        let view = tab_view(&service, &bots, &origin, now).unwrap();
+        assert!(!view.candidates.contains(&page));
+        assert!(
+            act(
+                &service,
+                &bots,
+                &origin,
+                UiAction::AuthorizeTab { page },
+                now
+            )
+            .is_err()
+        );
+        assert!(service.thread_of(page).is_none());
+    }
+
+    #[test]
+    fn the_panel_targets_the_paused_tab_even_when_the_default_tab_differs() {
+        let (_root, bots, service, origin) = setup();
+        let default = bot_tab(&service);
+        route::link(&service, default, &origin).unwrap();
+        let second = service.put_test_page(PageOwner::Bot { id: "ada".into() }, URL);
+        let tab = service.tab_id_of_page(second).unwrap();
+        service.bind_tab_owner(&tab, &format!("bot:ada:{}", origin.thread));
+        route::link(&service, second, &origin).unwrap();
+        service.take_control(second).unwrap();
+        route::open_pause(
+            &service,
+            &bots,
+            &origin,
+            second,
+            "pause-2",
+            &[],
+            UnixSecs::new(5),
+        )
+        .unwrap();
+        let view = tab_view(&service, &bots, &origin, UnixSecs::new(6)).unwrap();
+        assert_eq!(view.tab, Some(second));
+        assert_eq!(view.stage, Some(Stage::Paused));
+        assert!(act(&service, &bots, &origin, UiAction::Resume, UnixSecs::new(7)).is_err());
+        service.hand_back(second).unwrap();
+        let returned = tab_view(&service, &bots, &origin, UnixSecs::new(8)).unwrap();
+        assert_eq!(returned.tab, Some(second));
+        assert_eq!(returned.stage, Some(Stage::Returned));
+        assert!(act(&service, &bots, &origin, UiAction::Resume, UnixSecs::new(9)).is_err());
+        service.share_page(second).unwrap();
+        route::bot_read(&service, &bots, &origin, UnixSecs::new(10)).unwrap();
+        act(
+            &service,
+            &bots,
+            &origin,
+            UiAction::Resume,
+            UnixSecs::new(11),
+        )
+        .unwrap();
     }
 
     #[test]

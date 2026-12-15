@@ -1218,6 +1218,59 @@ export function installMockTauri(scenario: string): void {
           },
         ]
       : [];
+  type MockWindowClaim = {
+    kind: "workspace" | "project" | "worktree" | "terminal" | "bot";
+    id: string;
+  };
+  type MockWindowRecord = {
+    label: string;
+    number: number;
+    parent: string | null;
+    claims: MockWindowClaim[];
+  };
+  const mockWindowLabel = () => {
+    try {
+      const fromQuery = new URLSearchParams(window.location.search).get(
+        "window",
+      );
+      if (fromQuery && (fromQuery === "main" || fromQuery.startsWith("work-")))
+        return fromQuery;
+    } catch {
+      // No location outside the browser.
+    }
+    return "main";
+  };
+  let mockWindows: MockWindowRecord[] = [
+    { label: "main", number: 1, parent: null, claims: [] },
+  ];
+  let nextMockWindowNumber = 2;
+  const mockWorkLabel = (number: number) =>
+    `work-00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const mockWindowSnapshot = () => {
+    const label = mockWindowLabel();
+    if (!mockWindows.some((win) => win.label === label)) {
+      mockWindows = [
+        ...mockWindows,
+        {
+          label,
+          number: nextMockWindowNumber++,
+          parent: "main",
+          claims: [],
+        },
+      ];
+    }
+    return {
+      label,
+      windows: mockWindows.map((win) => ({
+        label: win.label,
+        number: win.number,
+        claims: structuredClone(win.claims),
+      })),
+    };
+  };
+  const broadcastMockWindows = () => {
+    void emit("lynx-windows-changed", mockWindowSnapshot());
+  };
   const transcripts = new Map<string, string>();
   const seq = new Map<string, number>();
 
@@ -4587,6 +4640,83 @@ export function installMockTauri(scenario: string): void {
           );
           teamChanged();
           return null;
+        case "window_snapshot":
+          return mockWindowSnapshot();
+        case "window_move": {
+          const claim = args.claim as MockWindowClaim | undefined;
+          if (
+            !claim ||
+            typeof claim.kind !== "string" ||
+            typeof claim.id !== "string"
+          )
+            throw { kind: "invalid", message: "invalid window claim" };
+          const targetLabel =
+            args.targetLabel === null || args.targetLabel === undefined
+              ? null
+              : String(args.targetLabel);
+          mockWindows = mockWindows.map((win) => ({
+            ...win,
+            claims: win.claims.filter(
+              (candidate) =>
+                !(candidate.kind === claim.kind && candidate.id === claim.id),
+            ),
+          }));
+          let destination: MockWindowRecord | undefined;
+          if (targetLabel === null) {
+            const number = nextMockWindowNumber++;
+            destination = {
+              label: mockWorkLabel(number),
+              number,
+              parent: mockWindowLabel(),
+              claims: [],
+            };
+            mockWindows = [...mockWindows, destination];
+          } else {
+            destination = mockWindows.find((win) => win.label === targetLabel);
+          }
+          if (!destination)
+            throw {
+              kind: "notFound",
+              message: `window not found: ${targetLabel}`,
+            };
+          destination.claims = [...destination.claims, claim];
+          broadcastMockWindows();
+          return mockWindowSnapshot();
+        }
+        case "window_focus":
+          return null;
+        case "window_ready":
+          return mockWindowSnapshot();
+        case "window_release": {
+          const label = String(args.label);
+          const releasing = mockWindows.find((win) => win.label === label);
+          if (releasing && label !== "main") {
+            const parent = mockWindows.some(
+              (win) => win.label === releasing.parent,
+            )
+              ? releasing.parent
+              : null;
+            const destination =
+              mockWindows.find((win) => win.label === parent) ??
+              mockWindows.find((win) => win.label === "main");
+            for (const claim of releasing.claims) {
+              mockWindows = mockWindows.map((win) => ({
+                ...win,
+                claims: win.claims.filter(
+                  (candidate) =>
+                    !(
+                      candidate.kind === claim.kind && candidate.id === claim.id
+                    ),
+                ),
+              }));
+              if (destination)
+                destination.claims = [...destination.claims, claim];
+            }
+            releasing.claims = [];
+            broadcastMockWindows();
+          }
+          return mockWindowSnapshot();
+        }
         default:
           return null;
       }

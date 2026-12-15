@@ -83,6 +83,8 @@ pub struct TerminalSnapshot {
     /// The size the session runs at: the screen takes it before replaying `data`, which was drawn for it.
     pub cols: u16,
     pub rows: u16,
+    /// The attachment generation this snapshot belongs to; set by the attach command.
+    pub generation: u32,
 }
 
 pub struct TerminalSession {
@@ -377,6 +379,7 @@ impl TerminalSession {
             exit_code: exit.flatten(),
             cols,
             rows,
+            generation: 0,
         }
     }
 

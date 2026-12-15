@@ -41,6 +41,14 @@ export class AppSession {
     });
   }
 
+  handles() {
+    return this.#call("GET", `/session/${this.sid}/window/handles`);
+  }
+
+  switchWindow(handle) {
+    return this.#call("POST", `/session/${this.sid}/window`, { handle });
+  }
+
   refresh() {
     return this.#call("POST", `/session/${this.sid}/refresh`, {});
   }

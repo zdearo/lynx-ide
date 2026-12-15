@@ -1,18 +1,86 @@
 use std::sync::Arc;
 
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State, WebviewWindow};
 
 use crate::config::config_store::ConfigStore;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::agent_wake::AgentWakes;
 use crate::process::blocking_task::run_blocking;
+use crate::terminal::TerminalError;
+use crate::windows::{
+    MAIN_WINDOW_LABEL, WindowClaim, WindowClaimKind, WindowService, is_app_window,
+};
 
 use super::daemon_host::DaemonStatus;
 use super::output_channels::{OutputBytes, OutputChannels};
 use super::session_members::Owner;
 use super::terminal_manager::TerminalManager;
 use super::terminal_session::{TerminalInfo, TerminalSnapshot};
+use super::terminal_view_lease::LeaseError;
+
+fn app_window_label(window: &WebviewWindow) -> Result<String, IpcError> {
+    let label = window.label().to_owned();
+    if !is_app_window(&label) {
+        return Err(AppError::from(TerminalError::Refused(format!(
+            "window {label} cannot access terminals"
+        )))
+        .into());
+    }
+    Ok(label)
+}
+
+/// The window that owns a session, resolved by the window registry's claim hierarchy. In a
+/// process without the registry (the terminal's own tests), unclaimed sessions belong to main.
+fn claimed_terminal_owner(window: &WebviewWindow, manager: &TerminalManager, id: &str) -> String {
+    let app = window.app_handle();
+    if let Some(service) = app.try_state::<Arc<WindowService>>() {
+        if let Some(owner) = service.owner_of_terminal(id) {
+            return owner;
+        }
+        if let Ok(info) = manager.info(id) {
+            return service.resolved_claim_owner(&WindowClaim {
+                kind: WindowClaimKind::Worktree,
+                id: info.worktree_path,
+            });
+        }
+        return MAIN_WINDOW_LABEL.to_owned();
+    }
+    MAIN_WINDOW_LABEL.to_owned()
+}
+
+fn lease_error(error: LeaseError) -> AppError {
+    AppError::Terminal(TerminalError::Refused(error.to_string()))
+}
+
+fn terminal_attach_core(
+    manager: &TerminalManager,
+    channels: &Arc<OutputChannels>,
+    window_label: &str,
+    owner: &str,
+    id: String,
+    on_output: Channel<OutputBytes>,
+) -> Result<TerminalSnapshot, IpcError> {
+    if !is_app_window(window_label) {
+        return Err(AppError::from(TerminalError::Refused(format!(
+            "window {window_label} cannot access terminals"
+        )))
+        .into());
+    }
+    let generation = channels
+        .attach_exclusive(&id, window_label, owner, on_output)
+        .map_err(|error| IpcError::from(lease_error(error)))?;
+    match manager.replay(&id) {
+        Ok(mut snapshot) => {
+            snapshot.generation = generation;
+            Ok(snapshot)
+        }
+        Err(error) => {
+            channels.detach_if(&id, window_label, generation);
+            Err(AppError::from(error).into())
+        }
+    }
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -69,11 +137,15 @@ pub async fn hibernate_terminal(
 #[specta::specta]
 pub async fn restore_terminal(
     manager: State<'_, TerminalManager>,
+    channels: State<'_, Arc<OutputChannels>>,
+    window: WebviewWindow,
     config: State<'_, Arc<ConfigStore>>,
     bots: State<'_, Arc<crate::bots::bot_folder::BotsRoot>>,
     id: String,
 ) -> Result<TerminalInfo, IpcError> {
+    let _window_label = app_window_label(&window)?;
     let manager = manager.inner().clone();
+    let channels = Arc::clone(channels.inner());
     let bots = Arc::clone(bots.inner());
     let agents = config.config().agents;
     run_blocking(move || {
@@ -85,7 +157,9 @@ pub async fn restore_terminal(
                     .into(),
             ));
         }
-        Ok(manager.relaunch(&id, agents.launch_mode, &agents.launch_arguments)?)
+        let info = manager.relaunch(&id, agents.launch_mode, &agents.launch_arguments)?;
+        channels.reset_session(&id);
+        Ok(info)
     })
     .await
 }
@@ -120,26 +194,42 @@ pub async fn list_terminals(
 pub fn terminal_attach(
     manager: State<'_, TerminalManager>,
     channels: State<'_, Arc<OutputChannels>>,
+    window: WebviewWindow,
     id: String,
     on_output: Channel<OutputBytes>,
 ) -> Result<TerminalSnapshot, IpcError> {
-    channels.attach(&id, on_output);
-    manager.replay(&id).map_err(|error| {
-        channels.detach(&id);
-        AppError::from(error).into()
-    })
+    let window_label = app_window_label(&window)?;
+    channels.hook_window_destroy(&window);
+    let owner = claimed_terminal_owner(&window, manager.inner(), &id);
+    terminal_attach_core(
+        manager.inner(),
+        channels.inner(),
+        &window_label,
+        &owner,
+        id,
+        on_output,
+    )
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn write_terminal(
+    manager: State<'_, TerminalManager>,
+    channels: State<'_, Arc<OutputChannels>>,
     wakes: State<'_, Arc<AgentWakes>>,
+    window: WebviewWindow,
     id: String,
     data: String,
 ) -> Result<(), IpcError> {
+    let window_label = app_window_label(&window)?;
+    let owner = claimed_terminal_owner(&window, manager.inner(), &id);
+    let channels = Arc::clone(channels.inner());
     let wakes = wakes.inner().clone();
     // Writes can block when the program is not reading, so they stay off the async runtime.
     run_blocking(move || {
+        channels
+            .authorize_control(&id, &window_label, &owner)
+            .map_err(lease_error)?;
         wakes.user_write(&id, &data)?;
         Ok(())
     })
@@ -150,10 +240,17 @@ pub async fn write_terminal(
 #[specta::specta]
 pub async fn resize_terminal(
     manager: State<'_, TerminalManager>,
+    channels: State<'_, Arc<OutputChannels>>,
+    window: WebviewWindow,
     id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), IpcError> {
+    let window_label = app_window_label(&window)?;
+    let owner = claimed_terminal_owner(&window, manager.inner(), &id);
+    channels
+        .authorize_control(&id, &window_label, &owner)
+        .map_err(lease_error)?;
     manager
         .resize(&id, cols, rows)
         .map_err(|error| AppError::from(error).into())
@@ -175,13 +272,15 @@ pub async fn mark_agent_seen(
 pub async fn close_terminal(
     manager: State<'_, TerminalManager>,
     channels: State<'_, Arc<OutputChannels>>,
+    window: WebviewWindow,
     id: String,
 ) -> Result<(), IpcError> {
+    let _window_label = app_window_label(&window)?;
     let manager = manager.inner().clone();
     let channels = Arc::clone(channels.inner());
     run_blocking(move || {
         manager.close(&id)?;
-        channels.detach(&id);
+        channels.detach_session(&id);
         Ok(())
     })
     .await
@@ -208,6 +307,23 @@ mod tests {
     /// The frames the page would receive, with the index each was sent under.
     type Delivered = Arc<Mutex<Vec<(usize, Vec<u8>)>>>;
 
+    #[tauri::command]
+    fn terminal_attach_test(
+        manager: State<'_, TerminalManager>,
+        channels: State<'_, Arc<OutputChannels>>,
+        id: String,
+        on_output: Channel<OutputBytes>,
+    ) -> Result<TerminalSnapshot, IpcError> {
+        terminal_attach_core(
+            manager.inner(),
+            channels.inner(),
+            crate::windows::MAIN_WINDOW_LABEL,
+            crate::windows::MAIN_WINDOW_LABEL,
+            id,
+            on_output,
+        )
+    }
+
     /// What the app's sink does with output, without an app handle.
     struct ChannelSink(Arc<OutputChannels>);
 
@@ -216,7 +332,7 @@ mod tests {
             self.0.send(id, seq, &data);
         }
         fn exit(&self, id: &str, _exit_code: Option<i32>) {
-            self.0.detach(id);
+            self.0.reset_session(id);
         }
     }
 
@@ -266,7 +382,7 @@ mod tests {
         let app = mock_builder()
             .manage(manager.clone())
             .manage(Arc::clone(&channels))
-            .invoke_handler(tauri::generate_handler![terminal_attach])
+            .invoke_handler(tauri::generate_handler![terminal_attach_test])
             // Takes the place of the delivery to the page, so the frames can be read.
             .channel_interceptor(move |_, _, index, body| {
                 if let InvokeResponseBody::Raw(bytes) = body {
@@ -281,7 +397,7 @@ mod tests {
             .expect("window");
 
         let request = tauri::webview::InvokeRequest {
-            cmd: "terminal_attach".into(),
+            cmd: "terminal_attach_test".into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: "tauri://localhost".parse().expect("url"),
@@ -336,6 +452,167 @@ mod tests {
         manager.close_all();
     }
 
+    fn manager_for(channels: Arc<OutputChannels>) -> TerminalManager {
+        let manager = TerminalManager::new(
+            Arc::new(|| Shell {
+                program: "/bin/sh".to_owned(),
+                args: Vec::new(),
+            }),
+            Arc::new(ChannelSink(Arc::clone(&channels))),
+            HookHub::disabled(),
+            SessionOwners::default(),
+            None,
+            None,
+        );
+        manager.set_session_members(Arc::new(AcceptingTeam));
+        manager
+    }
+
+    fn recorder() -> (Channel<OutputBytes>, Delivered) {
+        let received: Delivered = Arc::default();
+        let store = Arc::clone(&received);
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                store.lock().expect("lock").push((0, bytes));
+            }
+            Ok(())
+        });
+        (channel, received)
+    }
+
+    #[test]
+    fn attach_rejects_an_untrusted_window_and_gives_each_attach_a_new_generation() {
+        let channels = Arc::new(OutputChannels::default());
+        let manager = manager_for(Arc::clone(&channels));
+        let dir = tempfile::tempdir().expect("dir");
+        let info = manager
+            .create(
+                &dir.path().to_string_lossy(),
+                Some("echo first-$((1+1))"),
+                80,
+                24,
+                Owner::Loose,
+            )
+            .expect("create");
+        wait_until("the first output", || {
+            manager
+                .snapshot(&info.id)
+                .is_ok_and(|snapshot| snapshot.data.contains("first-2"))
+        });
+
+        let (browser_channel, _) = recorder();
+        assert!(
+            terminal_attach_core(
+                &manager,
+                &channels,
+                "browser",
+                crate::windows::MAIN_WINDOW_LABEL,
+                info.id.clone(),
+                browser_channel,
+            )
+            .is_err()
+        );
+        assert!(!channels.is_attached(&info.id));
+
+        let (first_channel, _) = recorder();
+        let first = terminal_attach_core(
+            &manager,
+            &channels,
+            crate::windows::MAIN_WINDOW_LABEL,
+            crate::windows::MAIN_WINDOW_LABEL,
+            info.id.clone(),
+            first_channel,
+        )
+        .expect("first attach");
+        assert_eq!(first.generation, 1);
+        assert!(first.data.contains("first-2"));
+
+        let (second_channel, _) = recorder();
+        let second = terminal_attach_core(
+            &manager,
+            &channels,
+            crate::windows::MAIN_WINDOW_LABEL,
+            crate::windows::MAIN_WINDOW_LABEL,
+            info.id.clone(),
+            second_channel,
+        )
+        .expect("second attach");
+        assert!(second.generation > first.generation);
+        assert_eq!(
+            channels.attached_window(&info.id).as_deref(),
+            Some(crate::windows::MAIN_WINDOW_LABEL)
+        );
+        manager.close_all();
+    }
+
+    #[test]
+    fn transfer_and_window_close_preserve_the_session_and_replay_every_chunk() {
+        let channels = Arc::new(OutputChannels::default());
+        let manager = manager_for(Arc::clone(&channels));
+        let dir = tempfile::tempdir().expect("dir");
+        let info = manager
+            .create(
+                &dir.path().to_string_lossy(),
+                Some("echo start-$((2+2))"),
+                80,
+                24,
+                Owner::Loose,
+            )
+            .expect("create");
+        wait_until("start output", || {
+            manager
+                .snapshot(&info.id)
+                .is_ok_and(|snapshot| snapshot.data.contains("start-4"))
+        });
+
+        let (main_channel, _) = recorder();
+        let main_generation = channels
+            .attach_exclusive(&info.id, "main", "main", main_channel)
+            .expect("main attach");
+        let before = manager.replay(&info.id).expect("replay");
+
+        assert_eq!(channels.release_window("main"), 1);
+        assert!(!channels.is_attached(&info.id));
+        assert!(manager.info(&info.id).expect("info").running);
+
+        manager
+            .write(&info.id, "echo moved-$((6*7))\r")
+            .expect("write while detached");
+        wait_until("output while detached", || {
+            manager
+                .snapshot(&info.id)
+                .is_ok_and(|snapshot| snapshot.data.contains("moved-42"))
+        });
+
+        let (work_channel, _) = recorder();
+        let work_generation = channels
+            .attach_exclusive(&info.id, "work-a", "work-a", work_channel)
+            .expect("transfer attach");
+        assert!(work_generation > main_generation);
+        let after = manager.replay(&info.id).expect("replay after transfer");
+        assert!(after.data.contains("start-4"));
+        assert!(after.data.contains("moved-42"));
+        assert!(after.last_seq > before.last_seq);
+        assert!(after.data.len() >= before.data.len());
+
+        let (stale_channel, _) = recorder();
+        assert!(
+            channels
+                .attach_exclusive(&info.id, "main", "work-a", stale_channel)
+                .is_err()
+        );
+        assert_eq!(
+            channels.attached_window(&info.id).as_deref(),
+            Some("work-a")
+        );
+        assert!(!channels.detach_if(&info.id, "main", main_generation));
+        assert!(channels.is_attached(&info.id));
+
+        manager.close(&info.id).expect("close");
+        channels.detach_session(&info.id);
+        manager.close_all();
+    }
+
     #[test]
     fn attaching_to_a_session_that_does_not_exist_is_an_error_and_leaves_no_channel() {
         let channels = Arc::new(OutputChannels::default());
@@ -354,7 +631,7 @@ mod tests {
         let app = mock_builder()
             .manage(manager)
             .manage(Arc::clone(&channels))
-            .invoke_handler(tauri::generate_handler![terminal_attach])
+            .invoke_handler(tauri::generate_handler![terminal_attach_test])
             .build(mock_context(noop_assets()))
             .expect("app");
         let webview = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
@@ -362,7 +639,7 @@ mod tests {
             .expect("window");
 
         let request = tauri::webview::InvokeRequest {
-            cmd: "terminal_attach".into(),
+            cmd: "terminal_attach_test".into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
             url: "tauri://localhost".parse().expect("url"),

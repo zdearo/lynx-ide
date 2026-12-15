@@ -21,8 +21,10 @@ import { TeamMemberContextMenu } from "@/team/TeamMemberMenu";
 import { TeamNodeBody } from "@/team/TeamNodeBody";
 import { TeamStatusIcon } from "@/team/TeamStatus";
 import { botOf, engineOf, openMember, useTeamStore } from "@/team/team-store";
+import { teamMemberWindowClaim } from "@/team/team-window-claim";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
+import { WindowClaimOwnerBadge } from "@/windows/WindowMenu";
 
 /**
  * One member on the map. A click picks it, a double click (or Enter) opens its terminal in the card, and the right
@@ -139,6 +141,7 @@ function TeamNodeCardBase({
       <span className="min-w-0 flex-1 truncate font-semibold">
         {member.role}
       </span>
+      <WindowClaimOwnerBadge claim={teamMemberWindowClaim(member)} />
       {/* Capped at 60% of the row: a long model name is cut, and the role keeps the rest. */}
       <span className="min-w-0 max-w-[60%] truncate text-meta text-muted-foreground">
         {engineOf(member, bots)}

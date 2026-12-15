@@ -95,6 +95,34 @@ interface EditorStoreState {
 
 const fileName = (path: string) => path.split("/").pop() ?? path;
 
+const heldWorktrees = new Set<string>();
+const activeSaves = new Map<string, Promise<SaveOutcome>>();
+
+/** Blocks new writes for worktrees whose editor state is moving to another window. */
+export function suspendEditorWrites(worktreePaths: readonly string[]): void {
+  for (const path of worktreePaths) heldWorktrees.add(path);
+}
+
+/** Releases the write block after a successful handoff or a rollback. */
+export function resumeEditorWrites(worktreePaths: readonly string[]): void {
+  for (const path of worktreePaths) heldWorktrees.delete(path);
+}
+
+/** Waits for every save of these worktrees that was already running to finish. */
+export async function waitForEditorSaves(
+  worktreePaths: readonly string[],
+): Promise<void> {
+  for (;;) {
+    const pending = [...activeSaves.entries()]
+      .filter(([key]) =>
+        worktreePaths.some((path) => key.startsWith(`${path}\u0000`)),
+      )
+      .map(([, save]) => save);
+    if (pending.length === 0) return;
+    await Promise.allSettled(pending);
+  }
+}
+
 export const useEditorStore = create<EditorStoreState>((set, get) => {
   function patch(
     worktreePath: string,
@@ -253,30 +281,44 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
     async save(worktreePath, path, text, force = false) {
       const file = find(worktreePath, path);
       if (!file) return "saved";
-      patch(worktreePath, path, { saving: true });
-      try {
-        const saved = await unwrap(
-          commands.writeFile(
-            worktreePath,
-            path,
+      if (heldWorktrees.has(worktreePath)) return "saved";
+      const saveKey = documentKey(worktreePath, path);
+      const task = (async (): Promise<SaveOutcome> => {
+        patch(worktreePath, path, { saving: true });
+        try {
+          const saved = await unwrap(
+            commands.writeFile(
+              worktreePath,
+              path,
+              text,
+              force ? null : file.hash,
+            ),
+          );
+          patch(worktreePath, path, {
             text,
-            force ? null : file.hash,
-          ),
-        );
-        patch(worktreePath, path, {
-          hash: saved.hash,
-          dirty: false,
-          saving: false,
-          conflict: false,
-        });
-        return "saved";
-      } catch (error) {
-        if (error instanceof IpcRequestError && error.kind === "fileChanged") {
-          patch(worktreePath, path, { saving: false, conflict: true });
-          return "conflict";
+            hash: saved.hash,
+            dirty: false,
+            saving: false,
+            conflict: false,
+          });
+          return "saved";
+        } catch (error) {
+          if (
+            error instanceof IpcRequestError &&
+            error.kind === "fileChanged"
+          ) {
+            patch(worktreePath, path, { saving: false, conflict: true });
+            return "conflict";
+          }
+          patch(worktreePath, path, { saving: false });
+          throw error;
         }
-        patch(worktreePath, path, { saving: false });
-        throw error;
+      })();
+      activeSaves.set(saveKey, task);
+      try {
+        return await task;
+      } finally {
+        if (activeSaves.get(saveKey) === task) activeSaves.delete(saveKey);
       }
     },
 

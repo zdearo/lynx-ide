@@ -41,9 +41,25 @@ export function readManifest(packageDir) {
   }
   const [file] = names;
   const manifest = JSON.parse(readFileSync(join(packageDir, file), "utf8"));
-  for (const field of ["version", "platform", "archive", "sha256", "size"]) {
+  for (const field of [
+    "version",
+    "platform",
+    "protocol",
+    "archive",
+    "sha256",
+    "size",
+  ]) {
     if (manifest[field] === undefined)
       throw new Error(`${file} has no ${field}`);
+  }
+  if (
+    !/^[a-z0-9-]+$/.test(manifest.platform) ||
+    !Number.isSafeInteger(manifest.protocol) ||
+    manifest.protocol < 1 ||
+    file !==
+      `browser-engine-manifest-${manifest.platform}-p${manifest.protocol}.json`
+  ) {
+    throw new Error(`${file} does not match its platform and protocol`);
   }
   if (!PLAIN_NAME.test(manifest.version)) {
     throw new Error(`version ${manifest.version} is not a plain name`);

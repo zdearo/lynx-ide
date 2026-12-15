@@ -2,6 +2,7 @@ mod output_coalescer;
 mod shell_resolution;
 pub(crate) mod ssh_workspace;
 mod terminal_error;
+mod terminal_view_lease;
 
 pub mod daemon_host;
 pub mod daemon_pty;

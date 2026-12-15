@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
@@ -12,11 +19,20 @@ import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { useBotsStore } from "@/bots/bots-store";
 import { CaretRightIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { WindowOwnerBadge } from "@/windows/WindowOwnerBadge";
+import { WindowMenu } from "@/windows/WindowMenu";
+import { ownerOfBot, windowContentFilter } from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
 
 const rowContent =
   "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left outline-none";
@@ -48,6 +64,12 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const previews = useBotPreviewStore((state) => state.previews);
   const loadPreviews = useBotPreviewStore((state) => state.load);
   const previewRevision = useBotPreviewStore((state) => state.revision);
+  const windows = useWindowStore((state) => state.windows);
+  const windowLabel = useWindowStore((state) => state.label);
+  const botFilter = useMemo(
+    () => windowContentFilter(windows, windowLabel).bots,
+    [windows, windowLabel],
+  );
   const botsForPreview = bots?.length
     ? JSON.stringify(bots.map(({ id }) => id).sort())
     : null;
@@ -88,6 +110,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
   // Bots of one team sit together; a bot with no team comes first.
   const sorted = bots
     ?.slice()
+    .filter((bot) => botFilter === null || botFilter.has(bot.id))
     .sort(
       (a, b) =>
         (a.team ?? "").localeCompare(b.team ?? "") ||
@@ -178,6 +201,18 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
                       bot={bot}
                       selected={selected}
                       onSelect={() => {
+                        const windowState = useWindowStore.getState();
+                        const owner = ownerOfBot(windowState.windows, bot.id);
+                        if (owner !== windowState.label) {
+                          void windowState
+                            .focus(owner)
+                            .catch((error: unknown) => {
+                              toast.error(copy.windows.showFailed, {
+                                description: errorMessage(error),
+                              });
+                            });
+                          return;
+                        }
                         if (!selected) setSearch(null);
                         select(bot.id);
                         onNavigate?.();
@@ -287,6 +322,9 @@ function BotRow({
   });
   const preview = live && (!saved || live.at >= saved.at) ? live : saved;
   const label = preview && previewText(preview);
+  const windows = useWindowStore((state) => state.windows);
+  const windowLabel = useWindowStore((state) => state.label);
+  const owner = ownerOfBot(windows, bot.id);
   const summary = label
     ? preview?.author === "user"
       ? text.you(label)
@@ -296,61 +334,73 @@ function BotRow({
       : null;
 
   return (
-    <div
-      className={cn(
-        // Draw one ring around the whole row only when the name button has focus.
-        "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md hover:bg-sidebar-accent has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
-        selected && "bg-sidebar-accent",
-      )}
-    >
-      <button
-        type="button"
-        aria-label={bot.name}
-        aria-describedby={[answering && statusId, bot.team && teamId, previewId]
-          .filter(Boolean)
-          .join(" ")}
-        aria-current={selected ? "true" : undefined}
-        onClick={onSelect}
-        className={cn(rowContent, "min-h-12")}
-      >
-        <BotAvatar
-          name={bot.name}
-          seed={bot.id}
-          color={bot.color}
-          size="md"
-          working={answering}
-        />
-        <span className="grid min-w-0 flex-1 gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 flex-1 truncate text-ui font-medium">
-              {bot.name}
-            </span>
-            {answering && (
-              <span id={statusId} className="sr-only">
-                {text.working}
-              </span>
-            )}
-            {bot.team && (
-              <span
-                id={teamId}
-                className="max-w-[40%] truncate text-meta text-muted-foreground"
-              >
-                {bot.team}
-              </span>
-            )}
-          </span>
-          <span
-            id={previewId}
-            className="min-h-4 truncate text-meta text-muted-foreground"
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          className={cn(
+            // Draw one ring around the whole row only when the name button has focus.
+            "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center rounded-md hover:bg-sidebar-accent has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring",
+            selected && "bg-sidebar-accent",
+          )}
+        >
+          <button
+            type="button"
+            aria-label={bot.name}
+            aria-describedby={[
+              answering && statusId,
+              bot.team && teamId,
+              previewId,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            aria-current={selected ? "true" : undefined}
+            onClick={onSelect}
+            className={cn(rowContent, "min-h-12")}
           >
-            {summary}
-          </span>
-        </span>
-      </button>
-      {actions && (
-        <div className="flex shrink-0 items-center pr-1.5">{actions}</div>
-      )}
-    </div>
+            <BotAvatar
+              name={bot.name}
+              seed={bot.id}
+              color={bot.color}
+              size="md"
+              working={answering}
+            />
+            <span className="grid min-w-0 flex-1 gap-0.5">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-ui font-medium">
+                  {bot.name}
+                </span>
+                {owner !== windowLabel && <WindowOwnerBadge owner={owner} />}
+                {answering && (
+                  <span id={statusId} className="sr-only">
+                    {text.working}
+                  </span>
+                )}
+                {bot.team && (
+                  <span
+                    id={teamId}
+                    className="max-w-[40%] truncate text-meta text-muted-foreground"
+                  >
+                    {bot.team}
+                  </span>
+                )}
+              </span>
+              <span
+                id={previewId}
+                className="min-h-4 truncate text-meta text-muted-foreground"
+              >
+                {summary}
+              </span>
+            </span>
+          </button>
+          {actions && (
+            <div className="flex shrink-0 items-center pr-1.5">{actions}</div>
+          )}
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-44">
+        <WindowMenu claim={{ kind: "bot", id: bot.id }} variant="context" />
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

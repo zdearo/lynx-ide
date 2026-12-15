@@ -579,8 +579,8 @@ export const commands = {
 	/**  Pushes the branch if the remote lacks it, then opens the pull request. */
 	createPullRequest: (worktreePath: string, request: CreatePullRequestRequest) => typedError<CreatedPullRequest, IpcError>(__TAURI_INVOKE("create_pull_request", { worktreePath, request })),
 	/**
-	 *  Watches this worktree, and stops watching the previous one. `None` only stops. The changed
-	 *  files are read here too and sent to the screen as they change.
+	 *  Watches this worktree for this window, replacing only that window's previous selection.
+	 *  `None` only stops. The changed files are read here too and sent to the window as they change.
 	 */
 	watchWorktree: (worktreePath: string | null) => typedError<{
 	worktreePath: string,
@@ -591,9 +591,9 @@ export const commands = {
 	git: boolean,
 } | null, IpcError>(__TAURI_INVOKE("watch_worktree", { worktreePath })),
 	/**
-	 *  Reads the changes of the worktree on screen again now, after the screen changed something on
-	 *  disk. A new version goes out even when the list is the same: a diff on screen may be stale.
-	 *  A worktree that is not on screen has nothing to read for, so it is a no-op.
+	 *  Reads the changes of the worktree this window watches again now, after the window changed
+	 *  something on disk. A new version goes out even when the list is the same: a diff on screen may
+	 *  be stale. A worktree this window is not watching has nothing to read for, so it is a no-op.
 	 */
 	refreshChanges: (worktreePath: string) => typedError<null, IpcError>(__TAURI_INVOKE("refresh_changes", { worktreePath })),
 	/**
@@ -650,6 +650,11 @@ export const commands = {
 } | null, IpcError>(__TAURI_INVOKE("team_turn_changes", { messageId })),
 	/**  The questions of a worktree's team, each with the state it shows now. */
 	teamQueries: (worktree: string) => typedError<QueryView[], IpcError>(__TAURI_INVOKE("team_queries", { worktree })),
+	windowSnapshot: () => typedError<WindowSnapshot, IpcError>(__TAURI_INVOKE("window_snapshot")),
+	windowMove: (claim: WindowClaim, targetLabel: string | null) => typedError<WindowSnapshot, IpcError>(__TAURI_INVOKE("window_move", { claim, targetLabel })),
+	windowFocus: (label: string) => typedError<null, IpcError>(__TAURI_INVOKE("window_focus", { label })),
+	windowReady: (label: string) => typedError<WindowSnapshot, IpcError>(__TAURI_INVOKE("window_ready", { label })),
+	windowRelease: (label: string) => typedError<WindowSnapshot, IpcError>(__TAURI_INVOKE("window_release", { label })),
 };
 
 /** Events */
@@ -673,6 +678,7 @@ export const events = {
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
+	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
 	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
 	terminalClosed: makeEvent<TerminalClosed>("terminal-closed"),
@@ -1895,7 +1901,11 @@ export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktr
 /**  A team value is malformed: a role, a text, a bot id, a worktree or a session id that is not valid. */
 "teamInvalid" | 
 /**  A team rule refuses the change, e.g. a cycle or two bots in a line. */
-"teamRefused" | "internal";
+"teamRefused" | 
+/**  The window label or argument is not a trusted app window. */
+"windowInvalid" | 
+/**  The window is no longer open or registered. */
+"windowNotFound" | "internal";
 
 /**  Whether a Jev key is saved. The key itself never leaves the backend. */
 export type JevStatus = {
@@ -2591,6 +2601,8 @@ export type TerminalSnapshot = {
 	/**  The size the session runs at: the screen takes it before replaying `data`, which was drawn for it. */
 	cols: number,
 	rows: number,
+	/**  The attachment generation this snapshot belongs to; set by the attach command. */
+	generation: number,
 };
 
 /**  The agent named its conversation, so the tab and the Team node show the new name. */
@@ -2809,9 +2821,28 @@ export type WebhookPayloadConfig = {
 
 export type WebhookScalar = { kind: "string"; value: string } | { kind: "number"; value: number | null } | { kind: "boolean"; value: boolean } | { kind: "null" };
 
+export type WindowClaim = {
+	kind: WindowClaimKind,
+	id: string,
+};
+
+export type WindowClaimKind = "workspace" | "project" | "worktree" | "terminal" | "bot";
+
+export type WindowInfo = {
+	label: string,
+	number: number,
+	claims: WindowClaim[],
+};
+
 export type WindowKind = "session" | "weekly" | "monthly" | 
 /**  A window of a length Lynx does not name; the minutes still say how long it is. */
 "other";
+
+/**  Both the command result and the `lynx-windows-changed` event payload. */
+export type WindowSnapshot = {
+	label: string,
+	windows: WindowInfo[],
+};
 
 /**  One worker of the thread, with the state it shows. Its output and its reports are not part of it. */
 export type WorkerProgress = {

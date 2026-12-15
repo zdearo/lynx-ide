@@ -399,7 +399,7 @@ jobs:
         run: |
           app=$(grep -oE 'PROTOCOL_VERSION: u32 = [0-9]+' src-tauri/crates/browser-protocol/src/message.rs | grep -oE '[0-9]+$')
           for platform in linux-x64 windows-x64; do
-            engine=$(curl -fsS "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-$platform.json" | jq -r .protocol)
+            engine=$(curl -fsS "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-$platform-p$app.json" | jq -r .protocol)
             if [ "$engine" != "$app" ]; then
               echo "the $platform engine speaks protocol $engine, but this app speaks $app: publish the engine first"
               exit 1

@@ -90,6 +90,10 @@ impl TauriEventSink {
         browser: Option<Arc<BrowserService>>,
         channels: Arc<OutputChannels>,
     ) -> Self {
+        let closing = Arc::clone(&channels);
+        crate::windows::on_window_closed(move |label: &str| {
+            closing.release_window(label);
+        });
         Self {
             app,
             browser,
@@ -138,6 +142,7 @@ impl TerminalEventSink for TauriEventSink {
     }
 
     fn closed(&self, id: &str) {
+        self.channels.detach_session(id);
         if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {
             wakes.closed(id);
         }

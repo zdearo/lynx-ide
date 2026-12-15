@@ -1,4 +1,5 @@
-//! Watches the selected worktree, so the interface reads files again as agents write them.
+//! Watches the worktrees selected by each window, so the interface reads files again as agents
+//! write them.
 
 pub mod watch_commands;
 mod watch_state;

@@ -1,7 +1,22 @@
-import { lazy, Suspense, useCallback, useEffect } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
-import { commands, events } from "@/bindings";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+
+import {
+  commands,
+  events,
+  type WorktreeChanged,
+  type WorktreeChangesChanged,
+} from "@/bindings";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useBrowserRegistrySync } from "@/browser/registry/browser-registry-store";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
@@ -13,6 +28,7 @@ import { useBotsStore } from "@/bots/bots-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
+import { isMockBackend } from "@/dev/mock-mode";
 import { useExplorerStore } from "@/files/explorer-store";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { Toaster } from "@/components/ui/sonner";
@@ -27,6 +43,7 @@ import { useTerminalStore } from "@/terminal/terminal-store";
 import { TerminalWorkspace } from "@/terminal/TerminalWorkspace";
 import { StatusBar } from "@/status-bar/StatusBar";
 import { copy } from "@/ui-copy";
+import { windowScopeCopy } from "@/ui-copy/window-scope";
 import { notifyAgentStatus } from "@/notifications/notify-agent-status";
 import { notifyUpdate } from "@/updates/notify-update";
 import { useUpdateStore } from "@/updates/update-store";
@@ -41,10 +58,32 @@ import {
   NavigationSidebar,
 } from "@/navigation/NavigationSidebar";
 import { useNavigationStore } from "@/navigation/navigation-store";
-import { useQuitGuard } from "@/quit-guard";
+import { closeSecondaryWindow, useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
+import { claimsOfWindow } from "@/windows/window-ownership";
+import { WorkWindowContent } from "@/windows/WorkWindowContent";
+import { WindowStartupError } from "@/windows/WindowStartupError";
+import { workWindowContent } from "@/windows/work-window-content";
+import { startWindowFocusTracking } from "@/windows/window-focus";
+import { startWindow } from "@/windows/window-startup";
+import {
+  isMainWindowLabel,
+  MAIN_WINDOW_LABEL,
+} from "@/windows/window-identity";
+import { useWindowStore } from "@/windows/window-store";
 
 const REFRESH_ON_FOCUS_MS = 2000;
+
+/** The real window target for window-scoped events; null in the single-window mock or outside Tauri. */
+function currentWebviewTarget() {
+  if (isMockBackend()) return null;
+  try {
+    return getCurrentWebviewWindow();
+  } catch {
+    return null;
+  }
+}
+
 const RemoteHostWorkspace = lazy(() =>
   import("@/remote/RemoteHostWorkspace").then((module) => ({
     default: module.RemoteHostWorkspace,
@@ -64,13 +103,29 @@ function App() {
   const selectedWorktreePath = useWorkspaceStore(
     (state) => state.selectedWorktreePath,
   );
-  useWorktreeWatch(selectedWorktreePath);
   const wide = useMediaQuery(WIDE_LAYOUT_QUERY);
   const configLoaded = useConfigStore((state) => state.snapshot !== null);
   const configError = useConfigStore((state) => state.loadError);
   const panelCollapsed = useNavigationStore((state) => state.panelCollapsed);
   const drawerOpen = useNavigationStore((state) => state.drawerOpen);
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
+  const windowLabel = useWindowStore((state) => state.label);
+  const windows = useWindowStore((state) => state.windows);
+  const bootstrapped = useWindowStore((state) => state.bootstrapped);
+  const windowReady = useWindowStore((state) => state.ready);
+  const secondary = !isMainWindowLabel(windowLabel);
+  const claims = useMemo(
+    () => (secondary ? claimsOfWindow(windows, windowLabel) : []),
+    [secondary, windows, windowLabel],
+  );
+  const content = useMemo(
+    () => (secondary ? workWindowContent(claims) : null),
+    [secondary, claims],
+  );
+  const hadClaims = useRef(false);
+  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  useWorktreeWatch(secondary && !windowReady ? null : selectedWorktreePath);
 
   const toggleSidebar = useCallback(() => {
     const navigation = useNavigationStore.getState();
@@ -102,10 +157,19 @@ function App() {
   useEffect(() => watchTeam(), []);
 
   useEffect(() => {
-    Promise.all([
-      useWorkspaceStore.getState().load(),
-      useTerminalStore.getState().load(),
-      useConfigStore.getState().load(),
+    const label = useWindowStore.getState().label;
+    const stopFocusTracking = startWindowFocusTracking(label);
+    if (label !== MAIN_WINDOW_LABEL) {
+      // A secondary window starts on the content it owns, not on whatever view the last window used.
+      const navigation = useNavigationStore.getState();
+      if (navigation.settingsOpen) navigation.closeSettings();
+      useNavigationStore.setState({
+        activeView: "projects",
+        panelCollapsed: false,
+        drawerOpen: false,
+      });
+    }
+    void Promise.all([
       useAgentCatalogStore.getState().load(),
       useUpdateStore.getState().load(),
       useChatGptAuthStore.getState().load(),
@@ -143,17 +207,38 @@ function App() {
       },
     );
 
-    // An agent or another program wrote files in the worktree on screen.
-    const unlistenWorktree = events.worktreeChanged.listen(({ payload }) => {
+    // The watcher targets each window, so a secondary window hears only about its own worktree.
+    // The mock is single-window and keeps the global listeners, filtered to the active path.
+    const webview = currentWebviewTarget();
+    const onWorktreeChanged = ({ payload }: { payload: WorktreeChanged }) => {
+      if (
+        payload.worktreePath !==
+        useWorkspaceStore.getState().selectedWorktreePath
+      )
+        return;
       applyWorktreeChange(payload);
-    });
+    };
+    const onChangesChanged = ({
+      payload,
+    }: {
+      payload: WorktreeChangesChanged;
+    }) => {
+      if (
+        payload.worktreePath !==
+        useWorkspaceStore.getState().selectedWorktreePath
+      )
+        return;
+      applyChangesVersion(payload);
+    };
+    // An agent or another program wrote files in the worktree on screen.
+    const unlistenWorktree = webview
+      ? events.worktreeChanged(webview).listen(onWorktreeChanged)
+      : events.worktreeChanged.listen(onWorktreeChanged);
 
     // The changed files of the worktree on screen, as the backend reads them.
-    const unlistenChanges = events.worktreeChangesChanged.listen(
-      ({ payload }) => {
-        applyChangesVersion(payload);
-      },
-    );
+    const unlistenChanges = webview
+      ? events.worktreeChangesChanged(webview).listen(onChangesChanged)
+      : events.worktreeChangesChanged.listen(onChangesChanged);
 
     // An agent made a worktree: the sidebar lists it only once the screen reads the project again.
     const unlistenWorktreeCreated = events.worktreeCreated.listen(
@@ -273,6 +358,7 @@ function App() {
     window.addEventListener("focus", refreshOnFocus);
 
     return () => {
+      stopFocusTracking();
       window.removeEventListener("focus", refreshOnFocus);
       void unlistenExit.then((unlisten) => unlisten());
       void unlistenCreated.then((unlisten) => unlisten());
@@ -299,14 +385,109 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    void startWindow({
+      bootstrap: () => useWindowStore.getState().bootstrap(),
+      loadWorkspace: () => useWorkspaceStore.getState().load(),
+      loadConfig: async () => {
+        await useConfigStore.getState().load();
+        if (!useConfigStore.getState().snapshot) {
+          throw new Error(
+            useConfigStore.getState().loadError ??
+              windowScopeCopy.startupConfigFailed,
+          );
+        }
+      },
+      loadTerminal: () => useTerminalStore.getState().load(),
+      markReady: () => useWindowStore.getState().markReady(),
+    }).catch((error: unknown) => {
+      if (!cancelled) setStartupError(errorMessage(error));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [startupAttempt]);
+
+  const retryStartup = useCallback(() => {
+    setStartupError(null);
+    useWindowStore.setState({ error: null });
+    setStartupAttempt((attempt) => attempt + 1);
+  }, []);
+
+  // Returning the last claim to another window leaves this secondary window empty: it closes.
+  useEffect(() => {
+    if (!secondary) return;
+    if (claims.length > 0) {
+      hadClaims.current = true;
+      return;
+    }
+    if (!windowReady || !hadClaims.current) return;
+    hadClaims.current = false;
+    void closeSecondaryWindow(windowLabel);
+  }, [secondary, windowReady, claims.length, windowLabel]);
+
   const panelVisible = wide && !panelCollapsed && !browsersOpen;
+  // A startup failure is visible and retryable; until bootstrap succeeds nothing is rendered.
+  if (startupError) {
+    return <WindowStartupError message={startupError} onRetry={retryStartup} />;
+  }
   // Settings decide how terminals look and behave, so nothing renders before the first snapshot.
   if (!configLoaded) {
     return configError ? <ConfigLoadError message={configError} /> : null;
   }
+  if (!bootstrapped) return null;
+  if (secondary && !windowReady) return null;
+
+  const workspaceFrame = (
+    <WorkspaceFrame
+      wide={wide}
+      panelVisible={panelVisible}
+      drawerOpen={drawerOpen}
+      setDrawerOpen={setDrawerOpen}
+      remoteOpen={remoteOpen}
+      browsersOpen={browsersOpen}
+      toggleSidebar={toggleSidebar}
+    />
+  );
 
   return (
     <TooltipProvider delayDuration={400}>
+      {secondary ? (
+        <div className="h-full bg-background text-foreground">
+          <WorkWindowContent
+            claims={claims}
+            workspace={content?.hasWorkspace ? workspaceFrame : undefined}
+          />
+        </div>
+      ) : (
+        workspaceFrame
+      )}
+      <DialogHost />
+      <Toaster position="bottom-right" />
+    </TooltipProvider>
+  );
+}
+
+function WorkspaceFrame({
+  wide,
+  panelVisible,
+  drawerOpen,
+  setDrawerOpen,
+  remoteOpen,
+  browsersOpen,
+  toggleSidebar,
+}: {
+  wide: boolean;
+  panelVisible: boolean;
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+  remoteOpen: boolean;
+  browsersOpen: boolean;
+  toggleSidebar: () => void;
+}) {
+  return (
+    <>
       <div className="flex h-full bg-background text-foreground">
         <div className="flex shrink-0 max-[580px]:hidden">
           <NavigationRail
@@ -373,10 +554,7 @@ function App() {
           </SheetContent>
         </Sheet>
       )}
-
-      <DialogHost />
-      <Toaster position="bottom-right" />
-    </TooltipProvider>
+    </>
   );
 }
 

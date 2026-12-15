@@ -57,9 +57,10 @@ fn refusal(error: CommandError) -> AppError {
     })
 }
 
-/// MCP commands answer held calls and set rules, so only the main window may call them.
-fn main_window(window: &WebviewWindow) -> Result<(), IpcError> {
-    if window.label() == "main" {
+/// MCP commands answer held calls and set rules, so only a Lynx app window may call them.
+/// Browser windows stay refused.
+fn app_window(window: &WebviewWindow) -> Result<(), IpcError> {
+    if crate::windows::is_app_window(window.label()) {
         Ok(())
     } else {
         Err(AppError::ChangeRefused("Open the bot in Lynx to manage its MCP servers.").into())
@@ -74,7 +75,7 @@ pub async fn bots_mcp_rules(
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
 ) -> Result<Vec<ServerRule>, IpcError> {
-    main_window(&window)?;
+    app_window(&window)?;
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || server_rules(&policy, &root.0, &bot).map_err(refusal)).await
@@ -93,7 +94,7 @@ pub async fn bots_mcp_set_rule(
     mode: RuleMode,
     tools: Vec<String>,
 ) -> Result<Vec<ServerRule>, IpcError> {
-    main_window(&window)?;
+    app_window(&window)?;
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
@@ -112,7 +113,7 @@ pub async fn bots_mcp_pending(
     bot: String,
     conversation: ConversationRef,
 ) -> Result<Vec<PendingView>, IpcError> {
-    main_window(&window)?;
+    app_window(&window)?;
     let gate = Arc::clone(gate.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
@@ -151,7 +152,7 @@ pub async fn bots_mcp_answer(
     root: State<'_, Arc<BotsRoot>>,
     answer: McpAnswer,
 ) -> Result<(), IpcError> {
-    main_window(&window)?;
+    app_window(&window)?;
     let McpAnswer {
         bot,
         conversation,

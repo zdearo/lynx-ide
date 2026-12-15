@@ -94,6 +94,8 @@ pub enum AppError {
     Bot(#[from] crate::bots::bot_folder::BotError),
     #[error(transparent)]
     Team(#[from] TeamError),
+    #[error(transparent)]
+    Window(#[from] crate::windows::WindowError),
     #[error("{message}")]
     RemoteWorktree { kind: IpcErrorKind, message: String },
     #[error("background task failed: {0}")]
@@ -191,6 +193,10 @@ pub enum IpcErrorKind {
     TeamInvalid,
     /// A team rule refuses the change, e.g. a cycle or two bots in a line.
     TeamRefused,
+    /// The window label or argument is not a trusted app window.
+    WindowInvalid,
+    /// The window is no longer open or registered.
+    WindowNotFound,
     Internal,
 }
 
@@ -291,6 +297,15 @@ impl From<AppError> for IpcError {
                 _ => IpcErrorKind::TeamRefused,
             },
             AppError::RemoteWorktree { kind, .. } => *kind,
+            AppError::Window(error) => match error {
+                crate::windows::WindowError::WindowNotFound(_) => IpcErrorKind::WindowNotFound,
+                crate::windows::WindowError::UntrustedWindow(_)
+                | crate::windows::WindowError::InvalidClaim(_)
+                | crate::windows::WindowError::InvalidArgument(_)
+                | crate::windows::WindowError::Unauthorized(_) => IpcErrorKind::WindowInvalid,
+                crate::windows::WindowError::Host(_) => IpcErrorKind::Internal,
+                crate::windows::WindowError::Database(_) => IpcErrorKind::Storage,
+            },
             AppError::TaskFailed(_) => IpcErrorKind::Internal,
         };
         Self {

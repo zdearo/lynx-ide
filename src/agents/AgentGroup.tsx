@@ -9,8 +9,14 @@ import {
 } from "@phosphor-icons/react";
 import { CaretRightIcon } from "@/components/icons/line-icons";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
 import { splitAgentBadges } from "@/agents/agent-badges";
 import { copy } from "@/ui-copy";
+import { WindowClaimOwnerBadge, WindowMenu } from "@/windows/WindowMenu";
 
 export interface AgentItem {
   id: string;
@@ -109,17 +115,26 @@ export function AgentGroup({
 
 /** One agent in the collapsed group: its status, then its glyph. */
 function AgentBadge({ agent }: { agent: AgentItem }) {
+  const claim = { kind: "terminal" as const, id: agent.id };
   return (
-    <span
-      aria-hidden
-      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-foreground/10 px-1.5"
-    >
-      <AgentStatusIcon agent={agent} />
-      <AgentBrandIcon
-        data-icon="agent"
-        harness={agent.harness}
-        className="size-3 shrink-0 text-agent"
-      />
-    </span>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <span
+          aria-hidden
+          className="inline-flex h-5 shrink-0 items-center gap-1 rounded-md bg-foreground/10 px-1.5"
+        >
+          <AgentStatusIcon agent={agent} />
+          <AgentBrandIcon
+            data-icon="agent"
+            harness={agent.harness}
+            className="size-3 shrink-0 text-agent"
+          />
+          <WindowClaimOwnerBadge claim={claim} />
+        </span>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-44">
+        <WindowMenu claim={claim} variant="context" />
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }

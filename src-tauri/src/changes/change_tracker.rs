@@ -1,6 +1,7 @@
-//! The changed files of the worktree on screen, kept by the backend. Each change makes a new
+//! The changed files of watched worktrees, kept by the backend. Each change makes a new
 //! version, which is sent to the screen; the screen never decides when to read again.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -29,38 +30,49 @@ pub struct WorktreeChangesChanged {
 
 pub type ChangesSink = Arc<dyn Fn(WorktreeChangesChanged) + Send + Sync>;
 
-/// The app's version sequence, shared by every watch. A retired watch cannot issue another version.
+/// The app's version sequence, shared by every watch. Each watch has its own lifetime: stopping
+/// one does not retire another.
 #[derive(Clone, Default)]
 pub struct ChangeVersions(Arc<Mutex<VersionClock>>);
 
 #[derive(Default)]
 struct VersionClock {
-    watch: u64,
     version: u32,
 }
 
+/// One watch's lifetime. Retiring it stops late reads from that tracker without touching others.
+#[derive(Clone)]
+pub struct WatchToken(Arc<AtomicBool>);
+
+impl WatchToken {
+    fn active(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 impl ChangeVersions {
-    pub fn retire(&self) {
-        self.start();
+    fn start(&self) -> WatchToken {
+        WatchToken(Arc::new(AtomicBool::new(true)))
     }
 
-    fn start(&self) -> u64 {
+    fn current(&self, watch: &WatchToken) -> bool {
+        watch.active()
+    }
+
+    fn next(&self, watch: &WatchToken) -> Option<u32> {
+        if !self.current(watch) {
+            return None;
+        }
         let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        clock.watch += 1;
-        clock.watch
-    }
-
-    fn current(&self, watch: u64) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).watch == watch
-    }
-
-    fn next(&self, watch: u64) -> Option<u32> {
-        let mut clock = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if clock.watch != watch {
+        if !self.current(watch) {
             return None;
         }
         clock.version += 1;
         Some(clock.version)
+    }
+
+    pub fn retire(&self, watch: &WatchToken) {
+        watch.0.store(false, Ordering::Release);
     }
 }
 
@@ -69,6 +81,7 @@ struct Latest {
     version: u32,
     files: Vec<ChangedFile>,
     head: Option<String>,
+    git: bool,
 }
 
 /// Reads one worktree's changes, and sends a new version when they differ from the last one.
@@ -80,7 +93,7 @@ pub struct ChangeTracker {
     sink: ChangesSink,
     latest: Mutex<Latest>,
     versions: ChangeVersions,
-    watch: u64,
+    watch: WatchToken,
 }
 
 impl ChangeTracker {
@@ -102,6 +115,23 @@ impl ChangeTracker {
         }
     }
 
+    /// Stops this tracker from issuing any more versions. Other trackers keep running.
+    pub fn retire(&self) {
+        self.versions.retire(&self.watch);
+    }
+
+    /// The newest version already read, for a screen that joins a worktree already watched.
+    /// It neither reads Git nor sends an event.
+    pub fn latest_change(&self) -> Option<WorktreeChangesChanged> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        (latest.version > 0).then(|| WorktreeChangesChanged {
+            worktree_path: self.reported.clone(),
+            version: latest.version,
+            files: latest.files.clone(),
+            git: latest.git,
+        })
+    }
+
     /// Reads Git again and returns the new version when something changed. `content_may_differ`
     /// says files may have changed on disk: a changed file's content can differ while the list
     /// stays the same, so that is a change too.
@@ -118,7 +148,7 @@ impl ChangeTracker {
         git_may_differ: bool,
     ) -> Result<Option<WorktreeChangesChanged>, AppError> {
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        if !self.versions.current(self.watch) {
+        if !self.versions.current(&self.watch) {
             return Ok(None);
         }
         let (files, head) = (self.read_change)()?;
@@ -126,12 +156,13 @@ impl ChangeTracker {
         if latest.version > 0 && !content_may_differ && !git && files == latest.files {
             return Ok(None);
         }
-        // A timer or explicit refresh can still hold the old tracker while the new watch starts.
-        let Some(version) = self.versions.next(self.watch) else {
+        // A timer or explicit refresh can still hold the old tracker while its watch is stopped.
+        let Some(version) = self.versions.next(&self.watch) else {
             return Ok(None);
         };
         latest.version = version;
         latest.head = head;
+        latest.git = git;
         latest.files = files.clone();
         Ok(Some(WorktreeChangesChanged {
             worktree_path: self.reported.clone(),
@@ -269,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn latest_change_returns_the_last_version_without_reading_or_emitting() {
+        let repo = TestRepository::new();
+        fs::write(repo.path.join("a.txt"), "x\n").expect("write");
+        let (tracker, seen) = tracker_of(&repo.path);
+
+        assert!(tracker.latest_change().is_none());
+        tracker.publish(false).expect("first");
+        fs::write(repo.path.join("b.txt"), "y\n").expect("write");
+
+        let latest = tracker.latest_change().expect("latest");
+        assert_eq!(latest.version, 1);
+        assert_eq!(latest.files.len(), 1);
+        assert_eq!(seen.lock().expect("seen").len(), 1);
+    }
+
+    #[test]
     fn without_a_watch_every_timer_read_is_a_version_even_when_nothing_changed() {
         let repo = TestRepository::new();
         let (tracker, seen) = tracker_of(&repo.path);
@@ -308,6 +355,44 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_worktrees_have_independent_trackers_and_versions() {
+        let a = TestRepository::new();
+        let b = TestRepository::new();
+        let versions = ChangeVersions::default();
+        let seen = Arc::<Mutex<Vec<WorktreeChangesChanged>>>::default();
+        let sink: ChangesSink = {
+            let seen = Arc::clone(&seen);
+            Arc::new(move |change| seen.lock().expect("seen").push(change))
+        };
+        let watch = |root: &Path, reported: &str| {
+            ChangeTracker::new(
+                reported.to_owned(),
+                Arc::clone(&sink),
+                versions.clone(),
+                local_reader(root),
+            )
+        };
+
+        let first = watch(&a.path, "/a");
+        let second = watch(&b.path, "/b");
+        first.publish(false).expect("A");
+        second.publish(false).expect("B");
+
+        first.retire();
+        second.publish(true).expect("B still active");
+        first.publish(true).expect("A retired");
+        second.retire();
+        second.publish(true).expect("B retired");
+
+        let seen = seen.lock().expect("seen");
+        let revisions: Vec<_> = seen
+            .iter()
+            .map(|change| (change.worktree_path.as_str(), change.version))
+            .collect();
+        assert_eq!(revisions, [("/a", 1), ("/b", 2), ("/b", 3)]);
+    }
+
+    #[test]
     fn returning_to_a_worktree_keeps_versions_newer_and_retires_old_trackers() {
         let a = TestRepository::new();
         let b = TestRepository::new();
@@ -331,13 +416,15 @@ mod tests {
         first_a.publish(true).expect("A edited");
         let old_b = watch(&b.path, "/b");
         old_b.publish(false).expect("B");
+        first_a.retire();
+        old_b.retire();
         fs::write(a.path.join("new-on-a.txt"), "x\n").expect("write while away");
         let returned_a = watch(&a.path, "/a");
         returned_a.publish(false).expect("return to A");
 
         first_a.publish(true).expect("late A timer");
         old_b.publish(true).expect("late B timer");
-        versions.retire();
+        returned_a.retire();
         returned_a.publish(true).expect("timer after stop");
 
         let seen = seen.lock().expect("seen");

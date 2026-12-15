@@ -2,7 +2,7 @@
   "name": "lynx-ide",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.9.18",
+  "version": "0.10.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
     "browser:engine": "bun scripts/browser-engine.mjs",
     "bindings": "cargo test --manifest-path src-tauri/Cargo.toml write_bindings -- --ignored",
     "e2e": "node e2e/ui-smoke.mjs",
+    "e2e:windows": "node e2e/real/multi-window.mjs",
     "e2e:real": "node e2e/real/smoke.mjs",
     "e2e:parity": "node e2e/real/parity.mjs",
     "bench": "node scripts/bench.mjs",

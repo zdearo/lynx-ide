@@ -48,10 +48,10 @@ export function BotTriggerActivity({
     try {
       await store.loadThreads(botId);
       const current = useBotsStore.getState();
-      if (current.selectedId !== botId) return;
       if (!current.threadsByBot[botId]?.some((row) => row.id === thread))
         throw new Error(text.activityOpenError);
-      store.selectThread(botId, thread);
+      if (current.selectedId !== botId) current.select(botId);
+      current.selectThread(botId, thread);
       onOpenConversation?.();
     } catch {
       toast.error(text.activityOpenError);

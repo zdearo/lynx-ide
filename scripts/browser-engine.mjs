@@ -314,7 +314,7 @@ async function bundle(cefDir, host, version, protocol) {
   };
   const manifestPath = join(
     out,
-    `browser-engine-manifest-${enginePlatform}.json`,
+    `browser-engine-manifest-${enginePlatform}-p${protocol}.json`,
   );
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
   await rm(stage, { recursive: true, force: true });

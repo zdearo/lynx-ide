@@ -376,6 +376,25 @@ const MIGRATIONS: &[&str] = &[
      ) WITHOUT ROWID;",
     REMOTE_REGISTRY,
     TEAM_WORK_HISTORY,
+    // Native work windows, their geometry and the claims each one owns.
+    "CREATE TABLE app_windows (
+         label        TEXT PRIMARY KEY,
+         number       INTEGER NOT NULL UNIQUE,
+         parent_label TEXT REFERENCES app_windows(label) ON DELETE SET NULL,
+         x            INTEGER,
+         y            INTEGER,
+         width        INTEGER CHECK (width IS NULL OR width > 0),
+         height       INTEGER CHECK (height IS NULL OR height > 0),
+         created_at   INTEGER NOT NULL,
+         CHECK ((label = 'main' AND number = 1) OR (label <> 'main' AND number >= 2))
+     );
+     CREATE TABLE window_claims (
+         kind  TEXT NOT NULL CHECK (kind IN ('workspace', 'project', 'worktree', 'terminal', 'bot')),
+         id    TEXT NOT NULL CHECK (id <> ''),
+         label TEXT NOT NULL REFERENCES app_windows(label) ON DELETE CASCADE,
+         PRIMARY KEY (kind, id)
+     );
+     CREATE INDEX window_claims_label ON window_claims (label);",
     // Persistent logical browser instances and their multi-tab layout. Stable string ids are kept
     // apart from the live engine PageId; no secrets, cookies, page content or agent access are stored.
     "CREATE TABLE browser_instances (
@@ -595,6 +614,34 @@ mod tests {
             assert_eq!(counts, (host_count, history_count));
             assert_eq!(version(&connection), MIGRATIONS.len() as u32);
         }
+    }
+
+    #[test]
+    fn browser_upgrade_preserves_stable_window_claims() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().take(25).enumerate() {
+            apply(&mut connection, index as u32 + 1, sql).expect("stable migration");
+        }
+        connection
+            .execute_batch(
+                "INSERT INTO app_windows (label, number, created_at) VALUES ('main', 1, 0);
+                 INSERT INTO window_claims (kind, id, label) VALUES ('worktree', '/repo', 'main');",
+            )
+            .expect("persist stable window state");
+
+        migrate(&mut connection).expect("upgrade from 0.9.19");
+        migrate(&mut connection).expect("reopen upgraded database");
+        let saved: (u32, u32) = connection
+            .query_row(
+                "SELECT (SELECT count(*) FROM window_claims WHERE id = '/repo'),
+                        (SELECT count(*) FROM sqlite_master
+                         WHERE type = 'table' AND name IN ('browser_instances', 'browser_tabs', 'browser_history'))",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("preserve windows and add browser tables");
+        assert_eq!(saved, (1, 3));
+        assert_eq!(version(&connection), 27);
     }
 
     #[test]

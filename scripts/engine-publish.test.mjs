@@ -13,7 +13,7 @@ import {
 } from "./engine-publish.mjs";
 
 const ARCHIVE = "lynx-browser-engine-linux-x64-154.0.34-p2.tar.gz";
-const MANIFEST = "browser-engine-manifest-linux-x64.json";
+const MANIFEST = "browser-engine-manifest-linux-x64-p2.json";
 const CONTENT = "engine bytes";
 
 let packageDir;
@@ -59,10 +59,15 @@ describe("readManifest", () => {
     expect(() => readManifest(packageDir)).toThrow(/found 0/);
     writePackage(manifestFor());
     writeFileSync(
-      join(packageDir, "browser-engine-manifest-windows-x64.json"),
+      join(packageDir, "browser-engine-manifest-windows-x64-p2.json"),
       "{}",
     );
     expect(() => readManifest(packageDir)).toThrow(/found 2/);
+  });
+
+  it("refuses to publish a protocol through another protocol's manifest", () => {
+    writePackage(manifestFor(ARCHIVE, { protocol: 4 }));
+    expect(() => readManifest(packageDir)).toThrow(/platform and protocol/);
   });
 
   it("refuses an archive name that is not a plain file name", () => {

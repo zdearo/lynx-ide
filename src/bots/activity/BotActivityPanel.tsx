@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import {
   commands,
   events,
+  type BotSummary,
+  type ChannelSummary,
   type ChatMessage,
   type RunningCommand,
 } from "@/bindings";
@@ -30,16 +32,23 @@ export function BotActivityPanel({
   toolApprovals,
   onReveal,
   onToolApproval,
+  bot: subjectBot,
+  channel: subjectChannel,
 }: {
   thread: string;
   decisions: readonly ChatMessage[];
   toolApprovals: readonly McpApprovalView[];
   onReveal: () => void;
   onToolApproval: (id: string) => void;
+  /** Explicit subjects for a detached bot pane, instead of the window's picked bot or channel. */
+  bot?: BotSummary | null;
+  channel?: ChannelSummary | null;
 }) {
-  const bot = useBotsStore(selectedBotOf);
-  const channel = useBotsStore(selectedChannelOf);
+  const pickedBot = useBotsStore(selectedBotOf);
+  const pickedChannel = useBotsStore(selectedChannelOf);
   const bots = useBotsStore((state) => state.bots);
+  const bot = subjectBot === undefined ? pickedBot : subjectBot;
+  const channel = subjectChannel === undefined ? pickedChannel : subjectChannel;
   return (
     <div className="h-full min-h-0 overflow-y-auto">
       <DecisionInbox

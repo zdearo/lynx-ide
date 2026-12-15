@@ -101,6 +101,15 @@ function saveLastThreads(threads: Record<string, string>) {
   }
 }
 
+/** Another window picked a thread; this one follows the same conversation. */
+function syncLastThreads(raw: string | null) {
+  try {
+    useBotsStore.setState({ selectedThreadByBot: parseLastThreads(raw) });
+  } catch {
+    // A corrupted value keeps the last valid thread.
+  }
+}
+
 /** The bot that is picked, or null. Returns the list's own object, so selecting it does not re-render. */
 export function selectedBotOf(
   state: Pick<BotsState, "bots" | "selectedId">,
@@ -257,3 +266,9 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     await get().loadChannels();
   },
 }));
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === LAST_THREAD_KEY) syncLastThreads(event.newValue);
+  });
+}

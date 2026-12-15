@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.19
+
+### pt
+
+Seu trabalho em múltiplas janelas
+
+#### Novidades
+
+- Abra workspaces, projetos, worktrees, bots e terminais do Team em janelas separadas, sem reiniciar o terminal ao mover.
+- Mova o conteúdo para uma janela que já está aberta ou traga-o de volta à principal.
+- Ao reabrir o Lynx, as janelas lembram sua posição, tamanho e o conteúdo que estava em cada uma.
+
+#### Correções
+
+- Corrigida uma falha de compilação no Windows no código que verifica gatilhos de bots.
+
+### en
+
+Your work across multiple windows
+
+#### Added
+
+- Open workspaces, projects, worktrees, bots and Team terminals in separate windows without restarting a terminal when moving it.
+- Move content to an already open window or bring it back to the main window.
+- When Lynx restarts, windows remember their position, size and assigned content.
+
+#### Fixed
+
+- Fixed a Windows build failure in the code that scans bot triggers.
+
 ## 0.9.18
 
 ### pt

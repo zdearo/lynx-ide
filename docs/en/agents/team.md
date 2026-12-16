@@ -25,7 +25,9 @@ A member without an orchestrator has no task: it only talks with the members it 
 
 New Claude Code sessions managed by Lynx can receive a factual summary: project, worktree, current branch, host type, Team/node when applicable, and the Lynx skill when detected. The existing installed Lynx `SessionStart` hook attaches it without sending a chat message or replacing `CLAUDE.md` or `AGENTS.md`. This does not grant permissions, and attaching to a running terminal does not send it again. Codex, OpenCode and OMP are not enabled for native Lynx startup context here.
 
-**Agent settings → Startup role** lets you review, create or select instructions kept in `.lynx/roles/<role-id>/ROLE.md` in the Team's worktree. Several nodes can choose the same profile. Selecting it approves the reviewed content for that node. If a branch change or an external edit changes the file, review and save again before starting that agent. Saving doesn’t restart an existing session. Repository-wide files and provider settings remain unchanged.
+In **Agent settings → Startup role**, a new role needs a display name, its instructions and a scope. **Global** is available across projects on this Lynx installation. **This project** is available in all worktrees of the project shown in Projects, including linked SSH worktrees. A name is unique within its scope; renaming doesn’t change which nodes use the role. These roles are stored by Lynx and don’t write files in the repository.
+
+Existing `.lynx/roles/<role-id>/ROLE.md` files appear under **This worktree**. They stay independent of the catalog and aren’t imported into it. Approve the displayed instructions before first use. If the instructions on an assigned role change, review them again before a new session. Saving doesn’t restart a running terminal or change provider settings.
 
 ## Read the map
 

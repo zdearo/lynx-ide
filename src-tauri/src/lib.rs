@@ -481,6 +481,7 @@ pub fn run() {
                 Some(daemon),
                 Some(Arc::clone(&terminal_database)),
             );
+            terminals.enable_startup_role_catalog(app.state::<WorkspaceService>().inner().clone());
             terminals.enable_startup_skill_lookup(app.state::<HookTargets>().inner().clone());
             terminals.enable_remote_workspaces(Arc::clone(
                 app.state::<Arc<remote::RemoteState>>().inner(),

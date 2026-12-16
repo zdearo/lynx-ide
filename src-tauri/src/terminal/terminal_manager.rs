@@ -6,7 +6,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::workspace::worktree_target::WorktreeTarget;
+use crate::team::role_catalog::{RoleScope, TeamRoleProfile, managed_id};
+use crate::workspace::{workspace_service::WorkspaceService, worktree_target::WorktreeTarget};
 use lynx_core::agents::startup_context::{self, RoleContext, StartupContext};
 use lynx_pty_daemon::message::PendingEvent;
 
@@ -53,6 +54,7 @@ struct Inner {
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
     remote: OnceLock<Arc<RemoteState>>,
+    workspace: OnceLock<WorkspaceService>,
     /// Serialize create/reconnect/close and exit for the same SSH transport ID.
     ssh_lifecycle: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
     codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
@@ -94,6 +96,7 @@ impl TerminalManager {
                 sink,
                 hooks,
                 remote: OnceLock::new(),
+                workspace: OnceLock::new(),
                 ssh_lifecycle: Mutex::new(BTreeMap::new()),
                 codex_runtime,
                 hook_targets: OnceLock::new(),
@@ -111,6 +114,10 @@ impl TerminalManager {
     /// Resolve SSH worktree identities before the first session is created/restored.
     pub fn enable_remote_workspaces(&self, state: Arc<RemoteState>) {
         let _ = self.inner.remote.set(state);
+    }
+
+    pub fn enable_startup_role_catalog(&self, workspace: WorkspaceService) {
+        let _ = self.inner.workspace.set(workspace);
     }
 
     pub fn enable_startup_skill_lookup(&self, hooks: crate::agents::hook_targets::HookTargets) {
@@ -180,7 +187,10 @@ impl TerminalManager {
             None
         };
         let harness = command.and_then(harness_for_command);
-        let startup = self.check_startup_target(self.startup_context(&owner, harness)?, &target)?;
+        let startup = self.check_startup_target(
+            self.startup_context(&owner, harness, worktree_path)?,
+            &target,
+        )?;
         // A bot's command is kept in the bot's own registry, which the app forgets at quit, so it is not recorded.
         if owner != Owner::None {
             // Recorded before the process starts, so an agent that names its conversation at once finds it.
@@ -264,6 +274,7 @@ impl TerminalManager {
         &self,
         owner: &Owner,
         harness: Option<HarnessId>,
+        execution: &str,
     ) -> Result<Option<StartupContext>, TerminalError> {
         if owner == &Owner::None {
             return Ok(None);
@@ -304,22 +315,47 @@ impl TerminalManager {
                     .approved_role(member_id)
                     .map_err(|error| TerminalError::Refused(error.to_string()))?
             {
-                let target = WorktreeTarget::from_key(
-                    self.inner.remote.get().map(Arc::as_ref),
-                    &team,
-                    "SSH worktree is unavailable. Reopen Agent settings to check its role.",
+                let remote = self.inner.remote.get().map(Arc::as_ref);
+                let unavailable = || {
+                    TerminalError::Refused(
+                    "The selected role isn't available here. Reopen Agent settings to review or clear it.".to_owned()
                 )
-                .map_err(TerminalError::Refused)?;
-                let profile = target.role_profile(id).map_err(|_| TerminalError::Refused(
-                    "The selected role could not be read. Reopen Agent settings to review or clear the role.".to_owned()
-                ))?;
+                };
+                let profile: TeamRoleProfile = if managed_id(&id) {
+                    let workspace = self.inner.workspace.get().ok_or_else(unavailable)?;
+                    let project = workspace
+                        .role_project_id(remote, &team)
+                        .map_err(|_| unavailable())?;
+                    let role = db
+                        .catalog_role(project.as_deref(), &id)
+                        .map_err(|_| unavailable())?
+                        .ok_or_else(unavailable)?;
+                    if matches!(role.scope, RoleScope::Project)
+                        && execution != team
+                        && workspace
+                            .role_project_id(remote, execution)
+                            .map_err(|_| unavailable())?
+                            != project
+                    {
+                        return Err(unavailable());
+                    }
+                    role
+                } else {
+                    let target = WorktreeTarget::from_key(
+                        remote,
+                        &team,
+                        "SSH worktree is unavailable. Reopen Agent settings to check its role.",
+                    )
+                    .map_err(TerminalError::Refused)?;
+                    target.role_profile(id).map_err(|_| unavailable())?.into()
+                };
                 if profile.revision != approved {
                     return Err(TerminalError::Refused(
                         "The selected role changed. Review it again in Agent settings before starting the session.".to_owned()
                     ));
                 }
                 context.role = Some(RoleContext {
-                    label: profile.id,
+                    label: profile.name,
                     instructions: profile.instructions,
                 });
             }
@@ -1001,7 +1037,11 @@ impl TerminalManager {
                                 .find(|member| member.session_id.as_deref() == Some(id))
                         });
                     let owner = member.map_or(Owner::Loose, |member| Owner::Member(member.id));
-                    self.startup_context(&owner, record.harness.as_deref().and_then(harness_named))?
+                    self.startup_context(
+                        &owner,
+                        record.harness.as_deref().and_then(harness_named),
+                        &record.worktree_path,
+                    )?
                 } else {
                     None
                 };

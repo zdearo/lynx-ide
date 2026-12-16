@@ -615,8 +615,8 @@ export const commands = {
 	/**  Every worktree's team: its members and lines, and the state of each worker among them. */
 	teamSnapshot: () => typedError<TeamSnapshot, IpcError>(__TAURI_INVOKE("team_snapshot")),
 	teamRoleProfiles: (member: string) => typedError<RolePicker, IpcError>(__TAURI_INVOKE("team_role_profiles", { member })),
-	teamReadRoleProfile: (member: string, id: string) => typedError<RoleProfile, IpcError>(__TAURI_INVOKE("team_read_role_profile", { member, id })),
-	teamSaveRoleProfile: (member: string, id: string, instructions: string, expected: string | null) => typedError<RoleProfile, IpcError>(__TAURI_INVOKE("team_save_role_profile", { member, id, instructions, expected })),
+	teamReadRoleProfile: (member: string, id: string) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_read_role_profile", { member, id })),
+	teamSaveRoleProfile: (member: string, edit: RoleEdit) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_save_role_profile", { member, edit })),
 	teamUseRoleProfile: (member: string, id: string | null, revision: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_use_role_profile", { member, id, revision })),
 	/**  Adds a member to the team of its worktree. */
 	teamAddMember: (member: NewTeamMember) => typedError<TeamMember, IpcError>(__TAURI_INVOKE("team_add_member", { member })),
@@ -2365,16 +2365,21 @@ export type ReviewThread = {
 
 export type ReviewVerdict = "approved" | "changesRequested" | "commented" | "dismissed" | "pending";
 
+export type RoleEdit = { kind: "create"; name: string; instructions: string; scope: RoleScope } | { kind: "update"; id: string; name: string; instructions: string; expected: string };
+
 export type RolePicker = {
-	profiles: string[],
+	profiles: RoleSummary[],
 	selected: string | null,
 	approvedRevision: string | null,
+	projectAvailable: boolean,
 };
 
-export type RoleProfile = {
+export type RoleScope = "global" | "project" | "worktree";
+
+export type RoleSummary = {
 	id: string,
-	instructions: string,
-	revision: string,
+	name: string,
+	scope: RoleScope,
 };
 
 /**  How a server's tools are protected, as the screen chooses it. */
@@ -2521,6 +2526,15 @@ export type TeamQuery = {
 	reportAsked: boolean,
 	createdAt: number | null,
 	answeredAt: number | null,
+};
+
+export type TeamRoleProfile = {
+	id: string,
+	name: string,
+	scope: RoleScope,
+	instructions: string,
+	revision: string,
+	editVersion: string,
 };
 
 /**  Every worktree's members, lines and notes, in the order they were made. The screen filters by worktree. */

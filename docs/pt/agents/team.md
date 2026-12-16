@@ -25,7 +25,9 @@ Um membro sem orquestrador não tem tarefa: só conversa com quem está pareado 
 
 Sessões novas do Claude Code gerenciadas pelo Lynx podem receber um resumo factual: projeto, worktree, branch atual, tipo de host, Equipe e nó se aplicável, e a skill do Lynx se detectada. O hook `SessionStart` já instalado pelo Lynx entrega isso sem enviar uma mensagem no chat nem trocar `CLAUDE.md` ou `AGENTS.md`. Isso não concede permissões. Reconectar a um terminal que já está rodando não injeta o contexto novamente. Codex, OpenCode e OMP ainda não recebem esse contexto nativo do Lynx.
 
-Em **Agent settings → Startup role**, você pode revisar, criar ou selecionar instruções em `.lynx/roles/<role-id>/ROLE.md` no worktree da Equipe. Vários nós podem selecionar o mesmo perfil. A seleção aprova a versão revisada para aquele nó. Se trocar de branch ou se o arquivo mudar, revise e salve antes de iniciar o agente. Salvar não reinicia uma sessão que já está rodando. Arquivos gerais do projeto e configurações do provedor não mudam.
+Em **Agent settings → Startup role**, dê um nome à nova role, escreva as instruções e escolha o escopo. **Global** fica disponível em todos os projetos desta instalação do Lynx. **This project** vale para todas as worktrees daquele projeto na aba Projects, inclusive as worktrees SSH vinculadas. O nome deve ser único no mesmo escopo, mas mudar o nome não muda a atribuição aos nós. O Lynx guarda essas roles sem criar arquivos no repositório.
+
+Arquivos existentes em `.lynx/roles/<role-id>/ROLE.md` aparecem em **This worktree**. Eles continuam separados do catálogo e não são importados. Aprove as instruções exibidas antes do primeiro uso. Se as instruções de uma role atribuída mudarem, revise novamente antes de abrir uma sessão. Salvar não reinicia um terminal em execução nem muda as configurações do provedor.
 
 ## Ler o mapa
 

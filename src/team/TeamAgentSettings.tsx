@@ -5,10 +5,12 @@ import {
   CircleIcon,
   PlusIcon,
   TagIcon,
+  GlobeIcon,
+  FolderSimpleIcon,
 } from "@phosphor-icons/react";
 import { RadioGroup } from "radix-ui";
 
-import type { RolePicker, RoleProfile } from "@/bindings";
+import type { RolePicker, RoleScope, TeamRoleProfile } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -58,8 +60,9 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
   const [name, setName] = useState(member.role);
   const [picker, setPicker] = useState<RolePicker>();
   const [selected, setSelected] = useState(NONE);
-  const [profile, setProfile] = useState<RoleProfile>();
-  const [roleId, setRoleId] = useState("");
+  const [profile, setProfile] = useState<TeamRoleProfile>();
+  const [roleName, setRoleName] = useState("");
+  const [scope, setScope] = useState<RoleScope>("project");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(supported);
@@ -79,15 +82,17 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
         const result = await teamBackend.roleProfiles(id);
         if (!active) return;
         setPicker(result);
+        setScope(result.projectAvailable ? "project" : "global");
         setSelected(result.selected ?? NONE);
         if (!result.selected) return;
-        if (!result.profiles.includes(result.selected)) {
+        if (!result.profiles.some(({ id }) => id === result.selected)) {
           setError(text.missing);
           return;
         }
         const value = await teamBackend.readRoleProfile(id, result.selected);
         if (active) {
           setProfile(value);
+          setRoleName(value.name);
           setBody(value.instructions);
         }
       } catch (failure) {
@@ -105,7 +110,8 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
   async function choose(value: string) {
     const seq = ++readSeq.current;
     setSelected(value);
-    setRoleId("");
+    setRoleName("");
+    setScope(picker?.projectAvailable ? "project" : "global");
     setProfile(undefined);
     setBody("");
     setError("");
@@ -115,6 +121,7 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
       const next = await teamBackend.readRoleProfile(id, value);
       if (readSeq.current !== seq) return;
       setProfile(next);
+      setRoleName(next.name);
       setBody(next.instructions);
     } catch (failure) {
       if (readSeq.current === seq) setError(errorMessage(failure));
@@ -124,17 +131,22 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
   }
 
   const willUseRole = supported && selected !== NONE;
-  const slug = selected === NEW ? roleId.trim() : selected;
+  const needsRoleName =
+    selected === NEW || (profile && profile.scope !== "worktree");
+  const tooLong = new TextEncoder().encode(body).byteLength > 8000;
   const valid =
     !willUseRole ||
-    (/^[a-z][a-z0-9-]{0,47}$/.test(slug) &&
-      Boolean(body.trim()) &&
-      new TextEncoder().encode(body).byteLength <= 8000 &&
+    (Boolean(body.trim()) &&
+      !tooLong &&
+      (!needsRoleName || Boolean(roleName.trim())) &&
       (selected === NEW || Boolean(profile)));
   const changed =
     profile &&
     picker?.selected === profile.id &&
     profile.revision !== picker.approvedRevision;
+  const approvalNeeded =
+    changed ||
+    (profile?.scope === "worktree" && picker?.selected !== profile.id);
   const saveEnabled = !busy && !loading && valid;
 
   async function submit(event: FormEvent) {
@@ -147,24 +159,38 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
           if (picker?.selected)
             await teamBackend.useRoleProfile(id, null, null);
         } else {
-          const selectedProfile =
-            profile?.instructions === body
-              ? profile
-              : await teamBackend.saveRoleProfile(
-                  id,
-                  slug,
-                  body,
-                  profile?.revision ?? null,
-                );
+          const selectedProfile = !profile
+            ? await teamBackend.saveRoleProfile(id, {
+                kind: "create",
+                scope,
+                name: roleName.trim(),
+                instructions: body,
+              })
+            : profile.instructions !== body || profile.name !== roleName.trim()
+              ? await teamBackend.saveRoleProfile(id, {
+                  kind: "update",
+                  id: profile.id,
+                  name: roleName.trim(),
+                  instructions: body,
+                  expected: profile.editVersion,
+                })
+              : profile;
           setProfile(selectedProfile);
+          setRoleName(selectedProfile.name);
           setSelected(selectedProfile.id);
+          const {
+            id: roleId,
+            name: displayName,
+            scope: savedScope,
+          } = selectedProfile;
           setPicker((previous) =>
             previous
               ? {
                   ...previous,
                   profiles: [
-                    ...new Set([...previous.profiles, selectedProfile.id]),
-                  ].sort(),
+                    ...previous.profiles.filter((role) => role.id !== roleId),
+                    { id: roleId, name: displayName, scope: savedScope },
+                  ].sort((a, b) => a.name.localeCompare(b.name)),
                 }
               : previous,
           );
@@ -188,13 +214,10 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
     }
   }
 
-  const roles = [
-    ...new Set([
-      ...(picker?.profiles ?? []),
-      ...(picker?.selected ? [picker.selected] : []),
-    ]),
-  ];
-
+  const scopes = ["global", "project", "worktree"] as const;
+  const missingSelection =
+    picker?.selected &&
+    !picker.profiles.some(({ id }) => id === picker.selected);
   return (
     <Dialog
       open
@@ -249,9 +272,37 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
                   className="grid max-h-40 min-w-0 gap-1 overflow-y-auto p-0.5 sm:max-h-72"
                 >
                   <RoleOption value={NONE} label={text.none} />
-                  {roles.map((role) => (
-                    <RoleOption key={role} value={role} label={role} />
-                  ))}
+                  {scopes.map((scope) => {
+                    const roles = picker?.profiles.filter(
+                      (role) => role.scope === scope,
+                    );
+                    if (!roles?.length) return null;
+                    return (
+                      <div
+                        key={scope}
+                        role="group"
+                        aria-label={text[scope]}
+                        className="grid min-w-0 gap-0.5 pt-2"
+                      >
+                        <p className="px-1.5 pb-0.5 text-meta text-muted-foreground">
+                          {text[scope]}
+                        </p>
+                        {roles.map((role) => (
+                          <RoleOption
+                            key={role.id}
+                            value={role.id}
+                            label={role.name}
+                          />
+                        ))}
+                      </div>
+                    );
+                  })}
+                  {missingSelection && picker?.selected && (
+                    <RoleOption
+                      value={picker.selected}
+                      label={text.missingRole}
+                    />
+                  )}
                   <RoleOption value={NEW} label={text.newRole} />
                 </RadioGroup.Root>
               </div>
@@ -304,22 +355,56 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
                   )}
                   {willUseRole && !loading && (selected === NEW || profile) && (
                     <>
-                      {selected === NEW && (
+                      {needsRoleName && (
                         <div className="grid gap-1.5">
                           <Label
-                            htmlFor="team-role-id"
+                            htmlFor="team-role-name"
                             className="text-nested text-muted-foreground"
                           >
-                            {text.roleId}
+                            {text.roleName}
                           </Label>
                           <Input
-                            id="team-role-id"
-                            value={roleId}
-                            placeholder={text.roleIdPlaceholder}
-                            maxLength={48}
+                            id="team-role-name"
+                            value={roleName}
+                            placeholder={text.roleNamePlaceholder}
+                            maxLength={60}
                             disabled={busy}
-                            onChange={(event) => setRoleId(event.target.value)}
+                            onChange={(event) =>
+                              setRoleName(event.target.value)
+                            }
                           />
+                        </div>
+                      )}
+                      {selected === NEW && (
+                        <div className="grid gap-1.5">
+                          <p
+                            id="team-role-scope"
+                            className="text-nested text-muted-foreground"
+                          >
+                            {text.scope}
+                          </p>
+                          <RadioGroup.Root
+                            aria-labelledby="team-role-scope"
+                            value={scope}
+                            onValueChange={(next) => {
+                              if (next === "global" || next === "project")
+                                setScope(next);
+                            }}
+                            disabled={busy}
+                            className="grid grid-cols-2 gap-2"
+                          >
+                            <RoleOption
+                              value="global"
+                              label={text.global}
+                              icon={GlobeIcon}
+                            />
+                            <RoleOption
+                              value="project"
+                              label={text.project}
+                              icon={FolderSimpleIcon}
+                              disabled={!picker?.projectAvailable}
+                            />
+                          </RadioGroup.Root>
                         </div>
                       )}
                       <div className="grid min-w-0 gap-1.5">
@@ -338,31 +423,23 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
                           onChange={(event) => setBody(event.target.value)}
                           className="min-h-32 max-h-[34vh]"
                         />
-                        {slug && (
-                          <code className="truncate text-meta text-muted-foreground">
-                            {text.rolePath(slug)}
-                          </code>
+                        {tooLong && (
+                          <p
+                            role="alert"
+                            className="text-nested text-destructive"
+                          >
+                            {text.tooLong}
+                          </p>
                         )}
                       </div>
-                      {profile && body !== profile.instructions && (
-                        <p className="text-nested text-muted-foreground">
-                          {text.editHint}
-                        </p>
-                      )}
                     </>
                   )}
-                  <p className="text-nested text-muted-foreground">
-                    {text.hint}
-                  </p>
                 </div>
               ) : (
                 <p className="text-nested text-muted-foreground">
                   {text.unavailable}
                 </p>
               )}
-              <p className="border-t border-hairline pt-3 text-nested text-muted-foreground">
-                {text.noteHint}
-              </p>
             </div>
           </div>
 
@@ -376,7 +453,13 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
               {copy.team.add.cancel}
             </Button>
             <Button type="submit" disabled={!saveEnabled}>
-              {needsStart ? text.start : text.save}
+              {approvalNeeded
+                ? needsStart
+                  ? text.approveStart
+                  : text.approve
+                : needsStart
+                  ? text.start
+                  : text.save}
             </Button>
           </DialogFooter>
         </form>
@@ -385,13 +468,25 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
   );
 }
 
-function RoleOption({ value, label }: { value: string; label: string }) {
-  const Icon = value === NEW ? PlusIcon : value === NONE ? CircleIcon : TagIcon;
+function RoleOption({
+  value,
+  label,
+  icon,
+  disabled,
+}: {
+  value: string;
+  label: string;
+  icon?: typeof TagIcon;
+  disabled?: boolean;
+}) {
+  const Icon =
+    icon ?? (value === NEW ? PlusIcon : value === NONE ? CircleIcon : TagIcon);
   return (
     <RadioGroup.Item
       value={value}
       type="button"
       title={label}
+      disabled={disabled}
       className={cn(
         "flex min-h-8 min-w-0 items-center gap-2 rounded-md border border-transparent px-1.5 text-left text-nested outline-none transition-colors hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-55",
         "aria-checked:border-hairline aria-checked:bg-muted/65 aria-checked:text-foreground",

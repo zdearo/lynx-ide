@@ -7606,7 +7606,20 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   const settings = p.getByRole("dialog", { name: "Agent settings" });
   await settings.getByLabel("Name", { exact: true }).fill("Code review");
   await settings.getByRole("radio", { name: "Create a role" }).click();
-  await settings.getByLabel("Role ID").fill("qa-review");
+  await settings.getByLabel("Role name", { exact: true }).fill("Review");
+  check(
+    "roles create under a readable name and scope, with no ID or trailing hints",
+    (await settings.getByLabel("Role ID").count()) === 0 &&
+      (await settings
+        .getByRole("radio", { name: "This project", checked: true })
+        .isVisible()) &&
+      (await settings
+        .getByText("Link notes on the canvas", { exact: false })
+        .count()) === 0 &&
+      (await settings
+        .getByText("Optional, reusable", { exact: false })
+        .count()) === 0,
+  );
   await settings.getByLabel("Role instructions").fill("Only review the diff.");
   await settings.getByRole("button", { name: "Save and start" }).click();
   const renamed = p
@@ -7617,7 +7630,7 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   await renamed.click({ button: "right" });
   await p.getByRole("menuitem", { name: "Agent settings" }).click();
   check(
-    "the named agent keeps its approved portable role profile",
+    "the named agent keeps its approved project role profile",
     (await settings.getByLabel("Role instructions").inputValue()) ===
       "Only review the diff.",
   );
@@ -7634,7 +7647,7 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   await roleChoices.getByRole("radio", { name: "No role" }).click();
   await p.keyboard.press("ArrowDown", { delay: 100 });
   await roleChoices
-    .getByRole("radio", { name: "qa-review", checked: true })
+    .getByRole("radio", { name: "Review", checked: true })
     .waitFor();
   check(
     "a second node in the same worktree can reuse the role with keyboard navigation",
@@ -7657,6 +7670,105 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
     "adding a bot opens its chat and revisiting it creates no extra node",
     (await chat.isVisible()) && (await teamNodes(p)) === count + 3,
   );
+  async function configureClaude() {
+    await add.click();
+    await picker.getByRole("button", { name: /^Claude/ }).click();
+    await picker
+      .getByRole("switch", { name: "Configure a role before starting" })
+      .click();
+    await confirm.click();
+    await settings.getByRole("radio", { name: "Create a role" }).waitFor();
+  }
+  async function createRole(name, instructions, scope) {
+    await settings.getByRole("radio", { name: "Create a role" }).click();
+    if (scope)
+      await settings
+        .getByRole("radiogroup", { name: "Role scope" })
+        .getByRole("radio", { name: scope })
+        .click();
+    await settings.getByLabel("Role name", { exact: true }).fill(name);
+    await settings.getByLabel("Role instructions").fill(instructions);
+    await settings.getByRole("button", { name: "Save and start" }).click();
+  }
+
+  await configureClaude();
+  await createRole("REVIEW", "Duplicate", "This project");
+  await p
+    .getByText("A role with that name in this scope already exists.")
+    .waitFor();
+  check(
+    "duplicate names in one scope leave the settings open",
+    await settings.isVisible(),
+  );
+  await settings
+    .getByRole("radiogroup", { name: "Role scope" })
+    .getByRole("radio", { name: "Global" })
+    .click();
+  await settings.getByLabel("Role name", { exact: true }).fill("Review");
+  await settings.getByLabel("Role instructions").fill("Global checklist.");
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await configureClaude();
+  const portable = roleChoices.getByRole("group", { name: "This worktree" });
+  await portable.getByRole("radio", { name: "legacy-tester" }).click();
+  await settings.getByRole("button", { name: "Approve and start" }).waitFor();
+  check(
+    "portable role text is reviewed explicitly before approval",
+    (await settings.getByLabel("Role instructions").inputValue()).includes(
+      "test conventions",
+    ),
+  );
+  await settings.getByRole("button", { name: "Approve and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await worktreeRow(p, /^fix\/pty/).click();
+  await configureClaude();
+  const projectRoles = roleChoices.getByRole("group", { name: "This project" });
+  const globalRoles = roleChoices.getByRole("group", { name: "Global" });
+  check(
+    "same-name global and project roles remain separate in a sibling worktree",
+    (await projectRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await portable.count()) === 0,
+  );
+  await projectRoles.getByRole("radio", { name: "Review" }).click();
+  await settings
+    .getByLabel("Role name", { exact: true })
+    .fill("Project reviewer");
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await worktreeRow(p, /^feat\/auth/).click();
+  await configureClaude();
+  check(
+    "renaming a project role is reflected beside its global namesake",
+    (await projectRoles
+      .getByRole("radio", { name: "Project reviewer" })
+      .isVisible()) &&
+      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()),
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+
+  await switchWorkspace(p, "Work");
+  const otherWorktree = worktreeRow(p, /^refactor-db/);
+  if (!(await otherWorktree.isVisible())) {
+    const otherProject = worktreeRow(p, /^api-server/);
+    if (!(await otherProject.isVisible()))
+      await worktreeRow(p, /^Client/).click();
+    if (!(await otherWorktree.isVisible())) await otherProject.click();
+  }
+  await otherWorktree.click();
+  await configureClaude();
+  check(
+    "a different project can pick the global role, never the private project role",
+    (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await projectRoles.count()) === 0 &&
+      (await portable.count()) === 0,
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+
+  await switchWorkspace(p, "No workspace");
   await worktreeRow(p, /^feat\/preview/).click();
   await add.click();
   await picker.getByRole("button", { name: /OpenCode Available/ }).waitFor();

@@ -442,6 +442,19 @@ const MIGRATIONS: &[&str] = &[
          role_id TEXT NOT NULL,
          revision TEXT NOT NULL
      );",
+    // Global or project-owned roles. Linked and SSH projects can have derived IDs;
+    // the same registered identity must be used to see or assign a project role.
+    "CREATE TABLE team_role_catalog (
+         id TEXT PRIMARY KEY,
+         name TEXT NOT NULL,
+         name_key TEXT NOT NULL,
+         instructions TEXT NOT NULL,
+         revision TEXT NOT NULL,
+         version TEXT NOT NULL,
+         project_id TEXT CHECK (project_id IS NULL OR length(project_id) > 0)
+     );
+     CREATE UNIQUE INDEX team_role_catalog_scope_name
+         ON team_role_catalog (COALESCE(project_id, ''), name_key);",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

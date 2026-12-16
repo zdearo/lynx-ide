@@ -106,7 +106,8 @@ pub fn list(root: &Path) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-fn from_text(id: &str, instructions: String) -> io::Result<RoleProfile> {
+/// Validate instructions and calculate their revision independently of the storage ID.
+pub fn from_text(id: &str, instructions: String) -> io::Result<RoleProfile> {
     if instructions.trim().is_empty()
         || instructions.len() > MAX_ROLE_BYTES
         || instructions

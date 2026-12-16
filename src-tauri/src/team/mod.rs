@@ -1,6 +1,7 @@
 //! The team: the members of each worktree, who orchestrates whom, and the lines of conversation between
 //! them. Its rules are enforced here and in the store, not in the screen.
 
+pub(crate) mod role_catalog;
 pub mod team_commands;
 pub mod team_error;
 pub mod team_events;

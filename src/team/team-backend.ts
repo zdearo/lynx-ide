@@ -1,4 +1,9 @@
-import { commands, events, type NewTeamMember } from "@/bindings";
+import {
+  commands,
+  events,
+  type NewTeamMember,
+  type RoleEdit,
+} from "@/bindings";
 import { unwrap } from "@/lib/ipc-result";
 
 /** The team's commands. Each one resolves to its value, or rejects with the message the backend gives. */
@@ -9,12 +14,8 @@ export const teamBackend = {
   roleProfiles: (member: string) => unwrap(commands.teamRoleProfiles(member)),
   readRoleProfile: (member: string, id: string) =>
     unwrap(commands.teamReadRoleProfile(member, id)),
-  saveRoleProfile: (
-    member: string,
-    id: string,
-    instructions: string,
-    expected: string | null,
-  ) => unwrap(commands.teamSaveRoleProfile(member, id, instructions, expected)),
+  saveRoleProfile: (member: string, edit: RoleEdit) =>
+    unwrap(commands.teamSaveRoleProfile(member, edit)),
   useRoleProfile: (
     member: string,
     id: string | null,

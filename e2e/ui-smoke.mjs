@@ -3702,7 +3702,7 @@ await session("?mock=full", 1400, 760, async (p) => {
     !(await dialog.getByText("Alpha", { exact: true }).count()),
   );
 });
-await session("?mock=full", 1400, 760, async (p) => {
+await session("?mock=github-accounts", 1400, 760, async (p) => {
   await browserButton(p, "Browsers").click();
   await browserButton(p, "Open feat-auth").waitFor();
   check(
@@ -3719,7 +3719,64 @@ await session("?mock=full", 1400, 760, async (p) => {
   await browserButton(p, "New browser").click();
   const dialog = p.getByRole("dialog");
   await dialog.getByPlaceholder("Optional name").fill("Private QA");
-  await dialog.getByLabel("Profile", { exact: true }).selectOption("named");
+  const owners = dialog.getByRole("group", { name: "Who owns this browser" });
+  const submit = browserButton(dialog, "Create browser");
+  const confirmOwner = dialog.getByRole("switch", {
+    name: "I understand this sets the owner and does not assign an agent tab",
+  });
+  const profile = dialog.getByRole("combobox", {
+    name: "Profile",
+    exact: true,
+  });
+  await browserButton(owners, "Project").click();
+  const worktree = dialog.getByRole("combobox", {
+    name: "Worktree",
+    exact: true,
+  });
+  await worktree.click();
+  await p.getByRole("option", { name: /feat\/auth/ }).click();
+  const worktreeLocked = await submit.isDisabled();
+  await confirmOwner.click();
+  check(
+    "worktree selection requires explicit owner confirmation",
+    worktreeLocked && (await submit.isEnabled()),
+  );
+  await worktree.click();
+  await p.getByRole("option", { name: /fix\/pty/ }).click();
+  check(
+    "changing worktrees clears confirmation and keeps the Lynx picker",
+    (await worktree.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await submit.isDisabled()),
+  );
+  await browserButton(owners, "Bot").click();
+  const bot = dialog.getByRole("combobox", { name: "Bot", exact: true });
+  await bot.click();
+  await p.getByRole("option", { name: "Lead", exact: true }).click();
+  await confirmOwner.click();
+  await bot.click();
+  await p.getByRole("option", { name: "Scout", exact: true }).click();
+  check(
+    "changing bots clears confirmation and keeps the Lynx picker",
+    (await bot.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await submit.isDisabled()),
+  );
+  await browserButton(owners, "Personal").click();
+
+  await profile.focus();
+  await p.keyboard.press("Enter");
+  await p.getByRole("option", { name: "Named", exact: true }).waitFor();
+  await p.keyboard.press("End");
+  await p
+    .locator('[role="option"]:focus')
+    .filter({ hasText: "Named" })
+    .waitFor();
+  await p.keyboard.press("Enter");
+  await dialog.getByPlaceholder("e.g. work").waitFor();
+  check(
+    "the keyboard selects a named profile without a native selector or implicit submit",
+    (await profile.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await dialog.getByPlaceholder("e.g. work").isVisible()),
+  );
   await dialog.getByPlaceholder("e.g. work").fill("temporary");
   check(
     "reserved profiles are refused",
@@ -5225,6 +5282,16 @@ await session("?mock=full", 1400, 800, async (p) => {
       ((await details.innerText()) ?? "").includes("Resets in 29d"),
   );
   check(
+    "the usage card removes the token-spend copy and keeps the source and refresh control",
+    (await details
+      .getByText("Read from the Codex CLI.", { exact: true })
+      .isVisible()) &&
+      (await details.getByText(/tokens spent/i).count()) === 0 &&
+      (await details
+        .getByRole("button", { name: "Refresh plan limits" })
+        .isEnabled()),
+  );
+  check(
     "the window's bar is a progress bar with its value, not only a colour",
     (await details
       .getByRole("progressbar", { name: "Monthly window" })
@@ -5790,15 +5857,32 @@ for (const path of ["resume", "discard", "replace"]) {
       await stage("discarded");
       check("discard requires confirmation", true);
     } else if (path === "replace") {
+      const replacement = await p.evaluate(() =>
+        window.__lynxMock.botBrowser.addTab(
+          "lead",
+          "https://example.org/alternate",
+          "Alternate bot tab",
+        ),
+      );
       await toggle.click();
       await mock("closeTab");
       await toggle.click();
       await stage("tabClosed");
+      const candidate = panel.getByRole("combobox", { name: "Tab to use" });
+      await candidate.click();
+      await p
+        .getByRole("option", { name: "Bot tab " + replacement, exact: true })
+        .click();
+      check(
+        "the bot browser action uses the Lynx picker for an eligible tab",
+        (await candidate.evaluate((el) => el.tagName === "BUTTON")) &&
+          (await candidate.textContent()).includes("Bot tab " + replacement),
+      );
       await action("linkNewTab").click();
       await stage("returned");
       check(
-        "linking a free tab leaves the bot waiting for explicit resumption",
-        (await mock("view")).tab !== null,
+        "linking the selected free tab leaves the bot waiting for explicit resumption",
+        (await mock("view")).tab === replacement,
       );
     } else {
       await p.evaluate(() => {

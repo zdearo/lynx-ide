@@ -23,8 +23,8 @@ export const usageCopy = {
     },
     readAt: (ago: string) => `Read ${ago}`,
     source: {
-      claude: "Read from Claude Code. No tokens spent.",
-      codex: "Read from the Codex CLI. No tokens spent.",
+      claude: "Read from Claude Code.",
+      codex: "Read from the Codex CLI.",
     },
     resets: {
       unknown: "Reset time unknown",

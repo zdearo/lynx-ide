@@ -20,6 +20,7 @@ import { GitSettings } from "@/settings/GitSettings";
 import { NotificationsSettings } from "@/settings/NotificationsSettings";
 import { OrchestrationSettings } from "@/settings/OrchestrationSettings";
 import { PerformanceSettings } from "@/settings/PerformanceSettings";
+import { RoleSettings } from "@/settings/RoleSettings";
 import { copyConfigPath, openConfigFile } from "@/settings/settings-file";
 import {
   SETTINGS_TARGETS,
@@ -61,6 +62,7 @@ export function SettingsPanel({
         <WorktreesSettings />
       );
     case "agents":
+      if (route.tab === "roles") return <RoleSettings />;
       return route.tab === "team" ? (
         <Card>
           <OrchestrationSettings />

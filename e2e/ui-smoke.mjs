@@ -7786,6 +7786,119 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
     .waitFor();
 });
 
+// Settings and a Team node operate on the same catalog, without granting a role to a node from Settings.
+await session("?mock=github-accounts", 1210, 750, async (p) => {
+  const primary = p.getByRole("navigation", { name: "Primary navigation" });
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.locator("[data-team-id]").first().waitFor();
+  await primary.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsSection(p, "Agents & Team").click();
+  await settingsTab(p, "Roles").click();
+  const global = p.getByRole("region", { name: "Global roles" });
+  const projectRoles = p.getByRole("region", { name: "Project roles" });
+  const projectSelector = p.getByRole("combobox", {
+    name: "Project",
+    exact: true,
+  });
+  async function selectProject(name) {
+    await projectSelector.click();
+    await p.getByRole("option", { name, exact: true }).click();
+  }
+  async function formDialog(region, name, body) {
+    await region.getByRole("button", { name: "New role" }).click();
+    const editor = p.getByRole("dialog", { name: "New role" });
+    await editor.getByLabel("Role name", { exact: true }).fill(name);
+    await editor.getByLabel("Role instructions").fill(body);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await editor.waitFor({ state: "hidden" });
+  }
+
+  await global.getByText("No global roles yet.").waitFor();
+  await projectRoles.getByText("No roles in this project yet.").waitFor();
+  check(
+    "Settings opens the role library with the current project selected and no branch files",
+    (await projectSelector.textContent()).includes("lynx-ide") &&
+      (await p.getByText("legacy-tester", { exact: true }).count()) === 0,
+  );
+  await formDialog(
+    global,
+    "Review checklist",
+    "Review code and check project rules.",
+  );
+  await formDialog(
+    projectRoles,
+    "Architecture review",
+    "Check boundaries and migrations.",
+  );
+  await projectRoles
+    .getByRole("button", { name: "Edit Architecture review" })
+    .click();
+  const edit = p.getByRole("dialog", { name: "Edit role" });
+  await edit
+    .getByLabel("Role name", { exact: true })
+    .fill("Architecture reviewer");
+  await edit.getByRole("button", { name: "Save", exact: true }).click();
+  await edit.waitFor({ state: "hidden" });
+  const projectButton = projectRoles.getByRole("button", {
+    name: "Edit Architecture reviewer",
+  });
+  await projectButton.waitFor();
+
+  await selectProject("api-server");
+  await projectRoles.getByText("No roles in this project yet.").waitFor();
+  check(
+    "switching projects hides another project's role while keeping the global list",
+    (await projectButton.count()) === 0 &&
+      (await global
+        .getByRole("button", { name: "Edit Review checklist" })
+        .isVisible()),
+  );
+
+  await selectProject("web-app · Remote");
+  await formDialog(
+    projectRoles,
+    "Remote test runner",
+    "Run the test plan for this project.",
+  );
+  await projectRoles
+    .getByRole("button", { name: "Edit Remote test runner" })
+    .waitFor();
+  check("the project selector includes registered SSH projects", true);
+  await selectProject("lynx-ide");
+  await projectButton.waitFor();
+
+  await p.getByRole("button", { name: "Back to workspace" }).click();
+  const add = p
+    .getByRole("group", { name: "Team actions" })
+    .getByRole("button", { name: "Add member", exact: true });
+  await add.click();
+  const picker = p.getByRole("dialog", { name: "Add a member" });
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
+  await picker.getByRole("button", { name: "Add to Team" }).click();
+  const agent = p.getByRole("dialog", { name: "Agent settings" });
+  const roles = agent.getByRole("radiogroup", { name: "Startup role" });
+  await roles
+    .getByRole("group", { name: "This project" })
+    .getByRole("radio", { name: "Architecture reviewer" })
+    .click();
+  check(
+    "roles created and edited in Settings are immediately reusable in an unassigned Team node",
+    (await agent.getByLabel("Role instructions").inputValue()) ===
+      "Check boundaries and migrations." &&
+      (await roles
+        .getByRole("group", { name: "Global" })
+        .getByRole("radio", { name: "Review checklist" })
+        .isVisible()) &&
+      (await roles
+        .getByRole("radio", { name: "Remote test runner" })
+        .count()) === 0,
+  );
+  await agent.getByRole("button", { name: "Cancel", exact: true }).click();
+});
+
 // A team node uses the same attachment workflow, without dropping or routing the
 // draft to the direct chat's currently selected thread.
 await session("?mock=full", 1480, 860, async (p) => {

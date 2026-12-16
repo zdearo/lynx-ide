@@ -27,6 +27,8 @@ Sessões novas do Claude Code gerenciadas pelo Lynx podem receber um resumo fact
 
 Em **Agent settings → Startup role**, dê um nome à nova role, escreva as instruções e escolha o escopo. **Global** fica disponível em todos os projetos desta instalação do Lynx. **This project** vale para todas as worktrees daquele projeto na aba Projects, inclusive as worktrees SSH vinculadas. O nome deve ser único no mesmo escopo, mas mudar o nome não muda a atribuição aos nós. O Lynx guarda essas roles sem criar arquivos no repositório.
 
+Em **Settings → Agents & Team → Roles**, você pode criar ou editar roles globais e escolher um projeto para gerenciar as roles dele, sem abrir um terminal. Essa tela não atribui roles a agentes.
+
 Arquivos existentes em `.lynx/roles/<role-id>/ROLE.md` aparecem em **This worktree**. Eles continuam separados do catálogo e não são importados. Aprove as instruções exibidas antes do primeiro uso. Se as instruções de uma role atribuída mudarem, revise novamente antes de abrir uma sessão. Salvar não reinicia um terminal em execução nem muda as configurações do provedor.
 
 ## Ler o mapa

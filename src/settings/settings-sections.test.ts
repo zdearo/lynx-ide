@@ -29,6 +29,22 @@ describe("settings navigation", () => {
     });
   });
 
+  it("keeps Agents setup first and finds the role library from search or a link", () => {
+    expect(defaultSettingsRoute("agents")).toEqual({
+      section: "agents",
+      tab: "setup",
+    });
+    expect(settingsRouteFromLink("roles")).toEqual({
+      section: "agents",
+      tab: "roles",
+    });
+    expect(findSettings("instruções global", false)[0]).toMatchObject({
+      id: "settings-agent-roles",
+      section: "agents",
+      tab: "roles",
+    });
+  });
+
   it("opens existing deep links in their grouped locations", () => {
     expect(settingsRouteFromLink("updates")).toEqual({
       section: "updates",

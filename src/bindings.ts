@@ -614,6 +614,9 @@ export const commands = {
 	restartToUpdate: () => __TAURI_INVOKE<void>("restart_to_update"),
 	/**  Every worktree's team: its members and lines, and the state of each worker among them. */
 	teamSnapshot: () => typedError<TeamSnapshot, IpcError>(__TAURI_INVOKE("team_snapshot")),
+	listRoleCatalog: (project: string | null) => typedError<RoleSummary[], IpcError>(__TAURI_INVOKE("list_role_catalog", { project })),
+	readCatalogRole: (project: string | null, id: string) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("read_catalog_role", { project, id })),
+	saveCatalogRole: (project: string | null, edit: RoleEdit) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("save_catalog_role", { project, edit })),
 	teamRoleProfiles: (member: string) => typedError<RolePicker, IpcError>(__TAURI_INVOKE("team_role_profiles", { member })),
 	teamReadRoleProfile: (member: string, id: string) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_read_role_profile", { member, id })),
 	teamSaveRoleProfile: (member: string, edit: RoleEdit) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_save_role_profile", { member, edit })),

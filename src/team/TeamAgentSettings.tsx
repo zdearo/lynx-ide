@@ -23,9 +23,10 @@ import {
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
+import { RoleFields } from "@/team/RoleFields";
+import { roleBodyTooLong } from "@/team/role-draft";
 import { nextAgentName } from "@/team/agent-options";
 import { teamBackend } from "@/team/team-backend";
 import type { TeamAgent } from "@/team/team-fixtures";
@@ -133,7 +134,7 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
   const willUseRole = supported && selected !== NONE;
   const needsRoleName =
     selected === NEW || (profile && profile.scope !== "worktree");
-  const tooLong = new TextEncoder().encode(body).byteLength > 8000;
+  const tooLong = roleBodyTooLong(body);
   const valid =
     !willUseRole ||
     (Boolean(body.trim()) &&
@@ -354,85 +355,49 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
                     </p>
                   )}
                   {willUseRole && !loading && (selected === NEW || profile) && (
-                    <>
-                      {needsRoleName && (
-                        <div className="grid gap-1.5">
-                          <Label
-                            htmlFor="team-role-name"
-                            className="text-nested text-muted-foreground"
-                          >
-                            {text.roleName}
-                          </Label>
-                          <Input
-                            id="team-role-name"
-                            value={roleName}
-                            placeholder={text.roleNamePlaceholder}
-                            maxLength={60}
-                            disabled={busy}
-                            onChange={(event) =>
-                              setRoleName(event.target.value)
-                            }
-                          />
-                        </div>
-                      )}
-                      {selected === NEW && (
-                        <div className="grid gap-1.5">
-                          <p
-                            id="team-role-scope"
-                            className="text-nested text-muted-foreground"
-                          >
-                            {text.scope}
-                          </p>
-                          <RadioGroup.Root
-                            aria-labelledby="team-role-scope"
-                            value={scope}
-                            onValueChange={(next) => {
-                              if (next === "global" || next === "project")
-                                setScope(next);
-                            }}
-                            disabled={busy}
-                            className="grid grid-cols-2 gap-2"
-                          >
-                            <RoleOption
-                              value="global"
-                              label={text.global}
-                              icon={GlobeIcon}
-                            />
-                            <RoleOption
-                              value="project"
-                              label={text.project}
-                              icon={FolderSimpleIcon}
-                              disabled={!picker?.projectAvailable}
-                            />
-                          </RadioGroup.Root>
-                        </div>
-                      )}
-                      <div className="grid min-w-0 gap-1.5">
-                        <Label
-                          htmlFor="team-role-instructions"
-                          className="text-nested text-muted-foreground"
-                        >
-                          {text.instructions}
-                        </Label>
-                        <Textarea
-                          id="team-role-instructions"
-                          value={body}
-                          maxLength={8000}
-                          placeholder={text.example}
-                          disabled={busy}
-                          onChange={(event) => setBody(event.target.value)}
-                          className="min-h-32 max-h-[34vh]"
-                        />
-                        {tooLong && (
-                          <p
-                            role="alert"
-                            className="text-nested text-destructive"
-                          >
-                            {text.tooLong}
-                          </p>
-                        )}
-                      </div>
-                    </>
+                    <RoleFields
+                      name={
+                        needsRoleName
+                          ? { value: roleName, onChange: setRoleName }
+                          : undefined
+                      }
+                      body={{ value: body, onChange: setBody }}
+                      disabled={busy}
+                      between={
+                        selected === NEW && (
+                          <div className="grid gap-1.5">
+                            <p
+                              id="team-role-scope"
+                              className="text-nested text-muted-foreground"
+                            >
+                              {text.scope}
+                            </p>
+                            <RadioGroup.Root
+                              aria-labelledby="team-role-scope"
+                              value={scope}
+                              onValueChange={(next) => {
+                                if (next === "global" || next === "project")
+                                  setScope(next);
+                              }}
+                              disabled={busy}
+                              className="grid grid-cols-2 gap-2"
+                            >
+                              <RoleOption
+                                value="global"
+                                label={text.global}
+                                icon={GlobeIcon}
+                              />
+                              <RoleOption
+                                value="project"
+                                label={text.project}
+                                icon={FolderSimpleIcon}
+                                disabled={!picker?.projectAvailable}
+                              />
+                            </RadioGroup.Root>
+                          </div>
+                        )
+                      }
+                    />
                   )}
                 </div>
               ) : (

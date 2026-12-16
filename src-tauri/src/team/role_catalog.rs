@@ -11,7 +11,7 @@ use crate::persistence::{AppDatabase, DatabaseError};
 
 const ID_PREFIX: &str = "role:";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum RoleScope {
     Global,

@@ -27,6 +27,8 @@ New Claude Code sessions managed by Lynx can receive a factual summary: project,
 
 In **Agent settings → Startup role**, a new role needs a display name, its instructions and a scope. **Global** is available across projects on this Lynx installation. **This project** is available in all worktrees of the project shown in Projects, including linked SSH worktrees. A name is unique within its scope; renaming doesn’t change which nodes use the role. These roles are stored by Lynx and don’t write files in the repository.
 
+In **Settings → Agents & Team → Roles**, manage the same catalog without opening a terminal: create or edit a Global role, or select a project and edit its own roles. Settings does not assign a role to an agent.
+
 Existing `.lynx/roles/<role-id>/ROLE.md` files appear under **This worktree**. They stay independent of the catalog and aren’t imported into it. Approve the displayed instructions before first use. If the instructions on an assigned role change, review them again before a new session. Saving doesn’t restart a running terminal or change provider settings.
 
 ## Read the map

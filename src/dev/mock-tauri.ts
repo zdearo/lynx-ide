@@ -1758,10 +1758,8 @@ export function installMockTauri(scenario: string): void {
     },
   ];
   // The notes and their links, kept as the backend keeps them: a link stays in its worktree and goes with its note.
-  const mockRoleProfiles = new Map<
-    string,
-    TeamRoleProfile & { target: string | null }
-  >();
+  type MockRoleProfile = TeamRoleProfile & { target: string | null };
+  const mockRoleProfiles = new Map<string, MockRoleProfile>();
   if (githubAccounts) {
     mockRoleProfiles.set("legacy-tester", {
       id: "legacy-tester",
@@ -1774,6 +1772,53 @@ export function installMockTauri(scenario: string): void {
       target: TEAM_AUTH_WORKTREE,
     });
   }
+  const saveMockRole = (
+    edit: RoleEdit,
+    previous: MockRoleProfile | undefined,
+    project: string | null,
+  ): MockRoleProfile => {
+    if (edit.kind === "update" && previous?.editVersion !== edit.expected)
+      throw teamError(
+        "teamRefused",
+        "The role changed. Reopen it before saving.",
+      );
+    const scope =
+      previous?.scope ?? (edit.kind === "create" ? edit.scope : "global");
+    const target = previous?.target ?? (scope === "project" ? project : null);
+    const name =
+      previous?.scope === "worktree" ? previous.name : edit.name.trim();
+    const id = previous?.id ?? "role:" + crypto.randomUUID();
+    if (
+      scope !== "worktree" &&
+      [...mockRoleProfiles.values()].some(
+        (role) =>
+          role.id !== id &&
+          role.scope === scope &&
+          role.target === target &&
+          role.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      throw teamError(
+        "teamRefused",
+        "A role with that name in this scope already exists.",
+      );
+    }
+    const revision =
+      previous?.instructions === edit.instructions
+        ? previous.revision
+        : crypto.randomUUID();
+    const updated = {
+      id,
+      scope,
+      target,
+      name,
+      instructions: edit.instructions,
+      revision,
+      editVersion: scope === "worktree" ? revision : crypto.randomUUID(),
+    };
+    mockRoleProfiles.set(id, updated);
+    return updated;
+  };
   const mockRoleChoices = new Map<string, { id: string; revision: string }>();
   let mockNotes: TeamNote[] = [];
   let mockNoteLinks: TeamNoteLink[] = [];
@@ -2672,6 +2717,49 @@ export function installMockTauri(scenario: string): void {
           member.orchestrator = on;
           return teamChanged();
         }
+        case "list_role_catalog":
+        case "read_catalog_role":
+        case "save_catalog_role": {
+          const project = args.project == null ? null : String(args.project);
+          const scope = project ? "project" : "global";
+          const onlyScope = (role: MockRoleProfile) =>
+            role.scope === scope && role.target === project;
+          if (project && !repos.some(({ id }) => id === project)) {
+            throw teamError(
+              "teamRefused",
+              "This project is no longer registered in Lynx.",
+            );
+          }
+          if (command === "list_role_catalog") {
+            return [...mockRoleProfiles.values()]
+              .filter(onlyScope)
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map(({ id, name, scope }) => ({ id, name, scope }));
+          }
+          const scoped = (id: string) => {
+            const role = mockRoleProfiles.get(id);
+            if (!role || !onlyScope(role)) {
+              throw teamError(
+                "teamRefused",
+                "This role isn't available in this scope.",
+              );
+            }
+            return role;
+          };
+          if (command === "read_catalog_role") return scoped(String(args.id));
+          const edit = args.edit as RoleEdit;
+          if (edit.kind === "create" && edit.scope !== scope) {
+            throw teamError(
+              "teamRefused",
+              "Use the scope selected in Settings.",
+            );
+          }
+          return saveMockRole(
+            edit,
+            edit.kind === "update" ? scoped(edit.id) : undefined,
+            project,
+          );
+        }
         case "team_role_profiles":
         case "team_read_role_profile":
         case "team_save_role_profile":
@@ -2713,53 +2801,7 @@ export function installMockTauri(scenario: string): void {
           if (command === "team_save_role_profile") {
             const edit = args.edit as RoleEdit;
             const previous = edit.kind === "update" ? find(edit.id) : undefined;
-            if (
-              edit.kind === "update" &&
-              previous?.editVersion !== edit.expected
-            )
-              throw teamError(
-                "teamRefused",
-                "The role changed. Reopen it before saving.",
-              );
-            const scope =
-              previous?.scope ??
-              (edit.kind === "create" ? edit.scope : "global");
-            const target =
-              previous?.target ?? (scope === "project" ? project : null);
-            const name =
-              previous?.scope === "worktree" ? previous.name : edit.name.trim();
-            const id = previous?.id ?? "role:" + crypto.randomUUID();
-            if (
-              scope !== "worktree" &&
-              [...mockRoleProfiles.values()].some(
-                (role) =>
-                  role.id !== id &&
-                  role.scope === scope &&
-                  role.target === target &&
-                  role.name.toLowerCase() === name.toLowerCase(),
-              )
-            ) {
-              throw teamError(
-                "teamRefused",
-                "A role with that name in this scope already exists.",
-              );
-            }
-            const revision =
-              previous?.instructions === edit.instructions
-                ? previous.revision
-                : crypto.randomUUID();
-            const updated = {
-              id,
-              scope,
-              target,
-              name,
-              instructions: edit.instructions,
-              revision,
-              editVersion:
-                scope === "worktree" ? revision : crypto.randomUUID(),
-            };
-            mockRoleProfiles.set(id, updated);
-            return updated;
+            return saveMockRole(edit, previous, project);
           }
           if (args.id == null) mockRoleChoices.delete(member.id);
           else if (prior && prior.revision === args.revision)

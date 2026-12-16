@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -204,6 +205,66 @@ function BotApproval({ botId }: { botId: string }) {
           {text.autonomous}
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** Lets the bot work by itself in its own folder, instead of only coordinating workers. */
+function BotWorkspace({
+  botId,
+  available,
+}: {
+  botId: string;
+  available: boolean;
+}) {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const titleId = useId();
+  const hintId = useId();
+  const text = copy.bots.workspace;
+
+  useEffect(() => {
+    let current = true;
+    unwrap(commands.botsWorkspace(botId))
+      .then((found) => {
+        if (current) setEnabled(found);
+      })
+      .catch((error: unknown) =>
+        toast.error(text.loadFailed, { description: errorMessage(error) }),
+      );
+    return () => {
+      current = false;
+    };
+  }, [botId, text.loadFailed]);
+
+  async function choose(next: boolean) {
+    setSaving(true);
+    try {
+      setEnabled(await unwrap(commands.botsSetWorkspace(botId, next)));
+    } catch (error) {
+      toast.error(text.saveFailed, { description: errorMessage(error) });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex items-start justify-between gap-3 border-t border-border/50 pt-3">
+      <div className="grid gap-1">
+        <p id={titleId} className="text-ui font-medium">
+          {text.title}
+        </p>
+        <p id={hintId} className="text-meta text-muted-foreground">
+          {available ? text.hint : text.claudeOnly}
+        </p>
+      </div>
+      <Switch
+        aria-labelledby={titleId}
+        aria-describedby={hintId}
+        checked={enabled === true}
+        disabled={enabled === null || saving || (!available && !enabled)}
+        onCheckedChange={(next) => void choose(next)}
+      />
     </div>
   );
 }
@@ -492,6 +553,10 @@ function BotDetails({
               />
             </label>
             <BotApproval botId={detail.id} />
+            <BotWorkspace
+              botId={detail.id}
+              available={detail.provider === "claude"}
+            />
             <p
               className="truncate text-meta text-muted-foreground"
               title={detail.folder}

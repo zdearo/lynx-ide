@@ -21,7 +21,7 @@ use crate::orchestration::tools as orchestration_tools;
 
 use super::base_instructions;
 use super::bot_bridge::BotBridge;
-use super::bot_folder::{ApprovalMode, BotError, BotFolder, BotSettings};
+use super::bot_folder::{self, ApprovalMode, BotError, BotFolder, BotSettings};
 use super::bot_image::{self, TurnImage};
 use super::bot_mcp;
 use super::bot_memory;
@@ -43,10 +43,16 @@ use crate::process::bounded_command::{BoundedError, run_streaming, run_streaming
 
 /// How long one answer may take before Lynx gives up on it.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+/// The same limit for a turn in the bot's workspace, where one answer may render or build something.
+const WORKSPACE_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long one command of such a turn may run when the bot asks for it, in milliseconds.
+const WORKSPACE_COMMAND_MS: &str = "3600000";
 /// Where Lynx keeps the files it hands the CLI, inside the bot's folder.
 const RUN_DIR: &str = ".run";
 /// The built-in tools a bot may use when it reads a granted repository. Nothing that writes or runs.
 const READ_TOOLS: [&str; 3] = ["Read", "Glob", "Grep"];
+/// What a bot with a workspace also gets. The CLI's sandbox holds what they may touch.
+const WRITE_TOOLS: [&str; 2] = ["Write", "Edit"];
 /// The tool that runs a skill. A bot with skills gets it and nothing else that runs.
 const SKILL_TOOL: &str = "Skill";
 /// The tool that runs commands. A bot gets it only with patterns to run: the CLI refuses any command
@@ -132,6 +138,8 @@ struct Reach {
     definitions: Vec<Value>,
     /// Whether this turn's session is a bot thread that may use the Lynx browser.
     browser: bool,
+    /// The bot's own area, when the person turned it on and this is a direct chat.
+    workspace: Option<PathBuf>,
 }
 
 impl ClaudeCli {
@@ -470,6 +478,15 @@ impl ClaudeCli {
             reach.browser = bot_tools::browser_tools_allowed(session);
             reach.definitions = bot_tools::definitions_for(Some(session));
         }
+        // Only a direct chat: a channel carries other members' text, and a trigger carries outside events.
+        if settings.workspace
+            && self.headless_executable.is_none()
+            && !trigger
+            && matches!(session, SessionKey::Thread { .. })
+        {
+            reach.workspace = Some(bot_folder::prepare_workspace(folder.dir())?);
+            reach.skills = true;
+        }
         reach.cancel = Arc::clone(&cancel);
         reach.label = label;
         let system_prompt = if trigger || self.headless_executable.is_some() {
@@ -479,6 +496,12 @@ impl ClaudeCli {
                 &instructions,
                 reach.cli.as_deref(),
                 false,
+            )
+        } else if let Some(workspace) = &reach.workspace {
+            prompt_sections(
+                folder.dir(),
+                session,
+                base_instructions::with_workspace(&instructions, workspace, reach.cli.as_deref()),
             )
         } else {
             system_prompt_of(folder.dir(), session, &instructions)
@@ -656,11 +679,15 @@ impl ClaudeCli {
             .as_deref()
             .filter(|_| !reach.gated.is_empty())
             .map(|cli| (cli, gate_matcher(&reach.gated)));
-        let excludes = claude_md_excludes(dir, &self.home);
+        let cwd = reach.workspace.as_deref().unwrap_or(dir);
+        let excludes = claude_md_excludes(cwd, &self.home);
         let hook = gate.as_ref().map(|(cli, matcher)| (*cli, matcher.as_str()));
         let mut selected_settings = cli_settings_json(excludes, hook);
         if reach.trigger || self.headless_executable.is_some() {
             selected_settings["disableClaudeAiConnectors"] = json!(true);
+        }
+        if let Some(workspace) = &reach.workspace {
+            selected_settings["sandbox"] = workspace_sandbox(dir, workspace, reach.cli.as_deref());
         }
         fs::write(&cli_settings, selected_settings.to_string())?;
         // The MCP config holds the hub's token and the servers' secrets, so only its owner can read it.
@@ -701,6 +728,7 @@ impl ClaudeCli {
             commands: &reach.commands,
             cli: reach.cli.as_deref(),
             gate: gate.as_ref().map(|(cli, _)| *cli),
+            workspace: reach.workspace.as_deref(),
         };
         let executable = match &self.headless_executable {
             Some(path) => path.as_os_str().to_owned(),
@@ -717,8 +745,21 @@ impl ClaudeCli {
             claude_image_message(message.text, &image.data)
         });
         command
-            .current_dir(dir)
+            .current_dir(cwd)
             .envs(reach.env.iter().map(|(key, value)| (key, value)));
+        if let Some(workspace) = &reach.workspace {
+            // The caches of the person's home are read-only in the sandbox.
+            let cache = workspace.join(".cache");
+            command
+                .env("npm_config_cache", cache.join("npm"))
+                .env("XDG_CACHE_HOME", cache)
+                .env("BASH_MAX_TIMEOUT_MS", WORKSPACE_COMMAND_MS);
+        }
+        let timeout = if reach.workspace.is_some() {
+            WORKSPACE_TIMEOUT
+        } else {
+            ANSWER_TIMEOUT
+        };
         if (self.headless_executable.is_some() || reach.trigger)
             && let Some(index) = arguments
                 .iter()
@@ -780,11 +821,11 @@ impl ClaudeCli {
             Some(input) => run_streaming_input(
                 &mut command,
                 Some(input),
-                ANSWER_TIMEOUT,
+                timeout,
                 &reach.cancel,
                 &mut on_line,
             ),
-            None => run_streaming(&mut command, ANSWER_TIMEOUT, &reach.cancel, &mut on_line),
+            None => run_streaming(&mut command, timeout, &reach.cancel, &mut on_line),
         }
         .map_err(|error| match error {
             BoundedError::TimedOut => ClaudeCliError::TimedOut,
@@ -1000,6 +1041,8 @@ pub struct Launch<'a> {
     /// Set on a run with gated servers: their calls ask the gate hook of this executable, and nothing
     /// that would prompt is answered yes.
     pub gate: Option<&'a Path>,
+    /// The bot's own area, where it writes files and runs any command, inside the CLI's sandbox.
+    pub workspace: Option<&'a Path>,
 }
 
 /// The arguments that make the CLI a bot: its system prompt read from `system_prompt` in place of its
@@ -1014,8 +1057,12 @@ pub fn bot_arguments(
     launch: &Launch,
 ) -> Vec<String> {
     let mut tools: Vec<&str> = Vec::new();
-    if !launch.read_dirs.is_empty() {
+    if !launch.read_dirs.is_empty() || launch.workspace.is_some() {
         tools.extend(READ_TOOLS);
+    }
+    if launch.workspace.is_some() {
+        tools.extend(WRITE_TOOLS);
+        tools.push(BASH_TOOL);
     }
     if launch.skills {
         tools.push(SKILL_TOOL);
@@ -1051,7 +1098,7 @@ pub fn bot_arguments(
         arguments.extend(["--model".to_owned(), model.to_owned()]);
     }
     // A gated run answers no to every prompt, so an MCP call runs only when its gate says allow.
-    if launch.gate.is_some() {
+    if launch.gate.is_some() || launch.workspace.is_some() {
         arguments.extend(["--permission-prompts".to_owned(), "none".to_owned()]);
     }
     // The list flags take several values, so they come last, where no flag can follow them.
@@ -1072,6 +1119,18 @@ pub fn bot_arguments(
             .iter()
             .map(|dir| format!("Read({}/**)", dir.display())),
     );
+    if let Some(workspace) = launch.workspace {
+        // Two slashes: one would make the path relative to the settings file.
+        allowed.push(format!("Read(/{}/**)", workspace.display()));
+        allowed.push(format!("Edit(/{}/**)", workspace.display()));
+        // A skill points to its own reference files, which sit beside the workspace.
+        allowed.push(format!(
+            "Read(/{}/**)",
+            workspace.with_file_name(".claude").join("skills").display()
+        ));
+        // Any command, because the sandbox is the limit. Its own auto-approval refuses ordinary ones.
+        allowed.push(BASH_TOOL.to_owned());
+    }
     if !allowed.is_empty() {
         arguments.push("--allowedTools".to_owned());
         arguments.extend(allowed);
@@ -1103,6 +1162,33 @@ fn cli_settings_json(excludes: Vec<String>, gate: Option<(&Path, &str)>) -> Valu
         });
     }
     settings
+}
+
+/// The limits of a bot's workspace. Commands write only there, and read neither Lynx's own files (the
+/// other bots, tokens, this bot's settings) nor, by the CLI's default, the person's credentials.
+/// Services on this computer stay closed, since many trust whoever reaches them. The app's CLI runs
+/// outside: the CLI matches it only as a plain command, so nothing chained to it leaves the sandbox.
+fn workspace_sandbox(bot_dir: &Path, workspace: &Path, cli: Option<&Path>) -> Value {
+    let lynx_dir = bot_dir.ancestors().nth(2).unwrap_or(bot_dir);
+    json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "allowUnsandboxedCommands": false,
+        "excludedCommands": cli
+            .map(|cli| format!("{} --cli *", cli.display()))
+            .into_iter()
+            .collect::<Vec<_>>(),
+        "filesystem": {
+            // A `.git` at the root would also hide the bot's skills from the CLI.
+            "denyWrite": [workspace.join(".claude"), workspace.join(".git")],
+            "denyRead": [lynx_dir],
+            "allowRead": [workspace, bot_dir.join(".claude").join("skills")],
+        },
+        "network": {
+            "allowedDomains": ["*"],
+            "deniedDomains": ["localhost", "127.0.0.1", "::1"],
+        },
+    })
 }
 
 /// The CLI's memory files that would otherwise reach the bot: the user's, and the `CLAUDE.md` of the
@@ -1354,6 +1440,7 @@ mod tests {
             commands: &[],
             cli: None,
             gate: None,
+            workspace: None,
         }
     }
 
@@ -1369,6 +1456,7 @@ mod tests {
             commands: &[],
             cli: None,
             gate: None,
+            workspace: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
@@ -1387,6 +1475,48 @@ mod tests {
         );
         assert_eq!(value_after(&arguments, "--add-dir"), Some("/repos/lynx"));
         assert!(!arguments.contains(&"Bash".to_owned()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_workspace_gives_files_and_commands_held_by_the_sandbox() {
+        let workspace = Path::new("/h/.lynx/bots/ada/workspace");
+        let launch = Launch {
+            workspace: Some(workspace),
+            ..plain_launch()
+        };
+
+        let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
+
+        assert_eq!(
+            value_after(&arguments, "--tools"),
+            Some("Read,Glob,Grep,Write,Edit,Bash")
+        );
+        assert_eq!(
+            value_after(&arguments, "--permission-prompts"),
+            Some("none")
+        );
+        assert!(arguments.contains(&"Edit(//h/.lynx/bots/ada/workspace/**)".to_owned()));
+        assert!(arguments.contains(&"Read(//h/.lynx/bots/ada/.claude/skills/**)".to_owned()));
+        assert!(!arguments.contains(&"--add-dir".to_owned()));
+
+        let sandbox = workspace_sandbox(
+            Path::new("/h/.lynx/bots/ada"),
+            workspace,
+            Some(Path::new("/app/lynx")),
+        );
+        assert_eq!(sandbox["enabled"], json!(true));
+        assert_eq!(sandbox["failIfUnavailable"], json!(true));
+        assert_eq!(sandbox["allowUnsandboxedCommands"], json!(false));
+        assert_eq!(sandbox["excludedCommands"], json!(["/app/lynx --cli *"]));
+        assert_eq!(sandbox["filesystem"]["denyRead"], json!(["/h/.lynx"]));
+        assert_eq!(
+            sandbox["filesystem"]["denyWrite"],
+            json!([
+                "/h/.lynx/bots/ada/workspace/.claude",
+                "/h/.lynx/bots/ada/workspace/.git"
+            ])
+        );
     }
 
     #[test]
@@ -1949,6 +2079,7 @@ mod cli_tests {
             commands: &[],
             cli: Some(Path::new("/opt/lynx/lynx-ide")),
             gate: None,
+            workspace: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);
@@ -1976,6 +2107,7 @@ mod cli_tests {
             commands: &commands,
             cli: Some(Path::new("/opt/lynx/lynx-ide")),
             gate: None,
+            workspace: None,
         };
 
         let arguments = bot_arguments("oi", Path::new("/w/system.txt"), None, &launch);

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.10.1
+
+### pt
+
+Agents e Android no canvas do Team
+
+#### Novidades
+
+- Adicione agents por cards ou abra o chat de um bot existente no Team. A role é opcional.
+- Configure roles globais e por projeto em Settings → Agents & Team → Roles. Sessões compatíveis do Claude Code recebem contexto do Lynx; notas vinculadas ficam disponíveis para consulta pela CLI.
+- Anexe um emulador Android ou dispositivo ADB ao canvas para ver e controlar a tela. Vincule a sessão a um agent para conceder controle pelas ferramentas do Lynx; remova o vínculo para revogar.
+
+#### Correções
+
+- Melhore a nitidez das superfícies do navegador ao ajustar o zoom do canvas.
+- Padronize os seletores do Browser e simplifique os cards de limite de uso no rodapé.
+
+### en
+
+Agents and Android on the Team canvas
+
+#### Added
+
+- Pick agents from cards or open the chat of an existing bot in Team. Roles are optional.
+- Manage global and project roles in Settings → Agents & Team → Roles. Supported Claude Code sessions receive Lynx context; linked notes can be discovered through the CLI.
+- Attach an Android emulator or ADB device to the canvas to view and control its screen. Link the session to an agent to grant control through Lynx tools; remove the link to revoke it.
+
+#### Fixed
+
+- Improve browser surface sharpness when zooming the canvas.
+- Use consistent Browser selectors and simplify footer usage cards.
+
 ## 0.10.0
 
 ### pt

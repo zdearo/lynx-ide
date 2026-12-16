@@ -72,6 +72,7 @@ fn real_host_terminal_survives_the_server_dying() {
         "/tmp",
         (80, 24),
         &crate::agents::hook_hub::HookHub::disabled(),
+        None,
     )
     .unwrap();
     // The typed line is echoed too: build the marker in the shell so only the output has it whole.

@@ -1,4 +1,4 @@
-use lynx_core::agents::harness::HarnessId;
+use lynx_core::agents::{harness::HarnessId, startup_context::StartupContext};
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::changes::turn_changes::{TurnSnapshot, TurnWindow};
 use lynx_core::changes::{branch_sync::PullKind, file_diff::DiffSource};
@@ -48,6 +48,8 @@ pub enum Request {
         program: String,
         args: Vec<String>,
         env: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        startup: Option<StartupContext>,
         cols: u16,
         rows: u16,
     },
@@ -206,6 +208,17 @@ pub enum Operation {
     },
     /// The loopback ports listening processes of this worktree hold open.
     Ports,
+    /// Agent CLIs on the host's PATH. No commands run and no hooks are installed.
+    AvailableAgents,
+    RoleProfiles,
+    ReadRoleProfile {
+        id: String,
+    },
+    SaveRoleProfile {
+        id: String,
+        instructions: String,
+        expected: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -222,6 +235,7 @@ impl Request {
                 operation,
                 Operation::Land { .. }
                     | Operation::CreateWorktree { .. }
+                    | Operation::SaveRoleProfile { .. }
                     | Operation::Write { .. }
                     | Operation::Create { .. }
                     | Operation::Rename { .. }
@@ -290,3 +304,31 @@ pub(crate) mod dispatch;
 
 mod origin;
 pub use origin::validate_origin;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{Operation, RemoteCheckout, Request};
+
+    #[test]
+    fn checking_agent_availability_round_trips_as_read_only() {
+        let req = Request::Worktree {
+            checkout: RemoteCheckout {
+                path: "/work/tree".into(),
+                git_common_dir: "/work/.git".into(),
+                git_identity: "test".into(),
+                branch: None,
+                head: "test".into(),
+            },
+            operation: Operation::AvailableAgents,
+        };
+        let decoded: Request = serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
+        assert!(matches!(
+            decoded,
+            Request::Worktree {
+                operation: Operation::AvailableAgents,
+                ..
+            }
+        ));
+        assert!(!decoded.mutates());
+    }
+}

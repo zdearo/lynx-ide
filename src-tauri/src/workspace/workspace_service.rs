@@ -321,6 +321,22 @@ impl WorkspaceService {
             .map(|(repo_id, _)| repo_id.clone())
     }
 
+    /// Project identity as shown in Projects, including linked local/SSH worktrees.
+    pub(crate) fn role_project_id(
+        &self,
+        remote: Option<&crate::remote::RemoteState>,
+        key: &str,
+    ) -> Result<Option<String>, AppError> {
+        if crate::workspace::worktree_target::WorktreeTarget::is_ssh_key(key) {
+            let remote = remote.ok_or(AppError::ChangeRefused("SSH worktrees are unavailable."))?;
+            remote
+                .project_id_for_worktree(key, &self.list_repos()?)
+                .map_err(AppError::TaskFailed)
+        } else {
+            Ok(self.repo_id_of_worktree(key))
+        }
+    }
+
     pub fn resolve_worktree(&self, path: &str) -> Result<PathBuf, AppError> {
         let wanted = Path::new(path);
         self.known_worktrees()

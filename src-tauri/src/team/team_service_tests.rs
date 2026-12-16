@@ -1359,3 +1359,84 @@ fn a_question_kept_before_queries_stays_in_the_history_and_shows_no_state() {
         "a question with no query has no state to show"
     );
 }
+
+#[test]
+fn notes_can_be_discovered_and_read_only_by_the_node_that_is_currently_linked() {
+    let (service, _dir) = service();
+    let a = add(&service, agent("Node A", None, false));
+    let b = add(&service, agent("Node B", None, false));
+    service.set_session(&a.id, Some("session-a")).unwrap();
+    service.set_session(&b.id, Some("session-b")).unwrap();
+    service
+        .write_note_for("session-a", None, WORKTREE, "Note A", "A private fixture")
+        .unwrap();
+    service
+        .write_note_for("session-b", None, WORKTREE, "Note B", "B private fixture")
+        .unwrap();
+    for (caller, mine, theirs) in [
+        ("session-a", "Note A", "Note B"),
+        ("session-b", "Note B", "Note A"),
+    ] {
+        assert_eq!(
+            service.note_names_for(caller, None, WORKTREE).unwrap(),
+            [mine]
+        );
+        assert!(service.read_note_for(caller, None, WORKTREE, mine).is_ok());
+        assert!(matches!(
+            service.read_note_for(caller, None, WORKTREE, theirs),
+            Err(TeamError::NoteUnavailable)
+        ));
+        assert!(
+            service
+                .write_note_for(caller, None, WORKTREE, theirs, "No access")
+                .is_err()
+        );
+        assert!(
+            service
+                .edit_note_for(
+                    caller,
+                    None,
+                    WORKTREE,
+                    theirs,
+                    "private fixture",
+                    "No access"
+                )
+                .is_err()
+        );
+    }
+    service
+        .edit_note_for(
+            "session-a",
+            None,
+            WORKTREE,
+            "Note A",
+            "private fixture",
+            "live text",
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .read_note_for("session-a", None, WORKTREE, "Note A")
+            .unwrap(),
+        "A live text"
+    );
+    service.unlink_note(WORKTREE, "Note A", &a.id).unwrap();
+    assert!(
+        service
+            .note_names_for("session-a", None, WORKTREE)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        service.read_note_for("session-a", None, WORKTREE, "Note A"),
+        Err(TeamError::NoteUnavailable)
+    ));
+    service.set_session(&b.id, Some("session-b-new")).unwrap();
+    assert!(service.note_names_for("session-b", None, WORKTREE).is_err());
+    assert_eq!(
+        service
+            .note_names_for("session-b-new", None, WORKTREE)
+            .unwrap(),
+        ["Note B"]
+    );
+}

@@ -21,6 +21,13 @@ import {
 import { botThread } from "@/bots/bot-chat-store";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -498,27 +505,31 @@ export function BotBrowserTabPanel({
                   <Label htmlFor={`${panelId}-candidate`}>
                     {text.selectTab}
                   </Label>
-                  <select
-                    id={`${panelId}-candidate`}
-                    data-bot-browser-tab-candidate=""
-                    className="h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-ui"
-                    value={chosenCandidate ?? ""}
+                  <Select
+                    value={chosenCandidate?.toString() ?? ""}
                     disabled={busy || chosenCandidate === null}
-                    onChange={(event) => {
-                      const value = Number(event.target.value);
+                    onValueChange={(page) => {
+                      const value = Number(page);
                       setSelectedCandidate(
-                        Number.isFinite(value) && candidates.includes(value)
-                          ? value
-                          : null,
+                        candidates.includes(value) ? value : null,
                       );
                     }}
                   >
-                    {candidates.map((page) => (
-                      <option key={page} value={page}>
-                        {text.candidateLabel(page)}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      id={`${panelId}-candidate`}
+                      data-bot-browser-tab-candidate=""
+                      className="w-full min-w-0 text-ui"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper" align="start">
+                      {candidates.map((page) => (
+                        <SelectItem key={page} value={String(page)}>
+                          {text.candidateLabel(page)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
                   {newTab ? (

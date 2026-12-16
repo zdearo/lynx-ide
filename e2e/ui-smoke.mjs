@@ -3702,7 +3702,7 @@ await session("?mock=full", 1400, 760, async (p) => {
     !(await dialog.getByText("Alpha", { exact: true }).count()),
   );
 });
-await session("?mock=full", 1400, 760, async (p) => {
+await session("?mock=github-accounts", 1400, 760, async (p) => {
   await browserButton(p, "Browsers").click();
   await browserButton(p, "Open feat-auth").waitFor();
   check(
@@ -3719,7 +3719,64 @@ await session("?mock=full", 1400, 760, async (p) => {
   await browserButton(p, "New browser").click();
   const dialog = p.getByRole("dialog");
   await dialog.getByPlaceholder("Optional name").fill("Private QA");
-  await dialog.getByLabel("Profile", { exact: true }).selectOption("named");
+  const owners = dialog.getByRole("group", { name: "Who owns this browser" });
+  const submit = browserButton(dialog, "Create browser");
+  const confirmOwner = dialog.getByRole("switch", {
+    name: "I understand this sets the owner and does not assign an agent tab",
+  });
+  const profile = dialog.getByRole("combobox", {
+    name: "Profile",
+    exact: true,
+  });
+  await browserButton(owners, "Project").click();
+  const worktree = dialog.getByRole("combobox", {
+    name: "Worktree",
+    exact: true,
+  });
+  await worktree.click();
+  await p.getByRole("option", { name: /feat\/auth/ }).click();
+  const worktreeLocked = await submit.isDisabled();
+  await confirmOwner.click();
+  check(
+    "worktree selection requires explicit owner confirmation",
+    worktreeLocked && (await submit.isEnabled()),
+  );
+  await worktree.click();
+  await p.getByRole("option", { name: /fix\/pty/ }).click();
+  check(
+    "changing worktrees clears confirmation and keeps the Lynx picker",
+    (await worktree.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await submit.isDisabled()),
+  );
+  await browserButton(owners, "Bot").click();
+  const bot = dialog.getByRole("combobox", { name: "Bot", exact: true });
+  await bot.click();
+  await p.getByRole("option", { name: "Lead", exact: true }).click();
+  await confirmOwner.click();
+  await bot.click();
+  await p.getByRole("option", { name: "Scout", exact: true }).click();
+  check(
+    "changing bots clears confirmation and keeps the Lynx picker",
+    (await bot.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await submit.isDisabled()),
+  );
+  await browserButton(owners, "Personal").click();
+
+  await profile.focus();
+  await p.keyboard.press("Enter");
+  await p.getByRole("option", { name: "Named", exact: true }).waitFor();
+  await p.keyboard.press("End");
+  await p
+    .locator('[role="option"]:focus')
+    .filter({ hasText: "Named" })
+    .waitFor();
+  await p.keyboard.press("Enter");
+  await dialog.getByPlaceholder("e.g. work").waitFor();
+  check(
+    "the keyboard selects a named profile without a native selector or implicit submit",
+    (await profile.evaluate((el) => el.tagName === "BUTTON")) &&
+      (await dialog.getByPlaceholder("e.g. work").isVisible()),
+  );
   await dialog.getByPlaceholder("e.g. work").fill("temporary");
   check(
     "reserved profiles are refused",
@@ -5225,6 +5282,13 @@ await session("?mock=full", 1400, 800, async (p) => {
       ((await details.innerText()) ?? "").includes("Resets in 29d"),
   );
   check(
+    "the Codex usage card hides the source and token-spend lines but keeps refresh",
+    (await details.getByText(/read from|tokens spent/i).count()) === 0 &&
+      (await details
+        .getByRole("button", { name: "Refresh plan limits" })
+        .isEnabled()),
+  );
+  check(
     "the window's bar is a progress bar with its value, not only a colour",
     (await details
       .getByRole("progressbar", { name: "Monthly window" })
@@ -5305,6 +5369,21 @@ await session("?mock=full", 1400, 800, async (p) => {
     "the popover lists both windows and flags the nearly used up one in words",
     (await p.getByRole("dialog").getByText("Almost used up").count()) === 1 &&
       (await p.getByRole("dialog").getByRole("progressbar").count()) === 2,
+  );
+  await p.keyboard.press("Escape");
+  await footer.getByRole("button", { name: /Sign in to Claude Code/ }).click();
+  const claudeDetails = p.getByRole("dialog").filter({
+    hasText: "Sign in to Claude Code to see its plan limits.",
+  });
+  await claudeDetails
+    .getByText("Sign in to Claude Code to see its plan limits.")
+    .waitFor();
+  check(
+    "the Claude usage card has no source line but keeps sign-in guidance and refresh",
+    (await claudeDetails.getByText(/read from|tokens spent/i).count()) === 0 &&
+      (await claudeDetails
+        .getByRole("button", { name: "Refresh plan limits" })
+        .isEnabled()),
   );
 });
 
@@ -5790,15 +5869,32 @@ for (const path of ["resume", "discard", "replace"]) {
       await stage("discarded");
       check("discard requires confirmation", true);
     } else if (path === "replace") {
+      const replacement = await p.evaluate(() =>
+        window.__lynxMock.botBrowser.addTab(
+          "lead",
+          "https://example.org/alternate",
+          "Alternate bot tab",
+        ),
+      );
       await toggle.click();
       await mock("closeTab");
       await toggle.click();
       await stage("tabClosed");
+      const candidate = panel.getByRole("combobox", { name: "Tab to use" });
+      await candidate.click();
+      await p
+        .getByRole("option", { name: "Bot tab " + replacement, exact: true })
+        .click();
+      check(
+        "the bot browser action uses the Lynx picker for an eligible tab",
+        (await candidate.evaluate((el) => el.tagName === "BUTTON")) &&
+          (await candidate.textContent()).includes("Bot tab " + replacement),
+      );
       await action("linkNewTab").click();
       await stage("returned");
       check(
-        "linking a free tab leaves the bot waiting for explicit resumption",
-        (await mock("view")).tab !== null,
+        "linking the selected free tab leaves the bot waiting for explicit resumption",
+        (await mock("view")).tab === replacement,
       );
     } else {
       await p.evaluate(() => {
@@ -7574,6 +7670,330 @@ const teamEdges = async (p) =>
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
+
+// A Team member is picked by identity first. Role and task are not prerequisites.
+await session("?mock=github-accounts", 1210, 750, async (p) => {
+  const picker = p.getByRole("dialog", { name: "Add a member" });
+  const add = p
+    .getByRole("group", { name: "Team actions" })
+    .getByRole("button", { name: "Add member", exact: true });
+  const confirm = picker.getByRole("button", { name: "Add to Team" });
+  const openCode = picker.getByRole("button", { name: /^OpenCode/ });
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.locator("[data-team-id]").first().waitFor();
+  await settle(p, 600);
+  const count = await teamNodes(p);
+  await add.click();
+  await picker.getByRole("button", { name: /^Codex/ }).waitFor();
+  check(
+    "Agents comes first, with the local host's availability and no role form",
+    (await picker
+      .getByRole("tab", { name: "Agents", selected: true })
+      .isVisible()) &&
+      (await openCode.isDisabled()) &&
+      (await confirm.isDisabled()) &&
+      (await picker.getByRole("textbox").count()) === 0,
+  );
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
+  await confirm.click();
+  const settings = p.getByRole("dialog", { name: "Agent settings" });
+  await settings.getByLabel("Name", { exact: true }).fill("Code review");
+  await settings.getByRole("radio", { name: "Create a role" }).click();
+  await settings.getByLabel("Role name", { exact: true }).fill("Review");
+  check(
+    "roles create under a readable name and scope, with no ID or trailing hints",
+    (await settings.getByLabel("Role ID").count()) === 0 &&
+      (await settings
+        .getByRole("radio", { name: "This project", checked: true })
+        .isVisible()) &&
+      (await settings
+        .getByText("Link notes on the canvas", { exact: false })
+        .count()) === 0 &&
+      (await settings
+        .getByText("Optional, reusable", { exact: false })
+        .count()) === 0,
+  );
+  await settings.getByLabel("Role instructions").fill("Only review the diff.");
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  const renamed = p
+    .locator("[data-team-id]")
+    .filter({ hasText: "Code review" });
+  await renamed.waitFor();
+  await settle(p, 500);
+  await renamed.click({ button: "right" });
+  await p.getByRole("menuitem", { name: "Agent settings" }).click();
+  check(
+    "the named agent keeps its approved project role profile",
+    (await settings.getByLabel("Role instructions").inputValue()) ===
+      "Only review the diff.",
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await add.click();
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
+  await confirm.click();
+  const roleChoices = settings.getByRole("radiogroup", {
+    name: "Startup role",
+  });
+  await roleChoices.getByRole("radio", { name: "No role" }).click();
+  await p.keyboard.press("ArrowDown", { delay: 100 });
+  await roleChoices
+    .getByRole("radio", { name: "Review", checked: true })
+    .waitFor();
+  check(
+    "a second node in the same worktree can reuse the role with keyboard navigation",
+    (await settings.getByLabel("Role instructions").inputValue()) ===
+      "Only review the diff.",
+  );
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+  await add.click();
+  await picker.getByRole("tab", { name: "Bots" }).click();
+  await picker.getByRole("button", { name: /^Scout/ }).click();
+  await confirm.click();
+  const chat = p.getByRole("textbox", { name: "Message Scout" });
+  await chat.waitFor();
+  await add.click();
+  await picker.getByRole("tab", { name: "Bots" }).click();
+  await picker.getByRole("button", { name: /Scout.*Go to node/ }).click();
+  await picker.waitFor({ state: "hidden" });
+  check(
+    "adding a bot opens its chat and revisiting it creates no extra node",
+    (await chat.isVisible()) && (await teamNodes(p)) === count + 3,
+  );
+  async function configureClaude() {
+    await add.click();
+    await picker.getByRole("button", { name: /^Claude/ }).click();
+    await picker
+      .getByRole("switch", { name: "Configure a role before starting" })
+      .click();
+    await confirm.click();
+    await settings.getByRole("radio", { name: "Create a role" }).waitFor();
+  }
+  async function createRole(name, instructions, scope) {
+    await settings.getByRole("radio", { name: "Create a role" }).click();
+    if (scope)
+      await settings
+        .getByRole("radiogroup", { name: "Role scope" })
+        .getByRole("radio", { name: scope })
+        .click();
+    await settings.getByLabel("Role name", { exact: true }).fill(name);
+    await settings.getByLabel("Role instructions").fill(instructions);
+    await settings.getByRole("button", { name: "Save and start" }).click();
+  }
+
+  await configureClaude();
+  await createRole("REVIEW", "Duplicate", "This project");
+  await p
+    .getByText("A role with that name in this scope already exists.")
+    .waitFor();
+  check(
+    "duplicate names in one scope leave the settings open",
+    await settings.isVisible(),
+  );
+  await settings
+    .getByRole("radiogroup", { name: "Role scope" })
+    .getByRole("radio", { name: "Global" })
+    .click();
+  await settings.getByLabel("Role name", { exact: true }).fill("Review");
+  await settings.getByLabel("Role instructions").fill("Global checklist.");
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await configureClaude();
+  const portable = roleChoices.getByRole("group", { name: "This worktree" });
+  await portable.getByRole("radio", { name: "legacy-tester" }).click();
+  await settings.getByRole("button", { name: "Approve and start" }).waitFor();
+  check(
+    "portable role text is reviewed explicitly before approval",
+    (await settings.getByLabel("Role instructions").inputValue()).includes(
+      "test conventions",
+    ),
+  );
+  await settings.getByRole("button", { name: "Approve and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await worktreeRow(p, /^fix\/pty/).click();
+  await configureClaude();
+  const projectRoles = roleChoices.getByRole("group", { name: "This project" });
+  const globalRoles = roleChoices.getByRole("group", { name: "Global" });
+  check(
+    "same-name global and project roles remain separate in a sibling worktree",
+    (await projectRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await portable.count()) === 0,
+  );
+  await projectRoles.getByRole("radio", { name: "Review" }).click();
+  await settings
+    .getByLabel("Role name", { exact: true })
+    .fill("Project reviewer");
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
+
+  await worktreeRow(p, /^feat\/auth/).click();
+  await configureClaude();
+  check(
+    "renaming a project role is reflected beside its global namesake",
+    (await projectRoles
+      .getByRole("radio", { name: "Project reviewer" })
+      .isVisible()) &&
+      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()),
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+
+  await switchWorkspace(p, "Work");
+  const otherWorktree = worktreeRow(p, /^refactor-db/);
+  if (!(await otherWorktree.isVisible())) {
+    const otherProject = worktreeRow(p, /^api-server/);
+    if (!(await otherProject.isVisible()))
+      await worktreeRow(p, /^Client/).click();
+    if (!(await otherWorktree.isVisible())) await otherProject.click();
+  }
+  await otherWorktree.click();
+  await configureClaude();
+  check(
+    "a different project can pick the global role, never the private project role",
+    (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
+      (await projectRoles.count()) === 0 &&
+      (await portable.count()) === 0,
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+
+  await switchWorkspace(p, "No workspace");
+  await worktreeRow(p, /^feat\/preview/).click();
+  await add.click();
+  await picker.getByRole("button", { name: /OpenCode Available/ }).waitFor();
+  check(
+    "the Build PC offers OpenCode but not the local Claude CLI",
+    (await picker.getByRole("button", { name: /^Claude Code/ }).isDisabled()) &&
+      (await openCode.isEnabled()),
+  );
+  await openCode.click();
+  await confirm.click();
+  await picker.waitFor({ state: "hidden" });
+  await p
+    .locator('[data-team-id][data-selected="true"]')
+    .filter({ hasText: "OpenCode" })
+    .waitFor();
+});
+
+// Settings and a Team node operate on the same catalog, without granting a role to a node from Settings.
+await session("?mock=github-accounts", 1210, 750, async (p) => {
+  const primary = p.getByRole("navigation", { name: "Primary navigation" });
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.locator("[data-team-id]").first().waitFor();
+  await primary.getByRole("button", { name: "Settings", exact: true }).click();
+  await settingsSection(p, "Agents & Team").click();
+  await settingsTab(p, "Roles").click();
+  const global = p.getByRole("region", { name: "Global roles" });
+  const projectRoles = p.getByRole("region", { name: "Project roles" });
+  const projectSelector = p.getByRole("combobox", {
+    name: "Project",
+    exact: true,
+  });
+  async function selectProject(name) {
+    await projectSelector.click();
+    await p.getByRole("option", { name, exact: true }).click();
+  }
+  async function formDialog(region, name, body) {
+    await region.getByRole("button", { name: "New role" }).click();
+    const editor = p.getByRole("dialog", { name: "New role" });
+    await editor.getByLabel("Role name", { exact: true }).fill(name);
+    await editor.getByLabel("Role instructions").fill(body);
+    await editor.getByRole("button", { name: "Save", exact: true }).click();
+    await editor.waitFor({ state: "hidden" });
+  }
+
+  await global.getByText("No global roles yet.").waitFor();
+  await projectRoles.getByText("No roles in this project yet.").waitFor();
+  check(
+    "Settings opens the role library with the current project selected and no branch files",
+    (await projectSelector.textContent()).includes("lynx-ide") &&
+      (await p.getByText("legacy-tester", { exact: true }).count()) === 0,
+  );
+  await formDialog(
+    global,
+    "Review checklist",
+    "Review code and check project rules.",
+  );
+  await formDialog(
+    projectRoles,
+    "Architecture review",
+    "Check boundaries and migrations.",
+  );
+  await projectRoles
+    .getByRole("button", { name: "Edit Architecture review" })
+    .click();
+  const edit = p.getByRole("dialog", { name: "Edit role" });
+  await edit
+    .getByLabel("Role name", { exact: true })
+    .fill("Architecture reviewer");
+  await edit.getByRole("button", { name: "Save", exact: true }).click();
+  await edit.waitFor({ state: "hidden" });
+  const projectButton = projectRoles.getByRole("button", {
+    name: "Edit Architecture reviewer",
+  });
+  await projectButton.waitFor();
+
+  await selectProject("api-server");
+  await projectRoles.getByText("No roles in this project yet.").waitFor();
+  check(
+    "switching projects hides another project's role while keeping the global list",
+    (await projectButton.count()) === 0 &&
+      (await global
+        .getByRole("button", { name: "Edit Review checklist" })
+        .isVisible()),
+  );
+
+  await selectProject("web-app · Remote");
+  await formDialog(
+    projectRoles,
+    "Remote test runner",
+    "Run the test plan for this project.",
+  );
+  await projectRoles
+    .getByRole("button", { name: "Edit Remote test runner" })
+    .waitFor();
+  check("the project selector includes registered SSH projects", true);
+  await selectProject("lynx-ide");
+  await projectButton.waitFor();
+
+  await p.getByRole("button", { name: "Back to workspace" }).click();
+  const add = p
+    .getByRole("group", { name: "Team actions" })
+    .getByRole("button", { name: "Add member", exact: true });
+  await add.click();
+  const picker = p.getByRole("dialog", { name: "Add a member" });
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
+  await picker.getByRole("button", { name: "Add to Team" }).click();
+  const agent = p.getByRole("dialog", { name: "Agent settings" });
+  const roles = agent.getByRole("radiogroup", { name: "Startup role" });
+  await roles
+    .getByRole("group", { name: "This project" })
+    .getByRole("radio", { name: "Architecture reviewer" })
+    .click();
+  check(
+    "roles created and edited in Settings are immediately reusable in an unassigned Team node",
+    (await agent.getByLabel("Role instructions").inputValue()) ===
+      "Check boundaries and migrations." &&
+      (await roles
+        .getByRole("group", { name: "Global" })
+        .getByRole("radio", { name: "Review checklist" })
+        .isVisible()) &&
+      (await roles
+        .getByRole("radio", { name: "Remote test runner" })
+        .count()) === 0,
+  );
+  await agent.getByRole("button", { name: "Cancel", exact: true }).click();
+});
 
 // A team node uses the same attachment workflow, without dropping or routing the
 // draft to the direct chat's currently selected thread.

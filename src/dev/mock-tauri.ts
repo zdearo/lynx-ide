@@ -39,6 +39,8 @@ import type {
   TeamNote,
   TeamNoteLink,
   TeamSnapshot,
+  TeamRoleProfile,
+  RoleEdit,
   TerminalInfo,
   TriggerRequest,
   TriggerRunView,
@@ -142,6 +144,9 @@ function worktree(
 /** The seeded SSH host of the full mock, and its checkout paths on that host. */
 const MOCK_HOST_ID = "11111111-1111-4111-8111-111111111111";
 const MOCK_HOST_LABEL = "Build PC";
+// Team validates the opaque checkout UUID in remote worktree keys.
+const MOCK_WEB_APP = "22222222-2222-4222-8222-222222222222";
+const MOCK_WEB_PREVIEW = "33333333-3333-4333-8333-333333333333";
 
 function seedRepos(): {
   repos: Repo[];
@@ -167,7 +172,7 @@ function seedRepos(): {
     {
       id: "r-remote",
       name: "web-app",
-      path: "lynx-ssh://mock-web-app",
+      path: `lynx-ssh://${MOCK_WEB_APP}`,
       folderId: null,
       linkedRootId: null,
       missing: false,
@@ -194,7 +199,7 @@ function seedRepos(): {
       ],
       "r-remote": [
         {
-          path: "lynx-ssh://mock-web-app",
+          path: `lynx-ssh://${MOCK_WEB_APP}`,
           name: "web-app",
           branch: "main",
           head: "9f2c1a7b8d",
@@ -209,7 +214,7 @@ function seedRepos(): {
           },
         },
         {
-          path: "lynx-ssh://mock-web-app-feat",
+          path: `lynx-ssh://${MOCK_WEB_PREVIEW}`,
           name: "feat-preview",
           branch: "feat/preview",
           head: "9f2c1a7b8d",
@@ -645,7 +650,7 @@ export function installMockTauri(scenario: string): void {
   const mockRemoteCheckouts = full
     ? [
         {
-          id: "mock-web-app",
+          id: MOCK_WEB_APP,
           hostId: MOCK_HOST_ID,
           checkout: {
             path: "/home/dev/web-app",
@@ -659,7 +664,7 @@ export function installMockTauri(scenario: string): void {
           displayName: "web-app",
         },
         {
-          id: "mock-web-app-feat",
+          id: MOCK_WEB_PREVIEW,
           hostId: MOCK_HOST_ID,
           checkout: {
             path: "/home/dev/web-app-feat",
@@ -1753,6 +1758,68 @@ export function installMockTauri(scenario: string): void {
     },
   ];
   // The notes and their links, kept as the backend keeps them: a link stays in its worktree and goes with its note.
+  type MockRoleProfile = TeamRoleProfile & { target: string | null };
+  const mockRoleProfiles = new Map<string, MockRoleProfile>();
+  if (githubAccounts) {
+    mockRoleProfiles.set("legacy-tester", {
+      id: "legacy-tester",
+      name: "legacy-tester",
+      scope: "worktree",
+      instructions:
+        "Review the repo’s test conventions before reporting findings.",
+      revision: "portable-1",
+      editVersion: "portable-1",
+      target: TEAM_AUTH_WORKTREE,
+    });
+  }
+  const saveMockRole = (
+    edit: RoleEdit,
+    previous: MockRoleProfile | undefined,
+    project: string | null,
+  ): MockRoleProfile => {
+    if (edit.kind === "update" && previous?.editVersion !== edit.expected)
+      throw teamError(
+        "teamRefused",
+        "The role changed. Reopen it before saving.",
+      );
+    const scope =
+      previous?.scope ?? (edit.kind === "create" ? edit.scope : "global");
+    const target = previous?.target ?? (scope === "project" ? project : null);
+    const name =
+      previous?.scope === "worktree" ? previous.name : edit.name.trim();
+    const id = previous?.id ?? "role:" + crypto.randomUUID();
+    if (
+      scope !== "worktree" &&
+      [...mockRoleProfiles.values()].some(
+        (role) =>
+          role.id !== id &&
+          role.scope === scope &&
+          role.target === target &&
+          role.name.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      throw teamError(
+        "teamRefused",
+        "A role with that name in this scope already exists.",
+      );
+    }
+    const revision =
+      previous?.instructions === edit.instructions
+        ? previous.revision
+        : crypto.randomUUID();
+    const updated = {
+      id,
+      scope,
+      target,
+      name,
+      instructions: edit.instructions,
+      revision,
+      editVersion: scope === "worktree" ? revision : crypto.randomUUID(),
+    };
+    mockRoleProfiles.set(id, updated);
+    return updated;
+  };
+  const mockRoleChoices = new Map<string, { id: string; revision: string }>();
   let mockNotes: TeamNote[] = [];
   let mockNoteLinks: TeamNoteLink[] = [];
   const teamSnapshot = (): TeamSnapshot => ({
@@ -2648,6 +2715,102 @@ export function installMockTauri(scenario: string): void {
             }
           }
           member.orchestrator = on;
+          return teamChanged();
+        }
+        case "list_role_catalog":
+        case "read_catalog_role":
+        case "save_catalog_role": {
+          const project = args.project == null ? null : String(args.project);
+          const scope = project ? "project" : "global";
+          const onlyScope = (role: MockRoleProfile) =>
+            role.scope === scope && role.target === project;
+          if (project && !repos.some(({ id }) => id === project)) {
+            throw teamError(
+              "teamRefused",
+              "This project is no longer registered in Lynx.",
+            );
+          }
+          if (command === "list_role_catalog") {
+            return [...mockRoleProfiles.values()]
+              .filter(onlyScope)
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map(({ id, name, scope }) => ({ id, name, scope }));
+          }
+          const scoped = (id: string) => {
+            const role = mockRoleProfiles.get(id);
+            if (!role || !onlyScope(role)) {
+              throw teamError(
+                "teamRefused",
+                "This role isn't available in this scope.",
+              );
+            }
+            return role;
+          };
+          if (command === "read_catalog_role") return scoped(String(args.id));
+          const edit = args.edit as RoleEdit;
+          if (edit.kind === "create" && edit.scope !== scope) {
+            throw teamError(
+              "teamRefused",
+              "Use the scope selected in Settings.",
+            );
+          }
+          return saveMockRole(
+            edit,
+            edit.kind === "update" ? scoped(edit.id) : undefined,
+            project,
+          );
+        }
+        case "team_role_profiles":
+        case "team_read_role_profile":
+        case "team_save_role_profile":
+        case "team_use_role_profile": {
+          const member = memberNamed(String(args.member));
+          const project =
+            Object.entries(worktrees).find(([, rows]) =>
+              rows.some(({ path }) => path === member.worktree),
+            )?.[0] ?? null;
+          const visible = (role: TeamRoleProfile & { target: string | null }) =>
+            role.scope === "global" ||
+            (role.scope === "project" && role.target === project) ||
+            (role.scope === "worktree" && role.target === member.worktree);
+          const selected = mockRoleChoices.get(member.id);
+          if (command === "team_role_profiles") {
+            return {
+              profiles: [...mockRoleProfiles.values()]
+                .filter(visible)
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map(({ id, name, scope }) => ({ id, name, scope })),
+              selected: selected?.id ?? null,
+              approvedRevision: selected?.revision ?? null,
+              projectAvailable: project !== null,
+            };
+          }
+          const find = (id: string) => {
+            const candidate = mockRoleProfiles.get(id);
+            return candidate && visible(candidate) ? candidate : undefined;
+          };
+          const prior = find(String(args.id));
+          if (command === "team_read_role_profile") {
+            if (!prior)
+              throw teamError(
+                "teamRefused",
+                "This role isn't available in this project.",
+              );
+            return prior;
+          }
+          if (command === "team_save_role_profile") {
+            const edit = args.edit as RoleEdit;
+            const previous = edit.kind === "update" ? find(edit.id) : undefined;
+            return saveMockRole(edit, previous, project);
+          }
+          if (args.id == null) mockRoleChoices.delete(member.id);
+          else if (prior && prior.revision === args.revision)
+            mockRoleChoices.set(member.id, prior);
+          else
+            throw teamError(
+              "teamRefused",
+              "The role changed. Review the current instructions.",
+            );
           return teamChanged();
         }
         case "team_set_role": {
@@ -4362,6 +4525,10 @@ export function installMockTauri(scenario: string): void {
         case "remote_preview_stop":
           mockRemotePreviews.delete(String(args.id));
           return null;
+        case "remote_worktree_agents":
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? ["codex", "opencode"]
+            : [];
         case "remote_worktree_ports":
           return String(args.worktreePath).startsWith("lynx-ssh:")
             ? [5173]

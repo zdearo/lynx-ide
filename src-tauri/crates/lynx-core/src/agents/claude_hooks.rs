@@ -142,6 +142,23 @@ impl ClaudeHookTarget {
         }
     }
 
+    /// Check the opt-in without starting a CLI or touching its settings.
+    pub fn has_startup_hook(&self) -> bool {
+        let Some(command) = &self.command else {
+            return false;
+        };
+        read_settings(&self.settings_path).is_ok_and(|settings| {
+            settings.get("disableAllHooks").and_then(Value::as_bool) != Some(true)
+                && json_hook_file::missing_events(
+                    &settings,
+                    &FORMAT,
+                    command,
+                    &[EventSpec::grouped("SessionStart", None)],
+                )
+                .is_empty()
+        })
+    }
+
     pub fn status(&self, version: Option<Version>) -> HookInstallStatus {
         match read_settings(&self.settings_path) {
             Ok(settings) => self.describe(&settings, version),

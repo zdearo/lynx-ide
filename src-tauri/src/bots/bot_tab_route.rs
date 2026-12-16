@@ -735,6 +735,11 @@ fn gate_locked(
     Ok(())
 }
 
+struct CallIdentity<'a> {
+    id: &'a str,
+    tool: &'a str,
+}
+
 /// Records what a call did, under the same lock as the call. A mutating call's result is written to the
 /// ledger; a read that succeeded counts as the bot's read, once the person gave the tab back.
 fn finish_locked(
@@ -742,13 +747,12 @@ fn finish_locked(
     bots_dir: &Path,
     origin: &Origin,
     page: Option<PageId>,
-    call_id: &str,
-    tool: &str,
+    call: &CallIdentity<'_>,
     outcome: &Result<ToolOutput, ToolFailure>,
     now: UnixSecs,
 ) -> Result<(), RouteError> {
     let _guard = guard();
-    if is_mutating(tool) {
+    if is_mutating(call.tool) {
         let mut ledger = effects::read(bots_dir, origin)?;
         let result = match outcome {
             Ok(_) => Outcome::Done,
@@ -762,11 +766,11 @@ fn finish_locked(
             ) => Outcome::Refused,
             Err(_) => Outcome::Unknown,
         };
-        ledger.finish(call_id, result);
+        ledger.finish(call.id, result);
         effects::write(bots_dir, origin, &ledger)?;
     } else if outcome.is_ok()
         && let Some(page) = page
-        && Tool::from_name(tool).is_some_and(|tool| !tool.is_management())
+        && Tool::from_name(call.tool).is_some_and(|tool| !tool.is_management())
         && let Some(current) = refresh_locked(service, bots_dir, origin, now)?
         && current.page == page
         && current.session == service.engine_run()
@@ -800,6 +804,10 @@ pub fn run_tool(
     store::thread_dir(bots_dir, origin).map_err(|error| ToolFailure::Failed(error.to_string()))?;
     let tool = Tool::from_name(name).ok_or_else(|| ToolFailure::UnknownTool(name.to_owned()))?;
     let service = agent.service();
+    let call = CallIdentity {
+        id: call_id,
+        tool: name,
+    };
     // A thread that has no page yet may still list, create, or open a tab. Once it has a page, all
     // management runs under that page's turn and the thread gate, just as page tools do.
     if tool.is_management() {
@@ -816,16 +824,8 @@ pub fn run_tool(
                         .map_err(refusal_of)
                 },
                 |outcome| {
-                    let _ = finish_locked(
-                        service,
-                        bots_dir,
-                        origin,
-                        Some(page),
-                        call_id,
-                        name,
-                        outcome,
-                        now,
-                    );
+                    let _ =
+                        finish_locked(service, bots_dir, origin, Some(page), &call, outcome, now);
                     link_result_page(service, origin, tool, outcome);
                 },
             )?;
@@ -833,9 +833,7 @@ pub fn run_tool(
         }
         gate_thread_locked(service, bots_dir, origin, call_id, name, now).map_err(refusal_of)?;
         let outcome = agent.call(caller, &bot_owner(origin), name, arguments);
-        let _ = finish_locked(
-            service, bots_dir, origin, None, call_id, name, &outcome, now,
-        );
+        let _ = finish_locked(service, bots_dir, origin, None, &call, &outcome, now);
         link_result_page(service, origin, tool, &outcome);
         return outcome.map(|output| filter_management_output(service, origin, tool, output));
     }
@@ -850,16 +848,7 @@ pub fn run_tool(
         },
         |outcome| {
             // Recording what the call did is not the bot's to refuse; a write failure is reported to the log.
-            let _ = finish_locked(
-                service,
-                bots_dir,
-                origin,
-                Some(page),
-                call_id,
-                name,
-                outcome,
-                now,
-            );
+            let _ = finish_locked(service, bots_dir, origin, Some(page), &call, outcome, now);
         },
     )
 }

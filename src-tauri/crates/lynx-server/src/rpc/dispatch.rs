@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
-use lynx_core::agents::hook_hub::HookHub;
+use lynx_core::agents::{harness::HarnessId, hook_hub::HookHub};
 use lynx_core::changes::turn_changes;
 use lynx_core::changes::{
     branch_sync, change_discard, change_staging, commit_changes, commit_history,
@@ -54,6 +54,7 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
             program,
             args,
             mut env,
+            startup,
             cols,
             rows,
         } => {
@@ -74,11 +75,32 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
                 lynx_pty_daemon::client::DIR_ENV.to_owned(),
                 terminal_daemon::dir().to_string_lossy().into_owned(),
             ));
+            // A create retry must not refresh context for a terminal that already exists.
+            if let Some(startup) = startup {
+                let harness = HarnessId::Claude;
+                let available = hub.status().listening && super::agent::has_startup_hook(harness);
+                if !available && startup.role.is_some() {
+                    return Err(refused(
+                        "This role needs the Lynx Claude Code hooks on the SSH host. Set up the agent on this host or clear the startup role.",
+                    ));
+                }
+                if available
+                    && !terminal_daemon::list()
+                        .map_err(internal)?
+                        .contains(&session)
+                    && let Some(context) =
+                        startup.render(Path::new(&cwd), true, super::agent::has_lynx_skill(harness))
+                {
+                    hub.prepare_startup(&session, harness, context);
+                }
+            }
             let pid = terminal_daemon::create(&session, &cwd, &program, &args, &env, cols, rows)
+                .inspect_err(|_| hub.cancel_startup(&session))
                 .map_err(internal)?;
             Ok(json!({ "pid": pid }))
         }
         Request::TerminalKill { session } => {
+            hub.cancel_startup(&session);
             terminal_daemon::kill(&session).map_err(internal)?;
             Ok(Value::Null)
         }
@@ -353,6 +375,21 @@ fn worktree(checkout: &RemoteCheckout, operation: Operation) -> Result<Value, Rp
         Operation::RemoveWorktree { force, merged_head } => {
             remove_worktree_host(root, force, merged_head.as_deref())
         }
+        Operation::AvailableAgents => value(super::agent::available()),
+        Operation::RoleProfiles => {
+            value(lynx_core::agents::role_profile::list(root).map_err(role_error)?)
+        }
+        Operation::ReadRoleProfile { id } => {
+            value(lynx_core::agents::role_profile::read(root, &id).map_err(role_error)?)
+        }
+        Operation::SaveRoleProfile {
+            id,
+            instructions,
+            expected,
+        } => value(
+            lynx_core::agents::role_profile::save(root, &id, instructions, expected.as_deref())
+                .map_err(role_error)?,
+        ),
         Operation::Ports => value(crate::ports::listening_in_worktree(root)),
     }
 }
@@ -721,4 +758,8 @@ impl From<WorktreeError> for RpcFailure {
             message: error.to_string(),
         }
     }
+}
+
+fn role_error(error: std::io::Error) -> RpcFailure {
+    refused(&error.to_string())
 }

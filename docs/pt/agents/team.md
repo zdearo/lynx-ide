@@ -15,10 +15,21 @@ Selecione um worktree e use o botão com o nome do branch na barra superior (dic
 
 Agentes iniciados nos terminais do worktree entram sozinhos na Equipe. Para adicionar alguém à mão, use **Add member**:
 
-- **Agent** ou **Bot**: um bot vem da view Bots.
-- **Role**: o papel, por exemplo `Reviewer`.
+- **Agents** lista as CLIs instaladas no host do worktree, com um card por agente.
+- **Bots** mostra os bots que você já tem. Selecionar um bot que já está no mapa abre o nó sem duplicar.
+- Um agente novo recebe um nome padrão. O papel é opcional; no Claude, **Configure a role before starting** permite definir o perfil antes da primeira sessão.
 
 Um membro sem orquestrador não tem tarefa: só conversa com quem está pareado com ele.
+
+## Contexto e papéis de inicialização
+
+Sessões novas do Claude Code gerenciadas pelo Lynx podem receber um resumo factual: projeto, worktree, branch atual, tipo de host, Equipe e nó se aplicável, e a skill do Lynx se detectada. O hook `SessionStart` já instalado pelo Lynx entrega isso sem enviar uma mensagem no chat nem trocar `CLAUDE.md` ou `AGENTS.md`. Isso não concede permissões. Reconectar a um terminal que já está rodando não injeta o contexto novamente. Codex, OpenCode e OMP ainda não recebem esse contexto nativo do Lynx.
+
+Em **Agent settings → Startup role**, dê um nome à nova role, escreva as instruções e escolha o escopo. **Global** fica disponível em todos os projetos desta instalação do Lynx. **This project** vale para todas as worktrees daquele projeto na aba Projects, inclusive as worktrees SSH vinculadas. O nome deve ser único no mesmo escopo, mas mudar o nome não muda a atribuição aos nós. O Lynx guarda essas roles sem criar arquivos no repositório.
+
+Em **Settings → Agents & Team → Roles**, você pode criar ou editar roles globais e escolher um projeto para gerenciar as roles dele, sem abrir um terminal. Essa tela não atribui roles a agentes.
+
+Arquivos existentes em `.lynx/roles/<role-id>/ROLE.md` aparecem em **This worktree**. Eles continuam separados do catálogo e não são importados. Aprove as instruções exibidas antes do primeiro uso. Se as instruções de uma role atribuída mudarem, revise novamente antes de abrir uma sessão. Salvar não reinicia um terminal em execução nem muda as configurações do provedor.
 
 ## Ler o mapa
 
@@ -79,7 +90,7 @@ A lista **Questions** mostra quem perguntou a quem e o estado: Waiting for an an
 
 ## Notas
 
-Na aba **Notes** ficam as notas do worktree (decisões, lembretes, contexto), com editor visual ou Markdown. Dá para fixar uma nota no mapa (**Show on Team map**) e vinculá-la a um agente (**Agent context**): na próxima tarefa gerenciada dele, notas curtas vão inteiras e as longas podem ser lidas sob demanda. Vincular não envia nada agora e não muda acessos.
+Na aba **Notes** ficam as notas do worktree (decisões, lembretes, contexto), com editor visual ou Markdown. Dá para fixar uma nota no mapa (**Show on Team map**) e vinculá-la a um agente (**Agent context**): o nó encontra suas notas vinculadas com `lynx_note_read {}` e lê uma pelo nome quando precisar. Nem os títulos nem os conteúdos são enviados ao iniciar uma sessão ou atribuir uma tarefa. Desvincular revoga novas leituras pela ferramenta, mas não apaga o texto que o agente já leu.
 
 ## Veja também
 

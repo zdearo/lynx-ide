@@ -6,6 +6,9 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::team::role_catalog::{RoleScope, TeamRoleProfile, managed_id};
+use crate::workspace::{workspace_service::WorkspaceService, worktree_target::WorktreeTarget};
+use lynx_core::agents::startup_context::{self, RoleContext, StartupContext};
 use lynx_pty_daemon::message::PendingEvent;
 
 use lynx_pty_daemon::message::Request;
@@ -51,9 +54,11 @@ struct Inner {
     sink: Arc<dyn TerminalEventSink>,
     hooks: HookHub,
     remote: OnceLock<Arc<RemoteState>>,
+    workspace: OnceLock<WorkspaceService>,
     /// Serialize create/reconnect/close and exit for the same SSH transport ID.
     ssh_lifecycle: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
     codex_runtime: Arc<OnceLock<codex_app_server::Runtime>>,
+    hook_targets: OnceLock<crate::agents::hook_targets::HookTargets>,
     /// The team, which holds each session's member. Set once the app builds the team.
     members: Arc<OnceLock<Arc<dyn SessionMembers>>>,
     owners: SessionOwners,
@@ -91,8 +96,10 @@ impl TerminalManager {
                 sink,
                 hooks,
                 remote: OnceLock::new(),
+                workspace: OnceLock::new(),
                 ssh_lifecycle: Mutex::new(BTreeMap::new()),
                 codex_runtime,
+                hook_targets: OnceLock::new(),
                 members: Arc::new(OnceLock::new()),
                 owners,
                 daemon,
@@ -107,6 +114,14 @@ impl TerminalManager {
     /// Resolve SSH worktree identities before the first session is created/restored.
     pub fn enable_remote_workspaces(&self, state: Arc<RemoteState>) {
         let _ = self.inner.remote.set(state);
+    }
+
+    pub fn enable_startup_role_catalog(&self, workspace: WorkspaceService) {
+        let _ = self.inner.workspace.set(workspace);
+    }
+
+    pub fn enable_startup_skill_lookup(&self, hooks: crate::agents::hook_targets::HookTargets) {
+        let _ = self.inner.hook_targets.set(hooks);
     }
 
     pub fn enable_codex_app_server(&self, runtime: codex_app_server::Runtime) {
@@ -172,6 +187,10 @@ impl TerminalManager {
             None
         };
         let harness = command.and_then(harness_for_command);
+        let startup = self.check_startup_target(
+            self.startup_context(&owner, harness, worktree_path)?,
+            &target,
+        )?;
         // A bot's command is kept in the bot's own registry, which the app forgets at quit, so it is not recorded.
         if owner != Owner::None {
             // Recorded before the process starts, so an agent that names its conversation at once finds it.
@@ -187,12 +206,24 @@ impl TerminalManager {
             return Err(error);
         }
         let result = match &target {
-            LaunchTarget::Local(_) => {
-                self.launch(&id, worktree_path, command, &target, (cols, rows), None)
-            }
-            LaunchTarget::Ssh(ssh) => {
-                self.create_over_ssh(&id, worktree_path, command, ssh, (cols, rows))
-            }
+            LaunchTarget::Local(_) => self.launch(
+                &id,
+                worktree_path,
+                command,
+                &target,
+                (cols, rows),
+                None,
+                startup,
+            ),
+            LaunchTarget::Ssh(ssh) => self.launch_over_ssh(
+                &id,
+                worktree_path,
+                command,
+                ssh,
+                false,
+                (cols, rows),
+                startup,
+            ),
         };
         result.inspect_err(|_| {
             // A member made for this session has nothing to show without it.
@@ -239,15 +270,130 @@ impl TerminalManager {
         gate
     }
 
-    fn create_over_ssh(
+    fn startup_context(
         &self,
-        id: &str,
-        worktree_path: &str,
-        command: Option<&str>,
-        target: &RemoteTerminal,
-        (cols, rows): (u16, u16),
-    ) -> Result<TerminalInfo, TerminalError> {
-        self.launch_over_ssh(id, worktree_path, command, target, false, (cols, rows))
+        owner: &Owner,
+        harness: Option<HarnessId>,
+        execution: &str,
+    ) -> Result<Option<StartupContext>, TerminalError> {
+        if owner == &Owner::None {
+            return Ok(None);
+        }
+        if !harness.is_some_and(startup_context::supported) {
+            if let (Owner::Member(member), Some(db)) = (owner, &self.inner.database)
+                && db
+                    .approved_role(member)
+                    .map_err(|error| TerminalError::Refused(error.to_string()))?
+                    .is_some()
+            {
+                return Err(TerminalError::Refused(
+                    "This agent does not support the selected startup role. Use Claude Code or clear the role in Agent settings."
+                        .to_owned(),
+                ));
+            }
+            return Ok(None);
+        }
+        let mut context = StartupContext {
+            node_name: None,
+            team: None,
+            role: None,
+        };
+        if let Owner::Member(member_id) = owner {
+            let Some((name, team)) = self
+                .inner
+                .members
+                .get()
+                .and_then(|members| members.launch_member(member_id))
+            else {
+                return Ok(Some(context));
+            };
+            context.node_name = Some(name);
+            // Team has no user-editable title separate from its worktree. Avoid leaking paths or registry UUIDs.
+            context.team = Some("Team".to_owned());
+            if let Some(db) = &self.inner.database
+                && let Some((id, approved)) = db
+                    .approved_role(member_id)
+                    .map_err(|error| TerminalError::Refused(error.to_string()))?
+            {
+                let remote = self.inner.remote.get().map(Arc::as_ref);
+                let unavailable = || {
+                    TerminalError::Refused(
+                    "The selected role isn't available here. Reopen Agent settings to review or clear it.".to_owned()
+                )
+                };
+                let profile: TeamRoleProfile = if managed_id(&id) {
+                    let workspace = self.inner.workspace.get().ok_or_else(unavailable)?;
+                    let project = workspace
+                        .role_project_id(remote, &team)
+                        .map_err(|_| unavailable())?;
+                    let role = db
+                        .catalog_role(project.as_deref(), &id)
+                        .map_err(|_| unavailable())?
+                        .ok_or_else(unavailable)?;
+                    if matches!(role.scope, RoleScope::Project)
+                        && execution != team
+                        && workspace
+                            .role_project_id(remote, execution)
+                            .map_err(|_| unavailable())?
+                            != project
+                    {
+                        return Err(unavailable());
+                    }
+                    role
+                } else {
+                    let target = WorktreeTarget::from_key(
+                        remote,
+                        &team,
+                        "SSH worktree is unavailable. Reopen Agent settings to check its role.",
+                    )
+                    .map_err(TerminalError::Refused)?;
+                    target.role_profile(id).map_err(|_| unavailable())?.into()
+                };
+                if profile.revision != approved {
+                    return Err(TerminalError::Refused(
+                        "The selected role changed. Review it again in Agent settings before starting the session.".to_owned()
+                    ));
+                }
+                context.role = Some(RoleContext {
+                    label: profile.name,
+                    instructions: profile.instructions,
+                });
+            }
+        } else {
+            context.node_name = harness
+                .map(crate::agents::harness::harness_label)
+                .map(str::to_owned);
+        }
+        Ok(Some(context))
+    }
+
+    fn check_startup_target(
+        &self,
+        startup: Option<StartupContext>,
+        target: &LaunchTarget,
+    ) -> Result<Option<StartupContext>, TerminalError> {
+        if matches!(target, LaunchTarget::Ssh(_)) {
+            return Ok(startup); // The SSH host verifies its own hook, never the desktop's.
+        }
+        let available = self.inner.hooks.status().listening
+            && self
+                .inner
+                .hook_targets
+                .get()
+                .is_some_and(|targets| targets.has_startup_hook(HarnessId::Claude));
+        if available {
+            return Ok(startup);
+        }
+        if startup
+            .as_ref()
+            .is_some_and(|startup| startup.role.is_some())
+        {
+            return Err(TerminalError::Refused(
+                "Enable Claude Code hooks in Lynx Settings → Agents before starting with a role, or clear the role."
+                    .to_owned(),
+            ));
+        }
+        Ok(None)
     }
 
     /// Gives the session to its member before its process starts, so a refused member starts nothing.
@@ -303,6 +449,7 @@ impl TerminalManager {
 
     /// Starts the monitor and the process of a session under `id`. The caller keeps the record:
     /// a failed start is ended there, and a restored one stays as it was until it starts.
+    #[allow(clippy::too_many_arguments)]
     fn launch(
         &self,
         id: &str,
@@ -311,6 +458,7 @@ impl TerminalManager {
         target: &LaunchTarget,
         (cols, rows): (u16, u16),
         resume_id: Option<&str>,
+        startup: Option<StartupContext>,
     ) -> Result<TerminalInfo, TerminalError> {
         let LaunchTarget::Local(shell) = target else {
             return Err(TerminalError::Refused(
@@ -364,6 +512,19 @@ impl TerminalManager {
                 .send(AgentInput::RestoreResume(thread.to_owned()));
         }
         agent_monitor::register_hooks(&self.inner.hooks, id, monitor.input.clone());
+        if let Some(boot) = startup
+            && let Some(harness) = harness
+            && let Some(rendered) = boot.render(
+                Path::new(worktree_path),
+                false,
+                self.inner
+                    .hook_targets
+                    .get()
+                    .is_some_and(|hooks| hooks.has_lynx_skill(harness)),
+            )
+        {
+            self.inner.hooks.prepare_startup(id, harness, rendered);
+        }
         let request = SpawnRequest {
             cwd: Path::new(worktree_path),
             shell,
@@ -407,6 +568,7 @@ impl TerminalManager {
         Ok(info)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn launch_over_ssh(
         &self,
         id: &str,
@@ -415,6 +577,7 @@ impl TerminalManager {
         target: &RemoteTerminal,
         attach_only: bool,
         (cols, rows): (u16, u16),
+        startup: Option<StartupContext>,
     ) -> Result<TerminalInfo, TerminalError> {
         let shell = Shell {
             program: "ssh".to_owned(),
@@ -441,6 +604,7 @@ impl TerminalManager {
                 target.cwd(),
                 (cols, rows),
                 &self.inner.hooks,
+                startup,
             )
         };
         let process = process.map_err(|reason| {
@@ -670,6 +834,7 @@ impl TerminalManager {
             &target,
             true,
             (80, 24),
+            None,
         )
         .map_err(|error| error.to_string())?;
         if let Some(database) = self.inner.database.as_ref()
@@ -849,6 +1014,7 @@ impl TerminalManager {
                     target,
                     true,
                     size,
+                    None,
                 )?
             }
             LaunchTarget::Local(_) => {
@@ -859,6 +1025,27 @@ impl TerminalManager {
                     .map(|harness| {
                         relaunch_line(harness, mode, arguments, record.resume_id.as_deref())
                     });
+                let startup = if record.resume_id.is_none() {
+                    let member = self
+                        .inner
+                        .database
+                        .as_ref()
+                        .and_then(|db| db.team_members().ok())
+                        .and_then(|members| {
+                            members
+                                .into_iter()
+                                .find(|member| member.session_id.as_deref() == Some(id))
+                        });
+                    let owner = member.map_or(Owner::Loose, |member| Owner::Member(member.id));
+                    self.startup_context(
+                        &owner,
+                        record.harness.as_deref().and_then(harness_named),
+                        &record.worktree_path,
+                    )?
+                } else {
+                    None
+                };
+                let startup = self.check_startup_target(startup, &target)?;
                 self.launch(
                     id,
                     &record.worktree_path,
@@ -866,6 +1053,7 @@ impl TerminalManager {
                     &target,
                     (80, 24),
                     record.resume_id.as_deref(),
+                    startup,
                 )?
             }
         };

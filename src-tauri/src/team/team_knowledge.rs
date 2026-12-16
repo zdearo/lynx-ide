@@ -8,6 +8,38 @@ use crate::persistence::{AppDatabase, DatabaseError};
 use super::team_model::{TeamNote, TeamNoteLink};
 
 impl AppDatabase {
+    pub fn approved_role(&self, member: &str) -> Result<Option<(String, String)>, DatabaseError> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT role_id, revision FROM team_role_profiles WHERE member_id = ?1",
+                [member],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn save_role_selection(
+        &self,
+        member: &str,
+        selection: Option<(&str, &str)>,
+    ) -> Result<(), DatabaseError> {
+        let connection = self.lock();
+        if let Some((id, revision)) = selection {
+            connection.execute(
+                "INSERT INTO team_role_profiles (member_id, role_id, revision) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (member_id) DO UPDATE SET role_id = excluded.role_id, revision = excluded.revision",
+                params![member, id, revision],
+            )?;
+        } else {
+            connection.execute(
+                "DELETE FROM team_role_profiles WHERE member_id = ?1",
+                [member],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Every role preset as (name, prompt), by name.
     pub fn team_roles(&self) -> Result<Vec<(String, String)>, DatabaseError> {
         let connection = self.lock();
@@ -63,6 +95,7 @@ impl AppDatabase {
     }
 
     /// The names of the notes a worktree's team shares, by name.
+    #[cfg(test)]
     pub fn team_note_names(&self, worktree: &str) -> Result<Vec<String>, DatabaseError> {
         let connection = self.lock();
         let mut statement =
@@ -95,6 +128,26 @@ impl AppDatabase {
             params![worktree, name, content],
         )?;
         Ok(())
+    }
+
+    pub fn create_linked_note(
+        &self,
+        worktree: &str,
+        name: &str,
+        content: &str,
+        member_id: &str,
+    ) -> Result<(), DatabaseError> {
+        self.team_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO team_notes (worktree, name, content) VALUES (?1, ?2, ?3)",
+                params![worktree, name, content],
+            )?;
+            tx.execute(
+                "INSERT INTO team_note_members (worktree, note, member_id) VALUES (?1, ?2, ?3)",
+                params![worktree, name, member_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Removes the note and its links. Returns whether there was one.

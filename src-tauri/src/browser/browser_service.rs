@@ -3597,11 +3597,10 @@ impl BrowserService {
             let target = inner
                 .pages
                 .get_mut(&page)
-                .map(|entry| {
+                .and_then(|entry| {
                     entry.viewport = previous;
                     entry.engine_view().or(default)
                 })
-                .flatten()
                 .unwrap_or(View {
                     width: 800,
                     height: 600,

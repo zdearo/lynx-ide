@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 
 import type { TeamSnapshot, TerminalInfo } from "@/bindings";
+import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
+import { AGENT_PRESETS_FIXTURE } from "@/dev/agent-presets-fixture";
 import { IpcRequestError } from "@/lib/ipc-result";
 import type { TeamStatus, WorkerState } from "@/team/team-fixtures";
 import { onTeamChanged, teamBackend } from "@/team/team-backend";
@@ -799,6 +801,54 @@ describe("team sessions", () => {
       expect(api.dismissMember).not.toHaveBeenCalled();
     });
 
+    it("starts a remote member on the selected host without inheriting local CLI flags", async () => {
+      const remote = "lynx-ssh://my-server";
+      useWorkspaceStore.setState({ selectedWorktreePath: remote });
+      const initial = useAgentCatalogStore.getState().presets;
+      useAgentCatalogStore.setState({ presets: [...AGENT_PRESETS_FIXTURE] });
+      try {
+        api.addMember.mockResolvedValue({
+          ...snapshot().members[2],
+          worktree: remote,
+          id: "remote-scout",
+        });
+        expect(await store().addMember({ ...agentDraft, parentId: null })).toBe(
+          true,
+        );
+        expect(agentLine).not.toHaveBeenCalled();
+        expect(terminal.create).toHaveBeenCalledWith(
+          remote,
+          "claude",
+          "remote-scout",
+        );
+      } finally {
+        useAgentCatalogStore.setState({ presets: initial });
+      }
+    });
+
+    it("only jumps to a bot already present on this worktree and opens its chat once", () => {
+      const centerMember = vi.fn();
+      useTeamStore.setState({
+        centerMember,
+        addOpen: true,
+        editingAgentId: "builder",
+      });
+      store().goToBot("docs-lead");
+      expect(store().addOpen).toBe(true);
+      expect(centerMember).not.toHaveBeenCalled();
+      useWorkspaceStore.setState({ selectedWorktreePath: DOCS });
+      expect(store().addOpen).toBe(false);
+      expect(store().editingAgentId).toBeNull();
+      store().setAddOpen(true);
+      store().goToBot("docs-lead");
+      store().goToBot("docs-lead");
+      expect(store().selectedId).toBe("docs-lead");
+      expect(store().openIds).toEqual(["docs-lead"]);
+      expect(centerMember).toHaveBeenCalledWith("docs-lead");
+      expect(api.addMember).not.toHaveBeenCalled();
+      expect(terminal.create).not.toHaveBeenCalled();
+    });
+
     it("starts no session when the team refuses the member", async () => {
       api.addMember.mockRejectedValue(
         refused("an orchestrator cannot answer to one of its own members"),
@@ -840,7 +890,11 @@ describe("team sessions", () => {
     });
 
     it("adds a bot to the selected worktree's team, with no session, and starts no terminal", async () => {
-      api.addMember.mockResolvedValue(snapshot().members[3]);
+      api.addMember.mockResolvedValue({
+        ...snapshot().members[3],
+        id: "auth-lead",
+        worktree: AUTH,
+      });
 
       expect(
         await store().addMember({ kind: "bot", botId: "lead", role: "Lead" }),
@@ -852,6 +906,7 @@ describe("team sessions", () => {
         role: "Lead",
         worktree: AUTH,
       });
+      expect(store().openIds).toEqual(["auth-lead"]);
       expect(terminal.create).not.toHaveBeenCalled();
     });
   });

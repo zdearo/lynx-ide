@@ -24,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 /// A gate waits for the verdict, so it allows longer than an observed event; the hook's own timeout is longer still.
 const GATE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A verdict is a short JSON line; anything longer is not one.
-const MAX_ANSWER_BYTES: u64 = 16 * 1024;
+const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// The same limit the listener applies, so nothing larger is sent in the first place.
 const MAX_PAYLOAD_BYTES: u64 = 1024 * 1024;
 
@@ -46,24 +46,27 @@ pub fn run_if_requested(arguments: &[String]) -> Option<i32> {
         return Some(0);
     }
     let event = arguments.get(3).map(String::as_str);
-    if let (Some(_), Some(payload)) = (harness_named(name), relay_payload(&raw, event)) {
-        relay(name, &payload);
-    }
-    // The harness reads stdout as the hook's answer. Lynx only watches, so it always carries on.
-    println!("{{}}");
+    let answer = if let (Some(_), Some(payload)) = (harness_named(name), relay_payload(&raw, event))
+    {
+        relay(name, &payload)
+    } else {
+        None
+    };
+    // The launch context is advisory. Without it (or outside Lynx) the hook is observe-only.
+    println!("{}", answer.unwrap_or_else(|| json!({})));
     Some(0)
 }
 
 /// Sends the event to the app when it is open. When it is not, the daemon that keeps the session
 /// holds the event, and the app takes it when it opens.
-fn relay(harness: &str, payload: &Value) {
-    if Target::from_env().is_some_and(|target| forward(&target, harness, payload)) {
-        return;
+fn relay(harness: &str, payload: &Value) -> Option<Value> {
+    let forwarded = Target::from_env().and_then(|target| forward_reply(&target, harness, payload));
+    let (delivered, answer) = forwarded.unwrap_or_default();
+    if !delivered && let (Ok(session), Some(folder)) = (env::var(SESSION_ENV), env::var_os(DIR_ENV))
+    {
+        deliver_to_daemon(Path::new(&folder), &session, harness, payload);
     }
-    let (Ok(session), Some(folder)) = (env::var(SESSION_ENV), env::var_os(DIR_ENV)) else {
-        return;
-    };
-    deliver_to_daemon(Path::new(&folder), &session, harness, payload);
+    answer
 }
 
 /// Leaves the event with the daemon in `folder`. False when no daemon answers there.
@@ -117,29 +120,45 @@ impl Target {
 
 /// Sends the event to the app, and returns whether the app took it. A hook must never break the
 /// agent, so a failure is not reported: the caller falls back to the daemon.
+#[cfg(test)]
 fn forward(target: &Target, harness: &str, payload: &Value) -> bool {
+    forward_reply(target, harness, payload).is_some_and(|(delivered, _)| delivered)
+}
+
+fn forward_reply(target: &Target, harness: &str, payload: &Value) -> Option<(bool, Option<Value>)> {
     let body = json!({
         "sessionId": target.session,
         "harness": harness,
         "payload": payload,
     })
     .to_string();
-    let Ok(mut stream) = Stream::connect(&target.address.endpoint, TIMEOUT) else {
-        return false;
-    };
+    let mut stream = Stream::connect(&target.address.endpoint, TIMEOUT).ok()?;
     stream.set_write_timeout(TIMEOUT);
     let request = format!(
         "POST {HOOK_PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{TOKEN_HEADER}: {token}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
         token = target.address.token,
         length = body.len(),
     );
-    if stream.write_all(request.as_bytes()).is_err() {
-        return false;
-    }
+    stream.write_all(request.as_bytes()).ok()?;
     stream.set_read_timeout(TIMEOUT);
-    let mut reply = [0u8; 16];
-    let read = stream.read(&mut reply).unwrap_or(0);
-    reply[..read].starts_with(b"HTTP/1.1 2")
+    let mut reply = String::new();
+    (&mut stream)
+        .take(MAX_ANSWER_BYTES)
+        .read_to_string(&mut reply)
+        .ok()?;
+    let (head, body) = reply.split_once("\r\n\r\n")?;
+    if head.starts_with("HTTP/1.1 204") {
+        return Some((true, None));
+    }
+    if !head.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    let reply: Value = serde_json::from_str(body).ok()?;
+    let output = reply.get("hookSpecificOutput").and_then(|context| {
+        (context.get("hookEventName")?.as_str()? == "SessionStart")
+            .then(|| json!({ "hookSpecificOutput": context }))
+    });
+    Some((reply.get("delivered")?.as_bool()?, output))
 }
 
 /// The verdict on a gated call, or None when the app gives none. None is a deny, never an allow.

@@ -25,6 +25,8 @@ pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
 pub(super) static INSTRUCTIONS_WRITING: Mutex<()> = Mutex::new(());
 pub(super) const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
 const SETTINGS_FILE: &str = "bot.json";
+/// The bot's own area, the only part of its folder it may write. Its settings stay outside it.
+const WORKSPACE_DIR: &str = "workspace";
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 const MAX_NAME: usize = 40;
 const MAX_TITLE: usize = 120;
@@ -58,6 +60,8 @@ pub struct BotSettings {
     pub projects: Vec<Grant>,
     /// The command patterns the person let this bot run, like `minha-cli *`.
     pub commands: Vec<String>,
+    /// Whether the person let this bot write files and run commands in its own workspace folder.
+    pub workspace: bool,
     /// Old profiles had split grants. Only an absent canonical projects list reads these.
     #[serde(default, skip_serializing)]
     repos: Vec<Grant>,
@@ -78,6 +82,7 @@ impl Default for BotSettings {
             default_project_id: None,
             projects: Vec::new(),
             commands: Vec::new(),
+            workspace: false,
             repos: Vec::new(),
             workers: Vec::new(),
         }
@@ -227,6 +232,8 @@ pub enum BotError {
     InvalidKey,
     #[error("that command pattern is not allowed: {0}")]
     InvalidCommand(String),
+    #[error("the workspace is not available: {0}")]
+    WorkspaceUnavailable(&'static str),
     #[error("the memory note is not valid: {0}")]
     InvalidMemory(String),
     #[error("there is no thread with that id")]
@@ -404,6 +411,7 @@ fn settings_for_new(bot: &NewBot) -> Result<BotSettings, BotError> {
         default_project_id: None,
         projects: Vec::new(),
         commands: Vec::new(),
+        workspace: false,
         repos: Vec::new(),
         workers: Vec::new(),
     })
@@ -556,6 +564,49 @@ pub fn set_approval_mode(
 ) -> Result<ApprovalMode, BotError> {
     edit_settings(bots_dir, id, |settings| settings.approval_mode = mode)?;
     approval_mode(bots_dir, id)
+}
+
+pub fn workspace_enabled(bots_dir: &Path, id: &str) -> Result<bool, BotError> {
+    Ok(BotFolder::existing(bots_dir, id)?.settings()?.workspace)
+}
+
+/// Turns the bot's workspace on or off. Turning it off keeps the files.
+pub fn set_workspace(bots_dir: &Path, id: &str, enabled: bool) -> Result<bool, BotError> {
+    if enabled {
+        workspace_sandbox()?;
+        prepare_workspace(BotFolder::existing(bots_dir, id)?.dir())?;
+    }
+    edit_settings(bots_dir, id, |settings| settings.workspace = enabled)?;
+    workspace_enabled(bots_dir, id)
+}
+
+/// The workspace folder, made when missing. Its `.claude` exists up front so the sandbox can lock it:
+/// settings written there would run hooks outside the sandbox on the next turn.
+pub(super) fn prepare_workspace(bot_dir: &Path) -> io::Result<PathBuf> {
+    let workspace = bot_dir.join(WORKSPACE_DIR);
+    fs::create_dir_all(workspace.join(".claude"))?;
+    Ok(workspace)
+}
+
+/// Whether the Claude CLI can isolate commands here. It refuses to start without its sandbox, so this
+/// only says so before the person turns the workspace on.
+fn workspace_sandbox() -> Result<(), BotError> {
+    if cfg!(windows) {
+        return Err(BotError::WorkspaceUnavailable(
+            "it needs the Claude CLI sandbox, which runs on Linux and macOS",
+        ));
+    }
+    let installed = |program: &str| {
+        std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|folder| folder.join(program).is_file())
+        })
+    };
+    if cfg!(target_os = "linux") && !(installed("bwrap") && installed("socat")) {
+        return Err(BotError::WorkspaceUnavailable(
+            "install bubblewrap and socat, then try again",
+        ));
+    }
+    Ok(())
 }
 
 /// Lets a bot read a project and coordinate workers there.

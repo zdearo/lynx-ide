@@ -1,4 +1,5 @@
 import {
+  AndroidLogoIcon,
   ArrowsOutIcon,
   BrowsersIcon,
   LinkSimpleIcon,
@@ -16,9 +17,11 @@ import {
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { useDialogStore } from "@/dialog-store";
 import { createWorkspaceBrowser } from "@/team/team-browser";
+import { useEmulatorStore } from "@/emulator/emulator-store";
 import { useTeamStore } from "@/team/team-store";
 import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { copy } from "@/ui-copy";
+import { emulatorCopy } from "@/ui-copy/emulator";
 import { teamBrowserCopy } from "@/ui-copy/team-browser";
 import { remoteCopy } from "@/ui-copy/remote";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
@@ -66,6 +69,18 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
         onClick={addBrowser}
       >
         <BrowsersIcon />
+      </TooltipIconButton>
+      <TooltipIconButton
+        label={emulatorCopy.emulator.add}
+        size="default"
+        className={control}
+        disabled={!currentWorktree}
+        onClick={() => {
+          if (currentWorktree)
+            useEmulatorStore.getState().openAdd(currentWorktree);
+        }}
+      >
+        <AndroidLogoIcon />
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.note.create}

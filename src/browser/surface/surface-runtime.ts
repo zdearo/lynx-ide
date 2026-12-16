@@ -1,6 +1,14 @@
 import { decodeSurfaceFrame, responseBytes } from "./surface-frame";
 import { SurfaceInputQueue } from "./surface-input-queue";
 import { requestSurfaceFrame, requestSurfaceView } from "./surface-ipc";
+import {
+  desiredSurfaceScale,
+  limitSurfaceSize,
+  normalizeDisplayScale,
+  SURFACE_MIN_SCALE,
+  surfaceScaleCoordinator,
+  type SurfaceScaleDemand,
+} from "./surface-resolution";
 import type {
   SurfaceFrame,
   SurfaceInput,
@@ -14,6 +22,7 @@ export interface SurfaceEnvironment {
   visible: boolean;
   viewport: SurfaceSize | null;
   layout: SurfaceSize;
+  displayScale: number;
   inViewport: boolean;
   documentVisible: boolean;
 }
@@ -143,6 +152,7 @@ export class SurfaceRuntime {
   private readonly inputs = new SurfaceInputQueue();
   private readonly env: SurfaceEnvironment;
   private readonly viewOwner: PageViewOwner = Symbol("surface-view");
+  private readonly scaleKey: symbol = Symbol("surface-scale");
   private disposed = false;
   private running = false;
   private raf = 0;
@@ -158,6 +168,8 @@ export class SurfaceRuntime {
   private averageCostMs = 0;
   private lastAdaptAt = 0;
   private lastSize: SurfaceSize | null = null;
+  private lastScale = SURFACE_MIN_SCALE;
+  private allocatedScale = SURFACE_MIN_SCALE;
   private lastSyncedView = "";
   private desiredView: SurfaceViewRequest | null = null;
   private hadView = false;
@@ -176,6 +188,7 @@ export class SurfaceRuntime {
       visible: false,
       viewport: null,
       layout: { width: 0, height: 0 },
+      displayScale: 1,
       inViewport: true,
       documentVisible: true,
     };
@@ -188,6 +201,7 @@ export class SurfaceRuntime {
     const previousRunning = this.running;
     const previousActive = this.env.active;
     const previousSize = this.resolvedSize();
+    const previousScale = this.allocatedScale;
     let pageChanged = false;
     if (next.page !== undefined && next.page !== previousPage) {
       this.changePage(next.page);
@@ -197,6 +211,9 @@ export class SurfaceRuntime {
     if (next.visible !== undefined) this.env.visible = next.visible;
     if (next.viewport !== undefined) this.env.viewport = next.viewport;
     if (next.layout !== undefined) this.env.layout = next.layout;
+    if (next.displayScale !== undefined) {
+      this.env.displayScale = normalizeDisplayScale(next.displayScale);
+    }
     if (next.inViewport !== undefined) this.env.inViewport = next.inViewport;
     if (next.documentVisible !== undefined) {
       this.env.documentVisible = next.documentVisible;
@@ -205,16 +222,25 @@ export class SurfaceRuntime {
 
     const size = this.resolvedSize();
     if (size) this.lastSize = size;
+    const nextScale = this.syncResolutionScale(size);
+    this.allocatedScale = nextScale;
+    if (size) this.lastScale = nextScale;
     const sizeChanged = !sameSize(previousSize, size);
+    const scaleChanged = !sameScale(previousScale, nextScale);
     const running = this.computeRunning();
     if (this.running && !running) {
       this.stopLoop();
       this.cancelFrameRequest();
     }
-    if (sizeChanged && running) this.cancelFrameRequest();
+    if ((sizeChanged || scaleChanged) && running) this.cancelFrameRequest();
     this.running = running;
 
-    if (pageChanged || sizeChanged || running !== previousRunning) {
+    if (
+      pageChanged ||
+      sizeChanged ||
+      scaleChanged ||
+      running !== previousRunning
+    ) {
       this.emptyStreak = 0;
       this.errorBackoffMs = 0;
       this.nextRequestAt = 0;
@@ -222,7 +248,13 @@ export class SurfaceRuntime {
     this.syncView();
     if (running) {
       this.startLoop();
-      if (pageChanged || sizeChanged || !previousRunning || becameActive) {
+      if (
+        pageChanged ||
+        sizeChanged ||
+        scaleChanged ||
+        !previousRunning ||
+        becameActive
+      ) {
         this.wake();
       }
     }
@@ -261,6 +293,7 @@ export class SurfaceRuntime {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    surfaceScaleCoordinator.remove(this.scaleKey);
     this.stopLoop();
     this.cancelFrameRequest();
     this.resetViewRetry();
@@ -278,6 +311,7 @@ export class SurfaceRuntime {
         page: this.env.page,
         width: this.lastSize.width,
         height: this.lastSize.height,
+        scale: this.lastScale,
         visible: false,
         fps: 1,
       });
@@ -305,6 +339,7 @@ export class SurfaceRuntime {
         page: oldPage,
         width: this.lastSize.width,
         height: this.lastSize.height,
+        scale: this.lastScale,
         visible: false,
         fps: 1,
       });
@@ -347,6 +382,50 @@ export class SurfaceRuntime {
     return normalizeSize(this.env.viewport ?? this.env.layout);
   }
 
+  private syncResolutionScale(size: SurfaceSize | null): number {
+    if (this.disposed || !size || !isValidPage(this.env.page)) {
+      surfaceScaleCoordinator.remove(this.scaleKey);
+      return SURFACE_MIN_SCALE;
+    }
+    const visible =
+      this.env.visible &&
+      this.env.inViewport &&
+      this.env.documentVisible &&
+      isValidPage(this.env.page);
+    const demand: SurfaceScaleDemand = {
+      width: size.width,
+      height: size.height,
+      desiredScale: desiredSurfaceScale(
+        size.width,
+        size.height,
+        this.env.displayScale,
+      ),
+      active: this.env.active,
+      visible,
+    };
+    return surfaceScaleCoordinator.register(this.scaleKey, demand, (scale) =>
+      this.applyAllocatedScale(scale),
+    );
+  }
+
+  private applyAllocatedScale(scale: number): void {
+    if (this.disposed) return;
+    if (sameScale(this.allocatedScale, scale)) return;
+    this.allocatedScale = scale;
+    const size = this.resolvedSize();
+    if (!size) return;
+    this.lastScale = scale;
+    if (this.running) this.cancelFrameRequest();
+    this.emptyStreak = 0;
+    this.errorBackoffMs = 0;
+    this.nextRequestAt = 0;
+    this.syncView();
+    if (this.running) {
+      this.startLoop();
+      this.wake();
+    }
+  }
+
   private syncView(): void {
     if (this.disposed || !isValidPage(this.env.page)) return;
     const page = this.env.page;
@@ -358,16 +437,20 @@ export class SurfaceRuntime {
         page,
         width: this.lastSize.width,
         height: this.lastSize.height,
+        scale: this.lastScale,
         visible: false,
         fps: 1,
       };
     } else {
       this.lastSize = size;
+      const scale = this.allocatedScale;
+      this.lastScale = scale;
       const visible = this.running;
       view = {
         page,
         width: size.width,
         height: size.height,
+        scale,
         visible,
         fps: visible ? this.effectiveFps() : 1,
       };
@@ -654,17 +737,16 @@ function imageDataOf(frame: SurfaceFrame): ImageData {
 }
 
 function viewKey(view: SurfaceViewRequest): string {
-  return `${view.page}:${view.width}:${view.height}:${view.visible ? 1 : 0}:${view.fps}`;
+  return `${view.page}:${view.width}:${view.height}:${view.scale}:${view.visible ? 1 : 0}:${view.fps}`;
 }
 
 function normalizeSize(size: SurfaceSize): SurfaceSize | null {
   if (!Number.isFinite(size.width) || !Number.isFinite(size.height)) {
     return null;
   }
-  const width = Math.round(size.width);
-  const height = Math.round(size.height);
-  if (width <= 0 || height <= 0) return null;
-  return { width, height };
+  if (size.width <= 0 || size.height <= 0) return null;
+  const limited = limitSurfaceSize(size);
+  return { width: limited.width, height: limited.height };
 }
 
 function sameSize(
@@ -677,6 +759,10 @@ function sameSize(
     left.width === right.width &&
     left.height === right.height
   );
+}
+
+function sameScale(left: number, right: number): boolean {
+  return Math.abs(left - right) <= 0.0005;
 }
 
 function clampInt(value: number, min: number, max: number): number {

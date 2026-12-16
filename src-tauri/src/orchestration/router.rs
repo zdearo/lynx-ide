@@ -1,5 +1,5 @@
 //! Sends each tool call to the handler that runs it: `bot_*` tools to the bots, `lynx_*` tools to the
-//! orchestration, every other tool to the browser.
+//! orchestration, `emulator_*` tools to the Android emulator bridge, every other tool to the browser.
 
 use std::sync::Arc;
 
@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::agents::hook_hub::ToolHandler;
 use crate::bots::bot_tools;
+use lynx_core::agents::emulator_tools;
 
 use super::service::Orchestration;
 use super::tools::{self, PREFIX};
@@ -14,6 +15,7 @@ use super::tools::{self, PREFIX};
 pub struct ToolRouter {
     browser: Arc<dyn ToolHandler>,
     orchestration: Arc<Orchestration>,
+    emulator: Option<Arc<dyn ToolHandler>>,
     /// Handles the `bot_*` tools. Absent until the bots are connected, and their calls then fall
     /// through to the browser, which answers them as unknown.
     bots: Option<Arc<dyn ToolHandler>>,
@@ -25,11 +27,16 @@ impl ToolRouter {
         Self {
             browser,
             orchestration,
+            emulator: None,
             bots: None,
             triggers: None,
         }
     }
 
+    pub fn with_emulator(mut self, emulator: Arc<dyn ToolHandler>) -> Self {
+        self.emulator = Some(emulator);
+        self
+    }
     pub fn with_bots(mut self, bots: Arc<dyn ToolHandler>) -> Self {
         self.bots = Some(bots);
         self
@@ -61,6 +68,14 @@ impl ToolHandler for ToolRouter {
             bots.call(session_id, agent, tool, arguments)
         } else if tool.starts_with(PREFIX) {
             tools::call(&self.orchestration, session_id, tool, &arguments)
+        } else if tool.starts_with(emulator_tools::PREFIX) {
+            match &self.emulator {
+                Some(emulator) => emulator.call(session_id, agent, tool, arguments),
+                None => serde_json::json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "The Android emulator is unavailable in this build." }]
+                }),
+            }
         } else {
             self.browser.call(session_id, agent, tool, arguments)
         }

@@ -7,6 +7,7 @@ mod changes;
 mod config;
 #[cfg(debug_assertions)]
 mod dev_scope;
+mod emulator;
 mod error;
 mod files;
 use lynx_core::git;
@@ -306,8 +307,12 @@ pub fn run() {
             let browser_for_events = Arc::clone(&browser_service);
             app.manage(Arc::clone(&browser_service));
 
+            let emulator_service = Arc::new(emulator::EmulatorService::new());
+            app.manage(Arc::clone(&emulator_service));
+
             // The manager records each session's owner; the browser tools read it.
             let owners = browser::SessionOwners::default();
+            app.manage(owners.clone());
 
             // Agents reach the browser through the same listener their hooks use.
             let hub_home = lynx_home(app.path().home_dir()?);
@@ -451,6 +456,12 @@ pub fn run() {
                     )),
                     orchestration,
                 )
+                .with_emulator(Arc::new(emulator::EmulatorToolBridge::new(
+                    Arc::clone(&emulator_service),
+                    owners.clone(),
+                    Arc::clone(&team),
+                    app.handle().clone(),
+                )))
                 .with_bots(bot_tools)
                 .with_triggers(trigger_runtime.clone()),
             ));
@@ -542,6 +553,7 @@ pub fn run() {
                 app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<browser::BrowserService>>().shutdown();
+                app.state::<Arc<emulator::EmulatorService>>().shutdown();
             }
         });
 }

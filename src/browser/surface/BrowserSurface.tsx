@@ -11,6 +11,12 @@ import {
   surfacePoint,
   surfaceWheelDelta,
 } from "./surface-input";
+import {
+  limitSurfaceSize,
+  normalizeDisplayScale,
+  SURFACE_SCALE_DEBOUNCE_MS,
+  visualSurfaceScale,
+} from "./surface-resolution";
 import type {
   SurfaceInput,
   SurfaceMouseButton,
@@ -64,6 +70,7 @@ export function BrowserSurface({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const runtimeRef = useRef<SurfaceRuntime | null>(null);
   const releaseInputRef = useRef<(() => void) | null>(null);
+  const scaleSchedulerRef = useRef<(() => void) | null>(null);
   const onActivateRef = useRef(onActivate);
   const viewportWidth = viewport?.width ?? null;
   const viewportHeight = viewport?.height ?? null;
@@ -80,6 +87,7 @@ export function BrowserSurface({
     visible,
     viewport: initialViewport,
     layout: { width: 0, height: 0 },
+    displayScale: 1,
     inViewport: true,
     documentVisible:
       typeof document === "undefined"
@@ -159,6 +167,7 @@ export function BrowserSurface({
       visible,
       viewport: nextViewport,
     });
+    scaleSchedulerRef.current?.();
     const input = inputRef.current;
     if (input && (!active || !visible) && document.activeElement === input) {
       restoreFocusRef.current = true;
@@ -195,6 +204,7 @@ export function BrowserSurface({
       envRef.current = { ...envRef.current, layout };
       fitCanvas();
       runtimeRef.current?.update({ layout });
+      scaleSchedulerRef.current?.();
     };
     const readLayout = () => {
       applyLayout(root.clientWidth, root.clientHeight);
@@ -260,6 +270,108 @@ export function BrowserSurface({
   }, [fitCanvas]);
 
   useEffect(() => {
+    const root = rootRef.current;
+    const canvas = canvasRef.current;
+    if (!root || !canvas) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastMeasured: number | null = null;
+    let disposed = false;
+
+    const measure = () => {
+      if (disposed) return;
+      const view = limitSurfaceSize(
+        propsRef.current.viewport ?? envRef.current.layout,
+      );
+      if (view.width <= 0 || view.height <= 0) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const scale = visualSurfaceScale(
+        rect.width,
+        rect.height,
+        view.width,
+        view.height,
+        readDevicePixelRatio(),
+      );
+      const measured = Math.round(scale * 1000) / 1000;
+      if (
+        lastMeasured !== null &&
+        Math.abs(measured - lastMeasured) <= 0.0005
+      ) {
+        return;
+      }
+      lastMeasured = measured;
+      const displayScale = normalizeDisplayScale(measured);
+      if (envRef.current.displayScale === displayScale) return;
+      envRef.current = { ...envRef.current, displayScale };
+      runtimeRef.current?.update({ displayScale });
+    };
+
+    const schedule = () => {
+      if (disposed) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        measure();
+      }, SURFACE_SCALE_DEBOUNCE_MS);
+    };
+
+    scaleSchedulerRef.current = schedule;
+    measure();
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== "undefined") {
+      mutationObserver = new MutationObserver(schedule);
+      for (
+        let element: Element | null = root.parentElement;
+        element;
+        element = element.parentElement
+      ) {
+        mutationObserver.observe(element, {
+          attributes: true,
+          attributeFilter: ["style", "class"],
+        });
+      }
+    }
+
+    let dprQuery: MediaQueryList | null = null;
+    const onDprChange = () => {
+      armDpr();
+      schedule();
+    };
+    const armDpr = () => {
+      dprQuery?.removeEventListener("change", onDprChange);
+      if (typeof window.matchMedia !== "function") return;
+      dprQuery = window.matchMedia(
+        `(resolution: ${readDevicePixelRatio()}dppx)`,
+      );
+      dprQuery.addEventListener("change", onDprChange);
+    };
+    armDpr();
+
+    const onWindowResize = () => schedule();
+    window.addEventListener("resize", onWindowResize);
+    window.addEventListener("orientationchange", onWindowResize);
+    const visualViewport = window.visualViewport;
+    visualViewport?.addEventListener("resize", onWindowResize);
+    document.addEventListener("visibilitychange", onWindowResize);
+
+    return () => {
+      disposed = true;
+      if (timer !== null) clearTimeout(timer);
+      if (scaleSchedulerRef.current === schedule) {
+        scaleSchedulerRef.current = null;
+      }
+      mutationObserver?.disconnect();
+      dprQuery?.removeEventListener("change", onDprChange);
+      window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("orientationchange", onWindowResize);
+      visualViewport?.removeEventListener("resize", onWindowResize);
+      document.removeEventListener("visibilitychange", onWindowResize);
+    };
+  }, []);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     const root = rootRef.current;
     const input = inputRef.current;
@@ -281,7 +393,7 @@ export function BrowserSurface({
       runtimeRef.current?.sendInputTo(targetPage, inputEvent);
     };
     const viewSize = (): SurfaceSize =>
-      propsRef.current.viewport ?? envRef.current.layout;
+      limitSurfaceSize(propsRef.current.viewport ?? envRef.current.layout);
     const pointOf = (event: { clientX: number; clientY: number }) =>
       surfacePoint(canvas, viewSize(), event.clientX, event.clientY);
 
@@ -756,5 +868,11 @@ function createViewport(
   ) {
     return null;
   }
-  return { width, height };
+  return limitSurfaceSize({ width, height });
+}
+
+function readDevicePixelRatio(): number {
+  if (typeof window === "undefined") return 1;
+  const ratio = window.devicePixelRatio;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
 }

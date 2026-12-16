@@ -3,6 +3,8 @@ import { memo, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import { useBotsStore } from "@/bots/bots-store";
+import { EmulatorAddDialog } from "@/emulator/EmulatorAddDialog";
+import { useWorktreeEmulatorSessions } from "@/emulator/emulator-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
@@ -54,6 +56,7 @@ function TeamViewBase({
   );
   const loadBots = useBotsStore((state) => state.load);
   const browsers = useWorkspaceBrowserTabs(worktree);
+  const emulators = useWorktreeEmulatorSessions(worktree);
 
   // The terminals saved as open reopen once the team is loaded, a few per frame.
   useEffect(() => {
@@ -87,7 +90,10 @@ function TeamViewBase({
     >
       <div className="relative min-h-0 flex-1">
         {loaded &&
-          (members.length > 0 || notes.length > 0 || browsers.length > 0 ? (
+          (members.length > 0 ||
+          notes.length > 0 ||
+          browsers.length > 0 ||
+          emulators.length > 0 ? (
             <TeamCanvas
               members={members}
               expanded={expanded}
@@ -106,6 +112,7 @@ function TeamViewBase({
       </div>
       {selected && <TeamAddDialog />}
       {selected && <TeamAgentSettings />}
+      {selected && <EmulatorAddDialog />}
     </div>
   );
 }

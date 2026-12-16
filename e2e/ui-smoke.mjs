@@ -3893,6 +3893,36 @@ await session("?mock=full", 1400, 760, async (p) => {
   const address = selected.getByRole("textbox", {
     name: "Web address or search",
   });
+  // Simulate map magnification independently of the camera's starting zoom.
+  const baseline = last.get(1);
+  await selected.evaluate((node) => {
+    const canvas = node.querySelector("canvas");
+    const factor =
+      (1.5 * canvas.clientWidth) / canvas.getBoundingClientRect().width;
+    node.style.scale = String(factor);
+  });
+  const zoomed = await p
+    .waitForFunction(
+      () =>
+        window.browserViews.findLast(
+          (view) =>
+            view.page === 1 &&
+            view.visible &&
+            Math.abs(view.scale - 1.5) < 0.01,
+        ),
+      null,
+      { timeout: 4000 },
+    )
+    .then((handle) => handle.jsonValue())
+    .catch(() => null);
+  await selected.evaluate((node) => node.style.removeProperty("scale"));
+  check(
+    "magnifying a browser requests denser pixels at unchanged CSS dimensions",
+    zoomed &&
+      zoomed.width === baseline?.width &&
+      zoomed.height === baseline?.height,
+    JSON.stringify({ baseline, zoomed }),
+  );
   const dashboardId = await selected.getAttribute("data-browser-node");
   await address.press("Control+t");
   await nodes.nth(before + 1).waitFor({ timeout: 8000 });
@@ -8285,11 +8315,11 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the centered tool box offers the four creation actions and the map has its own fit control",
+    "the centered tool box offers the five creation actions and the map has its own fit control",
     (await p
       .getByRole("group", { name: "Team actions" })
       .getByRole("button")
-      .count()) === 4 &&
+      .count()) === 5 &&
       (await p
         .getByRole("button", { name: /^(Open|Close) all terminals$/ })
         .count()) === 0 &&
@@ -10290,6 +10320,223 @@ await session("?mock=full", 1400, 860, async (p) => {
   check(
     "a returned worktree can be selected again in main",
     (await row.getAttribute("aria-current")) === "true",
+  );
+});
+
+await session("?mock=full", 1400, 860, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p
+    .getByRole("button", { name: "Add emulator", exact: true })
+    .click({ timeout: 6000 });
+  const dialog = p.getByRole("dialog", { name: "Add Android emulator" });
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .click({ timeout: 5000 });
+  await dialog
+    .getByRole("button", { name: "Add emulator", exact: true })
+    .click();
+  const node = p.locator("[data-emulator-node]:visible");
+  const screen = node.locator("canvas");
+  await screen.waitFor({ timeout: 8000 });
+  check("Android device opens on the worktree map", (await node.count()) === 1);
+  await node
+    .getByRole("button", { name: /^Minimize / })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ state: "detached", timeout: 5000 });
+  await node
+    .getByRole("button", { name: /^Restore / })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  await node.getByRole("button", { name: /^Focus / }).click({ timeout: 5000 });
+  await node
+    .getByRole("button", { name: "Exit emulator focus" })
+    .click({ timeout: 5000 });
+  check(
+    "Android display survives minimize, restore and focus",
+    await screen.isVisible(),
+  );
+  await node
+    .getByRole("button", { name: "Disconnect emulator" })
+    .click({ timeout: 5000 });
+  await node
+    .getByRole("button", { name: "Reconnect" })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "Android display reconnects on the same card",
+    (await node.count()) === 1,
+  );
+  const stopDevice = async () => {
+    await node
+      .getByRole("button", { name: /^(Stop emulator|Close session)/ })
+      .click({ timeout: 5000 });
+    await node.waitFor({ state: "detached", timeout: 5000 });
+  };
+  const showDevices = async () => {
+    await p
+      .getByRole("button", { name: "Add emulator", exact: true })
+      .click({ timeout: 5000 });
+    await dialog
+      .getByRole("button", { name: /Pixel Tablet/ })
+      .waitFor({ timeout: 5000 });
+  };
+  await stopDevice();
+  await showDevices();
+  const search = dialog.getByRole("textbox");
+  check(
+    "Stop then Add resets the Android picker",
+    (await search.isEnabled()) && (await search.inputValue()) === "",
+  );
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 1500 });
+  await showDevices();
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .dblclick({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "the same Android device opens again after Stop",
+    (await node.count()) === 1,
+  );
+
+  await stopDevice();
+  await showDevices();
+  // Keep a real mock start in flight until the next dialog instance is mounted.
+  await p.evaluate(async () => {
+    const { useEmulatorStore } =
+      await import("/src/emulator/emulator-store.ts");
+    const startSession = useEmulatorStore.getState().startSession;
+    const gate = new Promise((resolve) => {
+      window.releaseAndroidStart = resolve;
+    });
+    useEmulatorStore.setState({
+      async startSession(...args) {
+        await gate;
+        useEmulatorStore.setState({ startSession });
+        return startSession(...args);
+      },
+    });
+  });
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .dblclick({ timeout: 5000 });
+  await dialog
+    .getByRole("button", { name: /Starting/ })
+    .waitFor({ timeout: 3000 });
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 2000 });
+  await showDevices();
+  check(
+    "the picker can close during startup without duplicating the request",
+    await dialog.getByRole("button", { name: /Pixel Tablet/ }).isDisabled(),
+  );
+  await p.evaluate(() => window.releaseAndroidStart());
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "a late Android connection leaves the new picker open",
+    await dialog.isVisible(),
+  );
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 2000 });
+});
+
+await session("?mock=full", 1500, 900, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.getByRole("button", { name: "Add emulator", exact: true }).click();
+  const dialog = p.getByRole("dialog", { name: "Add Android emulator" });
+  await dialog
+    .getByRole("button", { name: /Pixel 8/ })
+    .dblclick({ timeout: 5000 });
+  const device = p.locator("[data-emulator-node-shell]");
+  await device.locator("canvas").waitFor({ timeout: 5000 });
+  await p.evaluate(async () => {
+    const { useTeamStore } = await import("/src/team/team-store.ts");
+    const { useTerminalStore } =
+      await import("/src/terminal/terminal-store.ts");
+    const agent = useTeamStore.getState().members.find((m) => m.id === "lead");
+    const id = "android-live-lead";
+    useTerminalStore.setState((state) => ({
+      sessions: [
+        ...state.sessions,
+        {
+          id,
+          worktreePath: agent.worktree,
+          command: "claude",
+          shell: "sh",
+          running: true,
+          hibernated: false,
+          exitCode: null,
+          startedAt: 1,
+          harness: "claude",
+          agentStatus: "idle",
+          restorable: false,
+          title: null,
+        },
+      ],
+    }));
+    useTeamStore.setState((state) => ({
+      members: state.members.map((m) =>
+        m === agent ? { ...m, sessionId: id } : m,
+      ),
+    }));
+  });
+  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
+  await untilStill(p);
+  const from = device.locator('[data-emulator-handle="left"]');
+  const to = p.locator('[data-owner="lead"] [data-handle="right"]');
+  const badge = device.locator('[data-emulator-linked-member="lead"]');
+  const drag = async (source, target) => {
+    const a = await source.boundingBox();
+    const b = await target.boundingBox();
+    await p.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 15 });
+    await p.mouse.up();
+  };
+  await device.hover();
+  await drag(from, to);
+  await badge.waitFor({ timeout: 4000 });
+  check("Android canvas link connects the live agent", await badge.isVisible());
+  await device.getByRole("button", { name: "Disconnect emulator" }).click();
+  await badge.waitFor({ state: "detached", timeout: 4000 });
+  await device.getByRole("button", { name: "Reconnect" }).click();
+  await device.locator("canvas").waitFor({ timeout: 4000 });
+  check(
+    "Android reconnect does not restore access",
+    (await badge.count()) === 0,
+  );
+  await untilStill(p);
+  await p.locator('[data-owner="lead"]').hover();
+  await drag(to, from);
+  await badge.waitFor({ timeout: 4000 });
+  check(
+    "Android canvas link works from the agent too",
+    await badge.isVisible(),
+  );
+  await untilStill(p);
+  const edgePoint = await p.evaluate(() => {
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
+    const cy = surface._cyreg.cy;
+    const edge = cy.edges('[kind = "emulator"]');
+    if (edge.length !== 1) throw new Error("Expected one Android link");
+    const start = edge.renderedSourceEndpoint();
+    const end = edge.renderedTargetEndpoint();
+    const box = surface.getBoundingClientRect();
+    for (const t of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      const x = box.left + start.x + (end.x - start.x) * t;
+      const y = box.top + start.y + (end.y - start.y) * t;
+      if (surface.contains(document.elementFromPoint(x, y))) return { x, y };
+    }
+    throw new Error("No visible point on Android link");
+  });
+  await p.mouse.click(edgePoint.x, edgePoint.y);
+  await p.keyboard.press("Delete");
+  await badge.waitFor({ state: "detached", timeout: 4000 });
+  check(
+    "Delete revokes the selected Android canvas link and keeps the device open",
+    await device.isVisible(),
   );
 });
 

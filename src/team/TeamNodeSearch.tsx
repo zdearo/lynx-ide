@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AndroidLogoIcon,
   BrowsersIcon,
   MagnifyingGlassIcon,
   RobotIcon,
@@ -21,23 +22,30 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import type { EmulatorSession } from "@/emulator/emulator-api";
 import type { TeamMember } from "@/team/team-fixtures";
 import type { WorkspaceBrowserTab } from "@/team/team-browser";
 import { copy } from "@/ui-copy";
+import { emulatorCopy } from "@/ui-copy/emulator";
 import { teamBrowserCopy } from "@/ui-copy/team-browser";
 
 export type TeamSearchTarget =
-  { member: string } | { note: string } | { browser: string };
+  | { member: string }
+  | { note: string }
+  | { browser: string }
+  | { emulator: string };
 
 export function TeamNodeSearch({
   members,
   notes,
   browsers = [],
+  emulators = [],
   onPick,
 }: {
   members: readonly TeamMember[];
   notes: readonly TeamNote[];
   browsers?: readonly WorkspaceBrowserTab[];
+  emulators?: readonly EmulatorSession[];
   onPick: (target: TeamSearchTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -89,6 +97,20 @@ export function TeamNodeSearch({
             detail: node.tab.url ?? "",
             target: { browser: node.tabId },
             icon: <BrowsersIcon />,
+          };
+        }),
+        ...emulators.map((session) => {
+          const name =
+            session.deviceName.trim() ||
+            session.title?.trim() ||
+            emulatorCopy.emulator.node.untitled;
+          return {
+            key: `emulator:${session.id}`,
+            name,
+            kind: emulatorCopy.emulator.node.searchKind,
+            detail: emulatorCopy.emulator.node.state[session.state],
+            target: { emulator: session.id },
+            icon: <AndroidLogoIcon />,
           };
         }),
       ].filter(({ name, kind, detail }) =>

@@ -74,3 +74,28 @@ fn budget_includes_current_pages_in_flight_conversion() {
     forget(other);
     assert!(total <= MAX_FRAME_MEMORY_BYTES, "used {total}");
 }
+
+#[test]
+fn scale_only_resize_discards_previous_pixels_and_keeps_logical_dimensions() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let page = u32::MAX - 500;
+    set_view(page, 1, 1, true, 60);
+    publish(page, pixel(1));
+    assert!(!frame_bytes(page, 0).is_empty());
+    let updated = set_view_with_scale(page, 1, 1, true, 60, 2.0);
+    assert!(updated.resized);
+    assert_eq!((updated.width, updated.height, updated.scale), (1, 1, 2.0));
+    assert!(frame_bytes(page, 0).is_empty());
+    assert!(!set_view_with_scale(page, 1, 1, true, 60, 2.0).resized);
+    forget(page);
+}
+
+#[test]
+fn physical_dimensions_fit_even_after_rounding_up() {
+    for (w, h) in [(1920, 1080), (1440, 1920), (4096, 2560)] {
+        let scale = f64::from(clamp_surface_scale(w, h, 4.0));
+        assert!((f64::from(w) * scale).ceil() <= f64::from(MAX_WIDTH));
+        assert!((f64::from(h) * scale).ceil() <= f64::from(MAX_HEIGHT));
+        assert_eq!(clamp_surface_scale(w, h, f32::NAN), 1.0);
+    }
+}

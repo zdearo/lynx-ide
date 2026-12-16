@@ -183,3 +183,25 @@ it("an old pending view cannot hide a remounted canvas for the same page", async
   );
   current.runtime.dispose();
 });
+
+it("updates raster scale without resizing a fixed CSS viewport", async () => {
+  const { runtime } = surface();
+  const viewport = { width: 960, height: 540 };
+  try {
+    for (const scale of [1, 1.5, 2, 1]) {
+      runtime.update({ viewport, displayScale: scale });
+      await vi.waitFor(() =>
+        expect(requestSurfaceView).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            ...viewport,
+            page: 7,
+            scale,
+            visible: true,
+          }),
+        ),
+      );
+    }
+  } finally {
+    runtime.dispose();
+  }
+});

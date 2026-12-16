@@ -20,6 +20,7 @@ impl BrowserService {
         height: u32,
         visible: bool,
         fps: u32,
+        scale: f32,
     ) -> Result<(), BrowserError> {
         let exists = self.lock().pages.contains_key(&page);
         if !exists {
@@ -27,7 +28,7 @@ impl BrowserService {
             return Err(BrowserError::NotRunning);
         }
         let fps = fps.clamp(super::MIN_FRAME_RATE, super::MAX_FRAME_RATE);
-        let update = surface::set_view(page, width, height, visible, fps);
+        let update = surface::set_view_with_scale(page, width, height, visible, fps, scale);
         let fps_changed = {
             let mut inner = self.lock();
             let Some(entry) = inner.pages.get_mut(&page) else {
@@ -40,7 +41,7 @@ impl BrowserService {
             changed
         };
         if update.resized {
-            self.surface_resize_page(page, update.width, update.height);
+            self.surface_resize_page(page, update.width, update.height, update.scale);
         }
         if update.visibility_changed || update.resized {
             self.surface_sync_visibility(page);
@@ -85,33 +86,29 @@ impl BrowserService {
         self.person_input(page, command)
     }
 
-    fn surface_resize_page(&self, page: PageId, width: u32, height: u32) {
+    fn surface_resize_page(&self, page: PageId, width: u32, height: u32, scale: f32) {
         let mut inner = self.lock();
         let link = inner.link.clone();
-        let default_scale = inner.view.map(|view| view.scale);
         let mut resize = None;
         if let Some(entry) = inner.pages.get_mut(&page) {
-            let scale = entry
-                .view
-                .map(|view| view.scale)
-                .or(default_scale)
-                .unwrap_or(1.0);
-            let changed = entry.view.is_none_or(|view| {
-                view.width != width
-                    || view.height != height
-                    || (view.scale - scale).abs() > f32::EPSILON
-            });
             let view = View {
                 width,
                 height,
                 scale,
             };
-            let engine_before = entry.engine_view();
-            entry.view = Some(view);
-            if entry.created && changed {
-                let engine = entry.engine_view().unwrap_or(view);
-                if engine_before != Some(engine) {
-                    resize = Some(engine);
+            let changed = entry.view.is_none_or(|current| {
+                current.width != width
+                    || current.height != height
+                    || (current.scale - scale).abs() > f32::EPSILON
+            });
+            if changed {
+                let engine_before = entry.engine_view();
+                entry.view = Some(view);
+                if entry.created {
+                    let engine = entry.engine_view().unwrap_or(view);
+                    if engine_before != Some(engine) {
+                        resize = Some(engine);
+                    }
                 }
             }
         }

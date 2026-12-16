@@ -322,6 +322,95 @@ mod tests {
     }
 
     #[test]
+    fn emulator_tools_are_unique_and_forward_normalized_coordinates() {
+        let tools = tool_catalog::list();
+        for action in [
+            "list",
+            "open",
+            "screenshot",
+            "inspect",
+            "tap",
+            "swipe",
+            "type",
+            "key",
+            "install",
+            "launch",
+            "logs",
+            "close",
+            "share",
+            "revoke",
+            "apps",
+            "current_app",
+            "restart_app",
+            "find",
+            "click",
+            "wait_for",
+            "assert",
+            "report",
+        ] {
+            let name = format!("emulator_{action}");
+            assert_eq!(
+                tools.iter().filter(|t| t["name"] == name).count(),
+                1,
+                "{name}"
+            );
+        }
+        let transport = Canned::answering(Ok(json!({ "content": [] })));
+        let args = json!({"sessionId":"device-a","x":0.25,"y":0.75});
+        assert_eq!(
+            cli(&transport, &["emulator_tap", "-"], &args.to_string()).0,
+            0
+        );
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls[0].0, "emulator_tap");
+        assert_eq!(calls[0].1, args);
+    }
+
+    #[test]
+    fn android_automation_exposes_bounded_selectors_and_report_evidence() {
+        let tools = tool_catalog::list();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        for name in [
+            "emulator_find",
+            "emulator_click",
+            "emulator_wait_for",
+            "emulator_assert",
+        ] {
+            let schema = &tool(name)["inputSchema"];
+            assert_eq!(schema["required"], json!(["selector"]));
+            let selector = &schema["properties"]["selector"];
+            assert_eq!(selector["minProperties"], 1);
+            assert_eq!(selector["additionalProperties"], false);
+            for key in ["text", "resourceId", "description", "className"] {
+                assert_eq!(selector["properties"][key]["type"], "string");
+            }
+        }
+        for name in ["emulator_click", "emulator_restart_app"] {
+            assert_eq!(tool(name)["annotations"]["readOnlyHint"], false);
+        }
+        assert_eq!(
+            tool("emulator_wait_for")["inputSchema"]["properties"]["timeoutMs"]["maximum"],
+            30000
+        );
+        assert_eq!(
+            tool("emulator_assert")["inputSchema"]["properties"]["exists"]["default"],
+            true
+        );
+        let report = &tool("emulator_report")["inputSchema"]["properties"];
+        assert_eq!(report["screenshot"]["default"], false);
+        assert_eq!(
+            report["steps"]["items"]["properties"]["status"]["enum"],
+            json!(["passed", "failed", "skipped"])
+        );
+        assert!(
+            !tool("emulator_list")["description"]
+                .as_str()
+                .unwrap()
+                .contains("no manual ACL")
+        );
+    }
+
+    #[test]
     fn list_shows_the_tools_the_caller_has() {
         let transport = Canned::answering(Ok(json!({})));
         let (code, out, _) = cli(&transport, &["list"], "");

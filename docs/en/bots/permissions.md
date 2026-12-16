@@ -33,6 +33,18 @@ In **Actions** in the bot's configuration:
 - **Ask before actions**: tool calls, commands and Team changes wait for your approval.
 - **Act autonomously**: the bot acts without asking, within what was already granted. It does not widen project access.
 
+## Own workspace
+
+With **Own workspace** in the bot's configuration (off by default, only for bots that use Claude on Linux and macOS), the bot works by itself in its `workspace/` folder, with no project and no workers: it creates and edits files, uses its own skills and runs any command, with internet access.
+
+- **Writing:** only inside `workspace/`. The bot's instructions, skills and permissions stay out of its reach.
+- **Reading:** commands can read other files on the computer, to use material you point to, except Lynx's data and the credentials the Claude CLI protects (SSH, AWS, Google Cloud, GnuPG). Since there is internet access, turn it on only for bots you trust.
+- **No approval per command:** the limit is the Claude CLI's isolation, not **Ask before actions**. Services on `localhost` are blocked.
+- **Direct chats only:** channels and triggers do not use the workspace. One answer can take up to 2 hours.
+- On Linux, install `bubblewrap` and `socat`. Turning it off keeps the files; deleting the bot removes the folder.
+
+To change a registered project, the bot still asks for access and coordinates workers.
+
 ## Team execution
 
 In **Tools → Execution & approvals → Execution**:

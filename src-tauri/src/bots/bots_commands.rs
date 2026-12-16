@@ -276,6 +276,24 @@ pub async fn bots_set_approval_mode(
         .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_workspace(root: State<'_, Arc<BotsRoot>>, id: String) -> Result<bool, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(bot_folder::workspace_enabled(&root.0, &id)?)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_set_workspace(
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    enabled: bool,
+) -> Result<bool, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(bot_folder::set_workspace(&root.0, &id, enabled)?)).await
+}
+
 /// Whether a Jev key is saved. The key itself never leaves the backend.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

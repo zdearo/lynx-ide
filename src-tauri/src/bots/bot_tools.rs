@@ -235,6 +235,7 @@ impl BotTools {
             },
             "instructions": instructions,
             "approvalMode": settings.approval_mode,
+            "workspace": settings.workspace,
             "projects": settings.projects,
             "defaultProjectId": settings.default_project_id,
             "commands": commands,

@@ -101,6 +101,8 @@ export const commands = {
 	botsSetDefaultProject: (id: string, projectId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("bots_set_default_project", { id, projectId })),
 	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
 	botsSetApprovalMode: (id: string, mode: ApprovalMode) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_set_approval_mode", { id, mode })),
+	botsWorkspace: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_workspace", { id })),
+	botsSetWorkspace: (id: string, enabled: boolean) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_set_workspace", { id, enabled })),
 	/**  Whether a Jev key is saved. */
 	botsJevStatus: () => typedError<JevStatus, IpcError>(__TAURI_INVOKE("bots_jev_status")),
 	/**  Saves the Jev key, replacing the old one. */

@@ -116,6 +116,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_set_default_project,
             bots::bots_approval_mode,
             bots::bots_set_approval_mode,
+            bots::bots_workspace,
+            bots::bots_set_workspace,
             bots::bots_jev_status,
             bots::bots_jev_save_key,
             bots::bots_jev_clear_key,

@@ -414,6 +414,13 @@ export const botsCopy = {
       loadFailed: "Could not load this bot's approval mode",
       saveFailed: "Could not save this bot's approval mode",
     },
+    workspace: {
+      title: "Own workspace",
+      hint: "In direct chats, the bot creates files and runs commands by itself in its workspace folder, with internet access. Commands can read other files on this computer, except Lynx's data and saved credentials. Projects still go through workers.",
+      claudeOnly: "Available only for bots that use Claude.",
+      loadFailed: "Could not load this bot's workspace setting",
+      saveFailed: "Could not change this bot's workspace",
+    },
     mcpApproval: {
       title: "Wants to run a tool that needs your answer",
       connection: "Connection",
@@ -853,7 +860,7 @@ export const botsCopy = {
       deleteBusy: "Wait for the reply to finish, then delete the bot.",
       deleteTitle: (name: string) => `Delete ${name}?`,
       deleteBody:
-        "Its folder, instructions and conversation are removed. This cannot be undone.",
+        "Its folder, instructions, conversation and the files in its workspace are removed. This cannot be undone.",
       deleteConfirm: "Delete",
       deleteFailed: "Could not delete the bot",
       impact: {

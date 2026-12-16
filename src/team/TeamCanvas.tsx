@@ -1,5 +1,6 @@
 import cytoscape from "cytoscape";
 import { toast } from "sonner";
+import { createStore } from "zustand";
 
 import {
   DropdownMenu,
@@ -640,13 +641,14 @@ export function TeamCanvas({
   const scaledSizes = useRef(new Map<string, CardSize>());
   // The open terminals, read by the render handler, which is set up once: every member in the expanded map.
   const openRef = useRef<readonly string[]>([]);
-  // The open cards on the screen, read by the render handler.
-  const onScreenRef = useRef<ReadonlySet<string>>(new Set());
-  const [onScreen, setOnScreen] = useState<ReadonlySet<string>>(new Set());
+  // Only cards crossing the viewport boundary need to render during a pan.
+  const [visibleCards] = useState(() =>
+    createStore<ReadonlySet<string>>(() => new Set()),
+  );
   // The map's area, measured as it changes: the newest open terminal keeps the screen's centre.
   const [area, setArea] = useState<CardSize | null>(null);
-  // The zoom in per cent, shown by the zoom controls.
-  const [zoomPercent, setZoomPercent] = useState(100);
+  // A camera animation changes the percentage every frame. Only the readout subscribes.
+  const [zoomPercent] = useState(() => createStore(() => 100));
   const [searchFocus, setSearchFocus] = useState<{ id: string } | null>(null);
   const hasFramedMap = useRef(false);
   // Focus mode enlarges the existing card without touching the map's pan or zoom.
@@ -1448,13 +1450,12 @@ export function TeamCanvas({
           seen.add(id);
         }
       }
+      const previous = visibleCards.getState();
       const unchanged =
-        seen.size === onScreenRef.current.size &&
-        [...seen].every((id) => onScreenRef.current.has(id));
+        seen.size === previous.size &&
+        [...seen].every((id) => previous.has(id));
       if (!unchanged) {
-        const previous = onScreenRef.current;
-        onScreenRef.current = seen;
-        setOnScreen(seen);
+        visibleCards.setState(seen, true);
         const now = performance.now();
         for (const id of new Set([...previous, ...seen])) {
           const member = latest.current.members.find(
@@ -1511,7 +1512,7 @@ export function TeamCanvas({
         useTeamStore.getState().select(null);
       }
     });
-    cy.on("zoom", () => setZoomPercent(Math.round(cy.zoom() * 100)));
+    cy.on("zoom", () => zoomPercent.setState(Math.round(cy.zoom() * 100)));
 
     return () => {
       canvas.current = null;
@@ -1522,7 +1523,13 @@ export function TeamCanvas({
       cy.destroy();
       terminalViewport.reset();
     };
-  }, [terminalViewport, selectBrowser, selectEmulator]);
+  }, [
+    terminalViewport,
+    selectBrowser,
+    selectEmulator,
+    zoomPercent,
+    visibleCards,
+  ]);
 
   // The fit button fits the team on the screen. A team kept hidden must not take it from the one that is shown.
   useEffect(() => {
@@ -2988,7 +2995,7 @@ export function TeamCanvas({
                   open={open}
                   canOpen={!open}
                   active={selected && !hiddenInFocus}
-                  onScreen={onScreen.has(member.id)}
+                  visibleCards={visibleCards}
                   resizeLive={resizing?.id === member.id}
                   focused={terminalFocused}
                 />

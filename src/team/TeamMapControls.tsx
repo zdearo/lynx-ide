@@ -7,6 +7,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useStore, type StoreApi } from "zustand";
 
 import {
   MinusIcon,
@@ -120,7 +121,7 @@ export function TeamZoomControls({
   onZoom,
   onFit,
 }: {
-  percent: number;
+  percent: StoreApi<number>;
   onZoom: (factor: number) => void;
   onFit: () => void;
 }) {
@@ -136,9 +137,7 @@ export function TeamZoomControls({
       >
         <MinusIcon />
       </TooltipIconButton>
-      <output className="w-11 text-center font-mono text-meta text-muted-foreground tabular-nums">
-        {percent}%
-      </output>
+      <ZoomReadout percent={percent} />
       <TooltipIconButton
         label={copy.team.zoomIn}
         onClick={() => onZoom(ZOOM_STEP)}
@@ -149,5 +148,13 @@ export function TeamZoomControls({
         <ArrowsOutIcon />
       </TooltipIconButton>
     </div>
+  );
+}
+
+function ZoomReadout({ percent }: { percent: StoreApi<number> }) {
+  return (
+    <output className="w-11 text-center font-mono text-meta text-muted-foreground tabular-nums">
+      {useStore(percent)}%
+    </output>
   );
 }

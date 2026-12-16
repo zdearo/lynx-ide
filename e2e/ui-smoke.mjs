@@ -2282,6 +2282,69 @@ await session("?mock=full", 1400, 800, async (p) => {
   );
 });
 
+// A long section must remain navigable even when its destination is not mounted.
+await session("?mock=full", 1400, 800, async (p) => {
+  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await openSidePanelSection(p, "Changes");
+  await p.evaluate(() => {
+    for (let i = 0; i < 120; i++)
+      window.__lynxMock.agentWritesFile(
+        "/home/dev/lynx-ide-worktrees/feat-auth",
+        "",
+        `added-${i}.ts`,
+      );
+  });
+  const list = p.locator("[data-change-scroll]");
+  const rows = list.locator("[data-change-path]");
+  const focused = () =>
+    list.locator("[data-change-path]:focus").getAttribute("data-change-path");
+  const last = list.locator('[data-change-path="added-119.ts"]');
+  await list.locator('[aria-setsize="121"]').first().waitFor();
+  check(
+    "Changes mounts only the visible window",
+    (await rows.count()) < 60 && !(await last.count()),
+  );
+  await rows.first().focus();
+  await p.keyboard.press("End");
+  await last.waitFor();
+  check(
+    "End reaches an unmounted change",
+    (await focused()) === "added-119.ts" &&
+      (await last.getAttribute("aria-posinset")) === "121",
+  );
+  await list.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await list.locator('[data-change-path="added-0.ts"]').waitFor();
+  check(
+    "scrolling keeps the focused change mounted",
+    (await focused()) === "added-119.ts",
+  );
+  await p.keyboard.press("ArrowUp");
+  check(
+    "arrows reach a change outside the window",
+    (await focused()) === "added-118.ts",
+  );
+  await p.keyboard.press("Home");
+  check("Home returns to the first section", (await focused()) === "README.md");
+  await list.getByRole("button", { name: /^Changes/ }).click();
+  await list.locator("#changes-staged-list [data-change-path]").last().focus();
+  await p.keyboard.press("ArrowDown");
+  check(
+    "arrows skip collapsed sections",
+    (await focused()) === "docs/setup.md",
+  );
+  await list.getByRole("button", { name: "Stage all untracked files" }).click();
+  await list
+    .locator('#changes-staged-list [aria-setsize="124"]')
+    .first()
+    .waitFor();
+  check(
+    "Stage all includes unmounted changes",
+    !(await list.locator("#changes-untracked-list").count()),
+  );
+});
+
 await session("?mock=full", 1000, 700, async (p) => {
   await p.getByRole("button", { name: "Projects", exact: true }).click();
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
@@ -9133,11 +9196,18 @@ await session("?mock=full", 1280, 800, async (p) => {
         ?.textContent,
       transform: document.querySelector('[data-owner="lead"]')?.style.transform,
     }));
+  const initialZoom = await mapZoom(p);
   await zoomGroup
     .getByRole("button", { name: "Zoom out", exact: true })
     .click();
   await settle(p, 350);
   const before = await mapState();
+  const zoom = await mapZoom(p);
+  check(
+    "the zoom readout follows the actual scale of the cards",
+    zoom < initialZoom && before.zoom === `${Math.round(zoom * 100)}%`,
+    JSON.stringify({ initialZoom, zoom, readout: before.zoom }),
+  );
   await p
     .getByRole("group", { name: "Team map", exact: true })
     .getByRole("button", { name: "New note", exact: true })

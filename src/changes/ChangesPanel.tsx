@@ -1,4 +1,6 @@
-import type { KeyboardEvent } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
+import { ChangeTree } from "@/changes/ChangeTree";
 
 import { ArrowUUpLeftIcon, ArrowsClockwiseIcon } from "@phosphor-icons/react";
 import { CaretRightIcon, PlusIcon } from "@/components/icons/line-icons";
@@ -70,6 +72,24 @@ export function ChangesPanel({
   const collapsed = useCollapsedChangeSections((state) => state.collapsed);
   const toggleSection = useCollapsedChangeSections((state) => state.toggle);
 
+  const sections = useMemo(
+    () => changeSections(changes?.files ?? []),
+    [changes?.files],
+  );
+  const [focused, setFocused] = useState<{
+    section: ChangeSectionId;
+    path: string;
+  } | null>(null);
+  const visible = sections.filter(
+    ({ id }) => !FOLDABLE.has(id) || !collapsed[id],
+  );
+  const focusedSection = visible.find(({ id }) => id === focused?.section);
+  const focusedIndex =
+    focusedSection?.entries.findIndex(
+      (entry) => entry.file.path === focused?.path,
+    ) ?? -1;
+  const tabSection = focusedIndex < 0 ? visible[0]?.id : focusedSection?.id;
+
   const remote = isSshWorktreeKey(worktreePath);
   useRemoteFetch(worktreePath);
 
@@ -82,7 +102,7 @@ export function ChangesPanel({
   }
 
   const path = worktreePath;
-  const sections = changeSections(changes?.files ?? []);
+
   // A file opened outside this list can still have a row here. Pick at most one.
   const selectedSection =
     activeSection ??
@@ -115,31 +135,54 @@ export function ChangesPanel({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const rows = [
-      ...event.currentTarget.querySelectorAll<HTMLElement>(
-        "[data-change-path]",
-      ),
-    ];
-    const index = rows.findIndex((row) => row === document.activeElement);
-    if (index < 0) return;
-    const move = (to: number) => {
-      event.preventDefault();
-      rows[Math.max(0, Math.min(rows.length - 1, to))]?.focus();
-    };
+    if (
+      !(event.target instanceof HTMLElement) ||
+      !event.target.hasAttribute("data-change-path")
+    )
+      return;
+    const sectionIndex = visible.findIndex(
+      (section) => section.id === tabSection,
+    );
+    if (sectionIndex < 0) return;
+    let section = visible[sectionIndex];
+    let position = Math.max(0, focusedIndex);
     switch (event.key) {
       case "ArrowDown":
-        move(index + 1);
+        if (position + 1 < section.entries.length) position++;
+        else if (visible[sectionIndex + 1]) {
+          section = visible[sectionIndex + 1];
+          position = 0;
+        }
         break;
       case "ArrowUp":
-        move(index - 1);
+        if (position > 0) position--;
+        else if (sectionIndex > 0) {
+          section = visible[sectionIndex - 1];
+          position = section.entries.length - 1;
+        }
         break;
       case "Home":
-        move(0);
+        section = visible[0];
+        position = 0;
         break;
       case "End":
-        move(rows.length - 1);
+        section = visible[visible.length - 1];
+        position = section.entries.length - 1;
         break;
+      default:
+        return;
     }
+    event.preventDefault();
+    // The destination can be thousands of rows outside the mounted window.
+    flushSync(() =>
+      setFocused({
+        section: section.id,
+        path: section.entries[position].file.path,
+      }),
+    );
+    event.currentTarget
+      .querySelector<HTMLElement>('[data-change-path][tabindex="0"]')
+      ?.focus();
   }
 
   const loadingFirstTime = !changes || (changes.status === "loading" && !count);
@@ -237,7 +280,7 @@ export function ChangesPanel({
         ) : (
           <div
             data-change-scroll
-            className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
+            className="relative min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"
           >
             <div
               role="group"
@@ -328,21 +371,33 @@ export function ChangesPanel({
                       )}
                     </div>
                     {open && (
-                      <div
-                        id={listId}
-                        role="tree"
-                        aria-labelledby={`changes-${section.id}`}
+                      <ChangeTree
+                        section={section}
+                        pinned={
+                          tabSection === section.id
+                            ? Math.max(0, focusedIndex)
+                            : 0
+                        }
                       >
-                        {section.entries.map((entry) => (
+                        {(entry, position) => (
                           <ChangeRow
                             key={rowKey(entry, section.id)}
                             entry={entry}
+                            position={position}
+                            total={section.entries.length}
+                            onFocus={() =>
+                              setFocused({
+                                section: section.id,
+                                path: entry.file.path,
+                              })
+                            }
                             open={
                               entry.file.path === activePath &&
                               section.id === selectedSection
                             }
                             focusable={
-                              sectionIndex === 0 && entry === section.entries[0]
+                              section.id === tabSection &&
+                              position === Math.max(0, focusedIndex)
                             }
                             index={indexActionFor(section.id, entry)}
                             onDiscard={
@@ -357,8 +412,8 @@ export function ChangesPanel({
                             onPreview={() => show(entry, section.id, true)}
                             onPin={() => show(entry, section.id, false)}
                           />
-                        ))}
-                      </div>
+                        )}
+                      </ChangeTree>
                     )}
                   </div>
                 );

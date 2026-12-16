@@ -7598,19 +7598,18 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
       (await confirm.isDisabled()) &&
       (await picker.getByRole("textbox").count()) === 0,
   );
-  await picker.getByRole("button", { name: /^Codex/ }).click();
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
   await confirm.click();
-  const chosen = p
-    .locator('[data-team-id][data-selected="true"]')
-    .filter({ hasText: "Codex" });
-  await chosen.waitFor();
-  await settle(p, 500);
-  await chosen.click({ button: "right" });
-  await p.getByRole("menuitem", { name: "Agent settings" }).click();
   const settings = p.getByRole("dialog", { name: "Agent settings" });
   await settings.getByLabel("Name", { exact: true }).fill("Code review");
-  await settings.getByLabel("Agent instructions").fill("Only review the diff.");
-  await settings.getByRole("button", { name: "Save" }).click();
+  await settings.getByRole("combobox", { name: "Startup role" }).click();
+  await p.getByRole("option", { name: "Create a role" }).click();
+  await settings.getByLabel("Role ID").fill("qa-review");
+  await settings.getByLabel("Role instructions").fill("Only review the diff.");
+  await settings.getByRole("button", { name: "Save and start" }).click();
   const renamed = p
     .locator("[data-team-id]")
     .filter({ hasText: "Code review" });
@@ -7619,11 +7618,26 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   await renamed.click({ button: "right" });
   await p.getByRole("menuitem", { name: "Agent settings" }).click();
   check(
-    "renaming the agent preserves its own instructions",
-    (await settings.getByLabel("Agent instructions").inputValue()) ===
+    "the named agent keeps its approved portable role profile",
+    (await settings.getByLabel("Role instructions").inputValue()) ===
       "Only review the diff.",
   );
   await settings.getByRole("button", { name: "Cancel" }).click();
+  await add.click();
+  await picker.getByRole("button", { name: /^Claude/ }).click();
+  await picker
+    .getByRole("switch", { name: "Configure a role before starting" })
+    .click();
+  await confirm.click();
+  await settings.getByRole("combobox", { name: "Startup role" }).click();
+  await p.getByRole("option", { name: "qa-review" }).click();
+  check(
+    "a second node in the same worktree can reuse the role",
+    (await settings.getByLabel("Role instructions").inputValue()) ===
+      "Only review the diff.",
+  );
+  await settings.getByRole("button", { name: "Save and start" }).click();
+  await settings.waitFor({ state: "hidden" });
   await add.click();
   await picker.getByRole("tab", { name: "Bots" }).click();
   await picker.getByRole("button", { name: /^Scout/ }).click();
@@ -7636,7 +7650,7 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   await picker.waitFor({ state: "hidden" });
   check(
     "adding a bot opens its chat and revisiting it creates no extra node",
-    (await chat.isVisible()) && (await teamNodes(p)) === count + 2,
+    (await chat.isVisible()) && (await teamNodes(p)) === count + 3,
   );
   await worktreeRow(p, /^feat\/preview/).click();
   await add.click();

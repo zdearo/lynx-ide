@@ -614,6 +614,10 @@ export const commands = {
 	restartToUpdate: () => __TAURI_INVOKE<void>("restart_to_update"),
 	/**  Every worktree's team: its members and lines, and the state of each worker among them. */
 	teamSnapshot: () => typedError<TeamSnapshot, IpcError>(__TAURI_INVOKE("team_snapshot")),
+	teamRoleProfiles: (member: string) => typedError<RolePicker, IpcError>(__TAURI_INVOKE("team_role_profiles", { member })),
+	teamReadRoleProfile: (member: string, id: string) => typedError<RoleProfile, IpcError>(__TAURI_INVOKE("team_read_role_profile", { member, id })),
+	teamSaveRoleProfile: (member: string, id: string, instructions: string, expected: string | null) => typedError<RoleProfile, IpcError>(__TAURI_INVOKE("team_save_role_profile", { member, id, instructions, expected })),
+	teamUseRoleProfile: (member: string, id: string | null, revision: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_use_role_profile", { member, id, revision })),
 	/**  Adds a member to the team of its worktree. */
 	teamAddMember: (member: NewTeamMember) => typedError<TeamMember, IpcError>(__TAURI_INVOKE("team_add_member", { member })),
 	teamSetParent: (memberId: string, parentId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_parent", { memberId, parentId })),
@@ -633,7 +637,7 @@ export const commands = {
 	 */
 	teamNoteSave: (worktree: string, name: string, expected: string | null, content: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("team_note_save", { worktree, name, expected, content })),
 	teamNoteDelete: (worktree: string, name: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_delete", { worktree, name })),
-	/**  Links a note to a member of its worktree, which gets the note as context. Changes no task and starts nothing. */
+	/**  Links a note to a member of its worktree for on-demand reads. Changes no task and starts nothing. */
 	teamNoteLink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_link", { worktree, name, memberId })),
 	teamNoteUnlink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_unlink", { worktree, name, memberId })),
 	/**
@@ -2360,6 +2364,18 @@ export type ReviewThread = {
 };
 
 export type ReviewVerdict = "approved" | "changesRequested" | "commented" | "dismissed" | "pending";
+
+export type RolePicker = {
+	profiles: string[],
+	selected: string | null,
+	approvedRevision: string | null,
+};
+
+export type RoleProfile = {
+	id: string,
+	instructions: string,
+	revision: string,
+};
 
 /**  How a server's tools are protected, as the screen chooses it. */
 export type RuleMode = "none" | "all" | "tools";

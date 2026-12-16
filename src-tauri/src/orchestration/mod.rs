@@ -6,7 +6,6 @@ pub mod bot_work;
 pub mod dependency_results;
 pub mod host;
 pub mod member_queries;
-pub mod note_context;
 pub mod reports;
 pub mod router;
 pub mod service;

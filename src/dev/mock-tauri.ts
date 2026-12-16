@@ -1756,6 +1756,11 @@ export function installMockTauri(scenario: string): void {
     },
   ];
   // The notes and their links, kept as the backend keeps them: a link stays in its worktree and goes with its note.
+  const mockRoleProfiles = new Map<
+    string,
+    Map<string, { id: string; instructions: string; revision: string }>
+  >();
+  const mockRoleChoices = new Map<string, { id: string; revision: string }>();
   let mockNotes: TeamNote[] = [];
   let mockNoteLinks: TeamNoteLink[] = [];
   const teamSnapshot = (): TeamSnapshot => ({
@@ -2651,6 +2656,43 @@ export function installMockTauri(scenario: string): void {
             }
           }
           member.orchestrator = on;
+          return teamChanged();
+        }
+        case "team_role_profiles":
+        case "team_read_role_profile":
+        case "team_save_role_profile":
+        case "team_use_role_profile": {
+          const member = memberNamed(String(args.member));
+          const profiles = mockRoleProfiles.get(member.worktree) ?? new Map();
+          const selected = mockRoleChoices.get(member.id);
+          if (command === "team_role_profiles")
+            return {
+              profiles: [...profiles.keys()].sort(),
+              selected: selected?.id ?? null,
+              approvedRevision: selected?.revision ?? null,
+            };
+          const id = String(args.id);
+          const prior = profiles.get(id);
+          if (command === "team_read_role_profile") {
+            if (!prior) throw teamError("teamRefused", "Missing mock role");
+            return prior;
+          }
+          if (command === "team_save_role_profile") {
+            if ((prior?.revision ?? null) !== (args.expected ?? null))
+              throw teamError("teamRefused", "Role changed on disk");
+            const updated = {
+              id,
+              instructions: String(args.instructions),
+              revision: crypto.randomUUID(),
+            };
+            profiles.set(id, updated);
+            mockRoleProfiles.set(member.worktree, profiles);
+            return updated;
+          }
+          if (args.id == null) mockRoleChoices.delete(member.id);
+          else if (prior && prior.revision === args.revision)
+            mockRoleChoices.set(member.id, prior);
+          else throw teamError("teamRefused", "Role changed on disk");
           return teamChanged();
         }
         case "team_set_role": {

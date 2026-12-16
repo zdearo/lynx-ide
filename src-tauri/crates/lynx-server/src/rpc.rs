@@ -1,4 +1,4 @@
-use lynx_core::agents::harness::HarnessId;
+use lynx_core::agents::{harness::HarnessId, startup_context::StartupContext};
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::changes::turn_changes::{TurnSnapshot, TurnWindow};
 use lynx_core::changes::{branch_sync::PullKind, file_diff::DiffSource};
@@ -48,6 +48,8 @@ pub enum Request {
         program: String,
         args: Vec<String>,
         env: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        startup: Option<StartupContext>,
         cols: u16,
         rows: u16,
     },
@@ -208,6 +210,15 @@ pub enum Operation {
     Ports,
     /// Agent CLIs on the host's PATH. No commands run and no hooks are installed.
     AvailableAgents,
+    RoleProfiles,
+    ReadRoleProfile {
+        id: String,
+    },
+    SaveRoleProfile {
+        id: String,
+        instructions: String,
+        expected: Option<String>,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -224,6 +235,7 @@ impl Request {
                 operation,
                 Operation::Land { .. }
                     | Operation::CreateWorktree { .. }
+                    | Operation::SaveRoleProfile { .. }
                     | Operation::Write { .. }
                     | Operation::Create { .. }
                     | Operation::Rename { .. }

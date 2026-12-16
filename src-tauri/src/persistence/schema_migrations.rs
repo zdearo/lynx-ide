@@ -436,6 +436,12 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX browser_history_recent
          ON browser_history(profile_key, visited_at DESC, visit_order DESC);",
+    // Only the user's per-node opt-in is stored here. Role profiles belong to the worktree.
+    "CREATE TABLE team_role_profiles (
+         member_id TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+         role_id TEXT NOT NULL,
+         revision TEXT NOT NULL
+     );",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

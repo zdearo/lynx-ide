@@ -52,7 +52,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 export type MemberDraft = DistributiveOmit<
   NewTeamMember,
   "worktree" | "sessionId" | "task" | "acceptance" | "dependsOn"
->;
+> & { configureFirst?: boolean };
 
 /** The simulated live fields of a member. The backend does not keep them yet. */
 type TeamLive = Pick<
@@ -865,6 +865,12 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       }),
     );
     if (!done) return false;
+    if (draft.configureFirst) {
+      await showAdded(done.value, draft.parentId);
+      if (useWorkspaceStore.getState().selectedWorktreePath === worktree)
+        set({ editingAgentId: done.value.id });
+      return true;
+    }
     const session = await startAgentSession(worktree, harness, done.value.id);
     if (!session) {
       // The agent did not start, so its member leaves the team again.

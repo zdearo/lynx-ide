@@ -519,6 +519,7 @@ fn stdio_terminal_survives_disconnect_and_replays_only_missed_batches() {
             "printf 'ready\\n'; sleep 1; printf 'while-away\\n'; exec sleep 30".into(),
         ],
         env: Vec::new(),
+        startup: None,
         cols: 80,
         rows: 24,
     });
@@ -720,6 +721,7 @@ printf '%s\n' '{"hook_event_name":"UserPromptSubmit"}' | /bin/sh -c "$FIXTURE_HO
             ("FIXTURE_HOOK".into(), hook.into()),
             ("FIXTURE_SERVER".into(), executable.into()),
         ],
+        startup: None,
         cols: 80,
         rows: 24,
     });
@@ -831,6 +833,136 @@ printf '%s\n' '{"hook_event_name":"UserPromptSubmit"}' | /bin/sh -c "$FIXTURE_HO
         "worker edit\n"
     );
 
+    drop(server);
+    let daemon = lynx_pty_daemon::server::daemon_dir(&home.path().join(".lynx-server"));
+    if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
+        let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
+    }
+}
+
+#[test]
+fn stdio_launches_two_node_contexts_and_hosts_the_reusable_role_file() {
+    use lynx_core::agents::{
+        role_profile::RoleProfile,
+        startup_context::{RoleContext, StartupContext},
+    };
+    use serde_json::{Value, json};
+    let repo = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "fixture-branch"]);
+    git(&root, &["config", "user.name", "Server Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgSign", "false"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "Initial"]);
+    let claude = home.path().join("claude");
+    fs::write(&claude, "#!/bin/sh\nprintf '2.1.348 (Claude Code)\\n'\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
+    let config = home.path().join(".claude");
+    let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+        let path = std::iter::once(home.path().to_path_buf()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .collect::<Vec<_>>(),
+        );
+        command
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("CLAUDE_CONFIG_DIR", config);
+    });
+    server.hello();
+    let (): () = server.rpc(Request::EnsureAgent {
+        harness: lynx_core::agents::harness::HarnessId::Claude,
+    });
+    let checkout: RemoteCheckout = server.rpc(Request::Inspect {
+        path: root.to_string_lossy().into_owned(),
+    });
+    let request = |operation| Request::Worktree {
+        checkout: checkout.clone(),
+        operation,
+    };
+    let shared: RoleProfile = server.rpc(request(Operation::SaveRoleProfile {
+        id: "review".into(),
+        instructions: "Follow the test plan.".into(),
+        expected: None,
+    }));
+    let profiles: Vec<String> = server.rpc(request(Operation::RoleProfiles));
+    assert_eq!(profiles, ["review"]);
+    let loaded: RoleProfile = server.rpc(request(Operation::ReadRoleProfile {
+        id: "review".into(),
+    }));
+    assert_eq!(shared.revision, loaded.revision);
+    for (name, role) in [
+        (
+            "NodeA",
+            Some(RoleContext {
+                label: shared.id,
+                instructions: shared.instructions,
+            }),
+        ),
+        ("NodeB", None),
+    ] {
+        let script = r#"
+            printf '%s\n' '{"hook_event_name":"SessionStart","source":"startup"}' | "$1" --agent-hook claude > "$2.first"
+            printf '%s\n' '{"hook_event_name":"SessionStart","source":"resume"}' | "$1" --agent-hook claude > "$2.resumed"
+            printf '%s\n' '{"hook_event_name":"SessionStart","source":"startup"}' | "$1" --agent-hook claude > "$2.again"
+            touch "$2.done"
+            exec sleep 30
+        "#;
+        let created: Value = server.rpc(Request::TerminalCreate {
+            session: name.into(),
+            cwd: checkout.path.clone(),
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                script.into(),
+                "fixture".into(),
+                env!("CARGO_BIN_EXE_lynx-server").into(),
+                name.into(),
+            ],
+            env: Vec::new(),
+            cols: 80,
+            rows: 24,
+            startup: Some(StartupContext {
+                node_name: Some(name.into()),
+                team: Some("Team".into()),
+                role,
+            }),
+        });
+        assert!(created["pid"].is_number());
+    }
+    for (node, other) in [("NodeA", "NodeB"), ("NodeB", "NodeA")] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !root.join(format!("{node}.done")).exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "startup relay did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let read = |suffix| -> Value {
+            serde_json::from_slice(&fs::read(root.join(format!("{node}.{suffix}"))).unwrap())
+                .unwrap()
+        };
+        let first = read("first");
+        let context = first["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            context.contains(node) && !context.contains(other),
+            "{context}"
+        );
+        assert!(
+            context.contains("fixture-branch") && context.contains("\"host\":\"remote\""),
+            "{context}"
+        );
+        assert_eq!(context.contains("Follow the test plan."), node == "NodeA");
+        assert_eq!(read("resumed"), json!({}));
+        assert_eq!(read("again"), json!({}));
+        let _: Value = server.rpc(Request::TerminalKill {
+            session: node.into(),
+        });
+    }
     drop(server);
     let daemon = lynx_pty_daemon::server::daemon_dir(&home.path().join(".lynx-server"));
     if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {

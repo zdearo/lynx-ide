@@ -21,6 +21,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { unwrapRemote } from "@/remote/remote-result";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
@@ -52,6 +54,7 @@ function MemberPicker({ worktree }: { worktree: WorktreeInfo }) {
   const [harness, setHarness] = useState<HarnessId>();
   const [pickedBot, setPickedBot] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [configureFirst, setConfigureFirst] = useState(false);
   const [remoteAgents, setRemoteAgents] = useState<HarnessId[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -104,6 +107,7 @@ function MemberPicker({ worktree }: { worktree: WorktreeInfo }) {
           parentId: null,
           orchestrator: false,
           role: nextAgentName(agent.label, members),
+          configureFirst: agent.harness === "claude" && configureFirst,
         });
       }
     } finally {
@@ -223,6 +227,13 @@ function MemberPicker({ worktree }: { worktree: WorktreeInfo }) {
               )}
             </TabsContent>
           </Tabs>
+          {kind === "agent" && agent?.harness === "claude" && (
+            <div className="flex items-center gap-2">
+              <Switch id="team-configure-first" size="sm" checked={configureFirst}
+                disabled={busy} onCheckedChange={setConfigureFirst} />
+              <Label htmlFor="team-configure-first" className="text-nested">{text.configureFirst}</Label>
+            </div>
+          )}
           <DialogFooter>
             <Button
               type="button"

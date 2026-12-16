@@ -16,6 +16,10 @@ pub enum Owner {
 
 /// What the team does with a session. Errors say why the team refused, and the session is not started.
 pub trait SessionMembers: Send + Sync {
+    /// Desktop-owned metadata, never sourced from the command line or hook payload.
+    fn launch_member(&self, _member_id: &str) -> Option<(String, String)> {
+        None
+    }
     /// Gives the session to a member that exists, in place of the one it had.
     fn attach(&self, member_id: &str, session: &str) -> Result<(), String>;
     /// An SSH terminal must belong to the member's actual SSH worktree.

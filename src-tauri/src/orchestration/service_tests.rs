@@ -1638,7 +1638,7 @@ fn the_team_shares_notes_that_a_worker_writes_but_only_the_orchestrator_removes(
 }
 
 #[test]
-fn a_worker_starts_with_the_notes_linked_to_its_task_and_only_those() {
+fn a_worker_starts_without_note_titles_or_bodies_and_can_discover_its_own() {
     let fixture = fixture();
     let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
     let orchestration = &fixture.orchestration;
@@ -1664,11 +1664,32 @@ fn a_worker_starts_with_the_notes_linked_to_its_task_and_only_those() {
 
     let prompt = fixture.host.prompts().remove(0);
     assert!(prompt.contains("Escreva o guia"), "{prompt}");
-    assert!(
-        prompt.contains("Note \"plano\".\nUse o guia de estilo"),
-        "{prompt}"
+    for hidden in [
+        "plano",
+        "Use o guia de estilo",
+        "outra",
+        "Isto e para o revisor",
+    ] {
+        assert!(!prompt.contains(hidden), "{prompt}");
+    }
+    let session = fixture.member(&writer.id).session_id.unwrap();
+    assert_eq!(
+        orchestration
+            .note_names_linked_to_caller(&session, WORKTREE)
+            .unwrap(),
+        ["plano"]
     );
-    assert!(!prompt.contains("Isto e para o revisor"), "{prompt}");
+    assert_eq!(
+        orchestration
+            .read_linked_note(&session, WORKTREE, "PLANO")
+            .unwrap(),
+        "Use o guia de estilo"
+    );
+    assert!(
+        orchestration
+            .read_linked_note(&session, WORKTREE, "outra")
+            .is_err()
+    );
 }
 
 #[test]
@@ -1701,8 +1722,8 @@ fn a_worker_can_find_the_end_of_a_linked_document_without_pasting_part_of_it() {
         .expect("the worker starts");
 
     let prompt = fixture.host.prompts().remove(0);
-    assert!(prompt.contains(r#"- "Critérios do anexo""#));
-    assert!(prompt.contains("lynx_note_read by name"));
+    assert!(!prompt.contains("Critérios do anexo"));
+    assert!(prompt.contains("lynx_note_read"));
     assert!(!prompt.contains("Prefácio."));
     assert!(!prompt.contains("A confirmação precisa exigir revisão."));
     assert!(!prompt.contains("Rascunho do revisor"));
@@ -1722,14 +1743,14 @@ fn a_worker_can_find_the_end_of_a_linked_document_without_pasting_part_of_it() {
     );
     assert_eq!(
         orchestration
-            .read_note(&tree, "Critérios do anexo")
+            .read_linked_note(&session, &tree, "Critérios do anexo")
             .expect("the whole document"),
         document
     );
 }
 
 #[test]
-fn a_task_given_again_to_a_running_worker_carries_the_notes_linked_to_it() {
+fn reassigning_a_task_does_not_transitively_send_notes() {
     let fixture = fixture();
     let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
     let orchestration = &fixture.orchestration;
@@ -1748,10 +1769,8 @@ fn a_task_given_again_to_a_running_worker_carries_the_notes_linked_to_it() {
 
     let pasted = &fixture.host.pasted()[0].1;
     assert!(pasted.contains("Revise o guia"), "{pasted}");
-    assert!(
-        pasted.contains("Note \"plano\".\nObjetivo: guia curto"),
-        "{pasted}"
-    );
+    assert!(!pasted.contains("plano"), "{pasted}");
+    assert!(!pasted.contains("Objetivo: guia curto"), "{pasted}");
 }
 
 #[test]
@@ -1785,6 +1804,17 @@ fn a_note_link_is_made_and_taken_away_only_by_an_orchestrator_of_its_members() {
     orchestration
         .unlink_note(LEAD_SESSION, WORKTREE, "plano", &writer.id)
         .expect("the link is taken away");
+    assert!(
+        orchestration
+            .note_names_linked_to_caller(&session, WORKTREE)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        orchestration
+            .read_linked_note(&session, WORKTREE, "plano")
+            .is_err()
+    );
     fixture.host.set_status(&session, AgentStatus::Done);
     orchestration
         .assign(LEAD_SESSION, "writer", "Revise o guia", "sem erros")

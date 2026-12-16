@@ -22,6 +22,27 @@ pub(super) fn available() -> Vec<HarnessId> {
         .collect()
 }
 
+pub(super) fn has_startup_hook(harness: HarnessId) -> bool {
+    let Ok(executable) = std::env::current_exe() else {
+        return false;
+    };
+    home().is_ok_and(|home| {
+        HookTargets::from_environment(
+            &home,
+            &crate::terminal_daemon::state_home(),
+            Some(&executable),
+        )
+        .has_startup_hook(harness)
+    })
+}
+
+pub(super) fn has_lynx_skill(harness: HarnessId) -> bool {
+    home().is_ok_and(|home| {
+        HookTargets::from_environment(&home, &crate::terminal_daemon::state_home(), None)
+            .has_lynx_skill(harness)
+    })
+}
+
 pub(super) fn ensure(harness: HarnessId) -> Result<(), String> {
     let program = executable_name(harness);
     if !executable_path::on_path(program) {

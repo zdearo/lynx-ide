@@ -47,6 +47,12 @@ impl TeamSessionMembers {
 }
 
 impl SessionMembers for TeamSessionMembers {
+    fn launch_member(&self, member_id: &str) -> Option<(String, String)> {
+        self.service
+            .member(member_id)
+            .ok()
+            .map(|member| (member.role, member.worktree))
+    }
     fn attach(&self, member_id: &str, session: &str) -> Result<(), String> {
         let previous = self.service.members().ok().and_then(|members| {
             members

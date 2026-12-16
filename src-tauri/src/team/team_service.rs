@@ -103,6 +103,26 @@ impl TeamService {
     }
 
     /// Every member of every worktree's team, read under the turn.
+    pub fn member(&self, id: &str) -> Result<TeamMember, TeamError> {
+        let _turn = self.turn();
+        member_of(&self.database.team_members()?, id).cloned()
+    }
+
+    pub fn role_selection(&self, member: &str) -> Result<Option<(String, String)>, TeamError> {
+        Ok(self.database.approved_role(member)?)
+    }
+
+    pub fn set_role_profile(
+        &self,
+        member: &str,
+        selection: Option<(&str, &str)>,
+    ) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        let members = self.database.team_members()?;
+        check_agent_only(member_of(&members, member)?)?;
+        Ok(self.database.save_role_selection(member, selection)?)
+    }
+
     pub fn members(&self) -> Result<Vec<TeamMember>, TeamError> {
         let _turn = self.turn();
         Ok(self.database.team_members()?)
@@ -528,6 +548,7 @@ impl TeamService {
         Ok(self.database.delete_team_role(name)?)
     }
 
+    #[cfg(test)]
     pub fn note_names(&self, worktree: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.team_note_names(worktree)?)
     }
@@ -538,7 +559,109 @@ impl TeamService {
             .ok_or_else(|| TeamError::NoNote(name.to_owned()))
     }
 
+    /// Resolves a CLI caller to its current node. Neither the node nor its permissions are
+    /// taken from tool arguments. A revoked attachment cannot use its old session for a read.
+    fn note_caller(
+        &self,
+        caller: &str,
+        bot: Option<&str>,
+        worktree: &str,
+    ) -> Result<TeamMember, TeamError> {
+        self.database
+            .team_members()?
+            .into_iter()
+            .find(|member| {
+                member.worktree == worktree
+                    && match bot {
+                        Some(bot) => {
+                            member.kind == TeamMemberKind::Bot
+                                && member.bot_id.as_deref() == Some(bot)
+                        }
+                        None => {
+                            member.kind == TeamMemberKind::Agent
+                                && member.session_id.as_deref() == Some(caller)
+                        }
+                    }
+            })
+            .ok_or(TeamError::NoteUnavailable)
+    }
+
+    fn note_access(&self, member: &TeamMember, name: &str) -> Result<(), TeamError> {
+        if self
+            .database
+            .team_note_member_ids(&member.worktree, name)?
+            .contains(&member.id)
+        {
+            Ok(())
+        } else {
+            Err(TeamError::NoteUnavailable)
+        }
+    }
+
+    pub fn note_names_for(
+        &self,
+        caller: &str,
+        bot: Option<&str>,
+        worktree: &str,
+    ) -> Result<Vec<String>, TeamError> {
+        let _turn = self.turn();
+        let member = self.note_caller(caller, bot, worktree)?;
+        Ok(self.database.member_note_names(&member.id)?)
+    }
+
+    pub fn read_note_for(
+        &self,
+        caller: &str,
+        bot: Option<&str>,
+        worktree: &str,
+        name: &str,
+    ) -> Result<String, TeamError> {
+        let _turn = self.turn();
+        let member = self.note_caller(caller, bot, worktree)?;
+        self.note_access(&member, name)?;
+        self.note(worktree, name)
+    }
+
+    /// A newly authored note starts linked to its author. Existing links never broaden:
+    /// a node cannot overwrite a different node's note just by guessing its name.
+    pub fn write_note_for(
+        &self,
+        caller: &str,
+        bot: Option<&str>,
+        worktree: &str,
+        name: &str,
+        content: &str,
+    ) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        let member = self.note_caller(caller, bot, worktree)?;
+        let name = clean_note(name, content)?;
+        if self.database.team_note(worktree, &name)?.is_some() {
+            self.note_access(&member, &name)?;
+            self.database.save_team_note(worktree, &name, content)?;
+        } else {
+            self.database
+                .create_linked_note(worktree, &name, content, &member.id)?;
+        }
+        Ok(())
+    }
+
+    pub fn edit_note_for(
+        &self,
+        caller: &str,
+        bot: Option<&str>,
+        worktree: &str,
+        name: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), TeamError> {
+        let _turn = self.turn();
+        let member = self.note_caller(caller, bot, worktree)?;
+        self.note_access(&member, name)?;
+        self.edit_note_locked(worktree, name, old, new)
+    }
+
     /// Creates a note, or replaces its text.
+    #[cfg(test)]
     pub fn write_note(&self, worktree: &str, name: &str, content: &str) -> Result<(), TeamError> {
         let _turn = self.turn();
         let name = clean_note(name, content)?;
@@ -565,6 +688,7 @@ impl TeamService {
     }
 
     /// Replaces `old` by `new` in a note, when `old` appears exactly once.
+    #[cfg(test)]
     pub fn edit_note(
         &self,
         worktree: &str,
@@ -573,6 +697,16 @@ impl TeamService {
         new: &str,
     ) -> Result<(), TeamError> {
         let _turn = self.turn();
+        self.edit_note_locked(worktree, name, old, new)
+    }
+
+    fn edit_note_locked(
+        &self,
+        worktree: &str,
+        name: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), TeamError> {
         let content = self.note(worktree, name)?;
         if old.is_empty() || content.matches(old).count() != 1 {
             return Err(TeamError::EditNotUnique);
@@ -591,7 +725,7 @@ impl TeamService {
         }
     }
 
-    /// Links a note of the worktree's team to one of its members, which gets the note as context. A link changes
+    /// Links a note of the worktree's team to one of its members for on-demand reads. A link changes
     /// no task and starts nothing. A member of another worktree is refused.
     pub fn link_note(&self, worktree: &str, name: &str, member_id: &str) -> Result<(), TeamError> {
         let _turn = self.turn();
@@ -618,11 +752,13 @@ impl TeamService {
     }
 
     /// The ids of the members a note is linked to.
+    #[cfg(test)]
     pub fn linked_members(&self, worktree: &str, name: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.team_note_member_ids(worktree, name)?)
     }
 
     /// The names of the notes linked to a member.
+    #[cfg(test)]
     pub fn linked_notes(&self, member_id: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.member_note_names(member_id)?)
     }

@@ -230,7 +230,7 @@ pub async fn team_note_delete(
     change(&app, move || service.delete_note(&worktree, &name)).await
 }
 
-/// Links a note to a member of its worktree, which gets the note as context. Changes no task and starts nothing.
+/// Links a note to a member of its worktree for on-demand reads. Changes no task and starts nothing.
 #[tauri::command]
 #[specta::specta]
 pub async fn team_note_link(

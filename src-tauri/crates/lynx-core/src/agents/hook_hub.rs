@@ -9,7 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,6 +37,7 @@ pub const PORT_ENV: &str = "LYNX_HOOK_PORT";
 pub const FILE_ENV: &str = "LYNX_HUB_FILE";
 
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+const STARTUP_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Requests served at once; a tool call can hold one for many seconds.
@@ -107,6 +108,8 @@ pub type HookSink = Arc<dyn Fn(HookReport) -> bool + Send + Sync>;
 struct Routes {
     token: String,
     sessions: Mutex<HashMap<String, HookSink>>,
+    /// Short-lived, one reply per launched terminal, not part of the persisted transcript or PTY.
+    startup: Mutex<HashMap<String, (Instant, HarnessId, String)>>,
     tools: Mutex<Option<Arc<dyn ToolHandler>>>,
     gate: Mutex<Option<Arc<dyn GateHandler>>>,
     /// Browser tool calls running per session, so a session in the middle of one is not frozen.
@@ -158,6 +161,7 @@ impl HookHub {
         let routes = Arc::new(Routes {
             token,
             sessions: Mutex::new(HashMap::new()),
+            startup: Mutex::new(HashMap::new()),
             tools: Mutex::new(None),
             gate: Mutex::new(None),
             tools_running: Mutex::new(HashMap::new()),
@@ -199,6 +203,7 @@ impl HookHub {
             routes: Arc::new(Routes {
                 token: String::new(),
                 sessions: Mutex::new(HashMap::new()),
+                startup: Mutex::new(HashMap::new()),
                 tools: Mutex::new(None),
                 gate: Mutex::new(None),
                 tools_running: Mutex::new(HashMap::new()),
@@ -311,8 +316,30 @@ impl HookHub {
         deliver_hook(&self.routes, session_id, report)
     }
 
+    pub fn prepare_startup(&self, session: &str, harness: HarnessId, context: String) {
+        let mut pending = self
+            .routes
+            .startup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        pending.retain(|_, (at, _, _)| at.elapsed() < STARTUP_TTL);
+        // A live daemon or SSH server should not hold unbounded launch context.
+        if pending.len() < 256 {
+            pending.insert(session.to_owned(), (Instant::now(), harness, context));
+        }
+    }
+
+    pub fn cancel_startup(&self, session: &str) {
+        self.routes
+            .startup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
+    }
+
     pub fn unregister(&self, session_id: &str) {
         self.sessions().remove(session_id);
+        self.cancel_startup(session_id);
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, HookSink>> {
@@ -447,7 +474,7 @@ fn route(request: &Request, routes: &Routes) -> Reply {
     if request.path == GATE_PATH {
         return route_gate(&request.body, routes);
     }
-    Reply::status(route_hook(&request.body, routes))
+    route_hook(&request.body, routes)
 }
 
 /// A gate request from a tool hook of a session. Only a Claude session that is open gets a verdict;
@@ -497,22 +524,60 @@ fn token_matches(given: Option<&str>, expected: &str) -> bool {
     diff == 0
 }
 
-fn route_hook(body: &[u8], routes: &Routes) -> &'static str {
+fn route_hook(body: &[u8], routes: &Routes) -> Reply {
     let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
-        return "400 Bad Request";
+        return Reply::status("400 Bad Request");
     };
     let Some(harness) = harness_named(&envelope.harness) else {
-        return "400 Bad Request";
+        return Reply::status("400 Bad Request");
     };
+    let context = take_startup(routes, &envelope, harness);
     let report = HookReport {
         harness,
         payload: envelope.payload,
     };
-    if deliver_hook(routes, &envelope.session_id, report) {
-        "204 No Content"
+    let delivered = deliver_hook(routes, &envelope.session_id, report);
+    if let Some(context) = context {
+        Reply {
+            status: "200 OK",
+            // Only the hook-specific response is emitted to the provider.
+            body: Some(
+                serde_json::json!({
+                    "delivered": delivered,
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": context,
+                    },
+                })
+                .to_string(),
+            ),
+        }
     } else {
-        "404 Not Found"
+        Reply::status(if delivered {
+            "204 No Content"
+        } else {
+            "404 Not Found"
+        })
     }
+}
+
+fn take_startup(routes: &Routes, envelope: &Envelope, harness: HarnessId) -> Option<String> {
+    if envelope.payload.get("hook_event_name")?.as_str()? != "SessionStart"
+        || envelope.payload.get("source")?.as_str()? != "startup"
+    {
+        return None;
+    }
+    let mut pending = routes
+        .startup
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    pending.retain(|_, (at, _, _)| at.elapsed() < STARTUP_TTL);
+    if pending.get(&envelope.session_id)?.1 != harness {
+        return None;
+    }
+    pending
+        .remove(&envelope.session_id)
+        .map(|(_, _, context)| context)
 }
 
 fn deliver_hook(routes: &Routes, session: &str, report: HookReport) -> bool {
@@ -1079,5 +1144,60 @@ mod tool_count_tests {
         count_tool(&hub.routes, "s1", -1);
         assert!(!hub.tool_running("s1"));
         assert!(!hub.tool_running("other"));
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_startup_answer_is_one_shot_and_bound_to_the_harness_and_terminal() {
+        let hub = HookHub::disabled();
+        hub.prepare_startup("a", HarnessId::Claude, "facts A".to_owned());
+        hub.prepare_startup("b", HarnessId::Claude, "facts B".to_owned());
+        let post = |session, harness, source, token: &str| {
+            route(
+                &Request {
+                    method: "POST".to_owned(),
+                    path: HOOK_PATH.to_owned(),
+                    token: Some(token.to_owned()),
+                    body: serde_json::to_vec(&json!({
+                        "sessionId": session,
+                        "harness": harness,
+                        "payload": { "hook_event_name": "SessionStart", "source": source },
+                    }))
+                    .unwrap(),
+                },
+                &hub.routes,
+            )
+        };
+        let token = &hub.routes.token;
+        assert_eq!(post("a", "claude", "resume", token).status, "404 Not Found");
+        assert_eq!(post("a", "codex", "startup", token).status, "404 Not Found");
+        assert_eq!(
+            post("a", "claude", "startup", "wrong").status,
+            "401 Unauthorized"
+        );
+        for (session, facts) in [("a", "facts A"), ("b", "facts B")] {
+            let reply = post(session, "claude", "startup", token);
+            assert_eq!(reply.status, "200 OK");
+            let answer: Value = serde_json::from_str(&reply.body.unwrap()).unwrap();
+            assert_eq!(
+                answer,
+                json!({
+                    "delivered": false,
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": facts,
+                    }
+                })
+            );
+            assert_eq!(
+                post(session, "claude", "startup", token).status,
+                "404 Not Found"
+            );
+        }
     }
 }

@@ -189,6 +189,27 @@ impl HookTargets {
         Ok(status)
     }
 
+    pub fn has_startup_hook(&self, harness: HarnessId) -> bool {
+        matches!(self.target(harness), HookTarget::Claude(claude) if claude.has_startup_hook())
+    }
+
+    /// Existing user opt-in only. A missing or unrecognized Lynx skill is not advertised.
+    pub fn has_lynx_skill(&self, harness: HarnessId) -> bool {
+        let path = self
+            .skills
+            .of(harness)
+            .join(skill_file::NAME)
+            .join("SKILL.md");
+        std::fs::File::open(path)
+            .ok()
+            .and_then(|file| {
+                use std::io::Read;
+                let mut prefix = Vec::new();
+                file.take(512).read_to_end(&mut prefix).ok().map(|_| prefix)
+            })
+            .is_some_and(|header| header.starts_with(b"---\nname: lynx\n"))
+    }
+
     /// For the agents that are on: rewrites the `lynx` skill so it names this app and the current tools.
     pub fn refresh_agent_tools(&self) {
         for harness in supported() {

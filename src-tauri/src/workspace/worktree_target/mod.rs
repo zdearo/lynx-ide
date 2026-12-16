@@ -4,6 +4,7 @@ mod changes;
 mod files;
 mod projects;
 mod pull_request;
+mod roles;
 mod worker;
 
 use std::path::PathBuf;

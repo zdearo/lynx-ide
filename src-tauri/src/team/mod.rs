@@ -6,6 +6,7 @@ pub mod team_error;
 pub mod team_events;
 pub mod team_knowledge;
 pub mod team_model;
+pub mod team_role_profiles;
 pub mod team_rules;
 pub mod team_service;
 pub mod team_session_members;

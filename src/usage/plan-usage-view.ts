@@ -203,13 +203,6 @@ export function planText(plan: string | null): string | null {
   return plan.charAt(0).toUpperCase() + plan.slice(1);
 }
 
-/** Where the numbers come from, said once so nobody wonders whether a model was asked. */
-export function sourceText(harness: HarnessId): string | null {
-  if (harness === "claude") return copy.planLimits.source.claude;
-  if (harness === "codex") return copy.planLimits.source.codex;
-  return null;
-}
-
 export function signInHint(harness: HarnessId): string | null {
   if (harness === "claude") return copy.planLimits.signInHint.claude;
   if (harness === "codex") return copy.planLimits.signInHint.codex;

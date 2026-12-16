@@ -16,7 +16,6 @@ import {
   secondsUntilReset,
   shownLabel,
   signInHint,
-  sourceText,
   tickPosition,
   toneOf,
   toneText,
@@ -37,7 +36,6 @@ export function PlanUsageDetails({
   now: number;
 }) {
   const plan = planText(usage.plan);
-  const source = sourceText(usage.harness);
 
   return (
     <div className="grid gap-3">
@@ -77,8 +75,6 @@ export function PlanUsageDetails({
       {usage.state === "unavailable" && (
         <UnavailableNote reason={usage.reason} />
       )}
-
-      {source && <p className="text-meta text-muted-foreground">{source}</p>}
     </div>
   );
 }

@@ -22,10 +22,6 @@ export const usageCopy = {
       holds: "At this pace: lasts until the reset",
     },
     readAt: (ago: string) => `Read ${ago}`,
-    source: {
-      claude: "Read from Claude Code.",
-      codex: "Read from the Codex CLI.",
-    },
     resets: {
       unknown: "Reset time unknown",
       now: "Resets now",

@@ -5282,11 +5282,8 @@ await session("?mock=full", 1400, 800, async (p) => {
       ((await details.innerText()) ?? "").includes("Resets in 29d"),
   );
   check(
-    "the usage card removes the token-spend copy and keeps the source and refresh control",
-    (await details
-      .getByText("Read from the Codex CLI.", { exact: true })
-      .isVisible()) &&
-      (await details.getByText(/tokens spent/i).count()) === 0 &&
+    "the Codex usage card hides the source and token-spend lines but keeps refresh",
+    (await details.getByText(/read from|tokens spent/i).count()) === 0 &&
       (await details
         .getByRole("button", { name: "Refresh plan limits" })
         .isEnabled()),
@@ -5372,6 +5369,21 @@ await session("?mock=full", 1400, 800, async (p) => {
     "the popover lists both windows and flags the nearly used up one in words",
     (await p.getByRole("dialog").getByText("Almost used up").count()) === 1 &&
       (await p.getByRole("dialog").getByRole("progressbar").count()) === 2,
+  );
+  await p.keyboard.press("Escape");
+  await footer.getByRole("button", { name: /Sign in to Claude Code/ }).click();
+  const claudeDetails = p.getByRole("dialog").filter({
+    hasText: "Sign in to Claude Code to see its plan limits.",
+  });
+  await claudeDetails
+    .getByText("Sign in to Claude Code to see its plan limits.")
+    .waitFor();
+  check(
+    "the Claude usage card has no source line but keeps sign-in guidance and refresh",
+    (await claudeDetails.getByText(/read from|tokens spent/i).count()) === 0 &&
+      (await claudeDetails
+        .getByRole("button", { name: "Refresh plan limits" })
+        .isEnabled()),
   );
 });
 

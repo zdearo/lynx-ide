@@ -7605,8 +7605,7 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
   await confirm.click();
   const settings = p.getByRole("dialog", { name: "Agent settings" });
   await settings.getByLabel("Name", { exact: true }).fill("Code review");
-  await settings.getByRole("combobox", { name: "Startup role" }).click();
-  await p.getByRole("option", { name: "Create a role" }).click();
+  await settings.getByRole("radio", { name: "Create a role" }).click();
   await settings.getByLabel("Role ID").fill("qa-review");
   await settings.getByLabel("Role instructions").fill("Only review the diff.");
   await settings.getByRole("button", { name: "Save and start" }).click();
@@ -7629,10 +7628,16 @@ await session("?mock=github-accounts", 1210, 750, async (p) => {
     .getByRole("switch", { name: "Configure a role before starting" })
     .click();
   await confirm.click();
-  await settings.getByRole("combobox", { name: "Startup role" }).click();
-  await p.getByRole("option", { name: "qa-review" }).click();
+  const roleChoices = settings.getByRole("radiogroup", {
+    name: "Startup role",
+  });
+  await roleChoices.getByRole("radio", { name: "No role" }).click();
+  await p.keyboard.press("ArrowDown", { delay: 100 });
+  await roleChoices
+    .getByRole("radio", { name: "qa-review", checked: true })
+    .waitFor();
   check(
-    "a second node in the same worktree can reuse the role",
+    "a second node in the same worktree can reuse the role with keyboard navigation",
     (await settings.getByLabel("Role instructions").inputValue()) ===
       "Only review the diff.",
   );

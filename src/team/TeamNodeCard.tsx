@@ -1,5 +1,6 @@
 import { CornersInIcon, CornersOutIcon } from "@phosphor-icons/react";
 import { memo, useEffect, useRef } from "react";
+import { useStore, type StoreApi } from "zustand";
 
 import { BotAvatar } from "@/bots/BotAvatar";
 import { useBotsStore } from "@/bots/bots-store";
@@ -39,7 +40,7 @@ function TeamNodeCardBase({
   selected,
   canOpen,
   active,
-  onScreen,
+  visibleCards,
   resizeLive,
   focused,
 }: {
@@ -55,12 +56,13 @@ function TeamNodeCardBase({
   /** Only the selected Team (and the card in focus mode) can attach terminal views. */
   active: boolean;
   /** Whether the card is on screen and can attach a pending terminal. */
-  onScreen: boolean;
+  visibleCards: StoreApi<ReadonlySet<string>>;
   /** Whether the node is being dragged to a new size. */
   resizeLive: boolean;
   /** Whether its terminal fills the map (focus mode). */
   focused: boolean;
 }) {
+  const onScreen = useStore(visibleCards, (ids) => ids.has(member.id));
   const rootRef = useRef<HTMLDivElement>(null);
   // The actions read the store, so the card needs nothing but its own state: a memoised card keeps its place.
   const onOpen = () => {

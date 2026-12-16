@@ -1,6 +1,7 @@
 import { ArrowUUpLeftIcon } from "@phosphor-icons/react";
 import { MinusIcon, PlusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { CHANGE_ROW_HEIGHT } from "@/changes/ChangeTree";
 import { ChangeMark } from "@/changes/ChangeMark";
 import type { ChangeEntry } from "@/changes/change-sections";
 import { cn } from "@/lib/utils";
@@ -16,6 +17,9 @@ export interface IndexAction {
 
 interface ChangeRowProps {
   entry: ChangeEntry;
+  position: number;
+  total: number;
+  onFocus: () => void;
   /** The tab that shows this file now. */
   open: boolean;
   /** The one row that is a tab stop; the arrow keys move it. */
@@ -31,6 +35,9 @@ interface ChangeRowProps {
 /** One changed file: status letter, path, actions and lines added or removed. */
 export function ChangeRow({
   entry,
+  position,
+  total,
+  onFocus,
   open,
   focusable,
   index,
@@ -47,6 +54,9 @@ export function ChangeRow({
   return (
     <div
       role="treeitem"
+      aria-posinset={position + 1}
+      aria-setsize={total}
+      onFocus={onFocus}
       aria-selected={open}
       aria-label={label}
       aria-keyshortcuts={
@@ -72,14 +82,14 @@ export function ChangeRow({
           onDiscard();
         }
       }}
-      style={{ paddingLeft: INDENT_PX }}
+      style={{ paddingLeft: INDENT_PX, top: position * CHANGE_ROW_HEIGHT }}
       title={
         file.originalPath
           ? `${file.path} (${copy.changes.renamedFrom(file.originalPath)})`
           : file.path
       }
       className={cn(
-        "group/change flex h-6.5 cursor-default items-center gap-1.5 rounded-md pr-2 text-nested outline-none",
+        "group/change absolute inset-x-0 flex h-6.5 cursor-default items-center gap-1.5 rounded-md pr-2 text-nested outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
         open
           ? "bg-sidebar-accent text-sidebar-accent-foreground"

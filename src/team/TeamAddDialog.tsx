@@ -229,9 +229,16 @@ function MemberPicker({ worktree }: { worktree: WorktreeInfo }) {
           </Tabs>
           {kind === "agent" && agent?.harness === "claude" && (
             <div className="flex items-center gap-2">
-              <Switch id="team-configure-first" size="sm" checked={configureFirst}
-                disabled={busy} onCheckedChange={setConfigureFirst} />
-              <Label htmlFor="team-configure-first" className="text-nested">{text.configureFirst}</Label>
+              <Switch
+                id="team-configure-first"
+                size="sm"
+                checked={configureFirst}
+                disabled={busy}
+                onCheckedChange={setConfigureFirst}
+              />
+              <Label htmlFor="team-configure-first" className="text-nested">
+                {text.configureFirst}
+              </Label>
             </div>
           )}
           <DialogFooter>

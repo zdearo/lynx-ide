@@ -200,7 +200,11 @@ mod tests {
     fn the_default_manifest_is_published_next_to_the_engine_archives() {
         assert_eq!(
             default_manifest_url("linux-x64"),
-            "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-linux-x64-p4.json"
+            "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-linux-x64-p5.json"
+        );
+        assert_eq!(
+            default_manifest_url("windows-x64"),
+            "https://lynx.zdearo.dev/downloads/engine/browser-engine-manifest-windows-x64-p5.json"
         );
     }
 

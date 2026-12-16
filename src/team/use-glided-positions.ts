@@ -25,7 +25,8 @@ export function glidePositions(
 /** Moves only the cards whose targets changed, keeping the last drawn corners for a drag or a retarget. */
 export function useGlidedPositions(
   targets: ReadonlyMap<string, TeamPosition>,
-  held: { id: string; position: TeamPosition } | null,
+  // A member already follows the pointer directly. Its id alone keeps the glide off it.
+  held: { id: string; position?: TeamPosition } | null,
   moveCards: (positions: ReadonlyMap<string, TeamPosition>) => void,
 ) {
   const shown = useRef(new Map(targets));
@@ -33,7 +34,7 @@ export function useGlidedPositions(
 
   useEffect(() => {
     heldId.current = held?.id ?? null;
-    if (!held) return;
+    if (!held?.position) return;
     const current = shown.current.get(held.id);
     if (current?.x === held.position.x && current.y === held.position.y) return;
     shown.current.set(held.id, held.position);

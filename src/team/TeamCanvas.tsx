@@ -49,6 +49,7 @@ import {
   type HandleName,
 } from "@/team/team-canvas-model";
 import {
+  TOP_LEVEL,
   extraRowsAt,
   siblingOrderAt,
   teamLayout,
@@ -623,7 +624,7 @@ export function TeamCanvas({
   const spotRef = useRef<TeamPosition | null>(null);
   const canvas = useRef<cytoscape.Core | null>(null);
   const [terminalViewport] = useState(createTerminalViewport);
-  // The card being held and where its top-left corner is, in canvas units.
+  // The position that established the current drop preview. The held member follows the pointer directly.
   const [drag, setDrag] = useState<{
     id: string;
     position: TeamPosition;
@@ -996,52 +997,63 @@ export function TeamCanvas({
     };
   }, [selected, toggleFocus]);
 
-  // The row the held card is over. While it is not its own, the others already take the places they would have
-  // on release, and go back if it returns.
+  // Preview and release resolve the same drop, even if pointerup beats the React commit.
+  const dropAt = useCallback(
+    (id: string, position: TeamPosition) => {
+      const rows = extraRowsAt(members, base, id, position.y);
+      const rowsNow =
+        rows === (extraRows[id] ?? 0)
+          ? extraRows
+          : { ...extraRows, [id]: rows };
+      const rowLayout =
+        rowsNow === extraRows
+          ? base
+          : teamLayout(
+              members,
+              expanded,
+              rowsNow,
+              siblingOrder,
+              pairs,
+              openWidths,
+            );
+      const orderAt = (x: number) =>
+        siblingOrderAt(members, rowLayout, id, x, siblingOrder, pairs);
+      const order = orderAt(position.x);
+      const parent =
+        members.find((member) => member.id === id)?.parentId ?? TOP_LEVEL;
+      const sameSlot = (at: TeamPosition) => {
+        if (extraRowsAt(members, base, id, at.y) !== rows) return false;
+        const next = orderAt(at.x);
+        if (next === order) return true;
+        // Reordering creates a new array even when the preview is still in the same slot.
+        const before = order[parent];
+        const after = next[parent];
+        return (
+          !!before &&
+          !!after &&
+          before.length === after.length &&
+          before.every((key, i) => key === after[i])
+        );
+      };
+      return { rows, rowsNow, rowLayout, order, sameSlot };
+    },
+    [members, base, extraRows, expanded, siblingOrder, pairs, openWidths],
+  );
   const dragId = drag?.id ?? null;
-  const rows = drag ? extraRowsAt(members, base, drag.id, drag.position.y) : 0;
-  const moved = dragId !== null && rows !== (extraRows[dragId] ?? 0);
-  const { targets, order } = useMemo(() => {
-    if (!dragId || !drag) return { targets: base, order: siblingOrder };
-    const rowsNow = moved ? { ...extraRows, [dragId]: rows } : extraRows;
-    const rowLayout = moved
-      ? teamLayout(members, expanded, rowsNow, siblingOrder, pairs, openWidths)
-      : base;
-    // Sideways, the card goes after the siblings on its row that are to its left.
-    const next = siblingOrderAt(
-      members,
-      rowLayout,
-      dragId,
-      drag.position.x,
-      siblingOrder,
-      pairs,
-    );
-    return next === siblingOrder
-      ? { targets: rowLayout, order: next }
-      : {
-          targets: teamLayout(
-            members,
-            expanded,
-            rowsNow,
-            next,
-            pairs,
-            openWidths,
-          ),
-          order: next,
-        };
-  }, [
-    drag,
-    dragId,
-    moved,
-    rows,
-    members,
-    expanded,
-    extraRows,
-    siblingOrder,
-    pairs,
-    base,
-    openWidths,
-  ]);
+  const targets = useMemo(() => {
+    if (!drag || noteNameOf(drag.id) !== null) return base;
+    const preview = dropAt(drag.id, drag.position);
+    return preview.order === siblingOrder
+      ? preview.rowLayout
+      : teamLayout(
+          members,
+          expanded,
+          preview.rowsNow,
+          preview.order,
+          pairs,
+          openWidths,
+        );
+  }, [drag, dropAt, base, siblingOrder, members, expanded, pairs, openWidths]);
   // Where each note is on the top row: one of its places among the members, never a free position.
   const [noteSlots, setNoteSlots] = useState<readonly NoteSlot[]>([]);
   // Each note's height as drawn: an expanded note is taller, so the row under it moves down.
@@ -1244,7 +1256,9 @@ export function TeamCanvas({
   const heldNode = useMemo(
     () =>
       drag
-        ? drag
+        ? noteNameOf(drag.id) === null
+          ? { id: drag.id }
+          : drag
         : browserDrag
           ? {
               id: browserNodeId(browserDrag.instanceId),
@@ -1311,11 +1325,10 @@ export function TeamCanvas({
 
   // Read by a pointer release, the camera and the sync, which outlive the render they started in.
   const latest = useRef({
-    drag,
     base,
     members,
     siblingOrder,
-    order,
+    dropAt,
     pairs,
     placed,
     sizeNowOf,
@@ -1327,11 +1340,10 @@ export function TeamCanvas({
   });
   useEffect(() => {
     latest.current = {
-      drag,
       base,
       members,
       siblingOrder,
-      order,
+      dropAt,
       pairs,
       placed,
       sizeNowOf,
@@ -2515,6 +2527,10 @@ export function TeamCanvas({
     const origin = { x: event.clientX, y: event.clientY };
     const start = onCanvas(event.clientX, event.clientY);
     const offset = { x: start.x - corner.x, y: start.y - corner.y };
+    // Pointer events can outrun a React commit. Compare with the last requested slot.
+    let slot: ReturnType<typeof dropAt> | null = null;
+    let layout = latest.current.dropAt;
+    let lastPosition: TeamPosition | null = null;
     let moving = false;
     const move = (moment: globalThis.PointerEvent) => {
       if (
@@ -2541,7 +2557,17 @@ export function TeamCanvas({
         if (next !== now.noteSlots) setNoteSlots(next);
         setDrag({ id, position: { x: left, y: TOP_ROW_Y } });
       } else {
-        setDrag({ id, position: { x: left, y: at.y - offset.y } });
+        const position = { x: left, y: at.y - offset.y };
+        lastPosition = position;
+        // Keep the node and the glide's starting corner together, even between React commits.
+        shown.current.set(id, position);
+        moveCards(new Map([[id, position]]));
+        const current = latest.current.dropAt;
+        if (current !== layout || !slot?.sameSlot(position)) {
+          layout = current;
+          slot = current(id, position);
+          setDrag({ id, position });
+        }
       }
     };
     const release = () => {
@@ -2551,25 +2577,11 @@ export function TeamCanvas({
       if (!moving) return;
       dropped.current = true;
       const held = latest.current;
-      if (!held.drag) return;
-      if (isNote) {
-        // The place was taken while it was dragged: the note glides to it.
-        setDrag(null);
-        return;
-      }
-      // The row and the place the card is let go in are what the team keeps; the others glide to them.
-      const store = useTeamStore.getState();
-      store.setExtraRows(
-        held.drag.id,
-        extraRowsAt(
-          held.members,
-          held.base,
-          held.drag.id,
-          held.drag.position.y,
-        ),
-      );
-      if (held.order !== held.siblingOrder) {
-        store.setSiblingOrder(held.order);
+      if (lastPosition && held.base.has(id)) {
+        const drop = held.dropAt(id, lastPosition);
+        const store = useTeamStore.getState();
+        store.setExtraRows(id, drop.rows);
+        if (drop.order !== held.siblingOrder) store.setSiblingOrder(drop.order);
       }
       setDrag(null);
     };

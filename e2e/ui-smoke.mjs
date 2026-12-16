@@ -8772,6 +8772,91 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
+// A move and release in one task cannot wait for a React preview to commit.
+await session("?mock=full", 1400, 860, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  const card = p.locator('[data-team-id="researcher"]');
+  await card.waitFor();
+  await untilStill(p);
+  const box = await card.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await p.mouse.move(x, y);
+  await p.mouse.down();
+  await p.mouse.move(x + 12, y);
+  await p.waitForFunction((left) => {
+    const el = document.querySelector('[data-team-id="researcher"]');
+    return Math.abs(el.getBoundingClientRect().left - left) < 1;
+  }, box.x + 12);
+  const delta = await p.evaluate(
+    ({ x, y }) => {
+      const surface = document.querySelector(
+        '[aria-label="Team map"]:not([inert]) [data-team-lines]',
+      );
+      const cy = surface._cyreg.cy;
+      const node = cy.getElementById("researcher");
+      const before = node.renderedPosition("x");
+      const send = (type, clientX) =>
+        window.dispatchEvent(
+          new PointerEvent(type, {
+            clientX,
+            clientY: y,
+            pointerId: 1,
+            pointerType: "mouse",
+          }),
+        );
+      send("pointermove", x + 32);
+      const moved = node.renderedPosition("x") - before;
+      const pastTester =
+        surface.getBoundingClientRect().left +
+        cy.getElementById("tester").renderedPosition("x") +
+        30;
+      send("pointermove", pastTester);
+      send("pointerup", pastTester);
+      return moved;
+    },
+    { x, y },
+  );
+  await p.mouse.up();
+  check(
+    "dragging within a slot moves the node synchronously",
+    Math.abs(delta - 20) < 1,
+    String(delta),
+  );
+  await untilStill(p);
+  const reordered = await cardRects(p);
+  check(
+    "a quick release uses the last sibling slot",
+    reordered.researcher.x > reordered.tester.x,
+    JSON.stringify(reordered),
+  );
+  await card.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const send = (type, clientY) =>
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          clientX: x,
+          clientY,
+          pointerId: 1,
+          pointerType: "mouse",
+        }),
+      );
+    send("pointerdown", y);
+    send("pointermove", y + box.height * 1.5);
+    send("pointerup", y + box.height * 1.5);
+  });
+  await untilStill(p);
+  const dropped = await cardRects(p);
+  check(
+    "a quick release commits a row before its preview renders",
+    dropped.researcher.y > dropped.tester.y + dropped.tester.h,
+    JSON.stringify(dropped),
+  );
+});
+
 // A cold card seen only in passing must not start xterm or a replay during a map move.
 await session("?mock=full&perf=team12", 1400, 860, async (p) => {
   await worktreeRow(p, /^feat\/auth/).click();

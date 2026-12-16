@@ -67,6 +67,14 @@ pub struct EmulatorStopResult {
     pub reason: Option<String>,
 }
 
+/// One manual Team canvas edge granting a member Use access to an emulator session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EmulatorLink {
+    pub session_id: String,
+    pub member_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum EmulatorTouchPhase {

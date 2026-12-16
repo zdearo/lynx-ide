@@ -52,6 +52,12 @@ export interface EmulatorSession {
   title?: string | null;
 }
 
+/** One manual Team canvas edge granting an agent member access to an emulator session. */
+export interface EmulatorLink {
+  sessionId: string;
+  memberId: string;
+}
+
 export type EmulatorFrameFormat = "image" | "bgra";
 
 export interface EmulatorFrame {
@@ -94,6 +100,7 @@ export interface EmulatorEventListener {
   sessionChanged?: (session: EmulatorSession) => void;
   sessionRemoved?: (sessionId: string) => void;
   devicesChanged?: (worktreePath: string) => void;
+  linksChanged?: (worktreePath: string) => void;
 }
 
 /**
@@ -114,6 +121,12 @@ export interface EmulatorApi {
   stopSession(sessionId: string): Promise<void>;
   setSessionVisible(sessionId: string, visible: boolean): Promise<void>;
   rotateSession(sessionId: string, rotation: EmulatorRotation): Promise<void>;
+  listLinks(worktreePath: string): Promise<EmulatorLink[]>;
+  setLink(
+    sessionId: string,
+    memberId: string,
+    connected: boolean,
+  ): Promise<EmulatorLink[]>;
   subscribe(listener: EmulatorEventListener): () => void;
   /** Starts receiving display frames for a session. Resolves to a stop function. */
   startFrameStream(
@@ -178,6 +191,13 @@ function normalizeSession(session: BackendEmulatorSession): EmulatorSession {
     error: session.error ?? null,
     managed: session.managed === true,
     title: session.title ?? null,
+  };
+}
+
+function normalizeLink(link: EmulatorLink): EmulatorLink {
+  return {
+    sessionId: String(link.sessionId),
+    memberId: String(link.memberId),
   };
 }
 
@@ -294,6 +314,12 @@ function createTauriEmulatorApi(): EmulatorApi {
     }
   };
 
+  const publishLinks = (worktreePath: string) => {
+    for (const listener of [...subscribers]) {
+      listener.linksChanged?.(worktreePath);
+    }
+  };
+
   const ensureEvents = () => {
     if (eventRegistration !== null || eventUnlisteners.length > 0) return;
     try {
@@ -306,6 +332,9 @@ function createTauriEmulatorApi(): EmulatorApi {
         }),
         events.emulatorDevicesChanged.listen(({ payload }) => {
           publishDevices(payload.worktreePath);
+        }),
+        events.emulatorLinksChanged.listen(({ payload }) => {
+          publishLinks(payload.worktreePath);
         }),
       ])
         .then((unlisteners) => {
@@ -523,6 +552,18 @@ function createTauriEmulatorApi(): EmulatorApi {
       });
     },
 
+    async listLinks(worktreePath) {
+      const rows = await unwrap(commands.emulatorLinks(worktreePath));
+      return rows.map((link) => normalizeLink(link));
+    },
+
+    async setLink(sessionId, memberId, connected) {
+      const rows = await unwrap(
+        commands.emulatorSetLink(sessionId, memberId, connected),
+      );
+      return rows.map((link) => normalizeLink(link));
+    },
+
     subscribe(listener) {
       subscribers.add(listener);
       ensureEvents();
@@ -684,9 +725,34 @@ function createMockEmulatorApi(): EmulatorApi {
   ];
   const sessions = new Map<string, EmulatorSession>();
   const listeners = new Set<EmulatorEventListener>();
+  const links: EmulatorLink[] = [];
   let counter = 0;
   const emit = (session: EmulatorSession) => {
     for (const listener of listeners) listener.sessionChanged?.({ ...session });
+  };
+  const notifyLinks = (worktreePath: string) => {
+    for (const listener of [...listeners])
+      listener.linksChanged?.(worktreePath);
+  };
+  const linksOf = (worktreePath: string): EmulatorLink[] =>
+    links
+      .filter((link) => {
+        const session = sessions.get(link.sessionId);
+        return (
+          session?.worktreePath === worktreePath &&
+          (session.state === "connected" || session.state === "suspended")
+        );
+      })
+      .map((link) => ({ ...link }))
+      .sort(
+        (a, b) =>
+          a.sessionId.localeCompare(b.sessionId) ||
+          a.memberId.localeCompare(b.memberId),
+      );
+  const removeLinksForSession = (sessionId: string) => {
+    for (let index = links.length - 1; index >= 0; index -= 1) {
+      if (links[index]?.sessionId === sessionId) links.splice(index, 1);
+    }
   };
   const requireSession = (sessionId: string): EmulatorSession => {
     const session = sessions.get(sessionId);
@@ -739,15 +805,20 @@ function createMockEmulatorApi(): EmulatorApi {
       const session = requireSession(sessionId);
       update(session, { state: "starting", error: null });
       await new Promise((resolve) => setTimeout(resolve, 250));
-      return update(session, { state: "connected" });
+      const reconnected = update(session, { state: "connected" });
+      notifyLinks(session.worktreePath);
+      return reconnected;
     },
     async disconnectSession(sessionId) {
       const session = requireSession(sessionId);
       update(session, { state: "disconnected" });
+      removeLinksForSession(sessionId);
+      notifyLinks(session.worktreePath);
     },
     async resumeSession(sessionId) {
       const session = requireSession(sessionId);
       update(session, { state: "connected", error: null });
+      notifyLinks(session.worktreePath);
     },
     async stopSession(sessionId) {
       const session = requireSession(sessionId);
@@ -757,8 +828,10 @@ function createMockEmulatorApi(): EmulatorApi {
         const device = devices.find((item) => item.id === session.deviceId);
         if (device) device.state = "shutdown";
       }
+      removeLinksForSession(sessionId);
       sessions.delete(sessionId);
       for (const listener of listeners) listener.sessionRemoved?.(sessionId);
+      notifyLinks(session.worktreePath);
     },
     async setSessionVisible(sessionId, visible) {
       const session = sessions.get(sessionId);
@@ -772,6 +845,32 @@ function createMockEmulatorApi(): EmulatorApi {
     async rotateSession(sessionId, rotation) {
       const session = requireSession(sessionId);
       update(session, { rotation });
+    },
+    async listLinks(worktreePath) {
+      return linksOf(worktreePath);
+    },
+    async setLink(sessionId, memberId, connected) {
+      const session = requireSession(sessionId);
+      if (connected) {
+        if (session.state !== "connected" && session.state !== "suspended") {
+          throw new Error("The emulator session is not connected.");
+        }
+        if (
+          !links.some(
+            (link) =>
+              link.sessionId === sessionId && link.memberId === memberId,
+          )
+        ) {
+          links.push({ sessionId, memberId });
+        }
+      } else {
+        const index = links.findIndex(
+          (link) => link.sessionId === sessionId && link.memberId === memberId,
+        );
+        if (index !== -1) links.splice(index, 1);
+      }
+      notifyLinks(session.worktreePath);
+      return linksOf(session.worktreePath);
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -896,6 +995,9 @@ export const emulatorApi: EmulatorApi = {
     backend().setSessionVisible(sessionId, visible),
   rotateSession: (sessionId, rotation) =>
     backend().rotateSession(sessionId, rotation),
+  listLinks: (worktreePath) => backend().listLinks(worktreePath),
+  setLink: (sessionId, memberId, connected) =>
+    backend().setLink(sessionId, memberId, connected),
   subscribe: (listener) => backend().subscribe(listener),
   startFrameStream: (sessionId, listener) =>
     backend().startFrameStream(sessionId, listener),

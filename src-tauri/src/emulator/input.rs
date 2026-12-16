@@ -7,7 +7,8 @@ use std::time::Instant;
 use crate::emulator::error::EmulatorError;
 use crate::emulator::process::{TIMEOUT_INPUT, ensure_adb_ok, output_text, run_adb};
 use crate::emulator::types::{
-    EmulatorButton, EmulatorInput, EmulatorTouchPhase, EmulatorTouchPoint,
+    EmulatorAccessibilityBounds, EmulatorButton, EmulatorInput, EmulatorTouchPhase,
+    EmulatorTouchPoint,
 };
 use crate::emulator::validation::{shell_quote, validate_serial};
 
@@ -29,6 +30,36 @@ pub(crate) fn oriented_size(size: ScreenSize, rotation: u32) -> ScreenSize {
         },
         _ => size,
     }
+}
+
+/// Converts UIAutomator pixel bounds to normalized coordinates in the display's current rotation.
+pub(crate) fn normalized_bounds_center(
+    bounds: &EmulatorAccessibilityBounds,
+    screen: ScreenSize,
+    rotation: u32,
+) -> Result<(f64, f64), EmulatorError> {
+    if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        return Err(EmulatorError::InvalidInput(
+            "the matched element has empty bounds".to_owned(),
+        ));
+    }
+    let oriented = oriented_size(screen, rotation);
+    if oriented.width == 0 || oriented.height == 0 {
+        return Err(EmulatorError::InvalidInput(
+            "the display size is unavailable".to_owned(),
+        ));
+    }
+    let center_x = (f64::from(bounds.left) + f64::from(bounds.right)) / 2.0;
+    let center_y = (f64::from(bounds.top) + f64::from(bounds.bottom)) / 2.0;
+    let x = center_x / f64::from(oriented.width);
+    let y = center_y / f64::from(oriented.height);
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err(EmulatorError::InvalidInput(format!(
+            "element bounds [{},{}][{},{}] fall outside the {}x{} display",
+            bounds.left, bounds.top, bounds.right, bounds.bottom, oriented.width, oriented.height
+        )));
+    }
+    Ok((x, y))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

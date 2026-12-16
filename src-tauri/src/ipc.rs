@@ -28,7 +28,7 @@ use crate::config::config_commands as config;
 use crate::config::config_events::ConfigChanged;
 use crate::emulator::commands as emulator;
 use crate::emulator::commands::{
-    EmulatorDevicesChanged, EmulatorSessionChanged, EmulatorSessionRemoved,
+    EmulatorDevicesChanged, EmulatorLinksChanged, EmulatorSessionChanged, EmulatorSessionRemoved,
 };
 use crate::files::files_commands as files;
 use crate::links;
@@ -246,6 +246,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             emulator::emulator_resume,
             emulator::emulator_stop,
             emulator::emulator_frame,
+            emulator::emulator_links,
+            emulator::emulator_set_link,
             engine::browser_engine_status,
             engine::browser_engine_install,
             engine::browser_engine_remove,
@@ -385,6 +387,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             EmulatorSessionChanged,
             EmulatorSessionRemoved,
             EmulatorDevicesChanged,
+            EmulatorLinksChanged,
             BrowserTabStateChanged,
             UpdateStatusChanged,
             ChatGptAuthChanged,

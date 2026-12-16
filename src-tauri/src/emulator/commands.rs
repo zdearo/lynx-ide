@@ -8,12 +8,15 @@ use specta::Type;
 use tauri::{AppHandle, State};
 use tauri_specta::Event;
 
+use crate::browser::SessionOwners;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
+use crate::team::team_service::TeamService;
 
 use super::service::EmulatorService;
 use super::types::{
-    EmulatorDevice, EmulatorFrameBytes, EmulatorInput, EmulatorSession, EmulatorStopResult,
+    EmulatorDevice, EmulatorFrameBytes, EmulatorInput, EmulatorLink, EmulatorSession,
+    EmulatorStopResult,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -34,6 +37,12 @@ pub struct EmulatorDevicesChanged {
     pub worktree_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct EmulatorLinksChanged {
+    pub worktree_path: String,
+}
+
 fn emit_changed(app: &AppHandle, session: &EmulatorSession) {
     let _ = EmulatorSessionChanged {
         session: session.clone(),
@@ -50,6 +59,13 @@ fn emit_removed(app: &AppHandle, session_id: &str) {
 
 fn emit_devices(app: &AppHandle, worktree_path: &str) {
     let _ = EmulatorDevicesChanged {
+        worktree_path: worktree_path.to_owned(),
+    }
+    .emit(app);
+}
+
+fn emit_links(app: &AppHandle, worktree_path: &str) {
+    let _ = EmulatorLinksChanged {
         worktree_path: worktree_path.to_owned(),
     }
     .emit(app);
@@ -160,6 +176,7 @@ pub async fn emulator_close(
     let id = session_id.clone();
     let session = run_blocking(move || service.disconnect(&id).map_err(AppError::from)).await?;
     emit_changed(&app, &session);
+    emit_links(&app, &session.worktree_path);
     Ok(session)
 }
 
@@ -178,11 +195,13 @@ pub async fn emulator_reconnect(
     match result {
         Ok(session) => {
             emit_changed(&app, &session);
+            emit_links(&app, &session.worktree_path);
             Ok(session)
         }
         Err(error) => {
             if let Ok(session) = service.session_by_id(&session_id) {
                 emit_changed(&app, &session);
+                emit_links(&app, &session.worktree_path);
             }
             Err(error)
         }
@@ -203,11 +222,13 @@ pub async fn emulator_resume(
     match result {
         Ok(session) => {
             emit_changed(&app, &session);
+            emit_links(&app, &session.worktree_path);
             Ok(session)
         }
         Err(error) => {
             if let Ok(session) = service.session_by_id(&session_id) {
                 emit_changed(&app, &session);
+                emit_links(&app, &session.worktree_path);
             }
             Err(error)
         }
@@ -246,6 +267,7 @@ pub async fn emulator_stop(
     }
     for worktree in worktrees {
         emit_devices(&app, &worktree);
+        emit_links(&app, &worktree);
     }
     Ok(result)
 }
@@ -261,4 +283,54 @@ pub async fn emulator_frame(
         .frame(&session_id, after)
         .map(EmulatorFrameBytes)
         .map_err(|error| IpcError::from(AppError::from(error)))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn emulator_links(
+    service: State<'_, Arc<EmulatorService>>,
+    team: State<'_, Arc<TeamService>>,
+    owners: State<'_, SessionOwners>,
+    worktree_path: String,
+) -> Result<Vec<EmulatorLink>, IpcError> {
+    let service = Arc::clone(service.inner());
+    let team = Arc::clone(team.inner());
+    let owners = owners.inner().clone();
+    run_blocking(move || {
+        service
+            .links(&worktree_path, team.as_ref(), &owners)
+            .map_err(AppError::from)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn emulator_set_link(
+    app: AppHandle,
+    service: State<'_, Arc<EmulatorService>>,
+    team: State<'_, Arc<TeamService>>,
+    owners: State<'_, SessionOwners>,
+    session_id: String,
+    member_id: String,
+    connected: bool,
+) -> Result<Vec<EmulatorLink>, IpcError> {
+    let service = Arc::clone(service.inner());
+    let team = Arc::clone(team.inner());
+    let owners = owners.inner().clone();
+    let session_id = session_id.trim().to_owned();
+    let member_id = member_id.trim().to_owned();
+    let (links, worktree_path) = run_blocking(move || {
+        let worktree_path = service
+            .session_by_id(&session_id)
+            .map_err(AppError::from)?
+            .worktree_path;
+        let links = service
+            .set_link(&session_id, &member_id, connected, team.as_ref(), &owners)
+            .map_err(AppError::from)?;
+        Ok((links, worktree_path))
+    })
+    .await?;
+    emit_links(&app, &worktree_path);
+    Ok(links)
 }

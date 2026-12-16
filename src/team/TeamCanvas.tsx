@@ -1,4 +1,5 @@
 import cytoscape from "cytoscape";
+import { toast } from "sonner";
 
 import {
   DropdownMenu,
@@ -56,6 +57,7 @@ import {
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
 import { pushApart, type PushItem } from "@/team/team-push";
 import { canOrchestrate, linkOf } from "@/team/team-hierarchy";
+import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { TeamMapActions, TeamZoomControls } from "@/team/TeamMapControls";
 import {
@@ -80,14 +82,17 @@ import { TeamBrowserNode } from "@/team/TeamBrowserNode";
 import { TeamEmulatorNode } from "@/emulator/TeamEmulatorNode";
 import {
   clampEmulatorSize,
+  eligibleEmulatorMembers,
   emulatorLayoutSize,
   emulatorNodeId,
   emulatorNodeSize,
   emulatorSessionIdOf,
+  isEmulatorSessionLinkable,
   placeEmulatorNodes,
   resolveEmulatorCorner,
   saveEmulatorNodeLayout,
   useEmulatorMapStore,
+  useEmulatorMemberLinks,
   type EmulatorNodeLayout,
 } from "@/emulator/team-emulator";
 import {
@@ -422,6 +427,19 @@ function canvasStyle(): cytoscape.StylesheetStyle[] {
         opacity: 0.9,
       },
     },
+    // An agent linked to an emulator has full control: a solid tie, removed to revoke.
+    {
+      selector: "edge[kind = 'emulator']",
+      style: {
+        width: 1.35,
+        "curve-style": "straight",
+        "line-color": agentLine,
+        "line-style": "solid",
+        "target-arrow-shape": "none",
+        "source-arrow-shape": "none",
+        opacity: 0.9,
+      },
+    },
     // A wait is a straight line with an arrow head: the hierarchy has none, and a note link is dashed and thin.
     {
       selector: "edge[kind = 'wait']",
@@ -511,6 +529,29 @@ function HandleDot({
         HANDLE_PLACE[handle],
         (handle === "left" || handle === "right") && HANDLE_HOVER,
       )}
+    />
+  );
+}
+
+/** A connection point on an emulator card: a button with a name for assistive tech. */
+function EmulatorHandleDot({
+  handle,
+  label,
+  onStart,
+}: {
+  handle: HandleName;
+  label: string;
+  onStart: (event: PointerEvent<HTMLButtonElement>) => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      data-handle={handle}
+      data-emulator-handle={handle}
+      tabIndex={-1}
+      onPointerDown={onStart}
+      className={cn(HANDLE_STYLE, HANDLE_PLACE[handle], HANDLE_HOVER, "p-0")}
     />
   );
 }
@@ -631,6 +672,26 @@ export function TeamCanvas({
     (state) => state.focused[worktree] ?? null,
   );
   const emulators = useWorktreeEmulatorSessions(worktree);
+  const terminalSessions = useTerminalStore((state) => state.sessions);
+  const emulatorLinks = useEmulatorMemberLinks(worktree, members);
+  const emulatorLinkMembers = useMemo(() => {
+    const bySession = new Map<string, TeamMember[]>();
+    for (const link of emulatorLinks) {
+      const list = bySession.get(link.sessionId) ?? [];
+      list.push(link.member);
+      bySession.set(link.sessionId, list);
+    }
+    return bySession;
+  }, [emulatorLinks]);
+  const linkableMemberIds = useMemo(
+    () =>
+      new Set(
+        eligibleEmulatorMembers(members, worktree, terminalSessions).map(
+          (member) => member.id,
+        ),
+      ),
+    [members, worktree, terminalSessions],
+  );
   const emulatorLayouts = useEmulatorMapStore(
     (state) => state.layouts[worktree] ?? NO_EMULATOR_LAYOUTS,
   );
@@ -874,6 +935,11 @@ export function TeamCanvas({
     },
     [worktree],
   );
+
+  useEffect(() => {
+    if (!selected) return;
+    void useEmulatorStore.getState().loadLinks(worktree, true);
+  }, [selected, worktree]);
 
   useLayoutEffect(() => {
     if (focusedRef.current && !openList.includes(focusedRef.current)) {
@@ -1254,6 +1320,8 @@ export function TeamCanvas({
     selected,
     notes,
     noteSlots,
+    emulators,
+    linkableMemberIds,
   });
   useEffect(() => {
     latest.current = {
@@ -1268,6 +1336,8 @@ export function TeamCanvas({
       selected,
       notes,
       noteSlots,
+      emulators,
+      linkableMemberIds,
     };
   });
   useEffect(() => {
@@ -1805,6 +1875,28 @@ export function TeamCanvas({
         ];
       });
       if (browserEdges.length > 0) cy.add(browserEdges);
+      const emulatorEdges = emulatorLinks.flatMap((link) => {
+        const emulatorId = emulatorNodeId(link.sessionId);
+        if (
+          cy.getElementById(emulatorId).empty() ||
+          cy.getElementById(link.member.id).empty()
+        ) {
+          return [];
+        }
+        return [
+          {
+            group: "edges" as const,
+            data: {
+              id: `emulator:${link.sessionId}:${link.member.id}`,
+              source: emulatorId,
+              target: link.member.id,
+              kind: "emulator",
+            },
+            grabbable: false,
+          },
+        ];
+      });
+      if (emulatorEdges.length > 0) cy.add(emulatorEdges);
       // The notes' links are drawn after the team's own lines; they are not counted as them.
       cy.add(
         noteEdgesOf(noteLinks, worktree, (id) =>
@@ -1834,7 +1926,16 @@ export function TeamCanvas({
       "data-team-lines",
       String(cy.edges("[kind = 'tree'], [kind = 'pair']").length),
     );
-  }, [members, base, pairs, noteLinks, notes, worktree, browserLinks]);
+  }, [
+    members,
+    base,
+    pairs,
+    noteLinks,
+    notes,
+    worktree,
+    browserLinks,
+    emulatorLinks,
+  ]);
 
   // Route after structural changes; moving cards are rerouted by the glide.
   useEffect(() => {
@@ -2517,6 +2618,23 @@ export function TeamCanvas({
     window.addEventListener("pointercancel", release);
   };
 
+  const setEmulatorLink = useCallback(
+    (sessionId: string, memberId: string, connected: boolean) => {
+      void useEmulatorStore
+        .getState()
+        .setLink(worktree, sessionId, memberId, connected)
+        .catch((error: unknown) => {
+          toast.error(
+            connected
+              ? copy.emulator.node.messages.linkFailed
+              : copy.emulator.node.messages.unlinkFailed,
+            { description: errorMessage(error) },
+          );
+        });
+    },
+    [worktree],
+  );
+
   // A connection the team accepts: a line between two handles means what linkOf says it means, and the team keeps it
   // only when the rule for that kind of line allows it.
   const connectCards = (connection: {
@@ -2550,6 +2668,27 @@ export function TeamCanvas({
       ) {
         void store.linkNote(worktree, note, connection.target);
       }
+      return;
+    }
+    const sourceEmulator = emulatorSessionIdOf(connection.source);
+    const targetEmulator = emulatorSessionIdOf(connection.target);
+    if (sourceEmulator !== null || targetEmulator !== null) {
+      if (sourceEmulator !== null && targetEmulator !== null) return;
+      const sessionId = sourceEmulator ?? targetEmulator;
+      const memberId =
+        sourceEmulator !== null ? connection.target : connection.source;
+      if (sessionId === null) return;
+      const session = latest.current.emulators.find(
+        (candidate) => candidate.id === sessionId,
+      );
+      if (!session || !isEmulatorSessionLinkable(session)) return;
+      if (
+        !latest.current.linkableMemberIds.has(memberId) ||
+        !now.some((member) => member.id === memberId)
+      ) {
+        return;
+      }
+      setEmulatorLink(sessionId, memberId, true);
       return;
     }
     const link = linkOf(connection);
@@ -2640,6 +2779,10 @@ export function TeamCanvas({
           const name = noteNameOf(edge.source().id());
           if (name !== null)
             void store.unlinkNote(worktree, name, edge.target().id());
+        } else if (edge.data("kind") === "emulator") {
+          const sessionId = emulatorSessionIdOf(edge.source().id());
+          if (sessionId !== null)
+            setEmulatorLink(sessionId, edge.target().id(), false);
         } else {
           store.setLinked(edge.source().id(), edge.target().id(), false);
         }
@@ -2648,7 +2791,7 @@ export function TeamCanvas({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [worktree]);
+  }, [worktree, setEmulatorLink]);
 
   // Where the held card would land: its place once the others have made room. The ghost is placed by the canvas's
   // own render, so it follows the zoom and the pan without a new render.
@@ -3077,6 +3220,11 @@ export function TeamCanvas({
           const minimized = layout?.minimized === true;
           const focused = emulatorFocusedId === session.id;
           const hiddenInFocus = anyFocused && !focused;
+          const title =
+            session.deviceName.trim() ||
+            session.title?.trim() ||
+            copy.emulator.node.untitled;
+          const linked = emulatorLinkMembers.get(session.id);
           // Every emulator card on the shown worktree keeps its screen mounted, so two devices can run side by side.
           const surfaceVisible =
             selected &&
@@ -3129,6 +3277,7 @@ export function TeamCanvas({
                 renderSurface={renderSurface}
                 active={active}
                 visible={renderSurface}
+                linkedMembers={linked ?? NO_LINKED_MEMBERS}
                 onSelect={() => selectEmulator(session.id)}
                 onToggleMinimized={() =>
                   setEmulatorMinimized(session.id, !minimized)
@@ -3161,6 +3310,16 @@ export function TeamCanvas({
                       startEmulatorResize(session.id, "corner", event)
                     }
                   />
+                  {(["top", "right", "bottom", "left"] as const).map(
+                    (handle) => (
+                      <EmulatorHandleDot
+                        key={handle}
+                        handle={handle}
+                        label={copy.emulator.node.connect(title)}
+                        onStart={(event) => startLink(id, handle, event)}
+                      />
+                    ),
+                  )}
                 </>
               )}
             </div>,

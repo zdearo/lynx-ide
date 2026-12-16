@@ -1,3 +1,6 @@
+import { useEffect, useMemo, useRef } from "react";
+
+import type { TerminalInfo } from "@/bindings";
 import {
   clampMediaSize,
   createMediaMapStore,
@@ -14,8 +17,12 @@ import {
 } from "@/team/team-media-layout";
 import type { CardSize } from "@/team/team-canvas-model";
 import type { TeamPosition } from "@/team/team-layout";
-import type { EmulatorSession } from "@/emulator/emulator-api";
+import type { TeamMember } from "@/team/team-fixtures";
+import type { EmulatorLink, EmulatorSession } from "@/emulator/emulator-api";
 import { useEmulatorStore } from "@/emulator/emulator-store";
+import { liveSessionOf } from "@/team/member-session";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
+import { useTerminalStore } from "@/terminal/terminal-store";
 
 const EMULATOR_NODE_PREFIX = "emulator:";
 const EMULATOR_LAYOUTS_KEY = "lynx.team.emulators";
@@ -24,6 +31,8 @@ export const EMULATOR_MINIMIZED_HEIGHT = 32;
 export const EMULATOR_DEFAULT_SIZE: CardSize = { width: 360, height: 640 };
 const EMULATOR_MIN_SIZE: CardSize = { width: 240, height: 320 };
 const EMULATOR_MAX_SIZE: CardSize = { width: 1920, height: 1600 };
+const EMPTY_LINKS: EmulatorLink[] = [];
+const EMPTY_EMULATOR_SESSIONS: EmulatorSession[] = [];
 
 const EMULATOR_RULE: MediaSizeRule = {
   defaultSize: EMULATOR_DEFAULT_SIZE,
@@ -136,6 +145,128 @@ export function emulatorVisualSize(
     return { width: baseHeight, height: baseWidth };
   }
   return { width: baseWidth, height: baseHeight };
+}
+
+/** A canvas access edge between an emulator session and one live local agent member. */
+export interface EmulatorMemberLink {
+  sessionId: string;
+  member: TeamMember;
+}
+
+/** Whether a member is a local live agent that may be linked to an emulator on this worktree's canvas. */
+export function canLinkEmulatorMember(
+  member: TeamMember,
+  worktree: string,
+  sessions: readonly TerminalInfo[],
+): boolean {
+  if (member.kind !== "agent") return false;
+  if (member.worktree !== worktree) return false;
+  if (isSshWorktreeKey(member.worktree)) return false;
+  const sessionId = member.sessionId;
+  if (
+    sessionId === null ||
+    sessionId === "" ||
+    sessionId.startsWith("bot:") ||
+    sessionId.startsWith("channel:")
+  ) {
+    return false;
+  }
+  const session = liveSessionOf(member, sessions);
+  if (!session) return false;
+  if (session.harness === null) return false;
+  if (session.worktreePath !== worktree) return false;
+  return !isSshWorktreeKey(session.worktreePath);
+}
+
+/** The live local agent members of one worktree that the canvas may link to an emulator. */
+export function eligibleEmulatorMembers(
+  members: readonly TeamMember[],
+  worktree: string,
+  sessions: readonly TerminalInfo[],
+): TeamMember[] {
+  return members.filter((member) =>
+    canLinkEmulatorMember(member, worktree, sessions),
+  );
+}
+
+/** Whether an emulator session can hold canvas links right now. */
+export function isEmulatorSessionLinkable(
+  session: Pick<EmulatorSession, "state">,
+): boolean {
+  return session.state === "connected" || session.state === "suspended";
+}
+
+/** The backend links that still match a live local agent member of this worktree. */
+export function emulatorMemberLinks(
+  links: readonly EmulatorLink[],
+  members: readonly TeamMember[],
+  worktree: string,
+  sessions: readonly TerminalInfo[],
+): EmulatorMemberLink[] {
+  const byId = new Map(members.map((member) => [member.id, member]));
+  const seen = new Set<string>();
+  const result: EmulatorMemberLink[] = [];
+  for (const link of links) {
+    const key = `${link.sessionId}\u0000${link.memberId}`;
+    if (seen.has(key)) continue;
+    const member = byId.get(link.memberId);
+    if (!member || !canLinkEmulatorMember(member, worktree, sessions)) continue;
+    seen.add(key);
+    result.push({ sessionId: link.sessionId, member });
+  }
+  return result;
+}
+
+/** Loads a worktree's emulator links and keeps them live from backend events and agent session changes. */
+export function useEmulatorMemberLinks(
+  worktree: string,
+  members: readonly TeamMember[],
+): EmulatorMemberLink[] {
+  const links = useEmulatorStore(
+    (state) => state.links[worktree] ?? EMPTY_LINKS,
+  );
+  const emulatorSessions = useEmulatorStore(
+    (state) => state.sessions[worktree] ?? EMPTY_EMULATOR_SESSIONS,
+  );
+  const sessions = useTerminalStore((state) => state.sessions);
+  useEffect(() => {
+    void useEmulatorStore.getState().loadLinks(worktree);
+  }, [worktree]);
+  const eligibility = useMemo(
+    () =>
+      eligibleEmulatorMembers(members, worktree, sessions)
+        .map((member) =>
+          member.kind === "agent"
+            ? `${member.id}:${member.sessionId ?? ""}`
+            : null,
+        )
+        .filter((entry): entry is string => entry !== null)
+        .join("\u0000"),
+    [members, worktree, sessions],
+  );
+  const previous = useRef<string | null>(null);
+  useEffect(() => {
+    if (previous.current === null) {
+      previous.current = eligibility;
+      return;
+    }
+    if (previous.current === eligibility) return;
+    previous.current = eligibility;
+    void useEmulatorStore.getState().loadLinks(worktree, true);
+  }, [eligibility, worktree]);
+  return useMemo(() => {
+    const linkableSessions = new Set(
+      emulatorSessions
+        .filter(isEmulatorSessionLinkable)
+        .map((session) => session.id),
+    );
+    return emulatorMemberLinks(
+      links.filter((link) => linkableSessions.has(link.sessionId)),
+      members,
+      worktree,
+      sessions,
+    );
+  }, [links, emulatorSessions, members, worktree, sessions]);
 }
 
 /** Starts or attaches an Android emulator for a worktree and asks the map to reveal it. */

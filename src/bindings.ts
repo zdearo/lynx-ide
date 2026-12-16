@@ -379,6 +379,8 @@ export const commands = {
 	emulatorResume: (sessionId: string) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_resume", { sessionId })),
 	emulatorStop: (sessionId: string) => typedError<EmulatorStopResult, IpcError>(__TAURI_INVOKE("emulator_stop", { sessionId })),
 	emulatorFrame: (sessionId: string, after: number) => typedError<EmulatorFrameBytes, IpcError>(__TAURI_INVOKE("emulator_frame", { sessionId, after })),
+	emulatorLinks: (worktreePath: string) => typedError<EmulatorLink[], IpcError>(__TAURI_INVOKE("emulator_links", { worktreePath })),
+	emulatorSetLink: (sessionId: string, memberId: string, connected: boolean) => typedError<EmulatorLink[], IpcError>(__TAURI_INVOKE("emulator_set_link", { sessionId, memberId, connected })),
 	browserEngineStatus: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_status")),
 	/**
 	 *  Downloads the engine and puts it in place, reporting progress as events. With `force`, an
@@ -689,6 +691,7 @@ export const events = {
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
 	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
+	emulatorLinksChanged: makeEvent<EmulatorLinksChanged>("emulator-links-changed"),
 	emulatorSessionChanged: makeEvent<EmulatorSessionChanged>("emulator-session-changed"),
 	emulatorSessionRemoved: makeEvent<EmulatorSessionRemoved>("emulator-session-removed"),
 	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
@@ -1743,6 +1746,16 @@ export type EmulatorFrameBytes = number[];
  *  helpers and all coordinates are normalized to 0..1 of the display.
  */
 export type EmulatorInput = { kind: "touch"; points: EmulatorTouchPoint[] } | { kind: "tap"; x: number | null; y: number | null } | { kind: "swipe"; fromX: number | null; fromY: number | null; toX: number | null; toY: number | null; durationMs: number | null } | { kind: "scroll"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "text"; text: string } | { kind: "key"; key: string; code: string | null; shift: boolean | null; control: boolean | null; alt: boolean | null; meta: boolean | null } | { kind: "button"; button: EmulatorButton } | { kind: "rotate"; rotation: number };
+
+/**  One manual Team canvas edge granting a member Use access to an emulator session. */
+export type EmulatorLink = {
+	sessionId: string,
+	memberId: string,
+};
+
+export type EmulatorLinksChanged = {
+	worktreePath: string,
+};
 
 /**  Rotation in degrees: 0, 90, 180 or 270. Frontend `EmulatorRotation` is the same union. */
 export type EmulatorSession = {

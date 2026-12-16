@@ -8,6 +8,7 @@ pub mod device;
 pub mod discovery;
 pub mod error;
 pub mod input;
+pub mod links;
 pub mod process;
 pub mod service;
 pub mod stream;

@@ -18,10 +18,13 @@ import type { EmulatorSession } from "@/emulator/emulator-api";
 import { EmulatorSurface } from "@/emulator/EmulatorSurface";
 import { useEmulatorStore } from "@/emulator/emulator-store";
 import { useDocumentVisible } from "@/emulator/use-document-visible";
+import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
+import { TerminalWindowIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { TeamMediaCard } from "@/team/TeamMediaCard";
+import type { TeamMember } from "@/team/team-fixtures";
 import { emulatorCopy } from "@/ui-copy/emulator";
 
 export interface TeamEmulatorNodeProps {
@@ -33,6 +36,8 @@ export interface TeamEmulatorNodeProps {
   renderSurface: boolean;
   active: boolean;
   visible: boolean;
+  /** Live agent members linked to this device for full control. */
+  linkedMembers?: readonly TeamMember[];
   onSelect: () => void;
   onToggleMinimized: () => void;
   onToggleFocus: () => void;
@@ -73,6 +78,7 @@ function TeamEmulatorNodeBase({
   renderSurface,
   active,
   visible,
+  linkedMembers = [],
   onSelect,
   onToggleMinimized,
   onToggleFocus,
@@ -170,6 +176,47 @@ function TeamEmulatorNodeBase({
         />
         <span className="min-w-0 truncate">{stateLabel}</span>
       </span>
+      {linkedMembers.length > 0 && (
+        <span
+          data-emulator-linked={linkedMembers
+            .map((member) => member.id)
+            .join(",")}
+          aria-label={text.access(
+            linkedMembers.map((member) => member.role).join(", "),
+          )}
+          title={text.access(
+            linkedMembers.map((member) => member.role).join(", "),
+          )}
+          className="flex shrink-0 items-center gap-1"
+        >
+          {linkedMembers.slice(0, 2).map((member) => (
+            <span
+              key={member.id}
+              data-emulator-linked-member={member.id}
+              className="flex max-w-20 items-center gap-1 rounded-sm bg-agent/15 px-1.5 py-px text-meta text-foreground"
+            >
+              {member.kind === "agent" && member.harness !== null ? (
+                <AgentBrandIcon
+                  harness={member.harness}
+                  aria-hidden="true"
+                  className="size-3 shrink-0"
+                />
+              ) : (
+                <TerminalWindowIcon
+                  aria-hidden="true"
+                  className="size-3 shrink-0"
+                />
+              )}
+              <span className="min-w-0 truncate">{member.role}</span>
+            </span>
+          ))}
+          {linkedMembers.length > 2 && (
+            <span className="rounded-sm bg-muted px-1.5 py-px text-meta text-muted-foreground tabular-nums">
+              +{linkedMembers.length - 2}
+            </span>
+          )}
+        </span>
+      )}
       <TooltipIconButton
         label={text.disconnect}
         className="size-6 shrink-0"

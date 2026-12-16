@@ -60,6 +60,8 @@ export const emulatorCopy = {
       controls: "Emulator controls",
       hidden: "Emulator hidden",
       resize: "Resize emulator",
+      connect: (title: string) => `Connect ${title} to an agent`,
+      access: (roles: string) => `Full control: ${roles}`,
       searchKind: "Emulator",
       state: {
         starting: "Starting…",
@@ -88,6 +90,8 @@ export const emulatorCopy = {
         stopFailed: "Could not stop the emulator",
         reconnectFailed: "Could not reconnect the emulator",
         rotateFailed: "Could not rotate the emulator",
+        linkFailed: "Could not connect the emulator to the agent",
+        unlinkFailed: "Could not remove the emulator link",
       },
     },
   },

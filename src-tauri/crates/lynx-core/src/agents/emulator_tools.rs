@@ -18,9 +18,17 @@ pub const LOGS: &str = "emulator_logs";
 pub const CLOSE: &str = "emulator_close";
 pub const SHARE: &str = "emulator_share";
 pub const REVOKE: &str = "emulator_revoke";
+pub const APPS: &str = "emulator_apps";
+pub const CURRENT_APP: &str = "emulator_current_app";
+pub const RESTART_APP: &str = "emulator_restart_app";
+pub const FIND: &str = "emulator_find";
+pub const CLICK: &str = "emulator_click";
+pub const WAIT_FOR: &str = "emulator_wait_for";
+pub const ASSERT: &str = "emulator_assert";
+pub const REPORT: &str = "emulator_report";
 
 /// What an agent is told about the Android emulator tools, in the skill and MCP instructions.
-pub const INSTRUCTIONS: &str = "Controls the Android emulator attached to this agent's worktree. Start with emulator_list: it shows only the sessions this authenticated session may use and free AVDs. Open or reuse an emulator with emulator_open; physical devices, emulators started outside Lynx and external devices stay refused in the CLI even when the person attached them to the canvas for manual use. There is no manual ACL yet: an agent may only use its own Lynx-started AVD or a session explicitly shared to it, and an AVD already in use by another agent or worktree cannot be reopened by name. All coordinates are normalized 0..1 of the display (for example 0.5 is the middle). Read the screen with emulator_screenshot (the CLI saves the image to a file and prints its path) and emulator_inspect (UIAutomator hierarchy as JSON), then act with emulator_tap, emulator_swipe, emulator_type and emulator_key. emulator_install only accepts an APK inside this worktree, and emulator_launch starts a package by name. emulator_logs reads a bounded logcat snapshot. emulator_close closes this session's own emulator. A Team orchestrator may share its own emulator session with another member using emulator_share and take the access back with emulator_revoke; access is checked on every call. Bots, remote SSH terminals and other worktrees cannot use these tools.";
+pub const INSTRUCTIONS: &str = "Controls the Android emulator attached to this agent's worktree (Android only; Apple devices are not supported). Start with emulator_list: it shows the sessions this authenticated session may use and free AVDs. Open or reuse your own emulator with emulator_open; an agent may use its own Lynx-started AVD within its worktree scope, and a Team orchestrator may share its own AVD session with another member using emulator_share and take it back with emulator_revoke (access is checked on every call; a shared member cannot close, share or revoke it). The visual link on the canvas is the only authorization for a manual or external session (a physical device, an emulator started outside Lynx, or a device attached for manual use): the link grants full control to the linked agent and removing the link revokes it. There are no access levels, modal prompts or pause, and several agents may be linked to the same session. An agent never authorizes itself; the person creates and removes the links. All coordinates are normalized 0..1 of the display (for example 0.5 is the middle). Read the screen with emulator_screenshot (the CLI saves the image to a file and prints its path) and emulator_inspect (UIAutomator hierarchy as JSON), then act with emulator_tap, emulator_swipe, emulator_type and emulator_key. Use emulator_apps to list installed apps, emulator_current_app to see the current app and emulator_restart_app to restart a package. emulator_find, emulator_click, emulator_wait_for and emulator_assert take an exact-match selector with at least one of text, resourceId, description or className, combined with AND; emulator_click refuses ambiguous matches, emulator_wait_for takes timeoutMs up to 30000, and emulator_assert checks existence (exists defaults to true). emulator_report builds a readable Markdown report with passed, failed or skipped steps and an optional PNG screenshot for evidence, and nothing is stored on the server. emulator_install only accepts an APK inside this worktree, and emulator_launch starts a package by name. emulator_logs reads a bounded logcat snapshot. emulator_close closes this session's own emulator. Bots, remote SSH terminals and other worktrees cannot use these tools.";
 
 fn session_id_schema() -> Value {
     json!({
@@ -31,6 +39,21 @@ fn session_id_schema() -> Value {
 
 fn number_coordinate(description: &str) -> Value {
     json!({ "type": "number", "minimum": 0, "maximum": 1, "description": description })
+}
+
+fn selector_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Exact-match Android UI selector. Provide at least one field; all provided fields are combined with AND. text, resourceId, description and className are exact strings.",
+        "properties": {
+            "text": { "type": "string", "description": "Exact visible text." },
+            "resourceId": { "type": "string", "description": "Exact Android resource id, such as com.example.app:id/button." },
+            "description": { "type": "string", "description": "Exact content description." },
+            "className": { "type": "string", "description": "Exact Android class name, such as android.widget.Button." }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+    })
 }
 
 fn definition(name: &str, description: &str, schema: Value, read_only: bool) -> Value {
@@ -46,7 +69,7 @@ pub fn definitions() -> Vec<Value> {
     vec![
         definition(
             LIST,
-            "List the Android sessions this session may use and the free AVDs it may start in this worktree. Running emulators, physical devices and devices attached to the canvas for manual use are hidden; there is no manual ACL yet, so agents only get their own AVD or an explicitly shared session. Each session shows owned, shared and device state.",
+            "List the Android sessions this session may use and the free AVDs it may start in this worktree. Includes this session's own or shared managed sessions and manual or external sessions connected to this agent by a visual link on the canvas. Sessions this agent cannot access stay hidden. Each session shows owned, shared, linked and device state.",
             json!({ "type": "object", "properties": {} }),
             true,
         ),
@@ -219,6 +242,113 @@ pub fn definitions() -> Vec<Value> {
                 "required": ["sessionId", "memberId"]
             }),
             false,
+        ),
+        definition(
+            APPS,
+            "List the Android apps installed on the emulator. Use emulator_apps to find a package for emulator_restart_app or emulator_launch.",
+            json!({ "type": "object", "properties": { "sessionId": session_id_schema() } }),
+            true,
+        ),
+        definition(
+            CURRENT_APP,
+            "Show the Android app currently in the foreground on the emulator.",
+            json!({ "type": "object", "properties": { "sessionId": session_id_schema() } }),
+            true,
+        ),
+        definition(
+            RESTART_APP,
+            "Force-stop and relaunch an Android app by package name. Use emulator_apps to find a package name.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "package": { "type": "string", "description": "Android package name, such as com.example.app." }
+                },
+                "required": ["package"]
+            }),
+            false,
+        ),
+        definition(
+            FIND,
+            "Find Android UI elements matching an exact-match selector. At least one of text, resourceId, description or className is required, and all provided fields are combined with AND. Returns every matching element with its details and bounds.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "selector": selector_schema()
+                },
+                "required": ["selector"]
+            }),
+            true,
+        ),
+        definition(
+            CLICK,
+            "Click the single Android UI element matching an exact-match selector. At least one of text, resourceId, description or className is required, and all provided fields are combined with AND. Refuses a selector that matches no element or more than one element (ambiguity); use emulator_find to narrow it first.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "selector": selector_schema()
+                },
+                "required": ["selector"]
+            }),
+            false,
+        ),
+        definition(
+            WAIT_FOR,
+            "Wait until an Android UI element matching an exact-match selector appears. At least one of text, resourceId, description or className is required, and all provided fields are combined with AND. timeoutMs is optional and at most 30000 milliseconds.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "selector": selector_schema(),
+                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Maximum wait in milliseconds, up to 30000." }
+                },
+                "required": ["selector"]
+            }),
+            true,
+        ),
+        definition(
+            ASSERT,
+            "Assert whether an Android UI element matching an exact-match selector exists. At least one of text, resourceId, description or className is required, and all provided fields are combined with AND. exists defaults to true; set it to false to assert that no element matches.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "selector": selector_schema(),
+                    "exists": { "type": "boolean", "default": true, "description": "When true, assert the selector matches; when false, assert it matches nothing." }
+                },
+                "required": ["selector"]
+            }),
+            true,
+        ),
+        definition(
+            REPORT,
+            "Build a readable Markdown test report from a title and ordered steps, each passed, failed or skipped, with optional screenshot evidence. Returns the Markdown and, when screenshot is true, a PNG screenshot as an image in the CLI response (the CLI saves it to a file and prints its path). Nothing is stored on the server.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sessionId": session_id_schema(),
+                    "title": { "type": "string", "description": "Report title." },
+                    "steps": {
+                        "type": "array",
+                        "description": "Ordered report steps.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Step name." },
+                                "status": { "type": "string", "enum": ["passed", "failed", "skipped"], "description": "Step outcome." },
+                                "detail": { "type": "string", "description": "Optional step detail." }
+                            },
+                            "required": ["name", "status"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "screenshot": { "type": "boolean", "default": false, "description": "When true, include a PNG screenshot of the emulator for evidence." }
+                },
+                "required": ["title", "steps"]
+            }),
+            true,
         ),
     ]
 }

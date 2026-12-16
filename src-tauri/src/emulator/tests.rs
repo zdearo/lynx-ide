@@ -25,11 +25,19 @@ fn isolated_android_sdk() {
 echo "$*" >> "$ANDROID_HOME/calls"
 case "$*" in
   devices*) echo "List of devices attached"
-    echo "external device model:TestPhone"
+    if test -f "$ANDROID_HOME/replugged"; then
+      echo "external device model:TestPhone transport_id:13"
+    else
+      echo "external device model:TestPhone transport_id:12"
+    fi
     echo "forbidden unauthorized"
     echo "lost offline"
     echo "locked no permissions"
     if test -f "$ANDROID_HOME/boot"; then echo "emulator-5560 device model:Pixel"; fi ;;
+  *"shell pm list packages") echo package:com.example.notes ;;
+  *"shell dumpsys activity activities") echo "mResumedActivity: ActivityRecord{abc u0 com.example.notes/.MainActivity t7}" ;;
+  *"shell am force-stop com.example.notes") exit 0 ;;
+  *"shell monkey -p com.example.notes "*) echo "Events injected: 1" ;;
   *"emu avd name") echo Pixel; echo OK ;;
   *"getprop sys.boot_completed") echo 1 ;;
   *"wm size") echo "Physical size: 1080x2400"; echo "Override size: 720x1280" ;;
@@ -38,12 +46,16 @@ case "$*" in
   *"settings get system user_rotation") echo 0 ;;
   *"settings put system "*) exit 0 ;;
   *"shell uiautomator dump /sdcard/lynx-ui-"*)
+    if test -f "$ANDROID_HOME/delay"; then
+      echo entered > "$ANDROID_HOME/dumping"
+      /bin/sleep 0.4
+    fi
     if ! test -f "$ANDROID_HOME/ui_attempt"; then
       echo retry > "$ANDROID_HOME/ui_attempt"
       echo "ERROR: null root node returned by UiTestAutomationBridge." >&2
       exit 1
     fi ;;
-  *"exec-out cat /sdcard/lynx-ui-"*) echo '<hierarchy><node text="Hello"/></hierarchy>' ;;
+  *"exec-out cat /sdcard/lynx-ui-"*) echo '<hierarchy><node text="Hello" resource-id="example:id/ok" class="android.widget.Button" content-desc="Confirm" clickable="true" enabled="true" bounds="[100,200][200,300]"/><node text="Hello" resource-id="example:id/other" clickable="true" enabled="true" bounds="[0,0][50,50]"/></hierarchy>' ;;
   *"shell rm -f /sdcard/lynx-ui-"*) exit 0 ;;
   *"input tap"*|*"emu kill") exit 0 ;;
   *) exit 1 ;;
@@ -85,9 +97,18 @@ esac
         .lines()
         .filter_map(|line| line.split_once("uiautomator dump ").map(|(_, path)| path))
         .collect();
-    assert_eq!(dumps.len(), 2);
+    assert!(dumps.len() >= 2);
+    for path in &dumps {
+        assert!(calls.contains(&format!("shell rm -f {path}")));
+    }
+    let taps: Vec<_> = calls
+        .lines()
+        .filter(|line| line.contains("emulator-5560 shell input tap"))
+        .collect();
+    assert_eq!(taps.len(), 1, "{taps:?}");
+    assert!(taps[0].ends_with("150 250"), "{taps:?}");
     assert_eq!(dumps[0], dumps[1]);
-    assert!(calls.contains(&format!("shell rm -f {}", dumps[0])));
+
     assert!(!calls.contains("external emu kill"));
     assert!(calls.contains("input tap 360 640"));
     assert!(calls.contains("input tap 640 360"));
@@ -216,12 +237,16 @@ fn exercise_agent_access(
     };
     let lead = member("Lead", owner, None);
     let peer = uuid::Uuid::new_v4().to_string();
-    let child = member("Peer", &peer, Some(lead.id));
+    let child = member("Peer", &peer, Some(lead.id.clone()));
     let app = tauri::test::mock_builder()
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
-    let bridge =
-        super::EmulatorToolBridge::new(service, owners.clone(), team, app.handle().clone());
+    let bridge = super::EmulatorToolBridge::new(
+        service.clone(),
+        owners.clone(),
+        team.clone(),
+        app.handle().clone(),
+    );
     let call = |caller: &str, action: &str| {
         bridge.call(
             caller,
@@ -232,6 +257,197 @@ fn exercise_agent_access(
     };
     assert_eq!(call(owner, "emulator_screenshot")["isError"], false);
     assert_eq!(call(&peer, "emulator_screenshot")["isError"], true);
+    let run = |action: &str, mut args: serde_json::Value| {
+        args["sessionId"] = json!(id);
+        bridge.call(owner, "codex", action, args)
+    };
+    for action in [
+        "emulator_apps",
+        "emulator_current_app",
+        "emulator_restart_app",
+    ] {
+        let result = run(action, json!({"package":"com.example.notes"}));
+        assert_eq!(result["isError"], false, "{action}: {result}");
+        if action != "emulator_restart_app" {
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("com.example.notes")
+            );
+        }
+    }
+    let exact = json!({"selector":{"text":"Hello","resourceId":"example:id/ok","className":"android.widget.Button","description":"Confirm"}});
+    for action in [
+        "emulator_find",
+        "emulator_assert",
+        "emulator_wait_for",
+        "emulator_click",
+    ] {
+        let result = run(action, exact.clone());
+        assert_eq!(result["isError"], false, "{action}: {result}");
+        assert_eq!(run(action, json!({"selector":{}}))["isError"], true);
+        assert_eq!(
+            run(action, json!({"selector":{"typo":"Hello"}}))["isError"],
+            true
+        );
+    }
+    for selector in [
+        json!({"text":"Hello"}),
+        json!({"text":"Hello","description":"Missing"}),
+    ] {
+        assert_eq!(
+            run("emulator_click", json!({"selector":selector}))["isError"],
+            true
+        );
+    }
+    assert_eq!(
+        run(
+            "emulator_assert",
+            json!({"selector":{"text":"Hell"},"exists":false})
+        )["isError"],
+        false
+    );
+    assert_eq!(
+        run(
+            "emulator_wait_for",
+            json!({"selector":{"text":"Hello"},"timeoutMs":30001})
+        )["isError"],
+        true
+    );
+    let sdk = std::path::PathBuf::from(std::env::var_os("ANDROID_HOME").unwrap());
+    fs::write(sdk.join("delay"), b"").unwrap();
+    let late = run(
+        "emulator_wait_for",
+        json!({"selector":{"text":"Hello"},"timeoutMs":100}),
+    );
+    fs::remove_file(sdk.join("delay")).unwrap();
+    assert_eq!(late["isError"], true, "late match must not succeed: {late}");
+    let report =
+        json!({"title":"Smoke","steps":[{"name":"Login","status":"passed"}],"screenshot":true});
+    let result = run("emulator_report", report.clone());
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Login")
+    );
+    assert_eq!(result["content"][1]["mimeType"], "image/png");
+    assert_eq!(
+        run(
+            "emulator_report",
+            json!({"title":"Smoke","steps":[{"name":"Login","status":"maybe"}]})
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        run("emulator_restart_app", json!({"package":"not a package"}))["isError"],
+        true
+    );
+    for action in [
+        "emulator_apps",
+        "emulator_current_app",
+        "emulator_click",
+        "emulator_report",
+    ] {
+        let mut denied = if action == "emulator_report" {
+            report.clone()
+        } else {
+            exact.clone()
+        };
+        denied["sessionId"] = json!(id);
+        assert_eq!(bridge.call(&peer, "codex", action, denied)["isError"], true);
+    }
+    let manual = service
+        .open(worktree, Some("external"), None, false)
+        .unwrap();
+    let external_call = |caller: &str, action: &str| {
+        bridge.call(
+            caller,
+            "codex",
+            action,
+            json!({"sessionId":manual.id,"memberId":child.id}),
+        )
+    };
+    let connect =
+        |member_id: &str, on: bool| service.set_link(&manual.id, member_id, on, &team, &owners);
+    assert!(
+        service
+            .set_link(id, &child.id, true, &team, &owners)
+            .is_err()
+    );
+    assert_eq!(external_call(&peer, "emulator_screenshot")["isError"], true);
+    assert_eq!(external_call(owner, "emulator_share")["isError"], true);
+    assert!(connect("missing", true).is_err());
+    assert_eq!(connect(&child.id, true).unwrap().len(), 1);
+    assert_eq!(connect(&child.id, true).unwrap().len(), 1);
+    assert_eq!(
+        external_call(&peer, "emulator_screenshot")["isError"],
+        false
+    );
+    assert_eq!(
+        bridge.call(&peer, "codex", "emulator_apps", json!({}))["isError"],
+        false
+    );
+    assert_eq!(external_call(&peer, "emulator_close")["isError"], true);
+    assert_eq!(external_call(&peer, "emulator_share")["isError"], true);
+    assert_eq!(connect(&lead.id, true).unwrap().len(), 2);
+    assert_eq!(connect(&child.id, false).unwrap().len(), 1);
+    assert_eq!(external_call(&peer, "emulator_screenshot")["isError"], true);
+    assert_eq!(
+        external_call(owner, "emulator_screenshot")["isError"],
+        false
+    );
+    let dumping = sdk.join("dumping");
+    if dumping.exists() {
+        fs::remove_file(&dumping).unwrap();
+    }
+    fs::write(sdk.join("delay"), b"").unwrap();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| {
+            bridge.call(
+                owner,
+                "codex",
+                "emulator_click",
+                json!({"sessionId":manual.id,"selector":{"description":"Confirm"}}),
+            )
+        });
+        let start = std::time::Instant::now();
+        while !dumping.exists() && start.elapsed().as_secs() < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(dumping.exists());
+        connect(&lead.id, false).unwrap();
+        let denied = pending.join().unwrap();
+        assert_eq!(
+            denied["isError"], true,
+            "cannot click after unlink: {denied}"
+        );
+    });
+    fs::remove_file(sdk.join("delay")).unwrap();
+    connect(&lead.id, true).unwrap();
+    service.disconnect(&manual.id).unwrap();
+    assert!(service.links(worktree, &team, &owners).unwrap().is_empty());
+    service.reconnect(&manual.id).unwrap();
+    assert_eq!(external_call(owner, "emulator_screenshot")["isError"], true);
+    connect(&child.id, true).unwrap();
+    owners.remove(&peer);
+    assert_eq!(external_call(&peer, "emulator_screenshot")["isError"], true);
+    assert!(service.links(worktree, &team, &owners).unwrap().is_empty());
+    owners.set(
+        &peer,
+        PageOwner::Workspace {
+            worktree_path: worktree.into(),
+        },
+    );
+    assert_eq!(external_call(&peer, "emulator_screenshot")["isError"], true);
+    connect(&child.id, true).unwrap();
+    fs::write(sdk.join("replugged"), b"").unwrap();
+    assert_eq!(external_call(&peer, "emulator_screenshot")["isError"], true);
+    assert!(service.links(worktree, &team, &owners).unwrap().is_empty());
+    assert!(connect(&child.id, true).is_err());
+    service.stop(&manual.id).unwrap();
     assert_eq!(call(owner, "emulator_share")["isError"], false);
     assert_eq!(call(&peer, "emulator_screenshot")["isError"], false);
     assert_eq!(call(&peer, "emulator_close")["isError"], true);

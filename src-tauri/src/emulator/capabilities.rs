@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use crate::emulator::error::EmulatorError;
 use crate::emulator::process::{
-    TIMEOUT_INSTALL, TIMEOUT_LAUNCH, TIMEOUT_LOGCAT, TIMEOUT_SCREENSHOT, TIMEOUT_UI_DUMP,
-    ensure_adb_ok, ensure_adb_ok_checked, failure_detail, run_adb, run_adb_os,
+    TIMEOUT_INSTALL, TIMEOUT_LAUNCH, TIMEOUT_LOGCAT, TIMEOUT_QUERY, TIMEOUT_SCREENSHOT,
+    TIMEOUT_UI_DUMP, ensure_adb_ok, ensure_adb_ok_checked, failure_detail, run_adb, run_adb_os,
 };
 use crate::emulator::types::{
     EmulatorAccessibilityBounds, EmulatorAccessibilityNode, EmulatorLogEntry,
@@ -20,8 +20,14 @@ use crate::emulator::validation::{
 const UI_DUMP_ATTEMPTS: u32 = 3;
 const UI_DUMP_RETRY_DELAY: Duration = Duration::from_millis(200);
 const UI_DUMP_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
-const UI_DUMP_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+const UI_DUMP_CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
 const UI_DUMP_TRANSIENT_ERROR: &str = "null root node returned by uitestautomationbridge";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CurrentApp {
+    pub package: String,
+    pub activity: String,
+}
 
 /// Returns the current screen as PNG bytes.
 pub fn screenshot_png(adb: &Path, serial: &str) -> Result<Vec<u8>, EmulatorError> {
@@ -44,9 +50,17 @@ pub fn screenshot_png(adb: &Path, serial: &str) -> Result<Vec<u8>, EmulatorError
 /// Dumps the UIAutomator hierarchy to an exclusive temporary file and returns its XML.
 /// The temporary file is removed on success and on every failure path.
 pub fn dump_accessibility_xml(adb: &Path, serial: &str) -> Result<String, EmulatorError> {
+    let deadline = Instant::now() + UI_DUMP_TOTAL_TIMEOUT;
+    dump_accessibility_xml_until(adb, serial, deadline)
+}
+
+fn dump_accessibility_xml_until(
+    adb: &Path,
+    serial: &str,
+    deadline: Instant,
+) -> Result<String, EmulatorError> {
     validate_serial(serial)?;
     let dump_path = format!("/sdcard/lynx-ui-{}.xml", uuid::Uuid::new_v4().simple());
-    let deadline = Instant::now() + UI_DUMP_TOTAL_TIMEOUT;
     let result = (|| -> Result<String, EmulatorError> {
         let mut attempts = 0u32;
         loop {
@@ -117,14 +131,31 @@ pub fn dump_accessibility_xml(adb: &Path, serial: &str) -> Result<String, Emulat
         }
         Ok(text)
     })();
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let cleanup_timeout = if remaining.is_zero() {
+        UI_DUMP_CLEANUP_TIMEOUT
+    } else {
+        remaining.min(UI_DUMP_CLEANUP_TIMEOUT)
+    };
     let cleanup = format!("rm -f {dump_path}");
     let _ = run_adb(
         adb,
         &["-s", serial, "shell", cleanup.as_str()],
-        UI_DUMP_CLEANUP_TIMEOUT,
+        cleanup_timeout,
         "remove uiautomator dump",
     );
     result
+}
+
+/// Dumps and parses the UIAutomator hierarchy within `timeout`.
+pub(crate) fn dump_accessibility_tree_within(
+    adb: &Path,
+    serial: &str,
+    timeout: Duration,
+) -> Result<EmulatorAccessibilityNode, EmulatorError> {
+    let deadline = Instant::now() + timeout;
+    let xml = dump_accessibility_xml_until(adb, serial, deadline)?;
+    parse_accessibility_xml(&xml)
 }
 
 /// Dumps and parses the UIAutomator hierarchy.
@@ -305,6 +336,130 @@ pub fn launch_app(
         });
     }
     Ok(())
+}
+
+/// Lists installed Android package names from `pm list packages`.
+pub(crate) fn list_apps(adb: &Path, serial: &str) -> Result<Vec<String>, EmulatorError> {
+    validate_serial(serial)?;
+    let output = run_adb(
+        adb,
+        &["-s", serial, "shell", "pm", "list", "packages"],
+        TIMEOUT_QUERY,
+        "adb pm list packages",
+    )?;
+    ensure_adb_ok(&output, "adb pm list packages")?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut packages: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("package:"))
+        .map(str::trim)
+        .filter(|package| !package.is_empty())
+        .map(str::to_owned)
+        .collect();
+    packages.sort();
+    packages.dedup();
+    Ok(packages)
+}
+
+/// Reads the foreground app and activity from `dumpsys`.
+pub(crate) fn current_app(adb: &Path, serial: &str) -> Result<CurrentApp, EmulatorError> {
+    validate_serial(serial)?;
+    let mut last_error = None;
+    let mut saw_success = false;
+    for (args, operation) in [
+        (
+            vec!["-s", serial, "shell", "dumpsys", "activity", "activities"],
+            "adb dumpsys activity",
+        ),
+        (
+            vec!["-s", serial, "shell", "dumpsys", "window"],
+            "adb dumpsys window",
+        ),
+    ] {
+        match run_adb(adb, &args, TIMEOUT_QUERY, operation) {
+            Ok(output) => {
+                if let Err(error) = ensure_adb_ok(&output, operation) {
+                    last_error = Some(error);
+                    continue;
+                }
+                saw_success = true;
+                let text = String::from_utf8_lossy(&output.stdout);
+                if let Some(app) = parse_current_app(&text) {
+                    return Ok(app);
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if saw_success {
+        return Err(EmulatorError::Output(
+            "could not determine the current app".to_owned(),
+        ));
+    }
+    Err(last_error
+        .unwrap_or_else(|| EmulatorError::Output("could not determine the current app".to_owned())))
+}
+
+pub(crate) fn parse_current_app(text: &str) -> Option<CurrentApp> {
+    for marker in [
+        "topResumedActivity",
+        "mResumedActivity",
+        "ResumedActivity",
+        "mFocusedApp",
+        "mCurrentFocus",
+    ] {
+        for line in text.lines().filter(|line| line.contains(marker)) {
+            if let Some(app) = component_from_line(line) {
+                return Some(app);
+            }
+        }
+    }
+    None
+}
+
+fn component_from_line(line: &str) -> Option<CurrentApp> {
+    for raw in line.split_whitespace() {
+        let token = raw.trim_matches(|character: char| {
+            !(character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '/' | '$'))
+        });
+        let Some((package, activity)) = token.split_once('/') else {
+            continue;
+        };
+        if package.is_empty()
+            || activity.is_empty()
+            || !package
+                .chars()
+                .next()
+                .is_some_and(|character| character.is_ascii_alphabetic())
+            || !package.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_')
+            })
+            || !activity.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '$')
+            })
+        {
+            continue;
+        }
+        return Some(CurrentApp {
+            package: package.to_owned(),
+            activity: activity.to_owned(),
+        });
+    }
+    None
+}
+
+/// Force-stops and relaunches a validated package without clearing its data.
+pub(crate) fn restart_app(adb: &Path, serial: &str, package: &str) -> Result<(), EmulatorError> {
+    validate_serial(serial)?;
+    validate_package(package)?;
+    let output = run_adb(
+        adb,
+        &["-s", serial, "shell", "am", "force-stop", package],
+        TIMEOUT_LAUNCH,
+        "adb am force-stop",
+    )?;
+    ensure_adb_ok_checked(&output, "adb am force-stop", true)?;
+    launch_app(adb, serial, package, None)
 }
 
 /// Reads a bounded logcat dump: 1..=5000 lines (default 200) and at most 16 validated filters.

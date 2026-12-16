@@ -10020,6 +10020,106 @@ await session("?mock=full", 1400, 860, async (p) => {
   await dialog.waitFor({ state: "hidden", timeout: 2000 });
 });
 
+await session("?mock=full", 1500, 900, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.getByRole("button", { name: "Add emulator", exact: true }).click();
+  const dialog = p.getByRole("dialog", { name: "Add Android emulator" });
+  await dialog
+    .getByRole("button", { name: /Pixel 8/ })
+    .dblclick({ timeout: 5000 });
+  const device = p.locator("[data-emulator-node-shell]");
+  await device.locator("canvas").waitFor({ timeout: 5000 });
+  await p.evaluate(async () => {
+    const { useTeamStore } = await import("/src/team/team-store.ts");
+    const { useTerminalStore } =
+      await import("/src/terminal/terminal-store.ts");
+    const agent = useTeamStore.getState().members.find((m) => m.id === "lead");
+    const id = "android-live-lead";
+    useTerminalStore.setState((state) => ({
+      sessions: [
+        ...state.sessions,
+        {
+          id,
+          worktreePath: agent.worktree,
+          command: "claude",
+          shell: "sh",
+          running: true,
+          hibernated: false,
+          exitCode: null,
+          startedAt: 1,
+          harness: "claude",
+          agentStatus: "idle",
+          restorable: false,
+          title: null,
+        },
+      ],
+    }));
+    useTeamStore.setState((state) => ({
+      members: state.members.map((m) =>
+        m === agent ? { ...m, sessionId: id } : m,
+      ),
+    }));
+  });
+  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
+  await untilStill(p);
+  const from = device.locator('[data-emulator-handle="left"]');
+  const to = p.locator('[data-owner="lead"] [data-handle="right"]');
+  const badge = device.locator('[data-emulator-linked-member="lead"]');
+  const drag = async (source, target) => {
+    const a = await source.boundingBox();
+    const b = await target.boundingBox();
+    await p.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 15 });
+    await p.mouse.up();
+  };
+  await device.hover();
+  await drag(from, to);
+  await badge.waitFor({ timeout: 4000 });
+  check("Android canvas link connects the live agent", await badge.isVisible());
+  await device.getByRole("button", { name: "Disconnect emulator" }).click();
+  await badge.waitFor({ state: "detached", timeout: 4000 });
+  await device.getByRole("button", { name: "Reconnect" }).click();
+  await device.locator("canvas").waitFor({ timeout: 4000 });
+  check(
+    "Android reconnect does not restore access",
+    (await badge.count()) === 0,
+  );
+  await untilStill(p);
+  await p.locator('[data-owner="lead"]').hover();
+  await drag(to, from);
+  await badge.waitFor({ timeout: 4000 });
+  check(
+    "Android canvas link works from the agent too",
+    await badge.isVisible(),
+  );
+  await untilStill(p);
+  const edgePoint = await p.evaluate(() => {
+    const surface = document.querySelector(
+      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
+    );
+    const cy = surface._cyreg.cy;
+    const edge = cy.edges('[kind = "emulator"]');
+    if (edge.length !== 1) throw new Error("Expected one Android link");
+    const start = edge.renderedSourceEndpoint();
+    const end = edge.renderedTargetEndpoint();
+    const box = surface.getBoundingClientRect();
+    for (const t of [0.5, 0.25, 0.75, 0.1, 0.9]) {
+      const x = box.left + start.x + (end.x - start.x) * t;
+      const y = box.top + start.y + (end.y - start.y) * t;
+      if (surface.contains(document.elementFromPoint(x, y))) return { x, y };
+    }
+    throw new Error("No visible point on Android link");
+  });
+  await p.mouse.click(edgePoint.x, edgePoint.y);
+  await p.keyboard.press("Delete");
+  await badge.waitFor({ state: "detached", timeout: 4000 });
+  check(
+    "Delete revokes the selected Android canvas link and keeps the device open",
+    await device.isVisible(),
+  );
+});
+
 await runQueuedSessions();
 console.log(results.join("\n"));
 await browser.close();

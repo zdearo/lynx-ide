@@ -312,6 +312,7 @@ pub fn run() {
 
             // The manager records each session's owner; the browser tools read it.
             let owners = browser::SessionOwners::default();
+            app.manage(owners.clone());
 
             // Agents reach the browser through the same listener their hooks use.
             let hub_home = lynx_home(app.path().home_dir()?);

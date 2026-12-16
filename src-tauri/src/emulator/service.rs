@@ -7,18 +7,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::browser::{PageOwner, SessionOwners};
 use crate::emulator::capabilities;
 use crate::emulator::device::{self, AdbDeviceRow, ManagedProcess};
 use crate::emulator::discovery::{self, AndroidSdkPaths};
 use crate::emulator::error::EmulatorError;
 use crate::emulator::input as adb_input;
 use crate::emulator::input::ScreenSize;
+use crate::emulator::links::{self, LinkRecord, LinkRegistry};
+use crate::emulator::process;
 use crate::emulator::stream::Stream;
 use crate::emulator::types::{
-    EmulatorAccessibilityNode, EmulatorDevice, EmulatorDeviceState, EmulatorInput,
+    EmulatorAccessibilityNode, EmulatorDevice, EmulatorDeviceState, EmulatorInput, EmulatorLink,
     EmulatorLogEntry, EmulatorSession, EmulatorSessionState, EmulatorStopResult,
     EmulatorTouchPhase, EmulatorTouchPoint,
 };
+use crate::team::team_model::{TeamMember, TeamMemberKind};
+use crate::team::team_service::TeamService;
 
 /// The caller-visible origin of one emulator session, used by the CLI tool bridge for scoping.
 #[derive(Debug, Clone)]
@@ -51,6 +56,8 @@ struct State {
     gestures: HashMap<String, Option<adb_input::GestureState>>,
     /// Active gesture route per session: once chosen, the gesture keeps it until End.
     touch_routes: HashMap<String, TouchRoute>,
+    /// Manual Team canvas links between a live agent member session and an emulator session.
+    links: LinkRegistry,
 }
 
 #[derive(Clone)]
@@ -60,6 +67,8 @@ struct SessionRecord {
     owner_session: Option<String>,
     avd_name: Option<String>,
     is_emulator: bool,
+    /// adb's transport id for the connection this session opened or reattached on.
+    transport_id: Option<String>,
 }
 
 struct DeviceHandle {
@@ -166,6 +175,7 @@ impl EmulatorService {
                 managed: HashMap::new(),
                 gestures: HashMap::new(),
                 touch_routes: HashMap::new(),
+                links: LinkRegistry::new(),
             }),
             gates: Mutex::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
@@ -330,11 +340,14 @@ impl EmulatorService {
             managed,
             title: None,
         };
+        let transport_id = current_device_connection(&handle.serial)?
+            .and_then(|connection| connection.transport_id);
         let record = SessionRecord {
             session: session.clone(),
             owner_session: owner_session.map(str::to_owned),
             avd_name: handle.avd_name.clone(),
             is_emulator: handle.is_emulator,
+            transport_id,
         };
         let duplicate = {
             let mut state = self.lock_state();
@@ -432,6 +445,7 @@ impl EmulatorService {
             }
             state.gestures.remove(session_id);
             state.touch_routes.remove(session_id);
+            state.links.remove_session(session_id);
             let handle = state.devices.get(&serial).cloned();
             let still_attached = state.sessions.values().any(|candidate| {
                 candidate.session.id != session_id
@@ -686,6 +700,7 @@ impl EmulatorService {
                         state.sessions.remove(id);
                         state.gestures.remove(id);
                         state.touch_routes.remove(id);
+                        state.links.remove_session(id);
                         removed_sessions.push(id.clone());
                     }
                     state.devices.remove(&serial)
@@ -711,6 +726,7 @@ impl EmulatorService {
                 let removed = state.sessions.remove(session_id);
                 state.gestures.remove(session_id);
                 state.touch_routes.remove(session_id);
+                state.links.remove_session(session_id);
                 if removed.is_some() {
                     removed_sessions.push(session_id.to_owned());
                 }
@@ -801,6 +817,258 @@ impl EmulatorService {
         })
     }
 
+    /// The manual canvas links for one local worktree, pruning links whose agent session,
+    /// emulator session or adb device connection is no longer current.
+    pub fn links(
+        &self,
+        worktree_path: &str,
+        team: &TeamService,
+        owners: &SessionOwners,
+    ) -> Result<Vec<EmulatorLink>, EmulatorError> {
+        Self::ensure_supported()?;
+        links::validate_local_worktree(worktree_path)?;
+        let members = team.members().map_err(|error| {
+            EmulatorError::NotAllowed(format!("could not read the Team: {error}"))
+        })?;
+        let in_worktree = {
+            let state = self.lock_state();
+            let mut local = Vec::new();
+            for record in state.links.records() {
+                if links::same_worktree(&record.worktree_path, worktree_path) {
+                    local.push((
+                        record.clone(),
+                        state.sessions.get(&record.session_id).cloned(),
+                    ));
+                }
+            }
+            local
+        };
+        let original_local: Vec<LinkRecord> = in_worktree
+            .iter()
+            .map(|(record, _)| record.clone())
+            .collect();
+        let mut kept_local = Vec::new();
+        let mut connections: HashMap<String, Option<DeviceConnection>> = HashMap::new();
+        for (record, session) in in_worktree {
+            let Some(session) = session else {
+                continue;
+            };
+            if !link_session_matches(&session, &record, worktree_path)
+                || !link_member_matches(&members, owners, &record, worktree_path)
+            {
+                continue;
+            }
+            let connection = connections
+                .entry(record.device_id.clone())
+                .or_insert_with(|| current_device_connection(&record.device_id).ok().flatten());
+            let Some(connection) = connection.as_ref() else {
+                continue;
+            };
+            if connection.transport_id != record.transport_id {
+                continue;
+            }
+            kept_local.push(record);
+        }
+        let mut state = self.lock_state();
+        let current = state.links.records().to_vec();
+        let mut rebuilt = Vec::with_capacity(current.len());
+        for record in current {
+            if links::same_worktree(&record.worktree_path, worktree_path)
+                && original_local.iter().any(|original| original == &record)
+                && !kept_local.iter().any(|kept| kept == &record)
+            {
+                continue;
+            }
+            rebuilt.push(record);
+        }
+        let mut public: Vec<EmulatorLink> = rebuilt
+            .iter()
+            .filter(|record| links::same_worktree(&record.worktree_path, worktree_path))
+            .map(LinkRecord::public)
+            .collect();
+        public.sort_by(|left, right| {
+            left.session_id
+                .cmp(&right.session_id)
+                .then_with(|| left.member_id.cmp(&right.member_id))
+        });
+        state.links.replace(rebuilt);
+        Ok(public)
+    }
+
+    /// Adds or removes one manual canvas edge. Only the person's own device sessions (without an
+    /// agent owner) can be linked; agent-started AVDs keep the legacy Team share. The link is bound
+    /// to the member's current live session, the emulator session id and the adb connection.
+    pub fn set_link(
+        &self,
+        session_id: &str,
+        member_id: &str,
+        connected: bool,
+        team: &TeamService,
+        owners: &SessionOwners,
+    ) -> Result<Vec<EmulatorLink>, EmulatorError> {
+        Self::ensure_supported()?;
+        let session_id = session_id.trim();
+        let member_id = member_id.trim();
+        if session_id.is_empty() {
+            return Err(EmulatorError::InvalidArgument(
+                "session id cannot be empty".to_owned(),
+            ));
+        }
+        if member_id.is_empty() {
+            return Err(EmulatorError::InvalidArgument(
+                "member id cannot be empty".to_owned(),
+            ));
+        }
+        let origin = self.session_origin(session_id)?;
+        let worktree_path = origin.session.worktree_path.clone();
+        links::validate_local_worktree(&worktree_path)?;
+        if connected && origin.owner_session.is_some() {
+            return Err(EmulatorError::NotAllowed(
+                "manual emulator links apply only to the person's devices; use the Team share for an agent-started AVD"
+                    .to_owned(),
+            ));
+        }
+        let members = team.members().map_err(|error| {
+            EmulatorError::NotAllowed(format!("could not read the Team: {error}"))
+        })?;
+        let (member, member_session) =
+            links::eligible_live_member(&members, owners, &worktree_path, member_id)?;
+        if connected {
+            let record = {
+                let state = self.lock_state();
+                state
+                    .sessions
+                    .get(session_id)
+                    .cloned()
+                    .ok_or_else(|| EmulatorError::SessionNotFound(session_id.to_owned()))?
+            };
+            if record.owner_session.is_some() {
+                return Err(EmulatorError::NotAllowed(
+                    "manual emulator links apply only to the person's devices; use the Team share for an agent-started AVD"
+                        .to_owned(),
+                ));
+            }
+            if !matches!(
+                record.session.state,
+                EmulatorSessionState::Connected | EmulatorSessionState::Suspended
+            ) {
+                return Err(EmulatorError::NotAllowed(format!(
+                    "emulator session {session_id} is not connected"
+                )));
+            }
+            let connection = current_device_connection(&record.session.device_id)?
+                .ok_or_else(|| {
+                    EmulatorError::NotAllowed(format!(
+                        "device {} is no longer connected to adb; reconnect it and link again on the canvas",
+                        record.session.device_id
+                    ))
+                })?;
+            if connection.transport_id != record.transport_id {
+                return Err(EmulatorError::NotAllowed(format!(
+                    "device {} changed since this session opened; reconnect the session on the canvas before linking it",
+                    record.session.device_id
+                )));
+            }
+            {
+                let mut state = self.lock_state();
+                let Some(current) = state.sessions.get(session_id).cloned() else {
+                    return Err(EmulatorError::SessionNotFound(session_id.to_owned()));
+                };
+                if current.owner_session.is_some()
+                    || !session_record_identity_matches(&record, &current)
+                    || !matches!(
+                        current.session.state,
+                        EmulatorSessionState::Connected | EmulatorSessionState::Suspended
+                    )
+                {
+                    return Err(EmulatorError::NotAllowed(format!(
+                        "emulator session {session_id} changed while linking; try again"
+                    )));
+                }
+                state.links.set(LinkRecord {
+                    session_id: session_id.to_owned(),
+                    member_id: member.id.clone(),
+                    member_session_id: member_session,
+                    worktree_path: current.session.worktree_path.clone(),
+                    device_id: current.session.device_id.clone(),
+                    device_name: current.session.device_name.clone(),
+                    avd_name: current.avd_name.clone(),
+                    managed: current.session.managed,
+                    transport_id: connection.transport_id,
+                });
+            }
+        } else {
+            let mut state = self.lock_state();
+            state.links.remove(session_id, &member.id);
+        }
+        self.links(&worktree_path, team, owners)
+    }
+
+    /// Whether a manual link grants this exact member session Use access right now. Invalid links
+    /// and connections whose adb transport changed are dropped as soon as they are checked.
+    pub(crate) fn link_allows(
+        &self,
+        session_id: &str,
+        member_id: &str,
+        member_session_id: &str,
+    ) -> bool {
+        let record = {
+            let mut state = self.lock_state();
+            let Some(record) = state
+                .links
+                .records()
+                .iter()
+                .find(|record| record.session_id == session_id && record.member_id == member_id)
+                .cloned()
+            else {
+                return false;
+            };
+            let valid = record.member_session_id == member_session_id
+                && state.sessions.get(session_id).is_some_and(|session| {
+                    link_session_matches(session, &record, &session.session.worktree_path)
+                });
+            if !valid {
+                state.links.remove(session_id, member_id);
+                return false;
+            }
+            record
+        };
+        let Some(connection) = current_device_connection(&record.device_id).ok().flatten() else {
+            let mut state = self.lock_state();
+            if state
+                .links
+                .records()
+                .iter()
+                .any(|current| current == &record)
+            {
+                state.links.remove(session_id, member_id);
+            }
+            return false;
+        };
+        if connection.transport_id != record.transport_id {
+            let mut state = self.lock_state();
+            if state
+                .links
+                .records()
+                .iter()
+                .any(|current| current == &record)
+            {
+                state.links.remove(session_id, member_id);
+            }
+            return false;
+        }
+        let state = self.lock_state();
+        state
+            .links
+            .records()
+            .iter()
+            .any(|current| current == &record)
+            && state.sessions.get(session_id).is_some_and(|session| {
+                record.member_session_id == member_session_id
+                    && link_session_matches(session, &record, &session.session.worktree_path)
+            })
+    }
+
     /// Closes only `session_id`. An emulator Lynx started for this worktree is shut down when no
     /// other attached session is using it; an external or shared device keeps running.
     pub fn close_session(&self, session_id: &str) -> Result<EmulatorStopResult, EmulatorError> {
@@ -813,6 +1081,7 @@ impl EmulatorService {
             state.sessions.remove(session_id);
             state.gestures.remove(session_id);
             state.touch_routes.remove(session_id);
+            state.links.remove_session(session_id);
             let serial = record.session.device_id.clone();
             let remaining_attached = state.sessions.values().any(|candidate| {
                 candidate.session.device_id == serial && is_attached_state(candidate.session.state)
@@ -865,6 +1134,7 @@ impl EmulatorService {
             state.sessions.clear();
             state.gestures.clear();
             state.touch_routes.clear();
+            state.links.clear();
             let devices = state
                 .devices
                 .drain()
@@ -981,6 +1251,14 @@ impl EmulatorService {
             }
             None
         };
+        let transport_id = current_device_connection(&row.serial)?
+            .ok_or_else(|| {
+                EmulatorError::DeviceNotFound(format!(
+                    "{} is no longer connected to adb",
+                    row.serial
+                ))
+            })?
+            .transport_id;
         self.reap_managed_mismatched(&row.serial, avd_name.as_deref(), row.is_emulator);
         let resolved = ResolvedTarget {
             serial: row.serial.clone(),
@@ -994,6 +1272,13 @@ impl EmulatorService {
         let rotation = adb_input::read_device_rotation(&sdk.adb, &row.serial)
             .unwrap_or_else(|| handle.current_rotation());
         handle.set_rotation(rotation);
+        let previous_managed = record.session.managed;
+        let previous_avd = record.avd_name.clone();
+        let previous_device = (
+            record.session.device_id.clone(),
+            record.session.device_name.clone(),
+        );
+        let previous_transport = record.transport_id.clone();
         let mut updated = record.session;
         updated.state = if visible {
             EmulatorSessionState::Connected
@@ -1015,7 +1300,7 @@ impl EmulatorService {
             let mut state = self.lock_state();
             let linked_serial = updated.device_id.clone();
             let linked_rotation = updated.rotation;
-            {
+            let current_avd = {
                 let Some(record) = state.sessions.get_mut(session_id) else {
                     return Err(EmulatorError::SessionNotFound(session_id.to_owned()));
                 };
@@ -1023,6 +1308,15 @@ impl EmulatorService {
                 if record.avd_name.is_none() {
                     record.avd_name = avd_name;
                 }
+                record.transport_id = transport_id.clone();
+                record.avd_name.clone()
+            };
+            if updated.managed != previous_managed
+                || current_avd != previous_avd
+                || transport_id != previous_transport
+                || (updated.device_id.clone(), updated.device_name.clone()) != previous_device
+            {
+                state.links.remove_session(session_id);
             }
             for linked in state.sessions.values_mut() {
                 if linked.session.device_id == linked_serial {
@@ -1040,6 +1334,7 @@ impl EmulatorService {
             record.session.state = EmulatorSessionState::Error;
             record.session.error = Some(error.to_string());
         }
+        state.links.remove_session(session_id);
     }
 
     fn ensure_input_allowed(&self, session_id: &str) -> Result<(), EmulatorError> {
@@ -1095,7 +1390,7 @@ impl EmulatorService {
         }
     }
 
-    fn session_adb(&self, session_id: &str) -> Result<(PathBuf, String), EmulatorError> {
+    pub(crate) fn session_adb(&self, session_id: &str) -> Result<(PathBuf, String), EmulatorError> {
         let (serial, _) = self.active_session_serial_and_rotation(session_id)?;
         let sdk = discovery::discover_sdk().ok_or(EmulatorError::SdkMissing)?;
         Ok((sdk.adb, serial))
@@ -1536,6 +1831,112 @@ fn prune_managed_state(
         }
     }
     removed
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeviceConnection {
+    transport_id: Option<String>,
+}
+
+fn current_device_connection(serial: &str) -> Result<Option<DeviceConnection>, EmulatorError> {
+    let sdk = discovery::discover_sdk().ok_or(EmulatorError::SdkMissing)?;
+    let output = process::run_adb(
+        &sdk.adb,
+        &["devices", "-l"],
+        process::TIMEOUT_QUERY,
+        "adb devices",
+    )?;
+    process::ensure_adb_ok(&output, "adb devices")?;
+    Ok(parse_device_connection(
+        &String::from_utf8_lossy(&output.stdout),
+        serial,
+    ))
+}
+
+fn parse_device_connection(stdout: &str, serial: &str) -> Option<DeviceConnection> {
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line == "List of devices attached" || line.starts_with('*') {
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.first().copied() != Some(serial) {
+            continue;
+        }
+        let state = match (tokens.get(1), tokens.get(2)) {
+            (Some(first), Some(second)) if *first == "no" && *second == "permissions" => {
+                "no permissions"
+            }
+            (Some(first), _) => *first,
+            _ => "unknown",
+        };
+        if state != "device" {
+            return None;
+        }
+        let transport_id = tokens.iter().skip(2).find_map(|token| {
+            token
+                .strip_prefix("transport_id:")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+        return Some(DeviceConnection { transport_id });
+    }
+    None
+}
+
+fn link_session_matches(session: &SessionRecord, record: &LinkRecord, worktree_path: &str) -> bool {
+    session.owner_session.is_none()
+        && matches!(
+            session.session.state,
+            EmulatorSessionState::Connected | EmulatorSessionState::Suspended
+        )
+        && links::same_worktree(&record.worktree_path, worktree_path)
+        && links::same_worktree(&session.session.worktree_path, worktree_path)
+        && record.device_id == session.session.device_id
+        && record.device_name == session.session.device_name
+        && record.avd_name == session.avd_name
+        && record.managed == session.session.managed
+        && record.transport_id == session.transport_id
+}
+
+fn link_member_matches(
+    members: &[TeamMember],
+    owners: &SessionOwners,
+    record: &LinkRecord,
+    worktree_path: &str,
+) -> bool {
+    let Some(member) = members.iter().find(|member| member.id == record.member_id) else {
+        return false;
+    };
+    if member.kind != TeamMemberKind::Agent
+        || member.harness.is_none()
+        || !links::same_worktree(&member.worktree, worktree_path)
+        || member.session_id.as_deref().map(str::trim) != Some(record.member_session_id.as_str())
+    {
+        return false;
+    }
+    let member_session = record.member_session_id.as_str();
+    if member_session.is_empty()
+        || member_session.starts_with("bot:")
+        || member_session.starts_with("channel:")
+    {
+        return false;
+    }
+    matches!(
+        owners.get(member_session),
+        Some(PageOwner::Workspace { worktree_path: owner })
+            if links::same_worktree(&owner, worktree_path)
+    )
+}
+
+fn session_record_identity_matches(first: &SessionRecord, second: &SessionRecord) -> bool {
+    first.owner_session == second.owner_session
+        && first.avd_name == second.avd_name
+        && first.session.worktree_path == second.session.worktree_path
+        && first.session.device_id == second.session.device_id
+        && first.session.device_name == second.session.device_name
+        && first.session.managed == second.session.managed
+        && first.transport_id == second.transport_id
 }
 
 impl Default for EmulatorService {

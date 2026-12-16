@@ -16,7 +16,7 @@ use crate::agents::hook_hub::ToolHandler;
 use crate::bots::conversation_key::SessionKey;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::emulator::commands::{
-    EmulatorDevicesChanged, EmulatorSessionChanged, EmulatorSessionRemoved,
+    EmulatorDevicesChanged, EmulatorLinksChanged, EmulatorSessionChanged, EmulatorSessionRemoved,
 };
 use crate::emulator::error::EmulatorError;
 use crate::emulator::service::{EmulatorService, EmulatorSessionOrigin};
@@ -24,8 +24,10 @@ use crate::emulator::types::{
     EmulatorButton, EmulatorInput, EmulatorSession, EmulatorSessionState,
 };
 use crate::files::path_inside_worktree::resolve_inside;
-use crate::team::team_model::TeamMember;
+use crate::team::team_model::{TeamMember, TeamMemberKind};
 use crate::team::team_service::TeamService;
+
+mod automation;
 
 #[derive(Clone)]
 struct SessionGrant {
@@ -156,7 +158,9 @@ impl<R: Runtime> EmulatorToolBridge<R> {
             .members()
             .map_err(|error| format!("could not read the Team: {error}"))?;
         Ok(members.into_iter().find(|member| {
-            member.session_id.as_deref() == Some(session)
+            member.kind == TeamMemberKind::Agent
+                && member.harness.is_some()
+                && member.session_id.as_deref() == Some(session)
                 && same_worktree(&member.worktree, worktree)
         }))
     }
@@ -164,12 +168,12 @@ impl<R: Runtime> EmulatorToolBridge<R> {
     fn no_access_message(&self, origin: &EmulatorSessionOrigin) -> String {
         if origin.owner_session.is_none() {
             format!(
-                "emulator session {} was opened by the user and is not shared with this session",
+                "emulator session {} is not connected to this agent on the canvas; connect this agent to the device on the canvas to allow it",
                 origin.session.id
             )
         } else {
             format!(
-                "this session does not have access to emulator session {}; it belongs to another agent session",
+                "this session does not have access to emulator session {}; connect this agent to the device on the canvas or ask its Team for a share",
                 origin.session.id
             )
         }
@@ -195,15 +199,15 @@ impl<R: Runtime> EmulatorToolBridge<R> {
             return Err("that emulator session belongs to another worktree".to_owned());
         }
         // A session reattached to an AVD that now belongs to someone else (or to an external
-        // device) loses managed. Agents never act on it until it is authorized again.
-        if !origin.session.managed {
-            return Err(format!(
-                "emulator session {} is not managed by Lynx for this worktree; agents may only control an AVD they started or an explicitly shared managed session",
-                origin.session.id
-            ));
-        }
+        // device) loses managed. The owning session and manual links are judged below.
         let owned = origin.owner_session.as_deref() == Some(caller.session.as_str());
         if owned {
+            if !origin.session.managed {
+                return Err(format!(
+                    "emulator session {} is not managed by Lynx for this worktree; start an AVD from this session or connect this agent to the device on the canvas.",
+                    origin.session.id
+                ));
+            }
             return Ok(AuthorizedSession {
                 origin,
                 owned: true,
@@ -225,6 +229,21 @@ impl<R: Runtime> EmulatorToolBridge<R> {
         let Some(member) = self.member_for_session(&caller.session, &caller.worktree)? else {
             return Err(self.no_access_message(&origin));
         };
+        if self
+            .service
+            .link_allows(&origin.session.id, &member.id, &caller.session)
+        {
+            return Ok(AuthorizedSession {
+                origin,
+                owned: false,
+            });
+        }
+        if !origin.session.managed {
+            return Err(format!(
+                "emulator session {} is not managed by Lynx for this worktree; connect this agent to the device on the canvas to allow it.",
+                origin.session.id
+            ));
+        }
         if let Some(owner_session) = origin.owner_session.as_deref() {
             let owner_active = matches!(
                 self.owners.get(owner_session),
@@ -295,7 +314,7 @@ impl<R: Runtime> EmulatorToolBridge<R> {
     }
 
     fn default_session_id(&self, caller: &CallerContext) -> Result<String, String> {
-        let mut candidates = Vec::new();
+        let mut owned = Vec::new();
         for session in self.service.sessions(None) {
             let Ok(origin) = self.service.session_origin(&session.id) else {
                 continue;
@@ -303,18 +322,45 @@ impl<R: Runtime> EmulatorToolBridge<R> {
             if origin.owner_session.as_deref() == Some(caller.session.as_str())
                 && same_worktree(&origin.session.worktree_path, &caller.worktree)
             {
-                candidates.push(origin);
+                owned.push(origin);
             }
         }
-        candidates
+        if let Some(origin) = owned
             .iter()
             .find(|origin| is_usable_state(origin.session.state))
-            .or_else(|| candidates.first())
-            .map(|origin| origin.session.id.clone())
-            .ok_or_else(|| {
-                "no emulator session for this worktree; call emulator_open first or pass a sessionId from emulator_list"
-                    .to_owned()
-            })
+            .or_else(|| owned.first())
+        {
+            return Ok(origin.session.id.clone());
+        }
+        let mut accessible = Vec::new();
+        for session in self.service.sessions(None) {
+            let Ok(origin) = self.service.session_origin(&session.id) else {
+                continue;
+            };
+            if !same_worktree(&origin.session.worktree_path, &caller.worktree) {
+                continue;
+            }
+            if origin.owner_session.as_deref() == Some(caller.session.as_str()) {
+                continue;
+            }
+            if self
+                .authorize_session(caller, &origin.session.id, SessionAction::Use)
+                .is_ok()
+            {
+                accessible.push(origin.session.id);
+            }
+        }
+        match accessible.len() {
+            0 => Err(
+                "no emulator session for this worktree; call emulator_open first, connect this agent to a device on the canvas, or pass a sessionId from emulator_list"
+                    .to_owned(),
+            ),
+            1 => Ok(accessible.remove(0)),
+            _ => Err(
+                "more than one emulator session is available; pass a sessionId from emulator_list"
+                    .to_owned(),
+            ),
+        }
     }
 
     fn with_action<T>(
@@ -423,7 +469,7 @@ impl<R: Runtime> EmulatorToolBridge<R> {
             }
             if !current.session.managed {
                 return Err(
-                    "this emulator was not started by Lynx for this worktree; agents can only use their own AVD or an explicitly shared session"
+                    "this emulator was not started by Lynx for this worktree; agents can only use their own AVD or a device connected to them on the canvas"
                         .to_owned(),
                 );
             }
@@ -537,7 +583,7 @@ impl<R: Runtime> EmulatorToolBridge<R> {
                 ));
             }
             return Err(format!(
-                "device {} is a physical Android device; the CLI does not allow external or physical devices, even when attached to the canvas; use an AVD instead",
+                "device {} is a physical Android device; link it to this agent on the canvas and use its sessionId from emulator_list instead of opening it by name",
                 device.id
             ));
         }
@@ -838,6 +884,7 @@ impl<R: Runtime> EmulatorToolBridge<R> {
             self.emit_removed(removed);
         }
         self.emit_devices(&worktree);
+        self.emit_links(&worktree);
         let mut text = format!("Closed emulator session {id}.");
         if result.shutdown {
             text.push_str(" Lynx shut down the emulator.");
@@ -933,6 +980,13 @@ impl<R: Runtime> EmulatorToolBridge<R> {
         }
         .emit(&self.app);
     }
+
+    fn emit_links(&self, worktree_path: &str) {
+        let _ = EmulatorLinksChanged {
+            worktree_path: worktree_path.to_owned(),
+        }
+        .emit(&self.app);
+    }
 }
 
 impl<R: Runtime> ToolHandler for EmulatorToolBridge<R> {
@@ -952,7 +1006,7 @@ impl<R: Runtime> ToolHandler for EmulatorToolBridge<R> {
             tools::CLOSE => self.close(session_id, &arguments),
             tools::SHARE => self.share(session_id, &arguments),
             tools::REVOKE => self.revoke(session_id, &arguments),
-            other => Err(format!("unknown emulator tool {other}")),
+            other => self.automation(session_id, other, &arguments),
         };
         match outcome {
             Ok(Reply::Text(text)) => mcp_text(&text, false),

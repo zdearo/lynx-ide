@@ -164,10 +164,7 @@ impl ChildHandle {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let child = guard.as_mut()?;
-        match child.try_wait() {
-            Ok(status) => status,
-            Err(_) => None,
-        }
+        child.try_wait().unwrap_or_default()
     }
 
     fn terminate(&self) {

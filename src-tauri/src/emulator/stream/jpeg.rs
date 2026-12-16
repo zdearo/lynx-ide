@@ -175,15 +175,7 @@ pub(super) fn dimensions(frame: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn find_soi(buffer: &[u8]) -> Option<usize> {
-    if buffer.len() < 2 {
-        return None;
-    }
-    for index in 0..buffer.len() - 1 {
-        if buffer[index] == 0xFF && buffer[index + 1] == 0xD8 {
-            return Some(index);
-        }
-    }
-    None
+    buffer.windows(2).position(|bytes| bytes == [0xFF, 0xD8])
 }
 
 fn parse_header(buffer: &[u8], start: usize) -> ParseStep {

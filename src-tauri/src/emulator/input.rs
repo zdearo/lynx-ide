@@ -295,10 +295,8 @@ fn send_tap(
 fn send_swipe(
     adb: &Path,
     serial: &str,
-    from_x: f64,
-    from_y: f64,
-    to_x: f64,
-    to_y: f64,
+    (from_x, from_y): (f64, f64),
+    (to_x, to_y): (f64, f64),
     duration_ms: Option<u32>,
     cache: &Mutex<Option<ScreenSize>>,
     rotation: u32,
@@ -324,10 +322,8 @@ fn send_swipe(
 fn send_scroll(
     adb: &Path,
     serial: &str,
-    x: f64,
-    y: f64,
-    delta_x: Option<f64>,
-    delta_y: Option<f64>,
+    (x, y): (f64, f64),
+    (delta_x, delta_y): (Option<f64>, Option<f64>),
     cache: &Mutex<Option<ScreenSize>>,
     rotation: u32,
 ) -> Result<(), EmulatorError> {
@@ -345,7 +341,15 @@ fn send_scroll(
     }
     let end_x = (x - dx).clamp(0.0, 1.0);
     let end_y = (y - dy).clamp(0.0, 1.0);
-    send_swipe(adb, serial, x, y, end_x, end_y, Some(250), cache, rotation)
+    send_swipe(
+        adb,
+        serial,
+        (x, y),
+        (end_x, end_y),
+        Some(250),
+        cache,
+        rotation,
+    )
 }
 
 fn validate_text(text: &str) -> Result<(), EmulatorError> {
@@ -540,16 +544,26 @@ fn digit_keycode(byte: u8) -> Result<u32, EmulatorError> {
     }
 }
 
+struct KeyModifiers {
+    shift: bool,
+    control: bool,
+    alt: bool,
+    meta: bool,
+}
+
 fn send_key(
     adb: &Path,
     serial: &str,
     key: &str,
     code: Option<&str>,
-    shift: bool,
-    control: bool,
-    alt: bool,
-    meta: bool,
+    modifiers: KeyModifiers,
 ) -> Result<(), EmulatorError> {
+    let KeyModifiers {
+        shift,
+        control,
+        alt,
+        meta,
+    } = modifiers;
     let keycode = keycode_for_key(key).or_else(|first| match code {
         Some(code) if !code.trim().is_empty() => keycode_for_key(code).map_err(|_| first),
         _ => Err(first),
@@ -724,10 +738,8 @@ pub(crate) fn send(
         } => send_swipe(
             adb,
             serial,
-            *from_x,
-            *from_y,
-            *to_x,
-            *to_y,
+            (*from_x, *from_y),
+            (*to_x, *to_y),
             *duration_ms,
             cache,
             rotation,
@@ -737,7 +749,7 @@ pub(crate) fn send(
             y,
             delta_x,
             delta_y,
-        } => send_scroll(adb, serial, *x, *y, *delta_x, *delta_y, cache, rotation),
+        } => send_scroll(adb, serial, (*x, *y), (*delta_x, *delta_y), cache, rotation),
         EmulatorInput::Text { text } => send_text(adb, serial, text),
         EmulatorInput::Key {
             key,
@@ -751,10 +763,12 @@ pub(crate) fn send(
             serial,
             key,
             code.as_deref(),
-            shift.unwrap_or(false),
-            control.unwrap_or(false),
-            alt.unwrap_or(false),
-            meta.unwrap_or(false),
+            KeyModifiers {
+                shift: shift.unwrap_or(false),
+                control: control.unwrap_or(false),
+                alt: alt.unwrap_or(false),
+                meta: meta.unwrap_or(false),
+            },
         ),
         EmulatorInput::Button { button } => send_button(adb, serial, *button),
         EmulatorInput::Rotate { rotation } => rotate(adb, serial, *rotation, cache),
@@ -779,10 +793,8 @@ pub(crate) fn send_gesture_command(
         } => send_swipe(
             adb,
             serial,
-            *from_x,
-            *from_y,
-            *to_x,
-            *to_y,
+            (*from_x, *from_y),
+            (*to_x, *to_y),
             Some(*duration_ms),
             cache,
             rotation,

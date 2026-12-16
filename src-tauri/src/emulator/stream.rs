@@ -109,15 +109,9 @@ fn worker_loop(shared: Arc<Shared>, adb: PathBuf, serial: String) {
         if !shared.wait_for_active() {
             return;
         }
-        let outcome = match tools.as_ref() {
-            Some(active_tools) => Some(ffmpeg::run(
-                Arc::clone(&shared),
-                &adb,
-                &serial,
-                active_tools,
-            )),
-            None => None,
-        };
+        let outcome = tools
+            .as_ref()
+            .map(|active_tools| ffmpeg::run(Arc::clone(&shared), &adb, &serial, active_tools));
         if let Some(outcome) = outcome {
             match outcome {
                 ffmpeg::PipelineOutcome::Stopped => {

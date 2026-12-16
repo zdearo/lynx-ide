@@ -436,6 +436,25 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX browser_history_recent
          ON browser_history(profile_key, visited_at DESC, visit_order DESC);",
+    // Only the user's per-node opt-in is stored here. Role profiles belong to the worktree.
+    "CREATE TABLE team_role_profiles (
+         member_id TEXT PRIMARY KEY REFERENCES team_members(id) ON DELETE CASCADE,
+         role_id TEXT NOT NULL,
+         revision TEXT NOT NULL
+     );",
+    // Global or project-owned roles. Linked and SSH projects can have derived IDs;
+    // the same registered identity must be used to see or assign a project role.
+    "CREATE TABLE team_role_catalog (
+         id TEXT PRIMARY KEY,
+         name TEXT NOT NULL,
+         name_key TEXT NOT NULL,
+         instructions TEXT NOT NULL,
+         revision TEXT NOT NULL,
+         version TEXT NOT NULL,
+         project_id TEXT CHECK (project_id IS NULL OR length(project_id) > 0)
+     );
+     CREATE UNIQUE INDEX team_role_catalog_scope_name
+         ON team_role_catalog (COALESCE(project_id, ''), name_key);",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (
@@ -641,7 +660,63 @@ mod tests {
             )
             .expect("preserve windows and add browser tables");
         assert_eq!(saved, (1, 3));
+        assert_eq!(version(&connection) as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn role_upgrade_preserves_the_shipped_browser_and_team_state() {
+        let mut connection = Connection::open_in_memory().expect("open");
+        for (index, sql) in MIGRATIONS.iter().take(27).enumerate() {
+            apply(&mut connection, index as u32 + 1, sql).expect("0.10.0 migration");
+        }
         assert_eq!(version(&connection), 27);
+        connection
+            .execute_batch(
+                "INSERT INTO app_windows (label, number, created_at) VALUES ('main', 1, 0);
+                 INSERT INTO window_claims (kind, id, label) VALUES ('worktree', '/repo', 'main');
+                 INSERT INTO team_members (id, worktree, kind, role, harness)
+                     VALUES ('agent', '/repo', 'agent', 'Reviewer', 'claude');
+                 INSERT INTO browser_instances (id, owner_kind, owner_id, selected_tab_id, created_at, updated_at)
+                     VALUES ('browser', 'workspace', '/repo', 'tab', 1, 2);
+                 INSERT INTO browser_tabs (id, instance_id, title, url, created_at, updated_at)
+                     VALUES ('tab', 'browser', 'Example', 'https://example.test/', 1, 2);
+                 INSERT INTO browser_history (profile_key, url, title, visited_at, visits)
+                     VALUES (printf('%064d', 1), 'https://example.test/', 'Example', 2, 3);",
+            )
+            .expect("persist browser, window, and team state");
+
+        migrate(&mut connection).expect("upgrade shipped database");
+        connection
+            .execute_batch(
+                "INSERT INTO team_role_catalog (id, name, name_key, instructions, revision, version, project_id)
+                     VALUES ('global', 'Reviewer', 'reviewer', 'Review', 'r1', '1', NULL),
+                            ('project', 'Reviewer', 'reviewer', 'Inspect', 'r2', '1', 'project-id');
+                 INSERT INTO team_role_profiles (member_id, role_id, revision)
+                     VALUES ('agent', 'project', 'r2');",
+            )
+            .expect("both role scopes and the per-node opt-in are writable");
+        migrate(&mut connection).expect("reopen upgraded database");
+
+        let saved: (u32, u32, u32, u32, u32) = connection
+            .query_row(
+                "SELECT
+                     (SELECT count(*) FROM window_claims WHERE id = '/repo' AND label = 'main'),
+                     (SELECT count(*) FROM browser_tabs AS t JOIN browser_instances AS b
+                         ON t.id = b.selected_tab_id AND t.instance_id = b.id
+                         WHERE b.owner_id = '/repo' AND t.url = 'https://example.test/'),
+                     (SELECT visits FROM browser_history WHERE url = 'https://example.test/'),
+                     (SELECT count(*) FROM team_role_catalog WHERE name_key = 'reviewer'
+                         AND ((id = 'global' AND project_id IS NULL)
+                             OR (id = 'project' AND project_id = 'project-id'))),
+                     (SELECT count(*) FROM team_role_profiles AS r JOIN team_members AS m
+                         ON r.member_id = m.id
+                         WHERE m.role = 'Reviewer' AND r.role_id = 'project' AND r.revision = 'r2')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .expect("preserve the saved work and role assignments");
+        assert_eq!(saved, (1, 1, 3, 2, 1));
+        assert_eq!(version(&connection) as usize, MIGRATIONS.len());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import {
   ArrowLeftIcon,
+  ChatCircleIcon,
   CornersInIcon,
   CornersOutIcon,
 } from "@phosphor-icons/react";
@@ -65,7 +66,11 @@ export function TeamMemberPanel({
           <ArrowLeftIcon weight="regular" />
         </TooltipIconButton>
         {isBot ? (
-          <BotAvatar name={member.role} color={bot?.color ?? "graphite"} />
+          <BotAvatar
+            seed={member.botId}
+            name={member.role}
+            color={bot?.color ?? "graphite"}
+          />
         ) : !member.harness && member.sessionId ? (
           <TerminalWindowIcon aria-hidden className="size-4 shrink-0" />
         ) : (
@@ -112,7 +117,11 @@ export function TeamMemberPanel({
                   : openMember(member.id)
               }
             >
-              <TerminalWindowIcon aria-hidden />
+              {isBot ? (
+                <ChatCircleIcon aria-hidden />
+              ) : (
+                <TerminalWindowIcon aria-hidden />
+              )}
               {terminalLabelOf(isBot, open)}
             </Button>
             {canFocus && (

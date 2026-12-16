@@ -484,7 +484,7 @@ impl BrowserRegistry {
         self.tabs
             .get(&id)
             .cloned()
-            .ok_or_else(|| BrowserError::TabNotFound(id))
+            .ok_or(BrowserError::TabNotFound(id))
     }
 
     pub fn remove_tab(&mut self, tab_id: &str, now: u32) -> Option<BrowserTabRow> {
@@ -812,7 +812,7 @@ impl BrowserRegistry {
         self.tabs
             .get(&new_id)
             .cloned()
-            .ok_or_else(|| BrowserError::TabNotFound(new_id))
+            .ok_or(BrowserError::TabNotFound(new_id))
     }
 
     pub fn duplicate_instance(

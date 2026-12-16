@@ -564,6 +564,25 @@ pub async fn remote_worktree_ports(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn remote_worktree_agents(
+    state: State<'_, Arc<RemoteState>>,
+    worktree_path: String,
+) -> Result<Vec<crate::agents::harness::HarnessId>, String> {
+    let state = Arc::clone(state.inner());
+    work(move || {
+        let (_, entry, endpoint) = remote_parts(&state, &worktree_path)?;
+        endpoint
+            .call(Request::Worktree {
+                checkout: entry.checkout,
+                operation: Operation::AvailableAgents,
+            })
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn remote_worktree_preview_open(
     state: State<'_, Arc<RemoteState>>,
     browser: State<'_, Arc<BrowserService>>,

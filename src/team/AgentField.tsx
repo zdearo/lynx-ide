@@ -1,56 +1,55 @@
 import type { HarnessId } from "@/bindings";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import type { AgentOption } from "@/team/agent-options";
+import { MemberChoice } from "@/team/MemberChoice";
 import { copy } from "@/ui-copy";
 
 const text = copy.team.add;
 
-/**
- * The agent picker. Until the presets load there is nothing to list, so it shows a loading line
- * and no select: no list is made here, and no id is shown in place of a name.
- */
 export function AgentField({
   agents,
+  available,
   harness,
   onPick,
+  disabled,
 }: {
   agents: readonly AgentOption[];
+  available: readonly HarnessId[] | null;
   harness: HarnessId | undefined;
   onPick: (harness: HarnessId) => void;
+  disabled?: boolean;
 }) {
-  if (agents.length === 0) {
+  if (!agents.length)
     return (
-      <div className="grid gap-1.5">
-        <Label>{text.agent}</Label>
-        <p className="text-sm text-muted-foreground">{text.agentsLoading}</p>
-      </div>
+      <p role="status" className="text-nested text-muted-foreground">
+        {text.agentsLoading}
+      </p>
     );
-  }
   return (
-    <div className="grid gap-1.5">
-      <Label htmlFor="team-add-agent">{text.agent}</Label>
-      <Select
-        value={harness ?? ""}
-        onValueChange={(value) => onPick(value as HarnessId)}
-      >
-        <SelectTrigger id="team-add-agent" className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {agents.map((agent) => (
-            <SelectItem key={agent.harness} value={agent.harness}>
-              {agent.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+    <div
+      id="team-add-agent"
+      className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-2"
+    >
+      {agents.map((agent) => {
+        const found = available?.includes(agent.harness);
+        return (
+          <MemberChoice
+            key={agent.harness}
+            icon={<AgentBrandIcon harness={agent.harness} className="size-6" />}
+            name={agent.label}
+            detail={
+              found === undefined
+                ? text.checking
+                : found
+                  ? text.available
+                  : text.unavailable
+            }
+            selected={!!found && agent.harness === harness}
+            disabled={disabled || !found}
+            onPick={() => onPick(agent.harness)}
+          />
+        );
+      })}
     </div>
   );
 }

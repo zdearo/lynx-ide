@@ -523,15 +523,13 @@ fn take_frame(page: PageId, after: u32) -> Option<DeliveredFrame> {
         let mut pixels = raw.pixels;
         drop(map);
 
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let pixels = Arc::new(pixels);
 
         let mut map = lock_store();
-        let Some(surface) = map.get_mut(&page) else {
-            return None;
-        };
+        let surface = map.get_mut(&page)?;
         if surface.epoch != epoch {
             surface.converting = false;
             surface.reserved_bytes = 0;

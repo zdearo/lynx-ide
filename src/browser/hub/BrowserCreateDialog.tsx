@@ -15,6 +15,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/SegmentedControl";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/error-message";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
@@ -30,8 +37,8 @@ import {
 } from "./browser-hub-model";
 
 const copy = browserHubCopy.browserHub;
-const selectClass =
-  "h-8 w-full min-w-0 rounded-md border border-input bg-background px-2 text-ui";
+const selectClass = "w-full min-w-0 text-ui *:data-[slot=select-value]:min-w-0";
+const selectMenuClass = "max-w-(--radix-select-trigger-width)";
 
 type OwnerChoice = "personal" | "workspace" | "bot";
 
@@ -238,25 +245,40 @@ export function BrowserCreateDialog({
                   {copy.create.noWorktrees}
                 </p>
               ) : (
-                <select
-                  id="browser-create-worktree"
-                  className={selectClass}
-                  value={worktreePath}
-                  onChange={(event) => {
-                    setWorktreePath(event.target.value);
+                <Select
+                  value={selectedWorktree?.path ?? ""}
+                  onValueChange={(path) => {
+                    setWorktreePath(path);
                     setAllowed(false);
                     setError(null);
                   }}
                 >
-                  <option value="" disabled>
-                    {copy.create.worktreePlaceholder}
-                  </option>
-                  {options.map((option) => (
-                    <option key={option.path} value={option.path}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    id="browser-create-worktree"
+                    title={selectedWorktree?.label}
+                    className={selectClass}
+                  >
+                    <SelectValue
+                      placeholder={copy.create.worktreePlaceholder}
+                    />
+                  </SelectTrigger>
+                  <SelectContent
+                    position="popper"
+                    align="start"
+                    className={selectMenuClass}
+                  >
+                    {options.map((option) => (
+                      <SelectItem
+                        key={option.path}
+                        value={option.path}
+                        title={option.label}
+                        className="[&>span:last-child]:min-w-0"
+                      >
+                        <span className="min-w-0 truncate">{option.label}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               )}
             </div>
           )}
@@ -269,25 +291,33 @@ export function BrowserCreateDialog({
                   {copy.create.noBots}
                 </p>
               ) : (
-                <select
-                  id="browser-create-bot"
-                  className={selectClass}
-                  value={botId}
-                  onChange={(event) => {
-                    setBotId(event.target.value);
+                <Select
+                  value={selectedBot?.id ?? ""}
+                  onValueChange={(id) => {
+                    setBotId(id);
                     setAllowed(false);
                     setError(null);
                   }}
                 >
-                  <option value="" disabled>
-                    {copy.create.botPlaceholder}
-                  </option>
-                  {sortedBots.map((bot) => (
-                    <option key={bot.id} value={bot.id}>
-                      {bot.name}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    id="browser-create-bot"
+                    title={selectedBot?.name}
+                    className={selectClass}
+                  >
+                    <SelectValue placeholder={copy.create.botPlaceholder} />
+                  </SelectTrigger>
+                  <SelectContent
+                    position="popper"
+                    align="start"
+                    className={selectMenuClass}
+                  >
+                    {sortedBots.map((bot) => (
+                      <SelectItem key={bot.id} value={bot.id} title={bot.name}>
+                        <span className="min-w-0 truncate">{bot.name}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               )}
             </div>
           )}
@@ -314,19 +344,41 @@ export function BrowserCreateDialog({
             <Label htmlFor="browser-create-profile">
               {copy.create.profileLabel}
             </Label>
-            <select
-              id="browser-create-profile"
-              className={selectClass}
+            <Select
               value={profileChoice}
-              onChange={(event) => {
-                setProfileChoice(event.target.value as BrowserProfileChoice);
-                setError(null);
+              onValueChange={(choice) => {
+                if (
+                  choice === "default" ||
+                  choice === "temporary" ||
+                  choice === "named"
+                ) {
+                  setProfileChoice(choice);
+                  setError(null);
+                }
               }}
             >
-              <option value="default">{copy.create.profileDefault}</option>
-              <option value="temporary">{copy.create.profileTemporary}</option>
-              <option value="named">{copy.create.profileNamed}</option>
-            </select>
+              <SelectTrigger
+                id="browser-create-profile"
+                className={selectClass}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                position="popper"
+                align="start"
+                className={selectMenuClass}
+              >
+                <SelectItem value="default">
+                  {copy.create.profileDefault}
+                </SelectItem>
+                <SelectItem value="temporary">
+                  {copy.create.profileTemporary}
+                </SelectItem>
+                <SelectItem value="named">
+                  {copy.create.profileNamed}
+                </SelectItem>
+              </SelectContent>
+            </Select>
             <p className="text-meta text-muted-foreground">{profileHint}</p>
             {profileChoice === "named" && (
               <div className="grid gap-1.5">

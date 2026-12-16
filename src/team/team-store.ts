@@ -16,6 +16,7 @@ import { currentPresets } from "@/agents/agent-catalog-store";
 import { type BotProvider } from "@/bots/bot-colors";
 import { isMockBackend } from "@/dev/mock-mode";
 import { errorMessage } from "@/lib/error-message";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { markPerformanceActivity } from "@/settings/performance-probe";
 import {
   TEAM_DOCS_MEMBERS,
@@ -51,7 +52,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 export type MemberDraft = DistributiveOmit<
   NewTeamMember,
   "worktree" | "sessionId" | "task" | "acceptance" | "dependsOn"
->;
+> & { configureFirst?: boolean };
 
 /** The simulated live fields of a member. The backend does not keep them yet. */
 type TeamLive = Pick<
@@ -145,6 +146,9 @@ interface TeamState {
   terminalSizes: Record<string, CardSize>;
   /** Whether the add-member dialog is open. */
   addOpen: boolean;
+  editingAgentId: string | null;
+  centerMember: ((id: string) => void) | null;
+  goToBot: (id: string) => void;
 
   /** Reads the team from the backend. A read that a newer one overtakes is dropped. */
   load: () => Promise<void>;
@@ -301,7 +305,11 @@ async function startAgentSession(
   memberId: string,
 ): Promise<TerminalInfo | null> {
   try {
-    const command = await agentLine(harness);
+    // A local installation's flags are not a launch policy for another machine.
+    const command = isSshWorktreeKey(worktree)
+      ? (currentPresets().find((preset) => preset.harness === harness)
+          ?.command ?? null)
+      : await agentLine(harness);
     if (command === null) throw new Error(`no terminal preset for ${harness}`);
     return await useTerminalStore
       .getState()
@@ -330,11 +338,9 @@ export function engineOf(
   bots: readonly BotSummary[] | null,
 ): string {
   if (member.kind === "agent") {
-    return member.harness
-      ? agentNameOf(member.harness)
-      : member.sessionId
-        ? ""
-        : copy.team.noAgentYet;
+    if (!member.harness) return member.sessionId ? "" : copy.team.noAgentYet;
+    const label = agentNameOf(member.harness);
+    return member.role === label ? "" : label;
   }
   const bot = botOf(member, bots);
   if (!bot) return "";
@@ -564,6 +570,8 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   createNoteOnMap: false,
   noteMapVisibility: readNoteMapVisibility(),
   addOpen: false,
+  editingAgentId: null,
+  centerMember: null,
 
   load: async () => {
     const sequence = ++latestLoad;
@@ -800,6 +808,21 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     await get().load();
   },
   setAddOpen: (addOpen) => set({ addOpen }),
+  goToBot: (id) => {
+    const worktree = useWorkspaceStore.getState().selectedWorktreePath;
+    if (
+      !get().members.some(
+        (member) =>
+          member.kind === "bot" &&
+          member.id === id &&
+          member.worktree === worktree,
+      )
+    )
+      return;
+    set({ addOpen: false });
+    openMember(id);
+    get().centerMember?.(id);
+  },
   addMember: async (draft) => {
     const worktree = useWorkspaceStore.getState().selectedWorktreePath;
     if (!worktree) {
@@ -811,7 +834,10 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       added: TeamMemberRecord,
       parentId: string | null,
     ) => {
+      if (useWorkspaceStore.getState().selectedWorktreePath !== worktree)
+        return true;
       set({ selectedId: added.id, addOpen: false });
+      if (draft.kind === "bot") openMember(added.id);
       if (parentId) await openBranch(parentId);
       return true;
     };
@@ -839,6 +865,12 @@ export const useTeamStore = create<TeamState>((set, get) => ({
       }),
     );
     if (!done) return false;
+    if (draft.configureFirst) {
+      await showAdded(done.value, draft.parentId);
+      if (useWorkspaceStore.getState().selectedWorktreePath === worktree)
+        set({ editingAgentId: done.value.id });
+      return true;
+    }
     const session = await startAgentSession(worktree, harness, done.value.id);
     if (!session) {
       // The agent did not start, so its member leaves the team again.
@@ -885,6 +917,8 @@ useWorkspaceStore.subscribe((state, previous) => {
       selectedId: null,
       detailsId: null,
       focusedTerminalId: null,
+      addOpen: false,
+      editingAgentId: null,
       creatingNote: false,
     });
   }

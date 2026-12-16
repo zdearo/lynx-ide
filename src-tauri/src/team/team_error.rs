@@ -68,6 +68,8 @@ pub enum TeamError {
     InvalidRolePrompt,
     #[error("a note name needs 1 to 60 characters and its text up to 20000")]
     InvalidNote,
+    #[error("that note is not available to this node; link it in Team to grant access")]
+    NoteUnavailable,
     #[error("no note named {0} in this team")]
     NoNote(String),
     #[error("the text to replace must appear exactly once in the note")]

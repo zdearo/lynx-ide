@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Error;
-use lynx_core::agents::hook_hub::HookHub;
+use lynx_core::agents::{hook_hub::HookHub, startup_context::StartupContext};
 use lynx_server::protocol::{Message, STREAM_WINDOW, ServerEvent};
 use lynx_server::rpc::Request;
 use portable_pty::{ChildKiller, ExitStatus, MasterPty, PtySize};
@@ -40,6 +40,7 @@ pub fn spawn(
     cwd: &str,
     (cols, rows): (u16, u16),
     hub: &HookHub,
+    startup: Option<StartupContext>,
 ) -> Result<PtyProcess, String> {
     let env: Vec<(String, String)> = SESSION_VARIABLES
         .iter()
@@ -52,6 +53,7 @@ pub fn spawn(
             program: String::new(),
             args: Vec::new(),
             env,
+            startup,
             cols,
             rows,
         })

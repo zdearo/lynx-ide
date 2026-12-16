@@ -21,6 +21,7 @@ export const commands = {
 	remotePreviews: () => typedError<RemotePreview[], string>(__TAURI_INVOKE("remote_previews")),
 	remotePreviewStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_stop", { id })),
 	remoteWorktreePorts: (worktreePath: string) => typedError<number[], string>(__TAURI_INVOKE("remote_worktree_ports", { worktreePath })),
+	remoteWorktreeAgents: (worktreePath: string) => typedError<HarnessId[], string>(__TAURI_INVOKE("remote_worktree_agents", { worktreePath })),
 	remoteWorktreePreviewOpen: (worktreePath: string, port: number) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_worktree_preview_open", { worktreePath, port })),
 	remoteTerminalWrite: (sessionId: string, data: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_write", { sessionId, data })),
 	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),
@@ -625,6 +626,13 @@ export const commands = {
 	restartToUpdate: () => __TAURI_INVOKE<void>("restart_to_update"),
 	/**  Every worktree's team: its members and lines, and the state of each worker among them. */
 	teamSnapshot: () => typedError<TeamSnapshot, IpcError>(__TAURI_INVOKE("team_snapshot")),
+	listRoleCatalog: (project: string | null) => typedError<RoleSummary[], IpcError>(__TAURI_INVOKE("list_role_catalog", { project })),
+	readCatalogRole: (project: string | null, id: string) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("read_catalog_role", { project, id })),
+	saveCatalogRole: (project: string | null, edit: RoleEdit) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("save_catalog_role", { project, edit })),
+	teamRoleProfiles: (member: string) => typedError<RolePicker, IpcError>(__TAURI_INVOKE("team_role_profiles", { member })),
+	teamReadRoleProfile: (member: string, id: string) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_read_role_profile", { member, id })),
+	teamSaveRoleProfile: (member: string, edit: RoleEdit) => typedError<TeamRoleProfile, IpcError>(__TAURI_INVOKE("team_save_role_profile", { member, edit })),
+	teamUseRoleProfile: (member: string, id: string | null, revision: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_use_role_profile", { member, id, revision })),
 	/**  Adds a member to the team of its worktree. */
 	teamAddMember: (member: NewTeamMember) => typedError<TeamMember, IpcError>(__TAURI_INVOKE("team_add_member", { member })),
 	teamSetParent: (memberId: string, parentId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("team_set_parent", { memberId, parentId })),
@@ -644,7 +652,7 @@ export const commands = {
 	 */
 	teamNoteSave: (worktree: string, name: string, expected: string | null, content: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("team_note_save", { worktree, name, expected, content })),
 	teamNoteDelete: (worktree: string, name: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_delete", { worktree, name })),
-	/**  Links a note to a member of its worktree, which gets the note as context. Changes no task and starts nothing. */
+	/**  Links a note to a member of its worktree for on-demand reads. Changes no task and starts nothing. */
 	teamNoteLink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_link", { worktree, name, memberId })),
 	teamNoteUnlink: (worktree: string, name: string, memberId: string) => typedError<null, IpcError>(__TAURI_INVOKE("team_note_unlink", { worktree, name, memberId })),
 	/**
@@ -2458,6 +2466,23 @@ export type ReviewThread = {
 
 export type ReviewVerdict = "approved" | "changesRequested" | "commented" | "dismissed" | "pending";
 
+export type RoleEdit = { kind: "create"; name: string; instructions: string; scope: RoleScope } | { kind: "update"; id: string; name: string; instructions: string; expected: string };
+
+export type RolePicker = {
+	profiles: RoleSummary[],
+	selected: string | null,
+	approvedRevision: string | null,
+	projectAvailable: boolean,
+};
+
+export type RoleScope = "global" | "project" | "worktree";
+
+export type RoleSummary = {
+	id: string,
+	name: string,
+	scope: RoleScope,
+};
+
 /**  How a server's tools are protected, as the screen chooses it. */
 export type RuleMode = "none" | "all" | "tools";
 
@@ -2602,6 +2627,15 @@ export type TeamQuery = {
 	reportAsked: boolean,
 	createdAt: number | null,
 	answeredAt: number | null,
+};
+
+export type TeamRoleProfile = {
+	id: string,
+	name: string,
+	scope: RoleScope,
+	instructions: string,
+	revision: string,
+	editVersion: string,
 };
 
 /**  Every worktree's members, lines and notes, in the order they were made. The screen filters by worktree. */

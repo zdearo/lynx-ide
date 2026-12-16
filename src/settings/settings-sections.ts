@@ -12,6 +12,7 @@ import {
   RobotIcon,
   SlidersIcon,
   SparkleIcon,
+  TagIcon,
   TerminalIcon,
   TreeViewIcon,
 } from "@phosphor-icons/react";
@@ -72,6 +73,7 @@ export const SETTINGS_SECTIONS: Record<SettingsSectionId, SettingsSection> = {
         icon: SparkleIcon,
       },
       { id: "team", label: page.tabs.team, icon: TreeViewIcon },
+      { id: "roles", label: copy.settings.roleCatalog.title, icon: TagIcon },
       { id: "limits", label: copy.settings.usage.title, icon: GaugeIcon },
     ],
   },
@@ -140,6 +142,8 @@ export function settingsRouteFromLink(
       return { section: "projects", tab: "worktrees" };
     case "git":
       return { section: "projects", tab: "git" };
+    case "roles":
+      return { section: "agents", tab: "roles" };
     case "orchestration":
       return { section: "agents", tab: "team" };
     case "notifications":
@@ -171,6 +175,13 @@ function target(
 }
 
 export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
+  target(
+    "agents",
+    "roles",
+    "settings-agent-roles",
+    text.roleCatalog.title,
+    "startup role agent instructions global project papéis perfis instruções",
+  ),
   target(
     "connections",
     undefined,

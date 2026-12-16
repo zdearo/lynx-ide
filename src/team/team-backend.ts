@@ -1,4 +1,9 @@
-import { commands, events, type NewTeamMember } from "@/bindings";
+import {
+  commands,
+  events,
+  type NewTeamMember,
+  type RoleEdit,
+} from "@/bindings";
 import { unwrap } from "@/lib/ipc-result";
 
 /** The team's commands. Each one resolves to its value, or rejects with the message the backend gives. */
@@ -6,6 +11,18 @@ export const teamBackend = {
   snapshot: () => unwrap(commands.teamSnapshot()),
   /** An agent comes with its worktree and the session started in it; a bot comes with its worktree only. */
   addMember: (member: NewTeamMember) => unwrap(commands.teamAddMember(member)),
+  roleProfiles: (member: string) => unwrap(commands.teamRoleProfiles(member)),
+  readRoleProfile: (member: string, id: string) =>
+    unwrap(commands.teamReadRoleProfile(member, id)),
+  saveRoleProfile: (member: string, edit: RoleEdit) =>
+    unwrap(commands.teamSaveRoleProfile(member, edit)),
+  useRoleProfile: (
+    member: string,
+    id: string | null,
+    revision: string | null,
+  ) => unwrap(commands.teamUseRoleProfile(member, id, revision)),
+  setRole: (memberId: string, role: string) =>
+    unwrap(commands.teamSetRole(memberId, role)),
   setParent: (memberId: string, parentId: string | null) =>
     unwrap(commands.teamSetParent(memberId, parentId)),
   setOrchestrator: (memberId: string, orchestrator: boolean) =>

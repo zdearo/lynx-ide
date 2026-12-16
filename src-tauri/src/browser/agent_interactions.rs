@@ -18,6 +18,8 @@ const MAX_FIND_TEXT: usize = 500;
 /// How many moves a drag makes between its two ends.
 const DRAG_STEPS: i32 = 12;
 
+type DragEnds = ((i32, i32), (i32, i32));
+
 impl PageCall {
     /// Runs one of the interaction tools. The router only sends it the six it owns.
     pub(super) fn run_interaction(
@@ -375,7 +377,7 @@ impl PageCall {
         to_node: i64,
         from_reference: &str,
         to_reference: &str,
-    ) -> Result<((i32, i32), (i32, i32)), ToolFailure> {
+    ) -> Result<DragEnds, ToolFailure> {
         self.scroll_into_view(from_node)?;
         let first_from = self.box_centre(from_node)?;
         let first_to = self.box_centre(to_node)?;

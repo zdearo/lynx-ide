@@ -153,10 +153,11 @@ impl AgentBrowser {
     fn own_session_page(&self, caller: &Caller, owner: &PageOwner) -> Result<PageId, ToolFailure> {
         let session = &caller.session;
         if let Some(selected) = self.service.session_tab(session) {
-            if let Ok((tab, instance)) = self.tab_and_instance(&selected) {
-                if &instance.owner == owner && self.tab_may_use(caller, owner, &tab, &instance) {
-                    return self.ensure_live_page(&tab.id);
-                }
+            if let Ok((tab, instance)) = self.tab_and_instance(&selected)
+                && &instance.owner == owner
+                && self.tab_may_use(caller, owner, &tab, &instance)
+            {
+                return self.ensure_live_page(&tab.id);
             }
             self.service.unbind_session_tab(session, &selected);
         }
@@ -469,10 +470,10 @@ impl AgentBrowser {
             let Some(tab_id) = instance.agent_tab_id else {
                 continue;
             };
-            if let Ok(tab) = self.service.tab_get(&tab_id) {
-                if tab.instance_id == instance.id {
-                    return Ok(Some(tab_id));
-                }
+            if let Ok(tab) = self.service.tab_get(&tab_id)
+                && tab.instance_id == instance.id
+            {
+                return Ok(Some(tab_id));
             }
         }
         Ok(None)

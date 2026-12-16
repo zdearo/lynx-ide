@@ -6,6 +6,8 @@ export const teamBackend = {
   snapshot: () => unwrap(commands.teamSnapshot()),
   /** An agent comes with its worktree and the session started in it; a bot comes with its worktree only. */
   addMember: (member: NewTeamMember) => unwrap(commands.teamAddMember(member)),
+  setRole: (memberId: string, role: string) =>
+    unwrap(commands.teamSetRole(memberId, role)),
   setParent: (memberId: string, parentId: string | null) =>
     unwrap(commands.teamSetParent(memberId, parentId)),
   setOrchestrator: (memberId: string, orchestrator: boolean) =>

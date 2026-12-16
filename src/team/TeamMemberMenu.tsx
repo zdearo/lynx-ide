@@ -30,6 +30,13 @@ export function TeamMemberMenu({ member }: { member: TeamMember }) {
       <DropdownMenuItem onSelect={() => openMember(member.id)}>
         {isBot ? copy.team.openChat : copy.team.openTerminal}
       </DropdownMenuItem>
+      {!isBot && member.harness && (
+        <DropdownMenuItem
+          onSelect={() => useTeamStore.setState({ editingAgentId: member.id })}
+        >
+          {copy.team.agentSettings.title}
+        </DropdownMenuItem>
+      )}
       <DropdownMenuCheckboxItem
         checked={member.orchestrator}
         disabled={isBot || hasMembers}
@@ -65,6 +72,13 @@ export function TeamMemberContextMenu({
       <ContextMenuItem onSelect={() => openMember(member.id)}>
         {isBot ? copy.team.openChat : copy.team.openTerminal}
       </ContextMenuItem>
+      {!isBot && member.harness && (
+        <ContextMenuItem
+          onSelect={() => useTeamStore.setState({ editingAgentId: member.id })}
+        >
+          {copy.team.agentSettings.title}
+        </ContextMenuItem>
+      )}
       <ContextMenuCheckboxItem
         checked={member.orchestrator}
         disabled={isBot || hasChildren}

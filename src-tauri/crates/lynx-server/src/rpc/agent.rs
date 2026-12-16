@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use lynx_core::agents::{
     agent_prompt_file,
-    harness::{HarnessId, executable_name},
+    harness::{HarnessId, executable_name, supported},
     hook_install::HookInstallState,
     hook_targets::HookTargets,
 };
@@ -14,6 +14,12 @@ fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| "The host did not set HOME.".to_owned())
+}
+
+pub(super) fn available() -> Vec<HarnessId> {
+    supported()
+        .filter(|harness| executable_path::on_path(executable_name(*harness)))
+        .collect()
 }
 
 pub(super) fn ensure(harness: HarnessId) -> Result<(), String> {

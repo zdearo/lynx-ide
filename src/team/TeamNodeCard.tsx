@@ -129,6 +129,7 @@ function TeamNodeCardBase({
       )}
       {member.kind === "bot" ? (
         <BotAvatar
+          seed={member.botId}
           name={member.role}
           color={bot?.color ?? "graphite"}
           size="xs"

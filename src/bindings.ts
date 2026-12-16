@@ -21,6 +21,7 @@ export const commands = {
 	remotePreviews: () => typedError<RemotePreview[], string>(__TAURI_INVOKE("remote_previews")),
 	remotePreviewStop: (id: string) => typedError<null, string>(__TAURI_INVOKE("remote_preview_stop", { id })),
 	remoteWorktreePorts: (worktreePath: string) => typedError<number[], string>(__TAURI_INVOKE("remote_worktree_ports", { worktreePath })),
+	remoteWorktreeAgents: (worktreePath: string) => typedError<HarnessId[], string>(__TAURI_INVOKE("remote_worktree_agents", { worktreePath })),
 	remoteWorktreePreviewOpen: (worktreePath: string, port: number) => typedError<BrowserPageInfo, string>(__TAURI_INVOKE("remote_worktree_preview_open", { worktreePath, port })),
 	remoteTerminalWrite: (sessionId: string, data: string) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_write", { sessionId, data })),
 	remoteTerminalAck: (sessionId: string, seq: number) => typedError<null, string>(__TAURI_INVOKE("remote_terminal_ack", { sessionId, seq })),

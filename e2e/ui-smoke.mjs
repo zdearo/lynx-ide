@@ -7575,6 +7575,86 @@ const teamEdges = async (p) =>
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
 
+// A Team member is picked by identity first. Role and task are not prerequisites.
+await session("?mock=github-accounts", 1210, 750, async (p) => {
+  const picker = p.getByRole("dialog", { name: "Add a member" });
+  const add = p
+    .getByRole("group", { name: "Team actions" })
+    .getByRole("button", { name: "Add member", exact: true });
+  const confirm = picker.getByRole("button", { name: "Add to Team" });
+  const openCode = picker.getByRole("button", { name: /^OpenCode/ });
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p.locator("[data-team-id]").first().waitFor();
+  await settle(p, 600);
+  const count = await teamNodes(p);
+  await add.click();
+  await picker.getByRole("button", { name: /^Codex/ }).waitFor();
+  check(
+    "Agents comes first, with the local host's availability and no role form",
+    (await picker
+      .getByRole("tab", { name: "Agents", selected: true })
+      .isVisible()) &&
+      (await openCode.isDisabled()) &&
+      (await confirm.isDisabled()) &&
+      (await picker.getByRole("textbox").count()) === 0,
+  );
+  await picker.getByRole("button", { name: /^Codex/ }).click();
+  await confirm.click();
+  const chosen = p
+    .locator('[data-team-id][data-selected="true"]')
+    .filter({ hasText: "Codex" });
+  await chosen.waitFor();
+  await settle(p, 500);
+  await chosen.click({ button: "right" });
+  await p.getByRole("menuitem", { name: "Agent settings" }).click();
+  const settings = p.getByRole("dialog", { name: "Agent settings" });
+  await settings.getByLabel("Name", { exact: true }).fill("Code review");
+  await settings.getByLabel("Agent instructions").fill("Only review the diff.");
+  await settings.getByRole("button", { name: "Save" }).click();
+  const renamed = p
+    .locator("[data-team-id]")
+    .filter({ hasText: "Code review" });
+  await renamed.waitFor();
+  await settle(p, 500);
+  await renamed.click({ button: "right" });
+  await p.getByRole("menuitem", { name: "Agent settings" }).click();
+  check(
+    "renaming the agent preserves its own instructions",
+    (await settings.getByLabel("Agent instructions").inputValue()) ===
+      "Only review the diff.",
+  );
+  await settings.getByRole("button", { name: "Cancel" }).click();
+  await add.click();
+  await picker.getByRole("tab", { name: "Bots" }).click();
+  await picker.getByRole("button", { name: /^Scout/ }).click();
+  await confirm.click();
+  const chat = p.getByRole("textbox", { name: "Message Scout" });
+  await chat.waitFor();
+  await add.click();
+  await picker.getByRole("tab", { name: "Bots" }).click();
+  await picker.getByRole("button", { name: /Scout.*Go to node/ }).click();
+  await picker.waitFor({ state: "hidden" });
+  check(
+    "adding a bot opens its chat and revisiting it creates no extra node",
+    (await chat.isVisible()) && (await teamNodes(p)) === count + 2,
+  );
+  await worktreeRow(p, /^feat\/preview/).click();
+  await add.click();
+  await picker.getByRole("button", { name: /OpenCode Available/ }).waitFor();
+  check(
+    "the Build PC offers OpenCode but not the local Claude CLI",
+    (await picker.getByRole("button", { name: /^Claude Code/ }).isDisabled()) &&
+      (await openCode.isEnabled()),
+  );
+  await openCode.click();
+  await confirm.click();
+  await picker.waitFor({ state: "hidden" });
+  await p
+    .locator('[data-team-id][data-selected="true"]')
+    .filter({ hasText: "OpenCode" })
+    .waitFor();
+});
+
 // A team node uses the same attachment workflow, without dropping or routing the
 // draft to the direct chat's currently selected thread.
 await session("?mock=full", 1480, 860, async (p) => {

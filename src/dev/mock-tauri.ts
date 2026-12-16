@@ -142,6 +142,9 @@ function worktree(
 /** The seeded SSH host of the full mock, and its checkout paths on that host. */
 const MOCK_HOST_ID = "11111111-1111-4111-8111-111111111111";
 const MOCK_HOST_LABEL = "Build PC";
+// Team validates the opaque checkout UUID in remote worktree keys.
+const MOCK_WEB_APP = "22222222-2222-4222-8222-222222222222";
+const MOCK_WEB_PREVIEW = "33333333-3333-4333-8333-333333333333";
 
 function seedRepos(): {
   repos: Repo[];
@@ -167,7 +170,7 @@ function seedRepos(): {
     {
       id: "r-remote",
       name: "web-app",
-      path: "lynx-ssh://mock-web-app",
+      path: `lynx-ssh://${MOCK_WEB_APP}`,
       folderId: null,
       linkedRootId: null,
       missing: false,
@@ -194,7 +197,7 @@ function seedRepos(): {
       ],
       "r-remote": [
         {
-          path: "lynx-ssh://mock-web-app",
+          path: `lynx-ssh://${MOCK_WEB_APP}`,
           name: "web-app",
           branch: "main",
           head: "9f2c1a7b8d",
@@ -209,7 +212,7 @@ function seedRepos(): {
           },
         },
         {
-          path: "lynx-ssh://mock-web-app-feat",
+          path: `lynx-ssh://${MOCK_WEB_PREVIEW}`,
           name: "feat-preview",
           branch: "feat/preview",
           head: "9f2c1a7b8d",
@@ -645,7 +648,7 @@ export function installMockTauri(scenario: string): void {
   const mockRemoteCheckouts = full
     ? [
         {
-          id: "mock-web-app",
+          id: MOCK_WEB_APP,
           hostId: MOCK_HOST_ID,
           checkout: {
             path: "/home/dev/web-app",
@@ -659,7 +662,7 @@ export function installMockTauri(scenario: string): void {
           displayName: "web-app",
         },
         {
-          id: "mock-web-app-feat",
+          id: MOCK_WEB_PREVIEW,
           hostId: MOCK_HOST_ID,
           checkout: {
             path: "/home/dev/web-app-feat",
@@ -4362,6 +4365,10 @@ export function installMockTauri(scenario: string): void {
         case "remote_preview_stop":
           mockRemotePreviews.delete(String(args.id));
           return null;
+        case "remote_worktree_agents":
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? ["codex", "opencode"]
+            : [];
         case "remote_worktree_ports":
           return String(args.worktreePath).startsWith("lynx-ssh:")
             ? [5173]

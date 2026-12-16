@@ -1,9 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  DesktopIcon,
+  GitBranchIcon,
+  HardDrivesIcon,
+  RobotIcon,
+  TerminalWindowIcon,
+} from "@phosphor-icons/react";
 
-import type { HarnessId } from "@/bindings";
+import { commands, type HarnessId, type WorktreeInfo } from "@/bindings";
 import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
-import { AgentField } from "@/team/AgentField";
-import { agentsOf } from "@/team/agent-options";
+import { type BotProvider } from "@/bots/bot-colors";
+import { BotAvatar } from "@/bots/BotAvatar";
 import { useBotsStore } from "@/bots/bots-store";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,178 +21,220 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
-import {
-  useTeamMembers,
-  useTeamStore,
-  type MemberDraft,
-} from "@/team/team-store";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { unwrapRemote } from "@/remote/remote-result";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
+import { AgentField } from "@/team/AgentField";
+import { agentsOf, nextAgentName } from "@/team/agent-options";
+import { MemberChoice } from "@/team/MemberChoice";
+import { useTeamMembers, useTeamStore } from "@/team/team-store";
+import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 import { copy } from "@/ui-copy";
 
 const text = copy.team.add;
 
-/**
- * Adds a member to the team of the worktree on the sidebar. An agent gets its role, its agent and whether it
- * orchestrates; it answers to no one until an orchestrator takes it, from its menu. A bot is picked from the Bots
- * list: it only orchestrates.
- */
 export function TeamAddDialog() {
   const open = useTeamStore((state) => state.addOpen);
+  const selected = useSelectedWorktree();
+  if (!open || !selected) return null;
+  // A fresh picker per opening: no stale host result or selection when the worktree changes.
+  return (
+    <MemberPicker key={selected.worktree.path} worktree={selected.worktree} />
+  );
+}
+
+function MemberPicker({ worktree }: { worktree: WorktreeInfo }) {
   const members = useTeamMembers();
   const presets = useAgentCatalogStore((state) => state.presets);
-  const agents = agentsOf(presets);
+  const entries = useAgentCatalogStore((state) => state.entries);
   const bots = useBotsStore((state) => state.bots);
-  // A bot joins a worktree's team once, so the bots already in this team are not offered.
-  const inTeam = new Set(
-    members.flatMap((member) => (member.kind === "bot" ? [member.botId] : [])),
-  );
-  const freeBots = (bots ?? []).filter((bot) => !inTeam.has(bot.id));
-
-  const [kind, setKind] = useState<"agent" | "bot">("agent");
-  const [pickedBot, setPickedBot] = useState<string | null>(null);
-  const [role, setRole] = useState("");
-  // Defaults to the first agent the backend lists, which is none until the presets load.
-  const [picked, setPicked] = useState<HarnessId | null>(null);
-  const harness = picked ?? agents[0]?.harness;
-  const [orchestrator, setOrchestrator] = useState(false);
-
-  // Defaults to the first bot that can still join the team.
-  const bot = freeBots.find((item) => item.id === pickedBot) ?? freeBots[0];
-
-  // A refused member keeps what was typed, so it can be fixed; the store closes the dialog once one is added.
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (kind === "bot") {
-      if (!bot) return;
-      const added = await useTeamStore.getState().addMember({
-        kind: "bot",
-        botId: bot.id,
-        role: bot.name,
-      });
-      if (added) setPickedBot(null);
-      return;
-    }
-    if (!role.trim() || !harness) return;
-    const draft: MemberDraft = {
-      kind: "agent",
-      role: role.trim(),
-      harness,
-      parentId: null,
-      orchestrator,
+  const [kind, setKind] = useState("agent");
+  const [harness, setHarness] = useState<HarnessId>();
+  const [pickedBot, setPickedBot] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [remoteAgents, setRemoteAgents] = useState<HarnessId[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const remote = isSshWorktreeKey(worktree.path);
+  useEffect(() => {
+    if (!remote) return;
+    let cancelled = false;
+    void unwrapRemote(commands.remoteWorktreeAgents(worktree.path)).then(
+      (result) => {
+        if (!cancelled) setRemoteAgents(result);
+      },
+      () => {
+        if (!cancelled) setFailed(true);
+      },
+    );
+    return () => {
+      cancelled = true;
     };
-    const added = await useTeamStore.getState().addMember(draft);
-    if (!added) return;
-    setRole("");
-    setOrchestrator(false);
-  };
+  }, [remote, worktree.path, attempt]);
+
+  const available = remote
+    ? remoteAgents
+    : (entries?.filter((entry) => entry.found).map((entry) => entry.harness) ??
+      null);
+  const agents = agentsOf(presets);
+  const agent = agents.find(
+    (item) => item.harness === harness && available?.includes(item.harness),
+  );
+  const attached = new Map(
+    members.flatMap((member) =>
+      member.kind === "bot" ? [[member.botId, member.id] as const] : [],
+    ),
+  );
+  const bot = bots?.find(({ id }) => id === pickedBot && !attached.has(id));
+  const close = () => useTeamStore.getState().setAddOpen(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (kind === "bot" && bot) {
+        await useTeamStore
+          .getState()
+          .addMember({ kind: "bot", botId: bot.id, role: bot.name });
+      } else if (kind === "agent" && agent) {
+        await useTeamStore.getState().addMember({
+          kind: "agent",
+          harness: agent.harness,
+          parentId: null,
+          orchestrator: false,
+          role: nextAgentName(agent.label, members),
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={(next) => useTeamStore.getState().setAddOpen(next)}
+      open
+      onOpenChange={(next) => {
+        if (!next && !busy) close();
+      }}
     >
-      <DialogContent>
-        <DialogHeader>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto sm:max-w-lg"
+        showCloseButton={!busy}
+      >
+        <DialogHeader className="gap-1.5">
           <DialogTitle>{text.title}</DialogTitle>
-          <DialogDescription>{text.description}</DialogDescription>
+          <DialogDescription className="flex min-w-0 items-center gap-1.5 pr-6 text-nested">
+            <GitBranchIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="truncate">{worktree.branch ?? worktree.name}</span>
+            <span aria-hidden className="mx-1 h-3 border-l" />
+            {remote ? (
+              <HardDrivesIcon aria-hidden className="size-3.5 shrink-0" />
+            ) : (
+              <DesktopIcon aria-hidden className="size-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {remote
+                ? (worktree.destination?.label ?? text.remote)
+                : text.local}
+            </span>
+          </DialogDescription>
         </DialogHeader>
-        <form onSubmit={submit} className="grid gap-4">
-          <div className="grid gap-1.5">
-            <Label htmlFor="team-add-kind">{text.kind}</Label>
-            <Select
-              value={kind}
-              onValueChange={(value) => setKind(value as "agent" | "bot")}
-            >
-              <SelectTrigger id="team-add-kind" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="agent">{text.agent}</SelectItem>
-                <SelectItem value="bot">{text.bot}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          {kind === "agent" && (
-            <>
-              <div className="grid gap-1.5">
-                <Label htmlFor="team-add-role">{text.role}</Label>
-                <Input
-                  id="team-add-role"
-                  value={role}
-                  placeholder={text.rolePlaceholder}
-                  onChange={(event) => setRole(event.target.value)}
-                  autoFocus
+        <form onSubmit={submit} className="grid grid-cols-1 gap-4">
+          <Tabs value={kind} onValueChange={setKind} className="gap-3">
+            <TabsList aria-label={text.kind} className="w-full">
+              <TabsTrigger value="agent" disabled={busy}>
+                <TerminalWindowIcon aria-hidden />
+                {text.agents}
+              </TabsTrigger>
+              <TabsTrigger value="bot" disabled={busy}>
+                <RobotIcon aria-hidden />
+                {text.bots}
+              </TabsTrigger>
+            </TabsList>
+            <TabsContent value="agent" className="min-w-0">
+              {failed ? (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between text-ui"
+                >
+                  {text.checkFailed}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setFailed(false);
+                      setAttempt((i) => i + 1);
+                    }}
+                  >
+                    {text.retry}
+                  </Button>
+                </div>
+              ) : (
+                <AgentField
+                  agents={agents}
+                  harness={harness}
+                  available={available}
+                  onPick={setHarness}
+                  disabled={busy}
                 />
-              </div>
-              <AgentField
-                agents={agents}
-                harness={harness}
-                onPick={setPicked}
-              />
-              <div className="flex items-center justify-between">
-                <Label htmlFor="team-add-orchestrator">
-                  {copy.team.orchestrator}
-                </Label>
-                <Switch
-                  id="team-add-orchestrator"
-                  checked={orchestrator}
-                  onCheckedChange={setOrchestrator}
-                />
-              </div>
-            </>
-          )}
-          {kind === "bot" && (
-            <>
-              <div className="grid gap-1.5">
-                <Label htmlFor="team-add-bot">{text.bot}</Label>
-                {bot ? (
-                  <Select value={bot.id} onValueChange={setPickedBot}>
-                    <SelectTrigger id="team-add-bot" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {freeBots.map((item) => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <p className="text-nested text-muted-foreground">
-                    {text.noBots}
-                  </p>
-                )}
-              </div>
-              {/* A bot is always an orchestrator, so the switch shows it on and cannot change. */}
-              <div className="flex items-center justify-between">
-                <Label htmlFor="team-add-orchestrator">
-                  {copy.team.orchestrator}
-                </Label>
-                <Switch id="team-add-orchestrator" checked disabled />
-              </div>
-            </>
-          )}
+              )}
+            </TabsContent>
+            <TabsContent value="bot" className="min-w-0">
+              {!bots?.length ? (
+                <p
+                  role="status"
+                  className="py-5 text-center text-ui text-muted-foreground"
+                >
+                  {bots ? text.noBots : text.botsLoading}
+                </p>
+              ) : (
+                <div className="grid max-h-[45vh] grid-cols-1 gap-2 overflow-y-auto p-0.5 min-[480px]:grid-cols-2">
+                  {bots.map((item) => {
+                    const id = attached.get(item.id);
+                    const provider =
+                      copy.bots.providers[item.provider as BotProvider] ??
+                      item.provider;
+                    return (
+                      <MemberChoice
+                        key={item.id}
+                        icon={
+                          <BotAvatar
+                            seed={item.id}
+                            name={item.name}
+                            color={item.color}
+                            size="md"
+                          />
+                        }
+                        name={item.name}
+                        detail={copy.team.engine(provider, item.model)}
+                        selected={item.id === bot?.id}
+                        disabled={busy}
+                        action={id ? text.inTeam : undefined}
+                        onPick={() => {
+                          if (id) useTeamStore.getState().goToBot(id);
+                          else setPickedBot(item.id);
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
-              onClick={() => useTeamStore.getState().setAddOpen(false)}
+              disabled={busy}
+              onClick={close}
             >
               {text.cancel}
             </Button>
             <Button
               type="submit"
-              disabled={kind === "bot" ? !bot : !role.trim()}
+              disabled={busy || !(kind === "bot" ? bot : agent)}
             >
               {text.submit}
             </Button>

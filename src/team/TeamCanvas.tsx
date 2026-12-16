@@ -1229,13 +1229,17 @@ export function TeamCanvas({
       if (cy && element && !focusedRef.current && !browserFocusedRef.current)
         fitTeam(cy, element, useRightPanelStore.getState().dockedOpen);
     };
-    useTeamStore.setState({ fitMap: fit });
+    const centerMember = (id: string) => {
+      selectBrowser(null);
+      setSearchFocus({ id });
+    };
+    useTeamStore.setState({ fitMap: fit, centerMember });
     return () => {
       if (useTeamStore.getState().fitMap === fit) {
-        useTeamStore.setState({ fitMap: null });
+        useTeamStore.setState({ fitMap: null, centerMember: null });
       }
     };
-  }, [selected]);
+  }, [selected, selectBrowser]);
 
   // Focus leaves a team that is hidden: the keys go to the team on the screen, not to a card's terminal out of sight.
   useEffect(() => {

@@ -206,6 +206,8 @@ pub enum Operation {
     },
     /// The loopback ports listening processes of this worktree hold open.
     Ports,
+    /// Agent CLIs on the host's PATH. No commands run and no hooks are installed.
+    AvailableAgents,
 }
 
 #[cfg(target_os = "linux")]
@@ -290,3 +292,31 @@ pub(crate) mod dispatch;
 
 mod origin;
 pub use origin::validate_origin;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{Operation, RemoteCheckout, Request};
+
+    #[test]
+    fn checking_agent_availability_round_trips_as_read_only() {
+        let req = Request::Worktree {
+            checkout: RemoteCheckout {
+                path: "/work/tree".into(),
+                git_common_dir: "/work/.git".into(),
+                git_identity: "test".into(),
+                branch: None,
+                head: "test".into(),
+            },
+            operation: Operation::AvailableAgents,
+        };
+        let decoded: Request = serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
+        assert!(matches!(
+            decoded,
+            Request::Worktree {
+                operation: Operation::AvailableAgents,
+                ..
+            }
+        ));
+        assert!(!decoded.mutates());
+    }
+}

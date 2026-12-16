@@ -353,6 +353,7 @@ fn worktree(checkout: &RemoteCheckout, operation: Operation) -> Result<Value, Rp
         Operation::RemoveWorktree { force, merged_head } => {
             remove_worktree_host(root, force, merged_head.as_deref())
         }
+        Operation::AvailableAgents => value(super::agent::available()),
         Operation::Ports => value(crate::ports::listening_in_worktree(root)),
     }
 }

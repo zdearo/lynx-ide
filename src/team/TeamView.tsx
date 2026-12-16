@@ -6,6 +6,7 @@ import { useBotsStore } from "@/bots/bots-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { TeamAddDialog } from "@/team/TeamAddDialog";
+import { TeamAgentSettings } from "@/team/TeamAgentSettings";
 import { TeamCanvas } from "@/team/TeamCanvas";
 import { TeamMapActions } from "@/team/TeamMapControls";
 import { useWorkspaceBrowserTabs } from "@/team/team-browser";
@@ -104,6 +105,7 @@ function TeamViewBase({
           ))}
       </div>
       {selected && <TeamAddDialog />}
+      {selected && <TeamAgentSettings />}
     </div>
   );
 }

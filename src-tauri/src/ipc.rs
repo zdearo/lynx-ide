@@ -66,6 +66,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             remote::remote_previews,
             remote::remote_preview_stop,
             remote::remote_worktree_ports,
+            remote::remote_worktree_agents,
             remote::remote_worktree_preview_open,
             remote::remote_terminal_write,
             remote::remote_terminal_ack,

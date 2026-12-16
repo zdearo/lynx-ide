@@ -841,6 +841,46 @@ printf '%s\n' '{"hook_event_name":"UserPromptSubmit"}' | /bin/sh -c "$FIXTURE_HO
 }
 
 #[test]
+fn stdio_saves_and_reads_reusable_roles_without_a_terminal_or_agent_config() {
+    use lynx_core::agents::role_profile::RoleProfile;
+    let repo = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    git(&root, &["config", "user.name", "Server Fixture"]);
+    git(&root, &["config", "user.email", "fixture@example.test"]);
+    git(&root, &["config", "commit.gpgSign", "false"]);
+    git(&root, &["commit", "--allow-empty", "-qm", "Initial"]);
+    let mut server = Server::start_home(journal.path(), Some(home.path()));
+    server.hello();
+    let checkout: RemoteCheckout = server.rpc(Request::Inspect {
+        path: root.to_string_lossy().into_owned(),
+    });
+    let request = |operation| Request::Worktree {
+        checkout: checkout.clone(),
+        operation,
+    };
+    let profile: RoleProfile = server.rpc(request(Operation::SaveRoleProfile {
+        id: "review".into(),
+        instructions: "Only review.".into(),
+        expected: None,
+    }));
+    let read: RoleProfile = server.rpc(request(Operation::ReadRoleProfile {
+        id: "review".into(),
+    }));
+    assert_eq!(read.instructions, "Only review.");
+    assert_eq!(read.revision, profile.revision);
+    let roles: Vec<String> = server.rpc(request(Operation::RoleProfiles));
+    assert_eq!(roles, ["review"]);
+    assert_eq!(
+        fs::read_to_string(root.join(".lynx/roles/review/ROLE.md")).unwrap(),
+        "Only review."
+    );
+    assert!(!home.path().join(".claude").exists());
+}
+
+#[test]
 fn stdio_launches_two_node_contexts_and_hosts_the_reusable_role_file() {
     use lynx_core::agents::{
         role_profile::RoleProfile,

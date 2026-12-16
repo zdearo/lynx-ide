@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.2
+
+### pt
+
+Workspace próprio para bots
+
+#### Novidades
+
+- Ative **Own workspace** para um bot Claude criar e editar arquivos e executar comandos em chats diretos, sem vincular um projeto. A opção vem desativada.
+- No Linux, o recurso requer `bubblewrap` e `socat`. Use apenas com bots confiáveis: comandos podem ler arquivos fora do workspace e acessar a internet.
+
+### en
+
+Dedicated workspaces for bots
+
+#### Added
+
+- Enable **Own workspace** for a Claude bot to create and edit files and run commands in direct chats without linking a project. It is off by default.
+- On Linux, the feature requires `bubblewrap` and `socat`. Use it only with trusted bots: commands can read files outside the workspace and access the internet.
+
 ## 0.10.1
 
 ### pt

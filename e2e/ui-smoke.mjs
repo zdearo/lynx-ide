@@ -3836,6 +3836,36 @@ await session("?mock=full", 1400, 760, async (p) => {
   const address = selected.getByRole("textbox", {
     name: "Web address or search",
   });
+  // Simulate map magnification independently of the camera's starting zoom.
+  const baseline = last.get(1);
+  await selected.evaluate((node) => {
+    const canvas = node.querySelector("canvas");
+    const factor =
+      (1.5 * canvas.clientWidth) / canvas.getBoundingClientRect().width;
+    node.style.scale = String(factor);
+  });
+  const zoomed = await p
+    .waitForFunction(
+      () =>
+        window.browserViews.findLast(
+          (view) =>
+            view.page === 1 &&
+            view.visible &&
+            Math.abs(view.scale - 1.5) < 0.01,
+        ),
+      null,
+      { timeout: 4000 },
+    )
+    .then((handle) => handle.jsonValue())
+    .catch(() => null);
+  await selected.evaluate((node) => node.style.removeProperty("scale"));
+  check(
+    "magnifying a browser requests denser pixels at unchanged CSS dimensions",
+    zoomed &&
+      zoomed.width === baseline?.width &&
+      zoomed.height === baseline?.height,
+    JSON.stringify({ baseline, zoomed }),
+  );
   const dashboardId = await selected.getAttribute("data-browser-node");
   await address.press("Control+t");
   await nodes.nth(before + 1).waitFor({ timeout: 8000 });
@@ -7865,11 +7895,11 @@ await session("?mock=full", 1400, 860, async (p) => {
     `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
   );
   check(
-    "the centered tool box offers the four creation actions and the map has its own fit control",
+    "the centered tool box offers the five creation actions and the map has its own fit control",
     (await p
       .getByRole("group", { name: "Team actions" })
       .getByRole("button")
-      .count()) === 4 &&
+      .count()) === 5 &&
       (await p
         .getByRole("button", { name: /^(Open|Close) all terminals$/ })
         .count()) === 0 &&
@@ -9871,6 +9901,123 @@ await session("?mock=full", 1400, 860, async (p) => {
     "a returned worktree can be selected again in main",
     (await row.getAttribute("aria-current")) === "true",
   );
+});
+
+await session("?mock=full", 1400, 860, async (p) => {
+  await worktreeRow(p, /^feat\/auth/).click();
+  await p
+    .getByRole("button", { name: "Add emulator", exact: true })
+    .click({ timeout: 6000 });
+  const dialog = p.getByRole("dialog", { name: "Add Android emulator" });
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .click({ timeout: 5000 });
+  await dialog
+    .getByRole("button", { name: "Add emulator", exact: true })
+    .click();
+  const node = p.locator("[data-emulator-node]:visible");
+  const screen = node.locator("canvas");
+  await screen.waitFor({ timeout: 8000 });
+  check("Android device opens on the worktree map", (await node.count()) === 1);
+  await node
+    .getByRole("button", { name: /^Minimize / })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ state: "detached", timeout: 5000 });
+  await node
+    .getByRole("button", { name: /^Restore / })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  await node.getByRole("button", { name: /^Focus / }).click({ timeout: 5000 });
+  await node
+    .getByRole("button", { name: "Exit emulator focus" })
+    .click({ timeout: 5000 });
+  check(
+    "Android display survives minimize, restore and focus",
+    await screen.isVisible(),
+  );
+  await node
+    .getByRole("button", { name: "Disconnect emulator" })
+    .click({ timeout: 5000 });
+  await node
+    .getByRole("button", { name: "Reconnect" })
+    .click({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "Android display reconnects on the same card",
+    (await node.count()) === 1,
+  );
+  const stopDevice = async () => {
+    await node
+      .getByRole("button", { name: /^(Stop emulator|Close session)/ })
+      .click({ timeout: 5000 });
+    await node.waitFor({ state: "detached", timeout: 5000 });
+  };
+  const showDevices = async () => {
+    await p
+      .getByRole("button", { name: "Add emulator", exact: true })
+      .click({ timeout: 5000 });
+    await dialog
+      .getByRole("button", { name: /Pixel Tablet/ })
+      .waitFor({ timeout: 5000 });
+  };
+  await stopDevice();
+  await showDevices();
+  const search = dialog.getByRole("textbox");
+  check(
+    "Stop then Add resets the Android picker",
+    (await search.isEnabled()) && (await search.inputValue()) === "",
+  );
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 1500 });
+  await showDevices();
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .dblclick({ timeout: 5000 });
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "the same Android device opens again after Stop",
+    (await node.count()) === 1,
+  );
+
+  await stopDevice();
+  await showDevices();
+  // Keep a real mock start in flight until the next dialog instance is mounted.
+  await p.evaluate(async () => {
+    const { useEmulatorStore } =
+      await import("/src/emulator/emulator-store.ts");
+    const startSession = useEmulatorStore.getState().startSession;
+    const gate = new Promise((resolve) => {
+      window.releaseAndroidStart = resolve;
+    });
+    useEmulatorStore.setState({
+      async startSession(...args) {
+        await gate;
+        useEmulatorStore.setState({ startSession });
+        return startSession(...args);
+      },
+    });
+  });
+  await dialog
+    .getByRole("button", { name: /Pixel Tablet/ })
+    .dblclick({ timeout: 5000 });
+  await dialog
+    .getByRole("button", { name: /Starting/ })
+    .waitFor({ timeout: 3000 });
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 2000 });
+  await showDevices();
+  check(
+    "the picker can close during startup without duplicating the request",
+    await dialog.getByRole("button", { name: /Pixel Tablet/ }).isDisabled(),
+  );
+  await p.evaluate(() => window.releaseAndroidStart());
+  await screen.waitFor({ timeout: 5000 });
+  check(
+    "a late Android connection leaves the new picker open",
+    await dialog.isVisible(),
+  );
+  await p.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden", timeout: 2000 });
 });
 
 await runQueuedSessions();

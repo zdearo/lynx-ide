@@ -89,6 +89,8 @@ pub enum AppError {
     #[error(transparent)]
     Browser(#[from] crate::browser::BrowserError),
     #[error(transparent)]
+    Emulator(#[from] crate::emulator::EmulatorError),
+    #[error(transparent)]
     Update(#[from] crate::updates::update_service::UpdateError),
     #[error(transparent)]
     Bot(#[from] crate::bots::bot_folder::BotError),
@@ -177,6 +179,16 @@ pub enum IpcErrorKind {
     BrowserEngineMissing,
     BrowserEngineOutdated,
     Browser,
+    EmulatorSdkMissing,
+    EmulatorUnavailable,
+    EmulatorDeviceNotFound,
+    EmulatorDeviceUnavailable,
+    EmulatorBootFailed,
+    EmulatorBootTimeout,
+    EmulatorSessionNotFound,
+    EmulatorNotAllowed,
+    EmulatorInvalid,
+    Emulator,
     Update,
     InvalidBot,
     /// The bot is answering: the message is queued or the turn is refused until its answer is written.
@@ -276,6 +288,33 @@ impl From<AppError> for IpcError {
                 IpcErrorKind::BrowserEngineOutdated
             }
             AppError::Browser(_) => IpcErrorKind::Browser,
+            AppError::Emulator(error) => match error {
+                crate::emulator::EmulatorError::SdkMissing => IpcErrorKind::EmulatorSdkMissing,
+                crate::emulator::EmulatorError::EmulatorMissing
+                | crate::emulator::EmulatorError::Unsupported => IpcErrorKind::EmulatorUnavailable,
+                crate::emulator::EmulatorError::AvdNotFound(_)
+                | crate::emulator::EmulatorError::DeviceNotFound(_) => {
+                    IpcErrorKind::EmulatorDeviceNotFound
+                }
+                crate::emulator::EmulatorError::DeviceUnavailable { .. } => {
+                    IpcErrorKind::EmulatorDeviceUnavailable
+                }
+                crate::emulator::EmulatorError::BootFailed { .. } => {
+                    IpcErrorKind::EmulatorBootFailed
+                }
+                crate::emulator::EmulatorError::BootTimedOut { .. } => {
+                    IpcErrorKind::EmulatorBootTimeout
+                }
+                crate::emulator::EmulatorError::SessionNotFound(_) => {
+                    IpcErrorKind::EmulatorSessionNotFound
+                }
+                crate::emulator::EmulatorError::NotAllowed(_) => IpcErrorKind::EmulatorNotAllowed,
+                crate::emulator::EmulatorError::InvalidInput(_)
+                | crate::emulator::EmulatorError::InvalidArgument(_) => {
+                    IpcErrorKind::EmulatorInvalid
+                }
+                _ => IpcErrorKind::Emulator,
+            },
             AppError::Update(_) => IpcErrorKind::Update,
             AppError::Bot(error) => match error {
                 crate::bots::bot_folder::BotError::Busy => IpcErrorKind::BotBusy,

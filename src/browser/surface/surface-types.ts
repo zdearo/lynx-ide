@@ -49,6 +49,7 @@ export interface SurfaceViewRequest {
   page: number;
   width: number;
   height: number;
+  scale: number;
   visible: boolean;
   fps: number;
 }

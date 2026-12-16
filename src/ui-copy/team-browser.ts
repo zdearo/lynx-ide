@@ -14,6 +14,6 @@ export const teamBrowserCopy = {
     hidden: "Browser hidden",
     resize: "Resize browser",
     searchKind: "Browser",
-    searchPlaceholder: "Agent, shell, note or browser",
+    searchPlaceholder: "Agent, shell, note, browser or emulator",
   },
 } as const;

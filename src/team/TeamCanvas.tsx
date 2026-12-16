@@ -77,6 +77,23 @@ import {
   type BrowserObstacle,
 } from "@/team/team-browser";
 import { TeamBrowserNode } from "@/team/TeamBrowserNode";
+import { TeamEmulatorNode } from "@/emulator/TeamEmulatorNode";
+import {
+  clampEmulatorSize,
+  emulatorLayoutSize,
+  emulatorNodeId,
+  emulatorNodeSize,
+  emulatorSessionIdOf,
+  placeEmulatorNodes,
+  resolveEmulatorCorner,
+  saveEmulatorNodeLayout,
+  useEmulatorMapStore,
+  type EmulatorNodeLayout,
+} from "@/emulator/team-emulator";
+import {
+  useEmulatorStore,
+  useWorktreeEmulatorSessions,
+} from "@/emulator/emulator-store";
 import { TeamNodeCard } from "@/team/TeamNodeCard";
 import { TeamNodeSearch, type TeamSearchTarget } from "@/team/TeamNodeSearch";
 import { TeamNoteNode } from "@/team/TeamNoteNode";
@@ -125,6 +142,7 @@ const FIT_MAX_ZOOM = 1.1;
 const CONTEXT_PANEL_WIDTH = 282;
 const CONTEXT_PANEL_EDGE = 17;
 const NO_BROWSER_LAYOUTS: Record<string, BrowserNodeLayout> = {};
+const NO_EMULATOR_LAYOUTS: Record<string, EmulatorNodeLayout> = {};
 const NO_LINKED_MEMBERS: TeamMember[] = [];
 /** The map's dots: one every 22 px, offset by 11 px, fixed to the map. */
 const DOT_GRID: CSSProperties = {
@@ -144,6 +162,18 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 
 function reducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/** Keeps the canvas pan on physical pixel boundaries once a pan or zoom settles, so DOM media stays crisp. */
+function snapPanToPhysicalPixels(cy: cytoscape.Core): void {
+  const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+  if (!Number.isFinite(dpr) || dpr <= 0) return;
+  const zoom = cy.zoom();
+  const pan = cy.pan();
+  const x = Math.round(pan.x * dpr) / dpr;
+  const y = Math.round(pan.y * dpr) / dpr;
+  if (Math.abs(x - pan.x) < 1e-6 && Math.abs(y - pan.y) < 1e-6) return;
+  cy.viewport({ zoom, pan: { x, y } });
 }
 
 /**
@@ -582,6 +612,7 @@ export function TeamCanvas({
   const focusedTerminalId = useTeamStore((state) => state.focusedTerminalId);
   const focusedRef = useRef<string | null>(null);
   const browserFocusedRef = useRef<string | null>(null);
+  const emulatorFocusedRef = useRef<string | null>(null);
   const knownBrowserTabIds = useRef<ReadonlySet<string>>(new Set());
   const consumedReveal = useRef<BrowserRevealPending | null>(null);
   const revealFrame = useRef<number | null>(null);
@@ -599,12 +630,33 @@ export function TeamCanvas({
   const focusedBrowserId = useBrowserMapStore(
     (state) => state.focused[worktree] ?? null,
   );
+  const emulators = useWorktreeEmulatorSessions(worktree);
+  const emulatorLayouts = useEmulatorMapStore(
+    (state) => state.layouts[worktree] ?? NO_EMULATOR_LAYOUTS,
+  );
+  const selectedEmulatorId = useEmulatorMapStore(
+    (state) => state.selected[worktree] ?? null,
+  );
+  const focusedEmulatorId = useEmulatorMapStore(
+    (state) => state.focused[worktree] ?? null,
+  );
+  const pendingEmulatorReveal = useEmulatorStore(
+    (state) => state.reveal[worktree] ?? null,
+  );
   const [browserDrag, setBrowserDrag] = useState<{
     instanceId: string;
     position: TeamPosition;
   } | null>(null);
   const [browserResizing, setBrowserResizing] = useState<{
     instanceId: string;
+    size: CardSize;
+  } | null>(null);
+  const [emulatorDrag, setEmulatorDrag] = useState<{
+    sessionId: string;
+    position: TeamPosition;
+  } | null>(null);
+  const [emulatorResizing, setEmulatorResizing] = useState<{
+    sessionId: string;
     size: CardSize;
   } | null>(null);
   const pendingReveal = useBrowserReveal((state) => state.pending);
@@ -648,16 +700,35 @@ export function TeamCanvas({
       ),
     [browserLayouts, browserResizing],
   );
+  const emulatorSizeOf = useCallback(
+    (sessionId: string): CardSize =>
+      emulatorNodeSize(
+        emulatorLayouts[sessionId],
+        emulatorResizing?.sessionId === sessionId
+          ? emulatorResizing.size
+          : null,
+      ),
+    [emulatorLayouts, emulatorResizing],
+  );
   const sizeNowOf = useCallback(
     (id: string): CardSize => {
       const browserId = browserTabIdOf(id);
       if (browserId !== null) return browserSizeOf(browserId);
+      const emulatorId = emulatorSessionIdOf(id);
+      if (emulatorId !== null) return emulatorSizeOf(emulatorId);
       if (resizing?.id === id) return resizing.size;
       return openIds.includes(id)
         ? sizeOf(terminalSizes, id, TERMINAL_DEFAULT_SIZE)
         : sizeOf(cardSizes, id);
     },
-    [openIds, resizing, cardSizes, terminalSizes, browserSizeOf],
+    [
+      openIds,
+      resizing,
+      cardSizes,
+      terminalSizes,
+      browserSizeOf,
+      emulatorSizeOf,
+    ],
   );
 
   // The width of each open terminal: the layout centres the cards under an open node on its real centre.
@@ -703,11 +774,21 @@ export function TeamCanvas({
     focusCandidate?.id === focusedTerminalId
       ? focusedTerminalId
       : null;
+  const selectedEmulator =
+    selected &&
+    selectedId === null &&
+    selectedNote === null &&
+    selectedBrowserId === null &&
+    selectedEmulatorId !== null &&
+    emulators.some((session) => session.id === selectedEmulatorId)
+      ? selectedEmulatorId
+      : null;
   const selectedBrowser =
     selected &&
     selectedId === null &&
     selectedNote === null &&
     selectedBrowserId !== null &&
+    selectedEmulatorId === null &&
     browsers.some((browser) => browser.id === selectedBrowserId)
       ? selectedBrowserId
       : null;
@@ -717,7 +798,16 @@ export function TeamCanvas({
     selectedBrowser === focusedBrowserId
       ? focusedBrowserId
       : null;
-  const anyFocused = focusedId !== null || browserFocusedId !== null;
+  const emulatorFocusedId =
+    selected &&
+    focusedEmulatorId !== null &&
+    selectedEmulator === focusedEmulatorId
+      ? focusedEmulatorId
+      : null;
+  const anyFocused =
+    focusedId !== null ||
+    browserFocusedId !== null ||
+    emulatorFocusedId !== null;
   // A focus the map can no longer show is dropped, so the buttons that read it say focus again.
   useEffect(() => {
     if (selected && focusedTerminalId !== null && focusedId === null)
@@ -726,6 +816,13 @@ export function TeamCanvas({
   useEffect(() => {
     if (!selected) useBrowserMapStore.getState().focus(worktree, null);
   }, [selected, worktree]);
+  useEffect(() => {
+    if (!selected) useEmulatorMapStore.getState().focus(worktree, null);
+  }, [selected, worktree]);
+  useEffect(() => {
+    if (focusedEmulatorId !== null && selectedEmulator === null)
+      useEmulatorMapStore.getState().focus(worktree, null);
+  }, [focusedEmulatorId, selectedEmulator, worktree]);
 
   const returnToMap = useCallback(() => {
     const id = useTeamStore.getState().focusedTerminalId;
@@ -755,6 +852,21 @@ export function TeamCanvas({
     (instanceId: string | null) => {
       useBrowserMapStore.getState().select(worktree, instanceId);
       if (instanceId === null) return;
+      useEmulatorMapStore.getState().select(worktree, null);
+      useEmulatorMapStore.getState().focus(worktree, null);
+      const team = useTeamStore.getState();
+      if (team.selectedId !== null || team.selectedNote !== null)
+        team.select(null);
+      if (team.focusedTerminalId !== null) team.focusTerminal(null);
+    },
+    [worktree],
+  );
+  const selectEmulator = useCallback(
+    (sessionId: string | null) => {
+      useEmulatorMapStore.getState().select(worktree, sessionId);
+      if (sessionId === null) return;
+      useBrowserMapStore.getState().select(worktree, null);
+      useBrowserMapStore.getState().focus(worktree, null);
       const team = useTeamStore.getState();
       if (team.selectedId !== null || team.selectedNote !== null)
         team.select(null);
@@ -792,6 +904,19 @@ export function TeamCanvas({
     }
     canvas.current?.emit("render");
   }, [browserFocusedId]);
+
+  useLayoutEffect(() => {
+    const id =
+      emulatorFocusedId === null ? null : emulatorNodeId(emulatorFocusedId);
+    if (emulatorFocusedRef.current === id) return;
+    emulatorFocusedRef.current = id;
+    if (id) {
+      canvas.current?.stop();
+      for (const animation of cards.current.get(id)?.getAnimations() ?? [])
+        animation.cancel();
+    }
+    canvas.current?.emit("render");
+  }, [emulatorFocusedId]);
 
   useEffect(() => {
     if (!selected) return;
@@ -916,26 +1041,91 @@ export function TeamCanvas({
     }
     return list;
   }, [teamPlaced, noteHeights, sizeNowOf]);
+  // Saved browser boxes keep fresh emulators away; the browser placement then avoids the actual emulator boxes,
+  // so both kinds are obstacles for each other without a placement cycle.
+  const browserSavedObstacles = useMemo<BrowserObstacle[]>(() => {
+    const list: BrowserObstacle[] = [];
+    for (const browser of browsers) {
+      const layout = browserLayouts[browser.id];
+      if (!layout) continue;
+      list.push({
+        id: browserNodeId(browser.id),
+        corner: { x: layout.x, y: layout.y },
+        size: browserNodeSize(layout),
+      });
+    }
+    return list;
+  }, [browsers, browserLayouts]);
+  const emulatorPlaces = useMemo(
+    () =>
+      placeEmulatorNodes(
+        emulators,
+        emulatorLayouts,
+        [...teamObstacles, ...browserSavedObstacles],
+        emulatorDrag
+          ? {
+              instanceId: emulatorDrag.sessionId,
+              position: emulatorDrag.position,
+            }
+          : null,
+        emulatorResizing
+          ? {
+              instanceId: emulatorResizing.sessionId,
+              size: emulatorResizing.size,
+            }
+          : null,
+      ),
+    [
+      emulators,
+      emulatorLayouts,
+      teamObstacles,
+      browserSavedObstacles,
+      emulatorDrag,
+      emulatorResizing,
+    ],
+  );
+  const emulatorObstacles = useMemo<BrowserObstacle[]>(() => {
+    const list: BrowserObstacle[] = [];
+    for (const [sessionId, placement] of emulatorPlaces) {
+      list.push({
+        id: emulatorNodeId(sessionId),
+        corner: placement.corner,
+        size: placement.size,
+      });
+    }
+    return list;
+  }, [emulatorPlaces]);
   const browserPlaces = useMemo(
     () =>
       placeBrowserNodes(
         browsers,
         browserLayouts,
-        teamObstacles,
+        [...teamObstacles, ...emulatorObstacles],
         browserDrag,
         browserResizing,
       ),
-    [browsers, browserLayouts, teamObstacles, browserDrag, browserResizing],
+    [
+      browsers,
+      browserLayouts,
+      teamObstacles,
+      emulatorObstacles,
+      browserDrag,
+      browserResizing,
+    ],
   );
   const placed = useMemo(() => {
     const merged = new Map(teamPlaced);
     for (const [instanceId, placement] of browserPlaces) {
       merged.set(browserNodeId(instanceId), placement.corner);
     }
+    for (const [sessionId, placement] of emulatorPlaces) {
+      merged.set(emulatorNodeId(sessionId), placement.corner);
+    }
     return merged;
-  }, [teamPlaced, browserPlaces]);
+  }, [teamPlaced, browserPlaces, emulatorPlaces]);
   const browserLatest = useRef({
     teamObstacles,
+    emulatorObstacles,
     browserPlaces,
     browserLayouts,
     browserSizeOf,
@@ -943,9 +1133,26 @@ export function TeamCanvas({
   useEffect(() => {
     browserLatest.current = {
       teamObstacles,
+      emulatorObstacles,
       browserPlaces,
       browserLayouts,
       browserSizeOf,
+    };
+  });
+  const emulatorLatest = useRef({
+    teamObstacles,
+    browserPlaces,
+    emulatorPlaces,
+    emulatorLayouts,
+    emulatorSizeOf,
+  });
+  useEffect(() => {
+    emulatorLatest.current = {
+      teamObstacles,
+      browserPlaces,
+      emulatorPlaces,
+      emulatorLayouts,
+      emulatorSizeOf,
     };
   });
   // Cytoscape and the card transforms share the same frame, without re-rendering the Team.
@@ -975,8 +1182,13 @@ export function TeamCanvas({
               id: browserNodeId(browserDrag.instanceId),
               position: browserDrag.position,
             }
-          : null,
-    [drag, browserDrag],
+          : emulatorDrag
+            ? {
+                id: emulatorNodeId(emulatorDrag.sessionId),
+                position: emulatorDrag.position,
+              }
+            : null,
+    [drag, browserDrag, emulatorDrag],
   );
   const shown = useGlidedPositions(placed, heldNode, moveCards);
   const focus = useMemo(
@@ -990,6 +1202,7 @@ export function TeamCanvas({
     members.filter((member) => base.has(member.id)).map((member) => member.id),
   );
   const browserIds = JSON.stringify(browsers.map((browser) => browser.id));
+  const emulatorIds = JSON.stringify(emulators.map((session) => session.id));
   useEffect(() => {
     if (noteIds === "[]") return;
     const elements = [...cards.current].flatMap(([id, card]) => {
@@ -1104,7 +1317,8 @@ export function TeamCanvas({
         offScreen &&
         latest.current.selected &&
         !focusedRef.current &&
-        !browserFocusedRef.current
+        !browserFocusedRef.current &&
+        !emulatorFocusedRef.current
       )
         fitTeam(cy, element, true);
       const box = element.getBoundingClientRect();
@@ -1118,7 +1332,11 @@ export function TeamCanvas({
       const pan = cy.pan();
       // The canvas sizes each card, so a resize or an animation moves its contents along.
       for (const [id, card] of cards.current) {
-        if (focusedRef.current === id || browserFocusedRef.current === id)
+        if (
+          focusedRef.current === id ||
+          browserFocusedRef.current === id ||
+          emulatorFocusedRef.current === id
+        )
           continue;
         const node = cy.getElementById(id);
         if (node.empty()) continue;
@@ -1136,7 +1354,11 @@ export function TeamCanvas({
       // The screen tells chat cards what to draw and the WebGL budget which terminals were seen most recently.
       const seen = new Set<string>();
       for (const id of openRef.current) {
-        if (focusedRef.current || browserFocusedRef.current) {
+        if (
+          focusedRef.current ||
+          browserFocusedRef.current ||
+          emulatorFocusedRef.current
+        ) {
           if (focusedRef.current === id) seen.add(id);
           continue;
         }
@@ -1196,8 +1418,18 @@ export function TeamCanvas({
         }
       }
     };
-    const viewportChanged = () =>
+    let panSnapTimer: number | null = null;
+    const schedulePanSnap = () => {
+      if (panSnapTimer !== null) window.clearTimeout(panSnapTimer);
+      panSnapTimer = window.setTimeout(() => {
+        panSnapTimer = null;
+        snapPanToPhysicalPixels(cy);
+      }, 120);
+    };
+    const viewportChanged = () => {
       terminalViewport.update({ ...cy.pan(), zoom: cy.zoom() });
+      schedulePanSnap();
+    };
     viewportChanged();
     cy.on("viewport", viewportChanged);
     cy.on("render", place);
@@ -1205,6 +1437,7 @@ export function TeamCanvas({
     cy.on("tap", (event) => {
       if (event.target === cy) {
         selectBrowser(null);
+        selectEmulator(null);
         useTeamStore.getState().select(null);
       }
     });
@@ -1212,13 +1445,14 @@ export function TeamCanvas({
 
     return () => {
       canvas.current = null;
+      if (panSnapTimer !== null) window.clearTimeout(panSnapTimer);
       theme.disconnect();
       scheme.removeEventListener("change", restyle);
       observer.disconnect();
       cy.destroy();
       terminalViewport.reset();
     };
-  }, [terminalViewport, selectBrowser]);
+  }, [terminalViewport, selectBrowser, selectEmulator]);
 
   // The fit button fits the team on the screen. A team kept hidden must not take it from the one that is shown.
   useEffect(() => {
@@ -1226,7 +1460,13 @@ export function TeamCanvas({
     const fit = () => {
       const cy = canvas.current;
       const element = surface.current;
-      if (cy && element && !focusedRef.current && !browserFocusedRef.current)
+      if (
+        cy &&
+        element &&
+        !focusedRef.current &&
+        !browserFocusedRef.current &&
+        !emulatorFocusedRef.current
+      )
         fitTeam(cy, element, useRightPanelStore.getState().dockedOpen);
     };
     useTeamStore.setState({ fitMap: fit });
@@ -1279,6 +1519,7 @@ export function TeamCanvas({
       !latest.current.selected ||
       focusedRef.current ||
       browserFocusedRef.current ||
+      emulatorFocusedRef.current ||
       restoreFocusedMap
     )
       return;
@@ -1339,7 +1580,8 @@ export function TeamCanvas({
       newest === undefined ||
       !latest.current.selected ||
       focusedRef.current ||
-      browserFocusedRef.current
+      browserFocusedRef.current ||
+      emulatorFocusedRef.current
     )
       return;
     const node = cy.getElementById(newest);
@@ -1366,18 +1608,23 @@ export function TeamCanvas({
       const browserId = browserTabIdOf(id);
       const browserLive =
         browserId !== null && browserResizing?.instanceId === browserId;
+      const emulatorId = emulatorSessionIdOf(id);
+      const emulatorLive =
+        emulatorId !== null && emulatorResizing?.sessionId === emulatorId;
       if (
         from &&
         (from.width !== size.width || from.height !== size.height) &&
         resizing?.id !== id &&
         !browserLive &&
+        !emulatorLive &&
         focusedRef.current !== id &&
-        browserFocusedRef.current !== id
+        browserFocusedRef.current !== id &&
+        emulatorFocusedRef.current !== id
       ) {
         animateSize(card, from, size);
       }
     }
-  }, [members, sizeNowOf, resizing, browserResizing]);
+  }, [members, sizeNowOf, resizing, browserResizing, emulatorResizing]);
 
   // Sync membership and size after layout changes. The glide only updates positions.
   useEffect(() => {
@@ -1419,7 +1666,8 @@ export function TeamCanvas({
         if (
           drawnAt.has(node.id()) ||
           noteNameOf(node.id()) !== null ||
-          browserTabIdOf(node.id()) !== null
+          browserTabIdOf(node.id()) !== null ||
+          emulatorSessionIdOf(node.id()) !== null
         )
           return;
         sizesDrawn.current.delete(node.id());
@@ -1492,6 +1740,39 @@ export function TeamCanvas({
     });
     cy.emit("render");
   }, [browserPlaces, shown]);
+
+  useEffect(() => {
+    const cy = canvas.current;
+    if (!cy) return;
+    cy.batch(() => {
+      for (const [sessionId, placement] of emulatorPlaces) {
+        const id = emulatorNodeId(sessionId);
+        const corner = shown.current.get(id) ?? placement.corner;
+        const size = placement.size;
+        const centre = centreOf(corner, size);
+        const node = cy.getElementById(id);
+        if (node.empty()) {
+          cy.add({
+            group: "nodes",
+            data: { id, w: size.width, h: size.height },
+            position: centre,
+          });
+          sizesDrawn.current.set(id, size);
+        } else {
+          node.data({ w: size.width, h: size.height });
+          node.position(centre);
+        }
+      }
+      cy.nodes().forEach((node) => {
+        const sessionId = emulatorSessionIdOf(node.id());
+        if (sessionId !== null && !emulatorPlaces.has(sessionId)) {
+          sizesDrawn.current.delete(node.id());
+          node.remove();
+        }
+      });
+    });
+    cy.emit("render");
+  }, [emulatorPlaces, shown]);
 
   // The lines between the cards. They change with the team's lines, not with a glide: a line is drawn again only then.
   useEffect(() => {
@@ -1600,7 +1881,7 @@ export function TeamCanvas({
       return;
     hasFramedMap.current = true;
     if (openRef.current.length === 0) fitTeam(cy, element, true);
-  }, [memberIds, noteIds, browserIds, selected]);
+  }, [memberIds, noteIds, browserIds, emulatorIds, selected]);
 
   // Search is deliberate navigation, not a reason to refit the entire map.
   useEffect(() => {
@@ -1612,7 +1893,8 @@ export function TeamCanvas({
       !element ||
       !searchFocus ||
       focusedRef.current ||
-      browserFocusedRef.current
+      browserFocusedRef.current ||
+      emulatorFocusedRef.current
     )
       return;
     const node = cy.getElementById(searchFocus.id);
@@ -1637,13 +1919,15 @@ export function TeamCanvas({
         )
           return;
         selectBrowser(null);
+        selectEmulator(null);
         store.select(target.member);
         setSearchFocus({ id: target.member });
       } else if ("note" in target) {
         selectBrowser(null);
+        selectEmulator(null);
         store.selectNote({ worktree, name: target.note });
         setSearchFocus({ id: noteNodeId(target.note) });
-      } else {
+      } else if ("browser" in target) {
         const tabId = target.browser;
         const layout = browserLatest.current.browserLayouts[tabId];
         if (layout?.minimized) {
@@ -1654,9 +1938,20 @@ export function TeamCanvas({
         }
         selectBrowser(tabId);
         setSearchFocus({ id: browserNodeId(tabId) });
+      } else {
+        const sessionId = target.emulator;
+        const layout = emulatorLatest.current.emulatorLayouts[sessionId];
+        if (layout?.minimized) {
+          saveEmulatorNodeLayout(worktree, sessionId, {
+            ...layout,
+            minimized: false,
+          });
+        }
+        selectEmulator(sessionId);
+        setSearchFocus({ id: emulatorNodeId(sessionId) });
       }
     },
-    [worktree, selectBrowser],
+    [worktree, selectBrowser, selectEmulator],
   );
   const pickSearch = useCallback(
     (target: TeamSearchTarget) => void pickSearchResult(target),
@@ -1717,6 +2012,30 @@ export function TeamCanvas({
   useEffect(() => {
     knownBrowserTabIds.current = new Set(browsers.map((browser) => browser.id));
   }, [browsers]);
+
+  useEffect(() => {
+    if (!pendingEmulatorReveal || !selected) return;
+    if (!emulators.some((session) => session.id === pendingEmulatorReveal))
+      return;
+    useEmulatorStore.getState().clearReveal(worktree, pendingEmulatorReveal);
+    const layout =
+      emulatorLatest.current.emulatorLayouts[pendingEmulatorReveal];
+    if (layout?.minimized) {
+      saveEmulatorNodeLayout(worktree, pendingEmulatorReveal, {
+        ...layout,
+        minimized: false,
+      });
+    }
+    const revealId = pendingEmulatorReveal;
+    selectEmulator(revealId);
+    if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
+    revealFrame.current = requestAnimationFrame(() => {
+      revealFrame.current = null;
+      if (useEmulatorMapStore.getState().selected[worktree] !== revealId)
+        return;
+      setSearchFocus({ id: emulatorNodeId(revealId) });
+    });
+  }, [pendingEmulatorReveal, worktree, selected, emulators, selectEmulator]);
   useEffect(
     () => () => {
       if (revealFrame.current !== null) {
@@ -1799,7 +2118,10 @@ export function TeamCanvas({
         x: at.x - offset.x,
         y: at.y - offset.y,
       };
-      const boxes: BrowserObstacle[] = [...browserLatest.current.teamObstacles];
+      const boxes: BrowserObstacle[] = [
+        ...browserLatest.current.teamObstacles,
+        ...browserLatest.current.emulatorObstacles,
+      ];
       for (const [otherId, other] of browserLatest.current.browserPlaces) {
         if (otherId === instanceId) continue;
         boxes.push({
@@ -1870,7 +2192,10 @@ export function TeamCanvas({
       pendingFrame = 0;
       const existing = browserLatest.current.browserLayouts[instanceId];
       const placement = browserLatest.current.browserPlaces.get(instanceId);
-      const boxes: BrowserObstacle[] = [...browserLatest.current.teamObstacles];
+      const boxes: BrowserObstacle[] = [
+        ...browserLatest.current.teamObstacles,
+        ...browserLatest.current.emulatorObstacles,
+      ];
       for (const [otherId, other] of browserLatest.current.browserPlaces) {
         if (otherId === instanceId) continue;
         boxes.push({
@@ -1892,6 +2217,173 @@ export function TeamCanvas({
       };
       saveBrowserNodeLayout(worktree, instanceId, saved);
       setBrowserResizing(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+  };
+
+  const setEmulatorMinimized = (sessionId: string, minimized: boolean) => {
+    const existing = emulatorLatest.current.emulatorLayouts[sessionId];
+    const placement = emulatorLatest.current.emulatorPlaces.get(sessionId);
+    const expanded = emulatorLayoutSize(existing);
+    const corner =
+      placement?.corner ??
+      (existing ? { x: existing.x, y: existing.y } : { x: 0, y: 0 });
+    const saved: EmulatorNodeLayout = {
+      x: Math.round(corner.x),
+      y: Math.round(corner.y),
+      width: expanded.width,
+      height: expanded.height,
+      minimized,
+    };
+    saveEmulatorNodeLayout(worktree, sessionId, saved);
+    if (minimized && emulatorFocusedId === sessionId)
+      useEmulatorMapStore.getState().focus(worktree, null);
+    if (!minimized) selectEmulator(sessionId);
+  };
+
+  const emulatorDragObstacles = (sessionId: string): BrowserObstacle[] => {
+    const boxes: BrowserObstacle[] = [...emulatorLatest.current.teamObstacles];
+    for (const [otherId, other] of emulatorLatest.current.browserPlaces) {
+      boxes.push({
+        id: browserNodeId(otherId),
+        corner: other.corner,
+        size: other.size,
+      });
+    }
+    for (const [otherId, other] of emulatorLatest.current.emulatorPlaces) {
+      if (otherId === sessionId) continue;
+      boxes.push({
+        id: emulatorNodeId(otherId),
+        corner: other.corner,
+        size: other.size,
+      });
+    }
+    return boxes;
+  };
+
+  const startEmulatorDrag = (
+    sessionId: string,
+    event: PointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.button !== 0) return;
+    if (emulatorFocusedRef.current === emulatorNodeId(sessionId)) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        "button, input, textarea, select, [contenteditable='true']",
+      ) !== null
+    ) {
+      return;
+    }
+    dropped.current = false;
+    selectEmulator(sessionId);
+    const nodeId = emulatorNodeId(sessionId);
+    const placement = emulatorLatest.current.emulatorPlaces.get(sessionId);
+    const corner = shown.current.get(nodeId) ?? placement?.corner;
+    if (!corner) return;
+    const size = emulatorLatest.current.emulatorSizeOf(sessionId);
+    const origin = { x: event.clientX, y: event.clientY };
+    const start = onCanvas(event.clientX, event.clientY);
+    const offset = { x: start.x - corner.x, y: start.y - corner.y };
+    let moving = false;
+    let last = corner;
+    const move = (moment: globalThis.PointerEvent) => {
+      if (
+        !moving &&
+        Math.hypot(moment.clientX - origin.x, moment.clientY - origin.y) <
+          DRAG_THRESHOLD
+      ) {
+        return;
+      }
+      moving = true;
+      window.getSelection()?.removeAllRanges();
+      const at = onCanvas(moment.clientX, moment.clientY);
+      const desired = { x: at.x - offset.x, y: at.y - offset.y };
+      const resolved = resolveEmulatorCorner(
+        desired,
+        size,
+        emulatorDragObstacles(sessionId),
+      );
+      last = resolved;
+      setEmulatorDrag({ sessionId, position: resolved });
+    };
+    const release = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      if (!moving) return;
+      dropped.current = true;
+      const existing = emulatorLatest.current.emulatorLayouts[sessionId];
+      const expanded = emulatorLayoutSize(existing);
+      const saved: EmulatorNodeLayout = {
+        x: Math.round(last.x),
+        y: Math.round(last.y),
+        width: expanded.width,
+        height: expanded.height,
+        minimized: existing?.minimized === true,
+      };
+      saveEmulatorNodeLayout(worktree, sessionId, saved);
+      setEmulatorDrag(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+  };
+
+  const startEmulatorResize = (
+    sessionId: string,
+    edge: "right" | "bottom" | "corner",
+    event: PointerEvent<HTMLDivElement>,
+  ) => {
+    event.stopPropagation();
+    if (event.button !== 0) return;
+    const first = emulatorSizeOf(sessionId);
+    const cy = canvas.current;
+    cy?.stop(true);
+    const zoom = cy?.zoom() ?? 1;
+    const origin = { x: event.clientX, y: event.clientY };
+    let last = first;
+    let pendingFrame = 0;
+    const move = (moment: globalThis.PointerEvent) => {
+      const dx = (moment.clientX - origin.x) / zoom;
+      const dy = (moment.clientY - origin.y) / zoom;
+      last = clampEmulatorSize({
+        width: edge === "bottom" ? first.width : first.width + dx,
+        height: edge === "right" ? first.height : first.height + dy,
+      });
+      if (pendingFrame) return;
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = 0;
+        setEmulatorResizing({ sessionId, size: last });
+      });
+    };
+    const release = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      if (pendingFrame) cancelAnimationFrame(pendingFrame);
+      pendingFrame = 0;
+      const existing = emulatorLatest.current.emulatorLayouts[sessionId];
+      const placement = emulatorLatest.current.emulatorPlaces.get(sessionId);
+      const baseCorner =
+        placement?.corner ??
+        (existing ? { x: existing.x, y: existing.y } : { x: 0, y: 0 });
+      const corner = resolveEmulatorCorner(
+        baseCorner,
+        last,
+        emulatorDragObstacles(sessionId),
+      );
+      const saved: EmulatorNodeLayout = {
+        x: Math.round(corner.x),
+        y: Math.round(corner.y),
+        width: last.width,
+        height: last.height,
+        minimized: false,
+      };
+      saveEmulatorNodeLayout(worktree, sessionId, saved);
+      setEmulatorResizing(null);
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", release);
@@ -2132,7 +2624,7 @@ export function TeamCanvas({
       if (!latest.current.selected) return;
       if (
         (event.target as HTMLElement).closest(
-          "input, textarea, [contenteditable='true'], [data-browser-node]",
+          "input, textarea, [contenteditable='true'], [data-browser-node], [data-emulator-node]",
         )
       ) {
         return;
@@ -2216,16 +2708,44 @@ export function TeamCanvas({
           return;
         }
         if (
+          emulatorFocusedId &&
+          event.key === "Escape" &&
+          target &&
+          event.currentTarget.contains(target) &&
+          (event.shiftKey
+            ? !target.closest("[role='menu'], [role='dialog']")
+            : !target.closest(
+                "[data-emulator-surface], [role='toolbar'], [role='menu'], [role='dialog'], [role='listbox']",
+              ))
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          useEmulatorMapStore.getState().focus(worktree, null);
+          return;
+        }
+        if (
           !anyFocused &&
           selectedBrowserId !== null &&
           event.key === "Escape" &&
           target &&
           event.currentTarget.contains(target) &&
           !target.closest(
-            "input, textarea, [contenteditable='true'], [data-browser-node], [role='menu'], [role='dialog'], [role='listbox']",
+            "input, textarea, [contenteditable='true'], [data-browser-node], [data-emulator-node], [role='menu'], [role='dialog'], [role='listbox']",
           )
         ) {
           selectBrowser(null);
+        }
+        if (
+          !anyFocused &&
+          selectedEmulatorId !== null &&
+          event.key === "Escape" &&
+          target &&
+          event.currentTarget.contains(target) &&
+          !target.closest(
+            "input, textarea, [contenteditable='true'], [data-browser-node], [data-emulator-node], [role='menu'], [role='dialog'], [role='listbox']",
+          )
+        ) {
+          selectEmulator(null);
         }
       }}
     >
@@ -2280,6 +2800,7 @@ export function TeamCanvas({
                 // The click that ends a drag is not a pick.
                 if (!dropped.current) {
                   selectBrowser(null);
+                  selectEmulator(null);
                   return;
                 }
                 dropped.current = false;
@@ -2393,6 +2914,7 @@ export function TeamCanvas({
                 )
                   return;
                 selectBrowser(null);
+                selectEmulator(null);
                 useTeamStore
                   .getState()
                   .selectNote({ worktree, name: note.name });
@@ -2459,6 +2981,7 @@ export function TeamCanvas({
           const renderPane =
             selected &&
             focusedId === null &&
+            emulatorFocusedId === null &&
             !minimized &&
             (browserFocusedId === null || focused);
           return [
@@ -2546,6 +3069,103 @@ export function TeamCanvas({
             </div>,
           ];
         })}
+        {emulators.flatMap((session) => {
+          const id = emulatorNodeId(session.id);
+          const placement = emulatorPlaces.get(session.id);
+          if (!placement) return [];
+          const layout = emulatorLayouts[session.id];
+          const minimized = layout?.minimized === true;
+          const focused = emulatorFocusedId === session.id;
+          const hiddenInFocus = anyFocused && !focused;
+          // Every emulator card on the shown worktree keeps its screen mounted, so two devices can run side by side.
+          const surfaceVisible =
+            selected &&
+            focusedId === null &&
+            browserFocusedId === null &&
+            !minimized &&
+            (emulatorFocusedId === null || focused);
+          const renderSurface = surfaceVisible;
+          const active =
+            surfaceVisible && (selectedEmulator === session.id || focused);
+          return [
+            <div
+              key={id}
+              data-owner={id}
+              data-emulator-node-shell={session.id}
+              data-emulator-device-shell={session.deviceId}
+              inert={hiddenInFocus}
+              ref={(element) => {
+                if (element) cards.current.set(id, element);
+                else cards.current.delete(id);
+              }}
+              style={
+                focused
+                  ? {
+                      left: 16,
+                      top: 54,
+                      width: contextOpen
+                        ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
+                        : "calc(100% - 32px)",
+                      height: "calc(100% - 70px)",
+                      transform: "none",
+                    }
+                  : {
+                      width: placement.size.width,
+                      height: placement.size.height,
+                    }
+              }
+              className={cn(
+                "group pointer-events-auto absolute top-0 left-0 origin-top-left",
+                focused && "z-10 [&_[data-resize]]:hidden",
+                hiddenInFocus && "invisible",
+                selectedEmulator === session.id && !focused && "z-[1]",
+              )}
+            >
+              <TeamEmulatorNode
+                session={session}
+                selected={selectedEmulator === session.id}
+                minimized={minimized}
+                focused={focused}
+                renderSurface={renderSurface}
+                active={active}
+                visible={renderSurface}
+                onSelect={() => selectEmulator(session.id)}
+                onToggleMinimized={() =>
+                  setEmulatorMinimized(session.id, !minimized)
+                }
+                onToggleFocus={() => {
+                  selectEmulator(session.id);
+                  useEmulatorMapStore
+                    .getState()
+                    .focus(worktree, focused ? null : session.id);
+                }}
+                onDragStart={(event) => startEmulatorDrag(session.id, event)}
+              />
+              {!minimized && !focused && (
+                <>
+                  <ResizeDot
+                    edge="right"
+                    onStart={(event) =>
+                      startEmulatorResize(session.id, "right", event)
+                    }
+                  />
+                  <ResizeDot
+                    edge="bottom"
+                    onStart={(event) =>
+                      startEmulatorResize(session.id, "bottom", event)
+                    }
+                  />
+                  <ResizeDot
+                    edge="corner"
+                    onStart={(event) =>
+                      startEmulatorResize(session.id, "corner", event)
+                    }
+                  />
+                </>
+              )}
+            </div>,
+          ];
+        })}
       </div>
       {selected && !anyFocused && (
         <>
@@ -2554,6 +3174,7 @@ export function TeamCanvas({
             members={members}
             notes={notes}
             browsers={browsers}
+            emulators={emulators}
             onPick={pickSearch}
           />
           <MemoTeamZoomControls

@@ -222,6 +222,10 @@ impl Link {
             let result = if tool.starts_with("lynx_") || tool.starts_with("browser_") {
                 hub.call_registered_tool(&session, &tool, arguments)
                     .unwrap_or_else(error)
+            } else if tool.starts_with("emulator_") {
+                error(
+                    "Android emulator tools are available only on the computer running the worktree, not in a remote SSH terminal.",
+                )
             } else {
                 error("This tool is unavailable to agent terminals.")
             };

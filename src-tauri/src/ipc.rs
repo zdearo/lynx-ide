@@ -26,6 +26,10 @@ use crate::changes::change_tracker::WorktreeChangesChanged;
 use crate::changes::changes_commands as changes;
 use crate::config::config_commands as config;
 use crate::config::config_events::ConfigChanged;
+use crate::emulator::commands as emulator;
+use crate::emulator::commands::{
+    EmulatorDevicesChanged, EmulatorSessionChanged, EmulatorSessionRemoved,
+};
 use crate::files::files_commands as files;
 use crate::links;
 use crate::performance;
@@ -232,6 +236,16 @@ pub fn builder() -> Builder<tauri::Wry> {
             crate::browser::surface::browser_surface_input,
             page_share::browser_page_share,
             browser::browser_close,
+            emulator::emulator_list,
+            emulator::emulator_open,
+            emulator::emulator_sessions,
+            emulator::emulator_input,
+            emulator::emulator_visibility,
+            emulator::emulator_close,
+            emulator::emulator_reconnect,
+            emulator::emulator_resume,
+            emulator::emulator_stop,
+            emulator::emulator_frame,
             engine::browser_engine_status,
             engine::browser_engine_install,
             engine::browser_engine_remove,
@@ -368,6 +382,9 @@ pub fn builder() -> Builder<tauri::Wry> {
             BrowserControlChanged,
             BrowserEngineProgress,
             BrowserRegistryChanged,
+            EmulatorSessionChanged,
+            EmulatorSessionRemoved,
+            EmulatorDevicesChanged,
             BrowserTabStateChanged,
             UpdateStatusChanged,
             ChatGptAuthChanged,

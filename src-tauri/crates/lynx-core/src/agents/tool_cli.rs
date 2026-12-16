@@ -322,6 +322,43 @@ mod tests {
     }
 
     #[test]
+    fn emulator_tools_are_unique_and_forward_normalized_coordinates() {
+        let tools = tool_catalog::list();
+        for action in [
+            "list",
+            "open",
+            "screenshot",
+            "inspect",
+            "tap",
+            "swipe",
+            "type",
+            "key",
+            "install",
+            "launch",
+            "logs",
+            "close",
+            "share",
+            "revoke",
+        ] {
+            let name = format!("emulator_{action}");
+            assert_eq!(
+                tools.iter().filter(|t| t["name"] == name).count(),
+                1,
+                "{name}"
+            );
+        }
+        let transport = Canned::answering(Ok(json!({ "content": [] })));
+        let args = json!({"sessionId":"device-a","x":0.25,"y":0.75});
+        assert_eq!(
+            cli(&transport, &["emulator_tap", "-"], &args.to_string()).0,
+            0
+        );
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls[0].0, "emulator_tap");
+        assert_eq!(calls[0].1, args);
+    }
+
+    #[test]
     fn list_shows_the_tools_the_caller_has() {
         let transport = Canned::answering(Ok(json!({})));
         let (code, out, _) = cli(&transport, &["list"], "");

@@ -6,6 +6,7 @@ pub mod agent_tool_definitions;
 pub mod claude_hooks;
 pub mod cli_permissions;
 pub mod codex_hooks;
+pub mod emulator_tools;
 pub mod harness;
 pub mod hook_events;
 pub mod hook_hub;

@@ -112,6 +112,7 @@ impl IpcResponse for SurfaceFrameBytes {
 pub(crate) struct ViewUpdate {
     pub width: u32,
     pub height: u32,
+    pub scale: f32,
     pub resized: bool,
     pub visibility_changed: bool,
 }
@@ -131,6 +132,7 @@ struct DeliveredImage {
 struct PageSurface {
     width: u32,
     height: u32,
+    scale: f32,
     fps: u32,
     visible: bool,
     buttons: u32,
@@ -145,10 +147,11 @@ struct PageSurface {
 }
 
 impl PageSurface {
-    fn new(width: u32, height: u32, visible: bool, fps: u32, now: Instant) -> Self {
+    fn new(width: u32, height: u32, scale: f32, visible: bool, fps: u32, now: Instant) -> Self {
         Self {
             width,
             height,
+            scale,
             fps,
             visible,
             buttons: 0,
@@ -219,7 +222,8 @@ pub(crate) fn wants_visible(page: PageId) -> bool {
     map.get(&page).is_some_and(|surface| surface.visible)
 }
 
-/// Updates the view settings of one page. Returns whether the engine needs a resize/visibility.
+/// Updates the view settings of one page with the default scale of 1.
+#[cfg(test)]
 pub(crate) fn set_view(
     page: PageId,
     width: u32,
@@ -227,8 +231,21 @@ pub(crate) fn set_view(
     visible: bool,
     fps: u32,
 ) -> ViewUpdate {
+    set_view_with_scale(page, width, height, visible, fps, 1.0)
+}
+
+/// Updates the view settings of one page. Returns whether the engine needs a resize/visibility.
+pub(crate) fn set_view_with_scale(
+    page: PageId,
+    width: u32,
+    height: u32,
+    visible: bool,
+    fps: u32,
+    scale: f32,
+) -> ViewUpdate {
     let width = width.clamp(1, MAX_WIDTH);
     let height = height.clamp(1, MAX_HEIGHT);
+    let scale = clamp_surface_scale(width, height, scale);
     let fps = fps.clamp(MIN_FPS, MAX_FPS);
     let now = Instant::now();
     let mut map = lock_store();
@@ -239,6 +256,7 @@ pub(crate) fn set_view(
         return ViewUpdate {
             width,
             height,
+            scale,
             resized: false,
             visibility_changed: false,
         };
@@ -246,13 +264,20 @@ pub(crate) fn set_view(
 
     let surface = map
         .entry(page)
-        .or_insert_with(|| PageSurface::new(width, height, visible, fps, now));
-    let resized = fresh || surface.width != width || surface.height != height;
+        .or_insert_with(|| PageSurface::new(width, height, scale, visible, fps, now));
+    let resized = fresh
+        || surface.width != width
+        || surface.height != height
+        || (surface.scale - scale).abs() > f32::EPSILON;
     let visibility_changed = fresh || surface.visible != visible;
 
-    if surface.width != width || surface.height != height {
+    if surface.width != width
+        || surface.height != height
+        || (surface.scale - scale).abs() > f32::EPSILON
+    {
         surface.width = width;
         surface.height = height;
+        surface.scale = scale;
         surface.clear_buffers();
     }
     surface.fps = fps;
@@ -271,9 +296,29 @@ pub(crate) fn set_view(
     ViewUpdate {
         width,
         height,
+        scale,
         resized,
         visibility_changed,
     }
+}
+
+fn clamp_surface_scale(width: u32, height: u32, scale: f32) -> f32 {
+    let minimum = 1.0_f32;
+    if !scale.is_finite() || scale <= minimum {
+        return minimum;
+    }
+    let max_scale =
+        (f64::from(MAX_WIDTH) / f64::from(width)).min(f64::from(MAX_HEIGHT) / f64::from(height));
+    let mut clamped = scale.min(max_scale as f32);
+    while clamped > minimum {
+        let width_fits = (f64::from(width) * f64::from(clamped)).ceil() <= f64::from(MAX_WIDTH);
+        let height_fits = (f64::from(height) * f64::from(clamped)).ceil() <= f64::from(MAX_HEIGHT);
+        if width_fits && height_fits {
+            break;
+        }
+        clamped = f32::from_bits(clamped.to_bits() - 1);
+    }
+    clamped
 }
 
 /// Drops every resource held for a closed page.
@@ -846,10 +891,11 @@ pub async fn browser_surface_view(
     height: u32,
     visible: bool,
     fps: u32,
+    scale: f32,
 ) -> Result<(), IpcError> {
     check_supported()?;
     service
-        .surface_view(page, width, height, visible, fps)
+        .surface_view(page, width, height, visible, fps, scale)
         .map_err(ipc_error)
 }
 

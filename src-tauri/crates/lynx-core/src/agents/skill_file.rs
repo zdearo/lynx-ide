@@ -50,6 +50,10 @@ The owner comes from the authenticated session (a worktree or a bot), never from
 
 `browser_evaluate`, `browser_upload` and `browser_download` are each off by default in Settings > Browser and also require Full control, never Read only or Nothing. Evaluate runs one JavaScript expression in the page, not a shell or raw DevTools. Upload attaches a regular, non-secret file inside the worktree that owns the tab and is refused on Personal and bot pages. Download saves under a simple file name in the private per-owner folder `LYNX_HOME/browser-downloads`, never overwriting an existing file. The site list, person control, page privacy, permissions and the share are checked on every call and while a download waits; when a call is refused, report the reason instead of trying to get around it.
 
+## Android emulator
+
+The `emulator_*` tools drive the Android emulator attached to this worktree. Start with `emulator_list`: only sessions this authenticated session may use and free AVDs are shown. `emulator_open` reuses your own emulator or boots a free AVD. Physical devices, emulators started outside Lynx and anything attached to the canvas for manual use are refused in the CLI; there is no manual ACL yet, so an agent only gets its own Lynx-started AVD or an explicitly shared session. An AVD already in use by another agent or worktree is never reopened by name. Coordinates are normalized 0..1 of the display. Read the screen with `emulator_screenshot` (the CLI saves the image to a file and prints its path) and `emulator_inspect` (UIAutomator hierarchy as JSON), then use `emulator_tap`, `emulator_swipe`, `emulator_type` and `emulator_key`. `emulator_install` only accepts a regular APK inside this worktree, and `emulator_launch` starts a package by name. `emulator_logs` reads bounded logcat output. `emulator_close` closes an emulator session this session opened. A Team orchestrator may share its own emulator session with another member using `emulator_share` and take it back with `emulator_revoke`; ownership and grants are rechecked on every call, and a shared member cannot close, share or revoke it. Bots and remote SSH terminals cannot use the Android emulator.
+
 ## Ending your turn
 
 Once you have started the workers, tell the person what you delegated and end your turn. Each worker's report reaches you as a message, and you go on with it then. `lynx_check` answers at once and waits only when `waitSeconds` asks for it (up to 90): call it for the details of a report, never in a loop, and never to wait for a worker, since a turn that waits holds the person up.
@@ -109,8 +113,7 @@ Check the exit status and report the `id` from the JSON on stdout. If the execut
 }
 
 /// What an agent uses the skill for, in the description the harness shows.
-pub const AGENT_PURPOSE: &str =
-    "to create a local Lynx bot, start and follow Team workers, and drive the Lynx browser";
+pub const AGENT_PURPOSE: &str = "to create a local Lynx bot, start and follow Team workers, and drive the Lynx browser and Android emulator";
 
 /// What a bot uses the skill for: its own tools, its Team workers, and its browser tab in a thread.
 pub const BOT_PURPOSE: &str = "to ask the person for permissions, run the commands they allowed, keep your memory, start and follow the workers of your team, and drive the Lynx browser in a thread";

@@ -8,6 +8,7 @@ import { terminalCopy } from "@/ui-copy/terminal";
 import { usageCopy } from "@/ui-copy/usage";
 import { botsCopy } from "@/ui-copy/bots";
 import { teamCopy } from "@/ui-copy/team";
+import { emulatorCopy } from "@/ui-copy/emulator";
 import { windowsCopy } from "@/ui-copy/windows";
 
 /** Every user-facing string lives under src/ui-copy, one file per area, so the interface can be translated later. */
@@ -23,5 +24,6 @@ export const copy = {
   ...usageCopy,
   ...botsCopy,
   ...teamCopy,
+  ...emulatorCopy,
   ...windowsCopy,
 } as const;

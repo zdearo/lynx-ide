@@ -9,6 +9,7 @@ export async function requestSurfaceView(
     page: view.page,
     width: view.width,
     height: view.height,
+    scale: view.scale,
     visible: view.visible,
     fps: view.fps,
   });

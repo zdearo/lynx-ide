@@ -359,7 +359,7 @@ export const commands = {
 	browserHistoryList: (instanceId: string, query: string, limit: number) => typedError<BrowserHistoryEntry[], IpcError>(__TAURI_INVOKE("browser_history_list", { instanceId, query, limit })),
 	browserHistoryDelete: (instanceId: string, url: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_history_delete", { instanceId, url })),
 	browserHistoryClear: (instanceId: string) => typedError<null, IpcError>(__TAURI_INVOKE("browser_history_clear", { instanceId })),
-	browserSurfaceView: (page: number, width: number, height: number, visible: boolean, fps: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_view", { page, width, height, visible, fps })),
+	browserSurfaceView: (page: number, width: number, height: number, visible: boolean, fps: number, scale: number | null) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_view", { page, width, height, visible, fps, scale })),
 	browserSurfaceFrame: (page: number, after: number) => typedError<SurfaceFrameBytes, IpcError>(__TAURI_INVOKE("browser_surface_frame", { page, after })),
 	browserSurfaceInput: (page: number, input: SurfaceInput) => typedError<null, IpcError>(__TAURI_INVOKE("browser_surface_input", { page, input })),
 	/**
@@ -369,6 +369,16 @@ export const commands = {
 	browserPageShare: (page: number) => typedError<null, IpcError>(__TAURI_INVOKE("browser_page_share", { page })),
 	/**  Stops the engine. The next open starts a new one, and every tab window closes with it. */
 	browserClose: () => typedError<null, IpcError>(__TAURI_INVOKE("browser_close")),
+	emulatorList: (worktreePath: string | null) => typedError<EmulatorDevice[], IpcError>(__TAURI_INVOKE("emulator_list", { worktreePath })),
+	emulatorOpen: (worktreePath: string, deviceId: string | null, sessionId: string | null, visible: boolean | null) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_open", { worktreePath, deviceId, sessionId, visible })),
+	emulatorSessions: (worktreePath: string | null) => typedError<EmulatorSession[], IpcError>(__TAURI_INVOKE("emulator_sessions", { worktreePath })),
+	emulatorInput: (sessionId: string, input: EmulatorInput) => typedError<null, IpcError>(__TAURI_INVOKE("emulator_input", { sessionId, input })),
+	emulatorVisibility: (sessionId: string, visible: boolean) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_visibility", { sessionId, visible })),
+	emulatorClose: (sessionId: string) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_close", { sessionId })),
+	emulatorReconnect: (sessionId: string) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_reconnect", { sessionId })),
+	emulatorResume: (sessionId: string) => typedError<EmulatorSession, IpcError>(__TAURI_INVOKE("emulator_resume", { sessionId })),
+	emulatorStop: (sessionId: string) => typedError<EmulatorStopResult, IpcError>(__TAURI_INVOKE("emulator_stop", { sessionId })),
+	emulatorFrame: (sessionId: string, after: number) => typedError<EmulatorFrameBytes, IpcError>(__TAURI_INVOKE("emulator_frame", { sessionId, after })),
 	browserEngineStatus: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_status")),
 	/**
 	 *  Downloads the engine and puts it in place, reporting progress as events. With `force`, an
@@ -678,6 +688,9 @@ export const events = {
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
+	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
+	emulatorSessionChanged: makeEvent<EmulatorSessionChanged>("emulator-session-changed"),
+	emulatorSessionRemoved: makeEvent<EmulatorSessionRemoved>("emulator-session-removed"),
 	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
 	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
@@ -1699,6 +1712,78 @@ export type DraftedPullRequest = {
 	agentLabel: string,
 };
 
+export type EmulatorButton = "home" | "back" | "recents" | "power" | "volumeUp" | "volumeDown";
+
+export type EmulatorDevice = {
+	id: string,
+	name: string,
+	state: EmulatorDeviceState,
+	detail: string | null,
+	osVersion: string | null,
+	apiLevel: string | null,
+	isAvailable: boolean,
+	availabilityError: string | null,
+	lastUsedAt: string | null,
+};
+
+export type EmulatorDeviceState = "shutdown" | "booting" | "booted" | "unknown";
+
+export type EmulatorDevicesChanged = {
+	worktreePath: string,
+};
+
+/**
+ *  Raw frame body: empty when no frame is newer than the requested sequence, otherwise
+ *  `u32 LE sequence || PNG or JPEG bytes`, straight from `stream::Stream::frame`.
+ */
+export type EmulatorFrameBytes = number[];
+
+/**
+ *  One input operation. Touch carries frontend gesture batches; Tap/Swipe/Scroll are the CLI
+ *  helpers and all coordinates are normalized to 0..1 of the display.
+ */
+export type EmulatorInput = { kind: "touch"; points: EmulatorTouchPoint[] } | { kind: "tap"; x: number | null; y: number | null } | { kind: "swipe"; fromX: number | null; fromY: number | null; toX: number | null; toY: number | null; durationMs: number | null } | { kind: "scroll"; x: number | null; y: number | null; deltaX: number | null; deltaY: number | null } | { kind: "text"; text: string } | { kind: "key"; key: string; code: string | null; shift: boolean | null; control: boolean | null; alt: boolean | null; meta: boolean | null } | { kind: "button"; button: EmulatorButton } | { kind: "rotate"; rotation: number };
+
+/**  Rotation in degrees: 0, 90, 180 or 270. Frontend `EmulatorRotation` is the same union. */
+export type EmulatorSession = {
+	id: string,
+	worktreePath: string,
+	deviceId: string,
+	deviceName: string,
+	state: EmulatorSessionState,
+	width: number | null,
+	height: number | null,
+	rotation: number,
+	error: string | null,
+	/**  Whether Lynx started this device for this session and may shut it down. */
+	managed: boolean,
+	title: string | null,
+};
+
+export type EmulatorSessionChanged = {
+	session: EmulatorSession,
+};
+
+export type EmulatorSessionRemoved = {
+	sessionId: string,
+};
+
+export type EmulatorSessionState = "starting" | "booting" | "connected" | "disconnected" | "suspended" | "stopping" | "error" | "stopped";
+
+export type EmulatorStopResult = {
+	removedSessions: string[],
+	shutdown: boolean,
+	reason: string | null,
+};
+
+export type EmulatorTouchPhase = "begin" | "move" | "end";
+
+export type EmulatorTouchPoint = {
+	phase: EmulatorTouchPhase,
+	x: number | null,
+	y: number | null,
+};
+
 export type EnginePhase = "downloading" | "verifying" | "unpacking" | "done";
 
 /**
@@ -1887,7 +1972,7 @@ export type IpcError = {
 	message: string,
 };
 
-export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktreeNotFound" | "invalidName" | "invalidCommit" | "commitDraft" | "ghNotInstalled" | "ghNotLoggedIn" | "ghNoRemote" | "pullRequest" | "invalidLink" | "pushUnavailable" | "changeRefused" | "invalidRepoName" | "invalidPullRequest" | "pullRequestExists" | "noDifference" | "remoteNameTaken" | "remoteAlreadyExists" | "gitHub" | "alreadyExists" | "worktreeHasChanges" | "cannotRemoveMainWorktree" | "folderNotFound" | "folderCycle" | "folderDepth" | "linkedFolder" | "git" | "storage" | "invalidConfig" | "invalidPath" | "pathNotFound" | "notADirectory" | "notAFile" | "fileTooLarge" | "binaryFile" | "fileChanged" | "fileSystem" | "brokenConfigFile" | "terminalNotFound" | "terminalNotRunning" | "terminal" | "orchestration" | "agentHooks" | "browserEngineMissing" | "browserEngineOutdated" | "browser" | "update" | "invalidBot" | 
+export type IpcErrorKind = "notAGitRepo" | "bareRepo" | "repoNotFound" | "worktreeNotFound" | "invalidName" | "invalidCommit" | "commitDraft" | "ghNotInstalled" | "ghNotLoggedIn" | "ghNoRemote" | "pullRequest" | "invalidLink" | "pushUnavailable" | "changeRefused" | "invalidRepoName" | "invalidPullRequest" | "pullRequestExists" | "noDifference" | "remoteNameTaken" | "remoteAlreadyExists" | "gitHub" | "alreadyExists" | "worktreeHasChanges" | "cannotRemoveMainWorktree" | "folderNotFound" | "folderCycle" | "folderDepth" | "linkedFolder" | "git" | "storage" | "invalidConfig" | "invalidPath" | "pathNotFound" | "notADirectory" | "notAFile" | "fileTooLarge" | "binaryFile" | "fileChanged" | "fileSystem" | "brokenConfigFile" | "terminalNotFound" | "terminalNotRunning" | "terminal" | "orchestration" | "agentHooks" | "browserEngineMissing" | "browserEngineOutdated" | "browser" | "emulatorSdkMissing" | "emulatorUnavailable" | "emulatorDeviceNotFound" | "emulatorDeviceUnavailable" | "emulatorBootFailed" | "emulatorBootTimeout" | "emulatorSessionNotFound" | "emulatorNotAllowed" | "emulatorInvalid" | "emulator" | "update" | "invalidBot" | 
 /**  The bot is answering: the message is queued or the turn is refused until its answer is written. */
 "botBusy" | 
 /**  The answer to that message was interrupted; the person retries it on purpose. */

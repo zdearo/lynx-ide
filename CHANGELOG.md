@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.10.3
+
+### pt
+
+Listas grandes em Changes e movimentos mais fluidos no Team
+
+#### Melhorias
+
+- O painel Changes abre mais rápido quando há muitos arquivos alterados. Você pode navegar por toda a lista com o teclado, e as ações em lote continuam valendo para a seção inteira.
+- No mapa do Team, o zoom e o deslocamento ficaram mais fluidos. Ao arrastar um cartão, ele acompanha o ponteiro mais de perto.
+
+#### Correções
+
+- Soltar um cartão rapidamente após mudar de linha ou passar por outro cartão agora preserva a última posição escolhida.
+
+### en
+
+Faster Changes lists and smoother movement on the Team map
+
+#### Improved
+
+- The Changes panel opens faster when many files have changed. You can still navigate the entire list with the keyboard, and bulk actions apply to the whole section.
+- Zooming and panning on the Team map are smoother. Cards follow the pointer more closely as you drag them.
+
+#### Fixed
+
+- Releasing a card quickly after moving it to another row or past a sibling now preserves the last drop position.
+
 ## 0.10.2
 
 ### pt

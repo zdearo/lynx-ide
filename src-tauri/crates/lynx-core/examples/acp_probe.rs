@@ -10,6 +10,8 @@
 //! - A permission asked by a subagent never reaches the client and the turn hangs.
 //!   Running the agent with OPENCODE_CONFIG_CONTENT='{"permission":{"task":"deny"}}' removes
 //!   the `task` tool for that process only, leaving the user's config untouched.
+//! - The same variable takes `"instructions":["<file>"]`, and the model follows that file: this
+//!   is how a chat session gets Lynx context (no `systemPrompt` capability was advertised).
 //! - Calls `fs/write_text_file` without the client advertising it; the file is written anyway.
 
 use std::path::PathBuf;

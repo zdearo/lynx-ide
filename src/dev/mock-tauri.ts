@@ -1937,7 +1937,10 @@ export function installMockTauri(scenario: string): void {
         };
         if (command === "chat_send") {
           setTimeout(() => {
-            say({ type: "thought", text: "The file does not exist yet, so I will write it." });
+            say({
+              type: "thought",
+              text: "The file does not exist yet, so I will write it.",
+            });
             say({ type: "message", text: "I will create **hello.txt**." });
             say({ type: "tool", ...tool });
             say({

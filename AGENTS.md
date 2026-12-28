@@ -170,10 +170,12 @@ A orquestração é a Equipe (`src-tauri/src/team/`): a árvore de membros de ca
 
 ## Chat (ACP)
 
-`src-tauri/crates/lynx-core/src/acp/` conversa com agentes pelo [Agent Client Protocol](https://agentclientprotocol.com). Ainda não há comandos IPC nem tela: a vista Chat é um segundo layout em construção, ao lado do canvas.
+`src-tauri/crates/lynx-core/src/acp/` conversa com agentes pelo [Agent Client Protocol](https://agentclientprotocol.com). A vista Chat é um segundo layout, ao lado do canvas (`config.layout.mode`, em Settings → System); trocar não encerra nada, porque o mapa fica montado e escondido.
 
 - `chat_session.rs`: `ChatSession` é um processo de agente e uma conversa. Uma thread dirige o protocolo e entrega `ChatEvent`; quem chama manda prompt, cancelar e a resposta de uma permissão. Cancelar responde as permissões abertas como canceladas. O crate não encerra a sessão quando o agente morre: `incoming_closed` é quem avisa (`ChatEvent::Closed`).
 - `opencode_environment.rs`: cada processo recebe `OPENCODE_CONFIG_CONTENT`, somado ao que o usuário já tem na variável, com `permission.task: deny` e o arquivo de contexto do Lynx em `instructions`. Delegar é com os workers do Lynx: o subagent nativo não aparece no ACP e uma permissão pedida por ele trava o turno.
+- `src-tauri/src/chat/`: uma sessão por worktree, iniciada na primeira mensagem (`chat_send`, `chat_answer`, `chat_cancel`, `chat_close`, evento `chat-session-event`). Não leva as variáveis `LYNX_*` de sessão, então ainda não usa as ferramentas `lynx_*`.
+- `src/chat/`: `chat-transcript.ts` (redutor puro dos eventos), `chat-store.ts` (só em memória) e `ChatView.tsx`. O mock simula uma resposta com pedido de permissão.
 - `examples/acp_probe.rs` grava o tráfego cru de um agente e guarda os achados. O teste ignorado `real_opencode_cancels_a_running_command` usa o OpenCode logado.
 
 ## Browser

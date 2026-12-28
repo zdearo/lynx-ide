@@ -3,6 +3,7 @@ import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
 import { BotWorkspace } from "@/bots/BotMain";
+import { useConfigStore } from "@/config/config-store";
 import { changeSections } from "@/changes/change-sections";
 import { useChangesStore } from "@/changes/changes-store";
 import { useChangesViewStore } from "@/changes/changes-view-store";
@@ -37,6 +38,9 @@ const ExpandedNotes = lazy(() =>
   })),
 );
 // CodeMirror loads the first time a file opens, not at startup.
+const ChatView = lazy(() =>
+  import("@/chat/ChatView").then((m) => ({ default: m.ChatView })),
+);
 const FileEditor = lazy(() =>
   import("@/editor/FileEditor").then((m) => ({ default: m.FileEditor })),
 );
@@ -76,6 +80,9 @@ export function TerminalWorkspace({
     return mounted;
   }, [worktrees, visited, path]);
 
+  const chatLayout = useConfigStore(
+    (state) => state.snapshot?.config.layout.mode === "chat",
+  );
   const editorVisible = Boolean(openFile && !expanded);
   const mapVisible = !botsView && !expanded && !editorVisible;
 
@@ -127,7 +134,9 @@ export function TerminalWorkspace({
         )}
       >
         {paths.map((teamPath) => {
-          const shown = !suspended && mapVisible && teamPath === path;
+          // The chat layout keeps the map mounted underneath: switching ends nothing.
+          const shown =
+            !suspended && mapVisible && !chatLayout && teamPath === path;
           return (
             <div
               key={teamPath}
@@ -142,6 +151,19 @@ export function TerminalWorkspace({
           );
         })}
         {mapVisible && loaded && repoCount === 0 && <Welcome />}
+        {chatLayout && mapVisible && path && (
+          <div
+            className={cn(
+              "absolute inset-0",
+              contextOpen &&
+                "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
+            )}
+          >
+            <Suspense fallback={null}>
+              <ChatView worktree={path} />
+            </Suspense>
+          </div>
+        )}
         {!botsView &&
           (expanded === "pull-request" ? (
             <PullRequestPanel embedded full />

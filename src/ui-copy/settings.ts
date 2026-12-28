@@ -275,6 +275,13 @@ export const settingsCopy = {
         },
       },
     },
+    layout: {
+      title: "Layout",
+      label: "Worktree view",
+      hint: "Canvas shows the team's terminals. Chat is a conversation with OpenCode, still early. Switching ends nothing.",
+      canvas: "Canvas",
+      chat: "Chat",
+    },
     notifications: {
       title: "Notifications",
       intro:

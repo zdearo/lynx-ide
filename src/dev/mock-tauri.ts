@@ -539,6 +539,7 @@ const DEFAULT_CONFIG: AppConfig = {
   },
   worktrees: { directory: null },
   agents: { launchMode: "manual", launchArguments: {} },
+  layout: { mode: "canvas" },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
   performance: { enabled: false },
@@ -1922,6 +1923,37 @@ export function installMockTauri(scenario: string): void {
       const args = (payload ?? {}) as Args;
       const delay = (ms: number) =>
         new Promise((resolve) => setTimeout(resolve, ms));
+
+      if (command.startsWith("chat_")) {
+        const worktree = String(args.worktree);
+        const say = (event: Record<string, unknown>) =>
+          void emit("chat-session-event", { worktree, event });
+        const tool = {
+          id: "edit-1",
+          title: "hello.txt",
+          kind: "edit",
+          status: "pending",
+          diffs: [{ path: "hello.txt", oldText: null, newText: "hi" }],
+        };
+        if (command === "chat_send") {
+          setTimeout(() => {
+            say({ type: "message", text: "I will create **hello.txt**." });
+            say({ type: "tool", ...tool });
+            say({
+              type: "permission",
+              id: 1,
+              tool,
+              choices: [
+                { id: "once", name: "Allow once", kind: "allow_once" },
+                { id: "reject", name: "Reject", kind: "reject_once" },
+              ],
+            });
+          }, 50);
+        } else if (command === "chat_answer" || command === "chat_cancel") {
+          setTimeout(() => say({ type: "turnEnded", stopReason: "end_turn" }));
+        }
+        return null;
+      }
 
       if (mockBrowser.handles(command)) {
         return mockBrowser.handle(command, args);

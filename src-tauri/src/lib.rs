@@ -4,6 +4,7 @@ mod app_log;
 mod bots;
 mod browser;
 mod changes;
+mod chat;
 mod config;
 #[cfg(debug_assertions)]
 mod dev_scope;
@@ -199,6 +200,20 @@ pub fn run() {
             ));
             Arc::clone(&updates).start_schedule(Arc::clone(&config));
             app.manage(updates);
+
+            let chat_events = app.handle().clone();
+            app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
+                lynx_home(app.path().home_dir()?),
+                move |worktree, event| {
+                    let event = chat::chat_commands::ChatSessionEvent {
+                        worktree: worktree.to_owned(),
+                        event,
+                    };
+                    if let Err(error) = tauri_specta::Event::emit(&event, &chat_events) {
+                        log::error!("could not send a chat event: {error}");
+                    }
+                },
+            )));
 
             // The ChatGPT sign-in keeps its credentials beside the config, never inside it.
             let chatgpt_login = Arc::new(bots::chatgpt_login::ChatGptLogin::new(
@@ -552,6 +567,8 @@ pub fn run() {
                 orchestration::host::close_one_task_workers_on_exit(app);
                 app.state::<Arc<remote::RemoteState>>().shutdown();
                 app.state::<TerminalManager>().quit();
+                app.state::<Arc<chat::chat_sessions::ChatSessions>>()
+                    .shutdown();
                 app.state::<Arc<browser::BrowserService>>().shutdown();
                 app.state::<Arc<emulator::EmulatorService>>().shutdown();
             }

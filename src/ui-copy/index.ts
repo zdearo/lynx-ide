@@ -8,6 +8,7 @@ import { terminalCopy } from "@/ui-copy/terminal";
 import { usageCopy } from "@/ui-copy/usage";
 import { botsCopy } from "@/ui-copy/bots";
 import { teamCopy } from "@/ui-copy/team";
+import { chatCopy } from "@/ui-copy/chat";
 import { emulatorCopy } from "@/ui-copy/emulator";
 import { windowsCopy } from "@/ui-copy/windows";
 
@@ -24,6 +25,7 @@ export const copy = {
   ...usageCopy,
   ...botsCopy,
   ...teamCopy,
+  ...chatCopy,
   ...emulatorCopy,
   ...windowsCopy,
 } as const;

@@ -76,6 +76,8 @@ pub enum AppError {
     CreatePullRequest(#[from] crate::pull_request::pull_request_create::CreatePullRequestError),
     #[error(transparent)]
     LinkedFolder(#[from] crate::workspace::linked_folders::LinkedFolderError),
+    #[error(transparent)]
+    Chat(#[from] crate::chat::chat_sessions::ChatStartError),
     #[error("only https links can be opened")]
     InvalidLink,
     #[error("{0}")]
@@ -345,6 +347,7 @@ impl From<AppError> for IpcError {
                 crate::windows::WindowError::Host(_) => IpcErrorKind::Internal,
                 crate::windows::WindowError::Database(_) => IpcErrorKind::Storage,
             },
+            AppError::Chat(_) => IpcErrorKind::Internal,
             AppError::TaskFailed(_) => IpcErrorKind::Internal,
         };
         Self {

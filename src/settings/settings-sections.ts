@@ -442,6 +442,13 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   target(
     "system",
     undefined,
+    "layout-mode",
+    text.layout.label,
+    "layout chat canvas visão conversa",
+  ),
+  target(
+    "system",
+    undefined,
     "notifications-done",
     n.done.label,
     "end done notificação terminou",
@@ -611,6 +618,10 @@ export function settingValue(
       return toggle(browser.agentUpload);
     case "browser-agent-download":
       return toggle(browser.agentDownload);
+    case "layout-mode":
+      return config.layout.mode === "chat"
+        ? text.layout.chat
+        : text.layout.canvas;
     case "notifications-done":
       return toggle(notifications.onDone);
     case "notifications-needs-you":

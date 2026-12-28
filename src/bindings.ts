@@ -6,6 +6,11 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	chatSend: (worktree: string, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { worktree, text })),
+	chatAnswer: (worktree: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { worktree, permission, choice })),
+	chatCancel: (worktree: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { worktree })),
+	/**  Ends the conversation; the next message starts a new one. */
+	chatClose: (worktree: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { worktree })),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
 	remoteHostSave: (id: string | null, label: string, alias: string, serverDirectory: string | null) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias, serverDirectory })),
 	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
@@ -699,6 +704,7 @@ export const events = {
 	channelStatus: makeEvent<ChannelStatus>("channel-status"),
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
+	chatSessionEvent: makeEvent<ChatSessionEvent>("chat-session-event"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
 	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
 	emulatorLinksChanged: makeEvent<EmulatorLinksChanged>("emulator-links-changed"),
@@ -826,6 +832,7 @@ export type AgentsConfig = {
 
 /**  The effective settings: what `~/.lynx/config.json` says, with defaults for the rest. */
 export type AppConfig = {
+	layout: LayoutConfig,
 	terminal: TerminalConfig,
 	worktrees: WorktreesConfig,
 	agents: AgentsConfig,
@@ -1381,6 +1388,12 @@ export type ChannelSummary = {
 	members: string[],
 };
 
+export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | {
+	type: "tool",
+} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; stopReason?: never; text?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; stopReason?: never; text?: never; tool?: never } | 
+/**  The agent is gone; the session takes no more commands. */
+({ type: "closed" }) & { choices?: never; id?: never; message?: never; stopReason?: never; text?: never; tool?: never };
+
 /**  The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished. */
 export type ChatGptAuthChanged = {
 	status: ChatGptStatus,
@@ -1464,6 +1477,12 @@ export type ChatMessage_Serialize = {
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
+};
+
+/**  Something the agent of a worktree's conversation said or asked. */
+export type ChatSessionEvent = {
+	worktree: string,
+	event: ChatEvent,
 };
 
 export type CheckLog = {
@@ -1851,6 +1870,12 @@ export type ExecutionTask = {
 	hostError: string | null,
 };
 
+export type FileChange = {
+	path: string,
+	oldText: string | null,
+	newText: string,
+};
+
 /**  A side that is `None` does not exist there: a new file has no original, a deleted one no modified. */
 export type FileDiff = {
 	original: string | null,
@@ -2038,6 +2063,13 @@ export type LastCommitMessage = {
  */
 export type LaunchMode = "manual" | "yolo";
 
+export type LayoutConfig = {
+	mode: LayoutMode,
+};
+
+/**  How the worktree's main area is drawn. Switching never ends anything that is running. */
+export type LayoutMode = "canvas" | "chat";
+
 export type LineCounts = {
 	added: number,
 	removed: number,
@@ -2217,6 +2249,13 @@ export type PerformanceStatus = {
 	active: boolean,
 	generation: number,
 	hasData: boolean,
+};
+
+export type PermissionChoice = {
+	id: string,
+	name: string,
+	/**  `allow_once`, `allow_always`, `reject_once` or `reject_always`. */
+	kind: string,
 };
 
 export type PlanUsage = {
@@ -2751,6 +2790,15 @@ export type ThreadSummary = {
 	title: string,
 	createdAt: UnixSecs,
 	updatedAt: UnixSecs,
+};
+
+/**  A tool call, or an update to one: absent fields keep their last value. */
+export type ToolActivity = {
+	id: string,
+	title: string | null,
+	kind: string | null,
+	status: string | null,
+	diffs: FileChange[],
 };
 
 export type TriggerConfig = TriggerConfig_Serialize | TriggerConfig_Deserialize;

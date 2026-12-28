@@ -1,0 +1,27 @@
+export const chatCopy = {
+  chat: {
+    title: "Chat",
+    emptyTitle: "Start a conversation",
+    emptyBody:
+      "OpenCode works in this worktree. It starts with your first message.",
+    noWorktree: "Select a worktree to chat with an agent.",
+    composerLabel: "Message to the agent",
+    composerPlaceholder: "Ask for a change…",
+    send: "Send",
+    stop: "Stop",
+    newConversation: "New conversation",
+    working: "Working…",
+    you: "You",
+    agent: "Agent",
+    thought: "Thinking",
+    tool: "Tool",
+    permissionTitle: "Permission needed",
+    before: "Removed",
+    after: "Added",
+    failed: "Something went wrong",
+    sendFailed: "Could not send the message",
+    answerFailed: "Could not answer",
+    stopFailed: "Could not stop the agent",
+    closed: "The agent stopped. Your next message starts a new one.",
+  },
+} as const;

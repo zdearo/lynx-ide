@@ -2350,16 +2350,16 @@ await session("?mock=full", 1000, 700, async (p) => {
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await p.keyboard.press("Control+Shift+E");
   await settle(p, 500);
-  // The side panel floats over the workspace at this width too, as the approved layout draws it: no drawer dialog.
+  // The side panel is a column of the workspace at this width too: no drawer dialog.
   check(
-    "on a narrower window the side panel floats over the workspace, not in a drawer",
+    "on a narrower window the side panel is a column, not a drawer",
     (await p.getByRole("dialog", { name: "Side panel" }).count()) === 0 &&
       (await p
         .getByRole("complementary", { name: "Side panel" })
         .evaluate((el) => el.inert)) === false,
   );
   check(
-    "the floating panel shows the same tree",
+    "the docked panel shows the same tree",
     (await p.getByRole("treeitem", { name: /^README\.md(,|$)/ }).count()) === 1,
   );
   await p
@@ -2368,9 +2368,7 @@ await session("?mock=full", 1000, 700, async (p) => {
   await settle(p, 300);
   check(
     "its close button hides the panel again",
-    (await p
-      .getByRole("complementary", { name: "Side panel" })
-      .evaluate((el) => el.inert)) === true,
+    (await p.getByRole("complementary", { name: "Side panel" }).count()) === 0,
   );
 });
 
@@ -8462,7 +8460,7 @@ await session("?mock=full", 1400, 860, async (p) => {
     "the open card says the output is simulated",
     (await builder.getByText(/^Simulated output:/).count()) === 1,
   );
-  // Centre the opened terminal in the part of the map left clear by the floating context panel.
+  // Centre the opened terminal in the map, which the docked context panel has narrowed.
   await untilAnimationsEnd(p);
   const placed = await p.evaluate(() => {
     const map = document
@@ -8470,13 +8468,10 @@ await session("?mock=full", 1400, 860, async (p) => {
       .getBoundingClientRect();
     const root = document.querySelector('[data-team-id="builder"]');
     const box = root.getBoundingClientRect();
-    const inspector = document
-      .querySelector("#workspace-context")
-      .getBoundingClientRect();
     return {
       width: root.parentElement.style.width,
       height: root.parentElement.style.height,
-      centreX: box.left + box.width / 2 - (map.left + inspector.left) / 2,
+      centreX: box.left + box.width / 2 - (map.left + map.right) / 2,
       centreY: box.top + box.height / 2 - (map.top + map.height / 2),
       header: root.firstElementChild.getBoundingClientRect().height,
     };

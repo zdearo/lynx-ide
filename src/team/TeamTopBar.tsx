@@ -15,12 +15,14 @@ function TeamTopBarBase({
   onToggleSidebar,
   onReturn,
   current,
+  actions,
   children,
 }: {
   path: string | null;
   onToggleSidebar: () => void;
   onReturn: () => void;
   current: boolean;
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const branch = useWorkspaceStore((state) => branchOf(state.worktrees, path));
@@ -51,6 +53,7 @@ function TeamTopBarBase({
         </button>
       )}
       {children}
+      <div className="ml-auto flex shrink-0 items-center gap-1">{actions}</div>
     </header>
   );
 }

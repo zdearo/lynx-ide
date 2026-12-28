@@ -8,6 +8,8 @@
 //! - No ACP subagents: a subagent is only the `task` tool call, with the child session id in
 //!   `rawOutput.metadata.sessionId`. Nothing the child does is streamed.
 //! - A permission asked by a subagent never reaches the client and the turn hangs.
+//!   Running the agent with OPENCODE_CONFIG_CONTENT='{"permission":{"task":"deny"}}' removes
+//!   the `task` tool for that process only, leaving the user's config untouched.
 //! - Calls `fs/write_text_file` without the client advertising it; the file is written anyway.
 
 use std::path::PathBuf;

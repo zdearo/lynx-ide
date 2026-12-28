@@ -127,7 +127,6 @@ import {
   TEAM_CARD_MOTION_MS,
   useGlidedPositions,
 } from "@/team/use-glided-positions";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { markPerformanceActivity } from "@/settings/performance-probe";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
@@ -145,9 +144,6 @@ const MemoTeamNoteNode = memo(TeamNoteNode);
 const FIT_PADDING = { x: 18, y: 52 };
 /** The largest zoom a fit takes: a small team stays at the size of a card, as in the reference. */
 const FIT_MAX_ZOOM = 1.1;
-/** Fallbacks for the context panel's width and margin, for when TerminalWorkspace has not set them on the surface. */
-const CONTEXT_PANEL_WIDTH = 282;
-const CONTEXT_PANEL_EDGE = 17;
 const NO_BROWSER_LAYOUTS: Record<string, BrowserNodeLayout> = {};
 const NO_EMULATOR_LAYOUTS: Record<string, EmulatorNodeLayout> = {};
 const NO_LINKED_MEMBERS: TeamMember[] = [];
@@ -183,39 +179,21 @@ function snapPanToPhysicalPixels(cy: cytoscape.Core): void {
   cy.viewport({ zoom, pan: { x, y } });
 }
 
-/**
- * The room the context panel takes at the map's right edge: its width and its margin, as TerminalWorkspace sets them on
- * the surface. A fit reads them when it runs, never on a frame.
- */
-function contextRoom(element: HTMLElement): number {
-  const style = getComputedStyle(element);
-  const width = parseFloat(style.getPropertyValue("--workspace-context-width"));
-  const edge = parseFloat(style.getPropertyValue("--workspace-context-edge"));
-  return (
-    (Number.isFinite(width) ? width : CONTEXT_PANEL_WIDTH) +
-    (Number.isFinite(edge) ? edge : CONTEXT_PANEL_EDGE)
-  );
-}
-
-/** The part of the map a fit may use: the map, less the context panel's room when `reserve` asks for it. */
-function fitArea(element: HTMLElement, reserve: boolean): CardSize {
+function fitArea(element: HTMLElement): CardSize {
   return {
-    width: Math.max(
-      element.clientWidth - (reserve ? contextRoom(element) : 0),
-      100,
-    ),
+    width: Math.max(element.clientWidth, 100),
     height: element.clientHeight,
   };
 }
 
-/** Fits every card in the part of the map that `reserve` keeps clear of the context panel. */
-function fitTeam(cy: cytoscape.Core, element: HTMLElement, reserve: boolean) {
+/** Fits every card in the map. */
+function fitTeam(cy: cytoscape.Core, element: HTMLElement) {
   const boxes = cy
     .nodes()
     .map((node) =>
       boxOf(node.position(), { width: node.width(), height: node.height() }),
     );
-  const view = fitView(boxes, fitArea(element, reserve), FIT_PADDING, {
+  const view = fitView(boxes, fitArea(element), FIT_PADDING, {
     min: cy.minZoom(),
     max: FIT_MAX_ZOOM,
   });
@@ -661,7 +639,6 @@ export function TeamCanvas({
   const consumedReveal = useRef<BrowserRevealPending | null>(null);
   const revealFrame = useRef<number | null>(null);
   const closedInFocus = useRef(false);
-  const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const root = useRef<HTMLDivElement>(null);
 
   const browsers = useWorkspaceBrowserTabs(worktree);
@@ -1404,7 +1381,7 @@ export function TeamCanvas({
         !browserFocusedRef.current &&
         !emulatorFocusedRef.current
       )
-        fitTeam(cy, element, true);
+        fitTeam(cy, element);
       const box = element.getBoundingClientRect();
       setArea({ width: box.width, height: box.height });
     });
@@ -1556,7 +1533,7 @@ export function TeamCanvas({
         !browserFocusedRef.current &&
         !emulatorFocusedRef.current
       )
-        fitTeam(cy, element, useRightPanelStore.getState().dockedOpen);
+        fitTeam(cy, element);
     };
     const centerMember = (id: string) => {
       selectBrowser(null);
@@ -1587,7 +1564,7 @@ export function TeamCanvas({
     const cy = canvas.current;
     const element = surface.current;
     if (!cy || !element) return;
-    const area = fitArea(element, useRightPanelStore.getState().dockedOpen);
+    const area = fitArea(element);
     cy.zoom({
       level: Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor)),
       renderedPosition: { x: area.width / 2, y: area.height / 2 },
@@ -1616,7 +1593,7 @@ export function TeamCanvas({
       restoreFocusedMap
     )
       return;
-    const bounds = fitArea(element, true);
+    const bounds = fitArea(element);
     const { placed: places, sizeNowOf: sizeAt } = latest.current;
     const duration = reducedMotion() ? 0 : TERMINAL_CAMERA_MS;
     const motion = { duration, easing: CARD_OPEN_EASING, queue: false };
@@ -1681,7 +1658,7 @@ export function TeamCanvas({
     if (node.empty()) return;
     const view = fitView(
       [boxOf(node.position(), { width: node.width(), height: node.height() })],
-      fitArea(element, true),
+      fitArea(element),
       FIT_PADDING,
       { min: cy.minZoom(), max: 1 },
     );
@@ -2004,7 +1981,7 @@ export function TeamCanvas({
     )
       return;
     hasFramedMap.current = true;
-    if (openRef.current.length === 0) fitTeam(cy, element, true);
+    if (openRef.current.length === 0) fitTeam(cy, element);
   }, [memberIds, noteIds, browserIds, emulatorIds, selected]);
 
   // Search is deliberate navigation, not a reason to refit the entire map.
@@ -2025,7 +2002,7 @@ export function TeamCanvas({
     if (node.empty()) return;
     const view = fitView(
       [boxOf(node.position(), { width: node.width(), height: node.height() })],
-      fitArea(element, true),
+      fitArea(element),
       FIT_PADDING,
       { min: cy.minZoom(), max: Math.max(0.82, Math.min(cy.zoom(), 1.2)) },
     );
@@ -2978,9 +2955,7 @@ export function TeamCanvas({
                   ? {
                       left: 16,
                       top: 54,
-                      width: contextOpen
-                        ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
-                        : "calc(100% - 32px)",
+                      width: "calc(100% - 32px)",
                       height: "calc(100% - 70px)",
                       transform: "none",
                     }
@@ -3166,9 +3141,7 @@ export function TeamCanvas({
                   ? {
                       left: 16,
                       top: 54,
-                      width: contextOpen
-                        ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
-                        : "calc(100% - 32px)",
+                      width: "calc(100% - 32px)",
                       height: "calc(100% - 70px)",
                       transform: "none",
                     }
@@ -3274,9 +3247,7 @@ export function TeamCanvas({
                   ? {
                       left: 16,
                       top: 54,
-                      width: contextOpen
-                        ? "max(100px, calc(100% - var(--workspace-context-width, 282px) - var(--workspace-context-edge, 17px) - 32px))"
-                        : "calc(100% - 32px)",
+                      width: "calc(100% - 32px)",
                       height: "calc(100% - 70px)",
                       transform: "none",
                     }

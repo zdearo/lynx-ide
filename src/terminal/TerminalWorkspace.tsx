@@ -4,6 +4,7 @@ import { FolderSimpleIcon } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { BotWorkspace } from "@/bots/BotMain";
 import { useConfigStore } from "@/config/config-store";
+import { PanelControls } from "@/right-panel/PanelControls";
 import { changeSections } from "@/changes/change-sections";
 import { useChangesStore } from "@/changes/changes-store";
 import { useChangesViewStore } from "@/changes/changes-view-store";
@@ -38,6 +39,9 @@ const ExpandedNotes = lazy(() =>
   })),
 );
 // CodeMirror loads the first time a file opens, not at startup.
+const NewConversation = lazy(() =>
+  import("@/chat/ChatView").then((m) => ({ default: m.NewConversation })),
+);
 const ChatView = lazy(() =>
   import("@/chat/ChatView").then((m) => ({ default: m.ChatView })),
 );
@@ -62,7 +66,6 @@ export function TerminalWorkspace({
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   const [visited, setVisited] = useState<string[]>([]);
   const openFile = useEditorStore((state) => activeFileOf(state, path));
-  const contextOpen = useRightPanelStore((state) => state.dockedOpen);
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
   const botsView = useNavigationStore((state) => state.activeView === "bots");
@@ -109,6 +112,14 @@ export function TerminalWorkspace({
           current={mapVisible}
           onReturn={returnToTeam}
           onToggleSidebar={onToggleSidebar}
+          actions={
+            <>
+              {chatLayout && mapVisible && path && (
+                <NewConversation worktree={path} />
+              )}
+              {!expanded && <PanelControls />}
+            </>
+          }
         >
           {path && (
             <FileTabs
@@ -123,70 +134,64 @@ export function TerminalWorkspace({
         <TeamNoteDialog key={path} worktree={path} />
       )}
       <div
-        data-workspace-view={editorVisible && !botsView ? "editor" : undefined}
+        data-workspace-view={
+          botsView ? undefined : editorVisible ? "editor" : "map"
+        }
         // Park the Team canvas behind Bots without taking part in its layout.
         // Keep measurable PTYs instead of display:none (which measures 0x0).
         // Inert keeps the parked canvas out of tab order and a11y.
         inert={botsView}
         className={cn(
           "min-h-0 [--workspace-context-edge:17px] [--workspace-context-width:282px] max-[1120px]:[--workspace-context-width:246px] max-[1000px]:[--workspace-context-edge:10px] max-[1000px]:[--workspace-context-width:230px]",
-          botsView ? "invisible absolute inset-0" : "relative flex-1",
+          botsView ? "invisible absolute inset-0" : "flex flex-1",
         )}
       >
-        {paths.map((teamPath) => {
-          // The chat layout keeps the map mounted underneath: switching ends nothing.
-          const shown =
-            !suspended && mapVisible && !chatLayout && teamPath === path;
-          return (
-            <div
-              key={teamPath}
-              data-terminal-worktree={teamPath}
-              inert={!shown}
-              className={cn("absolute inset-0", !shown && "invisible")}
-            >
+        <div data-workspace-center className="relative min-h-0 min-w-0 flex-1">
+          {paths.map((teamPath) => {
+            // The chat layout keeps the map mounted underneath: switching ends nothing.
+            const shown =
+              !suspended && mapVisible && !chatLayout && teamPath === path;
+            return (
+              <div
+                key={teamPath}
+                data-terminal-worktree={teamPath}
+                inert={!shown}
+                className={cn("absolute inset-0", !shown && "invisible")}
+              >
+                <Suspense fallback={null}>
+                  <TeamView worktree={teamPath} selected={shown} />
+                </Suspense>
+              </div>
+            );
+          })}
+          {mapVisible && loaded && repoCount === 0 && <Welcome />}
+          {chatLayout && mapVisible && path && (
+            <div className={cn("absolute inset-0")}>
               <Suspense fallback={null}>
-                <TeamView worktree={teamPath} selected={shown} />
+                <ChatView worktree={path} />
               </Suspense>
             </div>
-          );
-        })}
-        {mapVisible && loaded && repoCount === 0 && <Welcome />}
-        {chatLayout && mapVisible && path && (
-          <div
-            className={cn(
-              "absolute inset-0",
-              contextOpen &&
-                "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
-            )}
-          >
-            <Suspense fallback={null}>
-              <ChatView worktree={path} />
-            </Suspense>
-          </div>
-        )}
-        {!botsView &&
-          (expanded === "pull-request" ? (
-            <PullRequestPanel embedded full />
-          ) : expanded === "notes" && path ? (
-            <Suspense fallback={null}>
-              <ExpandedNotes worktree={path} />
-            </Suspense>
-          ) : expanded === "changes" ? (
-            <ExpandedChanges path={path} openFile={openFile} />
-          ) : editorVisible && path && openFile ? (
-            <div
-              data-workspace-file-editor
-              className={cn(
-                "absolute inset-0 transition-[right] duration-200 ease-out motion-reduce:transition-none",
-                contextOpen &&
-                  "right-[min(calc(var(--workspace-context-width)+var(--workspace-context-edge)+2.75rem),calc(100%-5rem))]",
-              )}
-            >
+          )}
+          {!botsView &&
+            (expanded === "pull-request" ? (
+              <PullRequestPanel embedded full />
+            ) : expanded === "notes" && path ? (
               <Suspense fallback={null}>
-                <FileEditor worktreePath={path} file={openFile} />
+                <ExpandedNotes worktree={path} />
               </Suspense>
-            </div>
-          ) : null)}
+            ) : expanded === "changes" ? (
+              <ExpandedChanges path={path} openFile={openFile} />
+            ) : editorVisible && path && openFile ? (
+              <div
+                data-workspace-file-editor
+                className={cn("absolute inset-0 ")}
+              >
+                <Suspense fallback={null}>
+                  <FileEditor worktreePath={path} file={openFile} />
+                </Suspense>
+              </div>
+            ) : null)}
+        </div>
         <Suspense fallback={null}>
           {!botsView && !expanded && <WorkspaceContext />}
         </Suspense>

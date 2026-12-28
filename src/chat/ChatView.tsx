@@ -40,15 +40,6 @@ export function ChatView({ worktree }: { worktree: string }) {
       aria-label={copy.chat.title}
       className="flex h-full min-h-0 flex-col"
     >
-      <div className="flex justify-end px-3 pt-2">
-        <TooltipIconButton
-          label={copy.chat.newConversation}
-          disabled={items.length === 0}
-          onClick={() => useChatStore.getState().startOver(worktree)}
-        >
-          <PlusIcon />
-        </TooltipIconButton>
-      </div>
       <div
         ref={log}
         role="log"
@@ -79,6 +70,24 @@ export function ChatView({ worktree }: { worktree: string }) {
       </div>
       <Composer key={worktree} worktree={worktree} busy={busy} />
     </section>
+  );
+}
+
+/** Lives in the top bar, with the other controls of the workspace. */
+export function NewConversation({ worktree }: { worktree: string }) {
+  const empty = useChatStore(
+    (state) => !state.byWorktree[worktree]?.items.length,
+  );
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={empty}
+      onClick={() => useChatStore.getState().startOver(worktree)}
+    >
+      <PlusIcon />
+      <span className="max-[1000px]:sr-only">{copy.chat.newConversation}</span>
+    </Button>
   );
 }
 

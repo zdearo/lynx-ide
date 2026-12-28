@@ -1,8 +1,4 @@
-import {
-  ArrowLeftIcon,
-  ArrowsOutIcon,
-  SidebarSimpleIcon,
-} from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowsOutIcon } from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
 
 import { useBrowserStore } from "@/browser/browser-store";
@@ -11,7 +7,6 @@ import { XIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { FilesPanel, FilesPanelActions } from "@/files/FilesPanel";
 import { cn } from "@/lib/utils";
-import { shortcutLabel } from "@/platform-shortcuts";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { RIGHT_PANEL_TABS } from "@/right-panel/right-panel-tabs";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
@@ -20,10 +15,8 @@ import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
 /**
- * The side panel, floating over the workspace as the reference draws it. Its width and its edge are the workspace's
- * custom properties, which TerminalWorkspace also sets for the editor and the map: 282 px and 17 px at a wide window.
- * It sits 15 px from the top, and is as tall as its content, up to the height of the map less 32 px. A tab scrolls
- * inside that height.
+ * The side panel, a column beside the workspace: opening it narrows the central area. Its width is the workspace's
+ * `--workspace-context-width`. The top bar opens and closes it.
  */
 export function WorkspaceContext() {
   const open = useRightPanelStore((state) => state.dockedOpen);
@@ -36,29 +29,14 @@ export function WorkspaceContext() {
   return (
     <div
       data-context-panel
-      data-browser-overlay={open}
       data-open={open}
-      className={cn(
-        "pointer-events-none absolute inset-y-0 right-0 z-20 w-[calc(var(--workspace-context-width,282px)_+_var(--workspace-context-edge,17px))] transition-transform duration-200 ease-out motion-reduce:transition-none",
-        open ? "translate-x-0" : "translate-x-full",
-      )}
+      className={cn("flex min-h-0 shrink-0 flex-col", !open && "hidden")}
     >
-      <TooltipIconButton
-        label={copy.rightPanel.toggle}
-        shortcut={shortcutLabel("toggleFilesPanel")}
-        aria-expanded={open}
-        aria-controls="workspace-context"
-        size="default"
-        className="pointer-events-auto absolute top-[15px] right-[calc(100%+8px)] h-[30px] w-[34px] border border-hairline bg-sidebar px-0"
-        onClick={() => state.toggle(true)}
-      >
-        <SidebarSimpleIcon mirrored />
-      </TooltipIconButton>
       <aside
         id="workspace-context"
         aria-label={copy.rightPanel.label}
         inert={!open}
-        className="pointer-events-auto absolute top-[15px] right-[var(--workspace-context-edge,17px)] flex max-h-[calc(100%-32px)] w-[var(--workspace-context-width,282px)] min-h-0 flex-col overflow-hidden rounded-lg border border-hairline bg-card text-sidebar-foreground shadow-lg"
+        className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 flex-col overflow-hidden border-l border-hairline bg-sidebar text-sidebar-foreground"
       >
         {open &&
           (section ? (

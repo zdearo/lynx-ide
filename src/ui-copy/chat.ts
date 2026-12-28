@@ -14,6 +14,8 @@ export const chatCopy = {
     you: "You",
     agent: "Agent",
     thought: "Thinking",
+    workedFor: (time: string) => `Worked for ${time}`,
+    steps: (count: number) => `${count} ${count === 1 ? "step" : "steps"}`,
     tool: "Tool",
     permissionTitle: "Permission needed",
     before: "Removed",

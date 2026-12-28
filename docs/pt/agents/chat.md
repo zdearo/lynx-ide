@@ -19,6 +19,7 @@ Em **Settings → System → Layout**, escolha **Chat** em **Worktree view**. Es
 
 - **Enter** envia e **Shift+Enter** quebra a linha.
 - Quando o OpenCode pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
+- Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
 - O botão de parar cancela a resposta em andamento.
 - O botão de nova conversa encerra o agente e limpa a tela.
 

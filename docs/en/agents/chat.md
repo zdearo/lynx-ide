@@ -19,6 +19,7 @@ You need [OpenCode](https://opencode.ai) installed and signed in. It starts with
 
 - **Enter** sends and **Shift+Enter** breaks the line.
 - When OpenCode asks for permission, the request shows in the conversation, with what an edit removes and adds.
+- Each answer starts with a **Worked for** line, with the time and the number of steps. While the agent works, it shows the thought or tool of the moment. Click the arrow to see every step and thought.
 - The stop button cancels the answer in progress.
 - The new conversation button ends the agent and clears the screen.
 

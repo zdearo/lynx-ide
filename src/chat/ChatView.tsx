@@ -1,15 +1,27 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpIcon, PlusIcon, StopIcon } from "@phosphor-icons/react";
+import {
+  ArrowUpIcon,
+  CaretRightIcon,
+  PlusIcon,
+  StopIcon,
+} from "@phosphor-icons/react";
 
 import type { ToolActivity } from "@/bindings";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
 import { useChatStore } from "./chat-store";
-import { emptyTranscript, type ChatItem } from "./chat-transcript";
+import {
+  chatRows,
+  emptyTranscript,
+  workedFor,
+  type ChatRow,
+  type StepItem,
+} from "./chat-transcript";
 
 export function ChatView({ worktree }: { worktree: string }) {
   const { items, busy } = useChatStore(
@@ -56,14 +68,13 @@ export function ChatView({ worktree }: { worktree: string }) {
               </p>
             </div>
           )}
-          {items.map((item, index) => (
+          {chatRows(items).map((item, index) => (
             <Item key={index} item={item} worktree={worktree} />
           ))}
-          {busy && (
-            <p role="status" className="text-muted-foreground">
-              {copy.chat.working}
-            </p>
-          )}
+          {/* The turn line ticks every second, so only this is announced. */}
+          <p role="status" className="sr-only">
+            {busy ? copy.chat.working : ""}
+          </p>
         </div>
       </div>
       <Composer key={worktree} worktree={worktree} busy={busy} />
@@ -71,7 +82,7 @@ export function ChatView({ worktree }: { worktree: string }) {
   );
 }
 
-function Item({ item, worktree }: { item: ChatItem; worktree: string }) {
+function Item({ item, worktree }: { item: ChatRow; worktree: string }) {
   switch (item.kind) {
     case "user":
       return (
@@ -87,15 +98,8 @@ function Item({ item, worktree }: { item: ChatItem; worktree: string }) {
           <ChatMarkdown>{item.text}</ChatMarkdown>
         </div>
       );
-    case "thought":
-      return (
-        <details className="text-nested text-muted-foreground">
-          <summary className="cursor-pointer">{copy.chat.thought}</summary>
-          <p className="mt-1 whitespace-pre-wrap">{item.text}</p>
-        </details>
-      );
-    case "tool":
-      return <ToolLine tool={item.tool} />;
+    case "turn":
+      return <Turn {...item} />;
     case "permission":
       return (
         <div className="grid grid-cols-1 gap-2 rounded-lg border border-hairline bg-card p-3">
@@ -127,6 +131,75 @@ function Item({ item, worktree }: { item: ChatItem; worktree: string }) {
     case "notice":
       return <p className="text-muted-foreground">{copy.chat.closed}</p>;
   }
+}
+
+function Turn({
+  startedAt,
+  endedAt,
+  steps,
+}: {
+  startedAt: number;
+  endedAt?: number;
+  steps: StepItem[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (endedAt !== undefined) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [endedAt]);
+
+  return (
+    <div className="grid grid-cols-1 gap-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1.5 rounded-md text-nested text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <CaretRightIcon
+          aria-hidden
+          className={cn("size-3 shrink-0", open && "rotate-90")}
+        />
+        <span>
+          {copy.chat.workedFor(workedFor((endedAt ?? now) - startedAt))}
+        </span>
+        <span aria-hidden>·</span>
+        <span>{copy.chat.steps(steps.length)}</span>
+        <span aria-hidden className="h-px flex-1 bg-hairline" />
+      </button>
+      {!open && endedAt === undefined && <Live step={steps.at(-1)} />}
+      {open &&
+        steps.map((step, index) =>
+          step.kind === "tool" ? (
+            <ToolLine key={index} tool={step.tool} />
+          ) : (
+            <p
+              key={index}
+              className="text-nested whitespace-pre-wrap text-muted-foreground"
+            >
+              <span className="sr-only">{copy.chat.thought}: </span>
+              {step.text}
+            </p>
+          ),
+        )}
+    </div>
+  );
+}
+
+/** What the agent is doing right now, without opening the turn. */
+function Live({ step }: { step?: StepItem }) {
+  if (step?.kind === "tool") return <ToolLine tool={step.tool} />;
+  const latest = step?.text.trim().split("\n").at(-1);
+  return (
+    <p className="truncate text-nested text-muted-foreground">
+      <span className="animate-pulse motion-reduce:animate-none">
+        {copy.chat.thought}…
+      </span>{" "}
+      {latest}
+    </p>
+  );
 }
 
 function ToolLine({ tool }: { tool: ToolActivity }) {

@@ -2,10 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatEvent } from "@/bindings";
 
-import { applyEvent, emptyTranscript } from "./chat-transcript";
+import {
+  applyEvent,
+  chatRows,
+  emptyTranscript,
+  workedFor,
+} from "./chat-transcript";
 
 const run = (...events: ChatEvent[]) =>
-  events.reduce(applyEvent, { ...emptyTranscript, busy: true });
+  events.reduce((state, event) => applyEvent(state, event, 5000), {
+    ...emptyTranscript,
+    busy: true,
+  });
 
 const tool = {
   id: "1",
@@ -47,5 +55,46 @@ describe("applyEvent", () => {
       { type: "turnEnded", stopReason: "cancelled" },
     );
     expect(state).toEqual({ items: [], busy: false });
+  });
+
+  it("stops the clock of the turn", () => {
+    const state = applyEvent(
+      { items: [{ kind: "turn", startedAt: 1000 }], busy: true },
+      { type: "turnEnded", stopReason: "end_turn" },
+      5000,
+    );
+    expect(state.items).toEqual([
+      { kind: "turn", startedAt: 1000, endedAt: 5000 },
+    ]);
+  });
+});
+
+describe("chatRows", () => {
+  it("puts thoughts and tools under their turn", () => {
+    const rows = chatRows([
+      { kind: "user", text: "a" },
+      { kind: "turn", startedAt: 0 },
+      { kind: "thought", text: "hm" },
+      { kind: "assistant", text: "done" },
+      { kind: "tool", tool },
+      { kind: "user", text: "b" },
+      { kind: "turn", startedAt: 1 },
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "user",
+      "turn",
+      "assistant",
+      "user",
+      "turn",
+    ]);
+    expect(rows[1]).toMatchObject({
+      steps: [{ kind: "thought" }, { kind: "tool" }],
+    });
+    expect(rows[4]).toMatchObject({ steps: [] });
+  });
+
+  it("formats the time worked", () => {
+    expect(workedFor(0)).toBe("0m 0s");
+    expect(workedFor(125_400)).toBe("2m 5s");
   });
 });

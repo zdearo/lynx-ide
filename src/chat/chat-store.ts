@@ -45,17 +45,20 @@ export const useChatStore = create<ChatState>((set, get) => {
       );
       if (get().byWorktree[worktree]?.busy) return;
       update(worktree, ({ items }) => ({
-        items: [...items, { kind: "user", text }],
+        items: [
+          ...items,
+          { kind: "user", text },
+          { kind: "turn", startedAt: Date.now() },
+        ],
         busy: true,
       }));
       try {
         await listening;
         await unwrap(commands.chatSend(worktree, text));
       } catch (error) {
-        update(worktree, ({ items }) => ({
-          items: [...items, { kind: "error", text: errorMessage(error) }],
-          busy: false,
-        }));
+        update(worktree, (state) =>
+          applyEvent(state, { type: "failed", message: errorMessage(error) }),
+        );
         report(copy.chat.sendFailed)(error);
       }
     },

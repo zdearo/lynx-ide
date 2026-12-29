@@ -477,6 +477,35 @@ const MIGRATIONS: &[&str] = &[
          items         TEXT NOT NULL,
          agent_session TEXT
      );",
+    // A conversation is one row per message and per part of an answer, written as it happens.
+    // The single-transcript table never shipped, so it is replaced rather than converted.
+    "DROP TABLE chats;
+     CREATE TABLE chats (
+         id            TEXT PRIMARY KEY,
+         worktree      TEXT NOT NULL,
+         agent         TEXT NOT NULL,
+         title         TEXT NOT NULL,
+         started_at    INTEGER NOT NULL,
+         model         TEXT,
+         effort        TEXT,
+         agent_session TEXT
+     );
+     CREATE TABLE chat_messages (
+         id         INTEGER PRIMARY KEY,
+         chat_id    TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+         role       TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+         created_at INTEGER NOT NULL,
+         ended_at   INTEGER
+     );
+     CREATE INDEX chat_messages_chat ON chat_messages (chat_id, id);
+     CREATE TABLE chat_parts (
+         message_id INTEGER NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+         ordinal    INTEGER NOT NULL,
+         kind       TEXT NOT NULL,
+         call_id    TEXT,
+         data       TEXT NOT NULL,
+         PRIMARY KEY (message_id, ordinal)
+     ) WITHOUT ROWID;",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

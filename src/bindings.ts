@@ -7,8 +7,6 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	chatList: () => typedError<ChatRecord[], IpcError>(__TAURI_INVOKE("chat_list")),
-	/**  Saves what the screen shows, with the id the running agent resumes it by. */
-	chatSave: (chat: ChatRecord) => typedError<null, IpcError>(__TAURI_INVOKE("chat_save", { chat })),
 	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text })),
 	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
 	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
@@ -1394,7 +1392,7 @@ export type ChannelSummary = {
 };
 
 /**  Who answers in a conversation. */
-export type ChatAgent = "opencode" | "claude";
+export type ChatAgent = "opencode" | "claude" | "codex";
 
 /**  What the person picked for the conversation; `None` keeps the agent's own. */
 export type ChatChoice = {
@@ -1493,7 +1491,7 @@ export type ChatMessage_Serialize = {
 	stopped?: boolean,
 };
 
-/**  A chat conversation as the screen saves it; `items` is its transcript, as the screen wrote it. */
+/**  A saved conversation; `items` is its transcript in the shape the screen draws. */
 export type ChatRecord = {
 	id: string,
 	worktree: string,

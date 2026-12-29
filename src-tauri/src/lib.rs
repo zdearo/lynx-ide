@@ -204,15 +204,7 @@ pub fn run() {
             let chat_events = app.handle().clone();
             app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
                 lynx_home(app.path().home_dir()?),
-                move |session, event| {
-                    let event = chat::chat_commands::ChatSessionEvent {
-                        session: session.to_owned(),
-                        event,
-                    };
-                    if let Err(error) = tauri_specta::Event::emit(&event, &chat_events) {
-                        log::error!("could not send a chat event: {error}");
-                    }
-                },
+                move |session, event| chat::chat_commands::relay(&chat_events, session, event),
             )));
 
             // The ChatGPT sign-in keeps its credentials beside the config, never inside it.
@@ -310,7 +302,7 @@ pub fn run() {
             ));
 
             let browser_home = lynx_home(app.path().home_dir()?);
-            app.manage(Arc::new(chat::chat_commands::ChatHistory(
+            app.manage(Arc::new(chat::chat_history::ChatHistory::new(
                 AppDatabase::open(&database_file)?,
             )));
             let browser_database = Arc::new(AppDatabase::open(&database_file)?);
@@ -572,6 +564,12 @@ pub fn run() {
                 app.state::<TerminalManager>().quit();
                 app.state::<Arc<chat::chat_sessions::ChatSessions>>()
                     .shutdown();
+                if let Err(error) = app
+                    .state::<Arc<chat::chat_history::ChatHistory>>()
+                    .flush_all()
+                {
+                    log::error!("could not save the chats: {error}");
+                }
                 app.state::<Arc<browser::BrowserService>>().shutdown();
                 app.state::<Arc<emulator::EmulatorService>>().shutdown();
             }

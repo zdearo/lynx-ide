@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use lynx_core::chat::{
-    ChatError, ChatEvent, ChatSession, ClaudeSession, claude_session, opencode_environment,
+    ChatError, ChatEvent, ChatSession, ClaudeSession, CodexSession, claude_session,
+    opencode_environment,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -26,6 +27,18 @@ const SESSION_VARIABLES: [&str; 4] = [
 pub enum ChatAgent {
     Opencode,
     Claude,
+    Codex,
+}
+
+impl ChatAgent {
+    /// As stored and as the screen names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Opencode => "opencode",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
 }
 
 /// What the person picked for the conversation; `None` keeps the agent's own.
@@ -38,13 +51,30 @@ pub struct ChatChoice {
 enum Session {
     Acp(ChatSession),
     Claude(ClaudeSession),
+    Codex(CodexSession),
 }
 
 impl Session {
+    /// Model and effort of what comes next. Claude takes them only when it starts.
+    fn configure(&self, choice: &ChatChoice) -> Result<(), ChatError> {
+        match self {
+            Self::Acp(session) => {
+                session.configure("model", choice.model.as_deref())?;
+                session.configure("effort", choice.effort.as_deref())
+            }
+            Self::Claude(_) => Ok(()),
+            Self::Codex(session) => {
+                session.configure(choice.model.as_deref(), choice.effort.as_deref());
+                Ok(())
+            }
+        }
+    }
+
     fn prompt(&self, text: String) -> Result<(), ChatError> {
         match self {
             Self::Acp(session) => session.prompt(text),
             Self::Claude(session) => session.prompt(text),
+            Self::Codex(session) => session.prompt(text),
         }
     }
 
@@ -52,6 +82,7 @@ impl Session {
         match self {
             Self::Acp(session) => session.session_id(),
             Self::Claude(session) => session.session_id(),
+            Self::Codex(session) => session.session_id(),
         }
     }
 
@@ -59,6 +90,7 @@ impl Session {
         match self {
             Self::Acp(session) => session.cancel(),
             Self::Claude(session) => session.cancel(),
+            Self::Codex(session) => session.cancel(),
         }
     }
 
@@ -66,6 +98,7 @@ impl Session {
         match self {
             Self::Acp(session) => session.answer(permission, choice),
             Self::Claude(session) => session.answer(permission, choice),
+            Self::Codex(session) => session.answer(permission, choice),
         }
     }
 }
@@ -130,6 +163,12 @@ impl ChatSessions {
                     .env(opencode_environment::VARIABLE, &config);
                 self.send_with(session, worktree, agent, choice, resume, text, command)
             }
+            ChatAgent::Codex => {
+                // shortcut: an npm-installed `codex.cmd` is not found on Windows.
+                let mut command = program("codex");
+                command.arg("app-server");
+                self.send_with(session, worktree, agent, choice, resume, text, command)
+            }
             ChatAgent::Claude => {
                 let mut command = program("claude");
                 command
@@ -179,10 +218,7 @@ impl ChatSessions {
             retire(conversation.take());
         }
         if let Some(current) = conversation.as_ref() {
-            if let Session::Acp(session) = &current.session {
-                session.configure("model", choice.model.as_deref())?;
-                session.configure("effort", choice.effort.as_deref())?;
-            }
+            current.session.configure(&choice)?;
             match current.session.prompt(text.clone()) {
                 // The agent died since the last message: start another one below.
                 Err(ChatError::Closed) => {
@@ -210,11 +246,11 @@ impl ChatSessions {
                 Session::Acp(ChatSession::start(command, directory, resume, emit)?)
             }
             ChatAgent::Claude => Session::Claude(ClaudeSession::start(command, directory, emit)?),
+            ChatAgent::Codex => {
+                Session::Codex(CodexSession::start(command, directory, resume, emit)?)
+            }
         };
-        if let Session::Acp(session) = &session {
-            session.configure("model", choice.model.as_deref())?;
-            session.configure("effort", choice.effort.as_deref())?;
-        }
+        session.configure(&choice)?;
         session.prompt(text)?;
         *conversation = Some(Conversation {
             agent,

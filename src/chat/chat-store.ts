@@ -30,6 +30,11 @@ export interface Chat {
   startedAt: number;
 }
 
+export const CHAT_AGENTS = ["opencode", "claude", "codex"] as const;
+
+export const toChatAgent = (name: string): ChatAgent =>
+  CHAT_AGENTS.find((agent) => agent === name) ?? "opencode";
+
 /** What the composer's picks hang on before the first message makes the conversation. */
 const draftKey = (worktree: string) => `draft:${worktree}`;
 
@@ -108,25 +113,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   const listen = () =>
     (listening ??= events.chatSessionEvent.listen(({ payload }) => {
       update(payload.session, (state) => applyEvent(state, payload.event));
-      // Not on each piece of text: what matters is kept by the time the turn ends.
-      if (!["message", "thought"].includes(payload.event.type))
-        save(payload.session);
     }));
-
-  const save = (id: string) => {
-    const { chats, agents, choices, transcripts } = get();
-    const chat = chats.find((entry) => entry.id === id);
-    if (!chat) return;
-    unwrap(
-      commands.chatSave({
-        ...chat,
-        agent: agents[id] ?? "opencode",
-        model: choices[id]?.model ?? null,
-        effort: choices[id]?.effort ?? null,
-        items: JSON.stringify(transcripts[id]?.items ?? []),
-      }),
-    ).catch(report(copy.chat.saveFailed));
-  };
 
   return {
     chats: [],
@@ -155,9 +142,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...chats,
           ],
           agents: {
-            ...byId((record): ChatAgent =>
-              record.agent === "claude" ? "claude" : "opencode",
-            ),
+            ...byId((record): ChatAgent => toChatAgent(record.agent)),
             ...agents,
           },
           choices: {
@@ -290,8 +275,6 @@ export const useChatStore = create<ChatState>((set, get) => {
         set(({ choices }) => ({
           choices: { ...choices, [session]: choice },
         }));
-        // Kept before the answer, so closing the app now does not lose the message.
-        save(session);
         await unwrap(commands.chatSend(session, worktree, agent, choice, text));
       } catch (error) {
         update(session, (state) =>

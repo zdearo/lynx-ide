@@ -1,6 +1,6 @@
 ---
 title: Chat
-description: Talk to Claude Code or OpenCode about a worktree without a terminal, approving each action that asks for permission.
+description: Talk to Claude Code, Codex or OpenCode about a worktree without a terminal, approving each action that asks for permission.
 order: 3
 icon: bot
 ---
@@ -13,7 +13,7 @@ Chat is a second way to see a worktree: instead of the map of terminals, a conve
 
 In **Settings → System → Layout**, choose **Chat** under **Worktree view**. Choosing **Canvas** brings the map back. Switching ends no terminal or conversation.
 
-Pick the agent next to the message box: [OpenCode](https://opencode.ai) or [Claude Code](https://code.claude.com). It has to be installed and signed in, and it starts with your first message, in the selected worktree. A conversation keeps its agent until you start a new one.
+Pick the agent next to the message box: [OpenCode](https://opencode.ai), [Claude Code](https://code.claude.com) or [Codex](https://developers.openai.com/codex). It has to be installed and signed in, and it starts with your first message, in the selected worktree. A conversation keeps its agent until you start a new one.
 
 ## Sessions
 
@@ -27,6 +27,10 @@ In the Chat layout the side bar shows each project with its **sessions**: conver
 - A conversation's **×** deletes it, after you confirm.
 
 The list's filter icon groups sessions by **project**, **status** or **nothing**, sorts them **Manual** (drag, or Alt+↑/↓) or **Recent**, and shows **only active** ones.
+
+## Beside the conversation
+
+In the top strip, **Browser** and **Emulator** open what belongs to the current worktree beside the conversation. A section's expand button, or an opened file, takes half of the window and the conversation keeps the other.
 
 ## Use it
 

@@ -4,7 +4,7 @@ export const chatCopy = {
     emptyTitle: "Start a conversation",
     noWorktree: "Select a worktree to chat with an agent.",
     agentLabel: "Agent",
-    agents: { opencode: "OpenCode", claude: "Claude Code" },
+    agents: { opencode: "OpenCode", claude: "Claude Code", codex: "Codex" },
     modelLabel: "Model",
     effortLabel: "Effort",
     extraHigh: "X-High",

@@ -3066,7 +3066,13 @@ export function TeamCanvas({
                 anyFocused && "invisible",
               )}
             >
-              <MemoTeamNoteNode note={note} />
+              <MemoTeamNoteNode
+                note={note}
+                selected={
+                  selectedNote?.name === note.name &&
+                  selectedNote.worktree === worktree
+                }
+              />
               {candidates.length > 0 ? (
                 <DropdownMenu modal={false}>
                   <DropdownMenuTrigger asChild>

@@ -132,7 +132,7 @@ export function PullRequestFiles({
       )}
       {file && (
         // One surface with two sides: the files on the left, the diff of the chosen one on the right.
-        <div className="grid min-h-[min(530px,62dvh)] min-w-0 grid-cols-1 overflow-hidden rounded-lg border border-hairline lg:grid-cols-[minmax(11rem,14.75rem)_minmax(0,1fr)]">
+        <div className="grid min-h-[min(530px,62dvh)] min-w-0 grid-cols-1 overflow-hidden rounded-lg lg:grid-cols-[minmax(11rem,14.75rem)_minmax(0,1fr)] bg-muted/40">
           <aside className="flex min-h-0 min-w-0 flex-col border-b border-hairline bg-sidebar lg:border-r lg:border-b-0">
             <h3 className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5 text-nested font-semibold">
               {text.heading}

@@ -53,7 +53,7 @@ export function McpPolicyEditor({
     return (
       <p
         role="status"
-        className="rounded-md bg-card/50 px-3 py-2 text-nested text-muted-foreground"
+        className="rounded-md bg-muted/40 px-3 py-2 text-nested text-muted-foreground"
       >
         {single ? text.serverUnavailable : text.noServers}
       </p>
@@ -68,7 +68,7 @@ export function McpPolicyEditor({
       {!single && (
         <p className="text-meta text-muted-foreground">{text.rulesHint}</p>
       )}
-      <ul className="min-w-0 divide-y divide-border rounded-md border border-border bg-card/50">
+      <ul className="min-w-0 divide-y divide-border rounded-md bg-muted/40">
         {rules.map((rule) => (
           <RuleRow
             key={rule.server}

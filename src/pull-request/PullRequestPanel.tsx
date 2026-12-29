@@ -78,7 +78,7 @@ function errorText(
 /** The state as a chip: the dot and the word, so the colour is never the only signal. */
 function StateChip({ badge }: { badge: PullRequestBadge }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-hairline px-1.5 py-0.5 text-meta font-medium">
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-meta font-medium bg-muted/40">
       <span
         aria-hidden
         className={cn("size-1.5 rounded-full", BADGE_DOT[badge])}
@@ -90,7 +90,7 @@ function StateChip({ badge }: { badge: PullRequestBadge }) {
 
 function BranchPill({ name }: { name: string }) {
   return (
-    <span className="min-w-0 truncate rounded-sm border border-hairline px-1.5 py-px font-mono text-foreground">
+    <span className="min-w-0 truncate rounded-sm px-1.5 py-px font-mono text-foreground bg-muted/40">
       {name}
     </span>
   );
@@ -310,7 +310,7 @@ function PullRequestDetails({
       aria-label={copy.pullRequest.actions.statusLabel}
       className={cn(
         "min-w-0 space-y-2 border-t border-hairline pt-2.5",
-        !compact && "rounded-lg border bg-card px-3 py-2.5",
+        !compact && "rounded-lg bg-card px-3 py-2.5",
       )}
     >
       {pullRequest.state === "open" && !pullRequest.isDraft && (
@@ -558,7 +558,7 @@ function PullRequestDetails({
             )}
           </div>
 
-          <aside className="min-w-0 overflow-hidden rounded-lg border border-hairline bg-card">
+          <aside className="min-w-0 overflow-hidden rounded-lg bg-card">
             <section className="space-y-2 px-3 py-2.5">
               <PullRequestActions
                 worktreePath={worktreePath}

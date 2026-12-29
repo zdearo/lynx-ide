@@ -27,10 +27,8 @@ export function MemberChoice({
       disabled={disabled}
       onClick={onPick}
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-lg border px-3 py-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-55",
-        selected
-          ? "border-primary/70 bg-primary/10"
-          : "border-border bg-card enabled:hover:border-muted-foreground/60 enabled:hover:bg-muted",
+        "flex min-w-0 items-center gap-3 rounded-lg px-3 py-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-55",
+        selected ? "bg-primary/10" : "bg-card enabled:hover:bg-muted",
       )}
     >
       <span aria-hidden className="grid size-7 shrink-0 place-items-center">

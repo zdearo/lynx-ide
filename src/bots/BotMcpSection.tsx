@@ -172,7 +172,7 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
         role={loadError ? "alert" : "status"}
         className={
           inline
-            ? "rounded-md bg-card/50 px-3 py-2 text-nested text-muted-foreground"
+            ? "rounded-md bg-muted/40 px-3 py-2 text-nested text-muted-foreground"
             : "text-ui text-muted-foreground"
         }
       >
@@ -185,7 +185,7 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
     ) : inline ? (
       <ul
         aria-label={text.title}
-        className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md border border-sidebar-border bg-card/50"
+        className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md bg-muted/40"
       >
         {servers.map((server) => (
           <ToolShelfRow
@@ -218,7 +218,7 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
         {servers.map((server) => (
           <li
             key={server.name}
-            className="grid min-w-0 gap-2 rounded-md border border-border bg-muted/25 px-2.5 py-2"
+            className="grid min-w-0 gap-2 rounded-md bg-muted/40 px-2.5 py-2"
           >
             <div className="flex min-w-0 justify-between gap-2">
               <div className="min-w-0">

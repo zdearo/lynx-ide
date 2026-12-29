@@ -254,7 +254,7 @@ export function BotTriggerSettings({
                   </div>
                   <ul
                     aria-label={text.title}
-                    className="divide-y divide-border rounded-lg border border-border"
+                    className="divide-y divide-border rounded-lg bg-muted/40"
                   >
                     {view.triggers.map((row) => {
                       const source = sources.find(

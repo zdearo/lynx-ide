@@ -29,8 +29,8 @@ export function EnginePicker({
             disabled={!reachable}
             onClick={() => onChange(option)}
             className={cn(
-              "flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60",
-              checked ? "border-ring bg-accent" : "border-input",
+              "flex items-center justify-between gap-2 rounded-md px-3 py-2 text-left text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60",
+              checked ? "bg-accent" : "bg-muted/40",
             )}
           >
             <span>{copy.bots.providers[option]}</span>

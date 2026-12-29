@@ -157,7 +157,7 @@ export const BotComposer = memo(function BotComposer({
       }}
     >
       {image && (
-        <div className="mb-2 flex min-w-0 items-center gap-2 rounded-md border border-hairline bg-muted/40 px-2 py-1">
+        <div className="mb-2 flex min-w-0 items-center gap-2 rounded-md bg-muted/40 px-2 py-1">
           {preview ? (
             <img
               src={preview}
@@ -190,7 +190,7 @@ export const BotComposer = memo(function BotComposer({
           {text.imagePreparing}
         </p>
       )}
-      <div className="flex items-end gap-2 rounded-lg border border-input bg-muted/40 p-2 focus-within:ring-2 focus-within:ring-ring">
+      <div className="flex items-end gap-2 rounded-lg bg-muted/40 p-2 focus-within:ring-2 focus-within:ring-ring">
         {isBot && (
           <>
             <input

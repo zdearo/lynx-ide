@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { useInboxStore } from "@/inbox/inbox-store";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { matchShortcut } from "@/platform-shortcuts";
 import { useTeamStore } from "@/team/team-store";
@@ -42,7 +43,8 @@ export function useAppShortcuts(
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const action = matchShortcut(event);
-      if (!action) return;
+      // The switcher in the top strip listens for its own.
+      if (!action || action === "switchWorkspace") return;
       const navigation = useNavigationStore.getState();
       if (navigation.settingsOpen) {
         // Settings obscure the workspace but do not unmount it. Its shortcuts must not change the hidden session.
@@ -60,6 +62,19 @@ export function useAppShortcuts(
       if (navigation.activeView === "remote") {
         // The selected local worktree still exists behind Remote, but none
         // of its terminal or file shortcuts may operate on that hidden view.
+        if (action === "openSettings" || action === "toggleSidebar") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (action === "openSettings") navigation.openSettings();
+          else toggleSidebar();
+        }
+        return;
+      }
+      if (
+        navigation.activeView === "inbox" &&
+        useInboxStore.getState().selected
+      ) {
+        // A decision covers the workspace: its terminals and files are not on screen.
         if (action === "openSettings" || action === "toggleSidebar") {
           event.preventDefault();
           event.stopPropagation();

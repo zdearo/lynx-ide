@@ -148,7 +148,7 @@ export function WorkspaceOverview() {
                       copy.team.status[member.status],
                     )}
                     onClick={() => useTeamStore.getState().select(member.id)}
-                    className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left text-nested hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+                    className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left text-nested hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <AgentBrandIcon
                       harness={member.harness}
@@ -225,7 +225,7 @@ function OverviewRow({
         aria-label={tab.label}
         aria-describedby={summary ? summaryId : undefined}
         onClick={() => useRightPanelStore.getState().selectSection(tab.id)}
-        className="flex h-8 w-full items-center gap-2 rounded-md px-1.5 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex h-7 w-full items-center gap-2 rounded-md px-1.5 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
       >
         <tab.icon
           aria-hidden

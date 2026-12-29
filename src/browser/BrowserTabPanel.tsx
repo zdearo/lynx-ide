@@ -72,7 +72,7 @@ export function BrowserTabPanel({ picker = false }: { picker?: boolean }) {
             type="button"
             variant="ghost"
             size="sm"
-            className="ml-auto h-[26px] gap-1.5 px-2 text-nested text-muted-foreground hover:text-foreground"
+            className="ml-auto h-7 gap-1.5 px-2 text-nested text-muted-foreground hover:text-foreground"
             onClick={createTab}
           >
             <PlusIcon className="size-3.5" />

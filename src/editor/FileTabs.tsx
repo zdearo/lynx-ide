@@ -41,7 +41,7 @@ export function FileTabs({
       role="tablist"
       aria-label={copy.editor.tabs}
       onKeyDown={moveTab}
-      className="flex h-full min-w-0 items-stretch overflow-x-auto border-l border-hairline bg-sidebar [scrollbar-width:none]"
+      className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
     >
       {files.map((file) => {
         const active = file.path === activePath;
@@ -76,10 +76,10 @@ export function FileTabs({
               }
             }}
             className={cn(
-              "group/tab flex h-full max-w-56 shrink-0 items-center gap-1.5 border-r border-hairline px-2 text-ui [&_svg]:size-3.5",
+              "group/tab flex h-7 max-w-56 shrink-0 items-center gap-1.5 rounded-md pr-1 pl-2 text-ui [&_svg]:size-3.5",
               active
-                ? "bg-sidebar-accent text-foreground shadow-[inset_0_-1px_var(--ring)]"
-                : "text-muted-foreground hover:text-foreground",
+                ? "bg-muted text-foreground"
+                : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
             )}
           >
             <FileCodeIcon aria-hidden weight="regular" className="shrink-0" />

@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import { FilesPanel } from "@/files/FilesPanel";
 import { cn } from "@/lib/utils";
+import { SidebarTrack } from "@/components/SidebarTrack";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { RIGHT_PANEL_TABS } from "@/right-panel/right-panel-tabs";
 import { useRightPanelStore } from "@/right-panel/right-panel-store";
@@ -22,46 +23,52 @@ export function WorkspaceContext() {
   useOpenOnPick();
 
   return (
-    <div
+    <SidebarTrack
       data-context-panel
       data-open={open}
-      className={cn("flex min-h-0 shrink-0 flex-col", !open && "hidden")}
+      open={open}
+      side="right"
+      widthClass="w-(--workspace-context-width,282px)"
     >
-      <aside
-        id="workspace-context"
-        aria-label={copy.rightPanel.label}
-        inert={!open}
-        className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 surface-block flex-col bg-sidebar text-sidebar-foreground"
-      >
-        {open &&
-          (section ? (
-            <>
-              {/* The title is for screen readers; the pressed button in the top strip says it on screen. */}
-              <h2 className="sr-only">{tab?.label ?? copy.rightPanel.label}</h2>
-              <div
-                className={cn(
-                  "flex min-h-0 flex-1 flex-col",
-                  section === "changes" || section === "notes"
-                    ? "overflow-hidden"
-                    : "overflow-y-auto",
-                )}
-              >
-                {section === "files" ? (
-                  <FilesPanel embedded />
-                ) : section === "changes" ? (
-                  <ChangesPanel embedded compact />
-                ) : section === "pull-request" ? (
-                  <PullRequestPanel embedded />
-                ) : (
-                  Panel && <Panel />
-                )}
-              </div>
-            </>
-          ) : (
-            <WorkspaceOverview />
-          ))}
-      </aside>
-    </div>
+      {(present) => (
+        <aside
+          id="workspace-context"
+          aria-label={copy.rightPanel.label}
+          inert={!open}
+          className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 surface-block flex-col bg-sidebar text-sidebar-foreground"
+        >
+          {present &&
+            (section ? (
+              <>
+                {/* The title is for screen readers; the pressed button in the top strip says it on screen. */}
+                <h2 className="sr-only">
+                  {tab?.label ?? copy.rightPanel.label}
+                </h2>
+                <div
+                  className={cn(
+                    "flex min-h-0 flex-1 flex-col",
+                    section === "changes" || section === "notes"
+                      ? "overflow-hidden"
+                      : "overflow-y-auto",
+                  )}
+                >
+                  {section === "files" ? (
+                    <FilesPanel embedded />
+                  ) : section === "changes" ? (
+                    <ChangesPanel embedded compact />
+                  ) : section === "pull-request" ? (
+                    <PullRequestPanel embedded />
+                  ) : (
+                    Panel && <Panel />
+                  )}
+                </div>
+              </>
+            ) : (
+              <WorkspaceOverview />
+            ))}
+        </aside>
+      )}
+    </SidebarTrack>
   );
 }
 

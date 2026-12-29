@@ -449,7 +449,7 @@ export function BrowserInstanceTabs({
           label={copy.tabs.close(tab.title || copy.tabs.untitled)}
           aria-keyshortcuts="Delete"
           tabIndex={tab.id === selectedTabId ? 0 : -1}
-          className="pointer-events-auto size-5 [&_svg]:size-3.5"
+          className="pointer-events-auto size-6 [&_svg]:size-3.5"
           onClick={(event) => {
             event.stopPropagation();
             pendingCloseFocusRef.current = true;
@@ -470,7 +470,7 @@ export function BrowserInstanceTabs({
             <TooltipIconButton
               label={copy.tabs.actions(tab.title || copy.tabs.untitled)}
               tabIndex={tab.id === selectedTabId ? 0 : -1}
-              className="pointer-events-auto size-5 [&_svg]:size-3.5"
+              className="pointer-events-auto size-6 [&_svg]:size-3.5"
             >
               <DotsThreeIcon />
             </TooltipIconButton>
@@ -640,9 +640,9 @@ export function BrowserInstanceTabs({
                 onDragStart={(event) => handleDragStart(event, tab)}
                 onDragEnd={handleDragEnd}
                 className={cn(
-                  "flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-md border border-transparent py-0 pr-11 pl-2 text-ui outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                  "flex h-7 max-w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-md py-0 pr-11 pl-2 text-ui outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
                   selected
-                    ? "border-hairline bg-card text-foreground"
+                    ? "bg-card text-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground",
                   draggingTabId === tab.id && "opacity-50",
                   dropBefore && "shadow-[inset_2px_0_0_var(--agent)]",

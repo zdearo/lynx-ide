@@ -11,7 +11,7 @@ Prerequisite: Lynx [installed](./installation.md) and at least one agent turned 
 
 ## 1. Add the project
 
-On the start screen (**Add a project to get started**) or under **Projects → Add project**, choose:
+On the start screen (**Add a project to get started**) or under **Home → Add project**, choose:
 
 - **Browse project**: pick a git repository that already exists on your computer.
 - **Create new project**: enter a **Project name**, choose the **Location** and confirm with **Create project**. Lynx creates the project folder inside that location and runs `git init` in it.

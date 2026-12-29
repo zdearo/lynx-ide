@@ -328,7 +328,7 @@ export function BotBrowserTabPanel({
           aria-label={text.region}
           data-bot-browser-tab=""
           data-bot-browser-tab-error=""
-          className="flex min-w-0 items-center gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-ui text-card-foreground"
+          className="flex min-w-0 items-center gap-2 rounded-lg bg-card px-2.5 py-1.5 text-ui text-card-foreground"
         >
           <p role="alert" className="min-w-0 flex-1 wrap-anywhere text-nested">
             {text.loadFailed} {loadError}
@@ -390,7 +390,7 @@ export function BotBrowserTabPanel({
           stage === "paused" || stage === "returned" ? "true" : undefined
         }
         aria-busy={busy || undefined}
-        className="min-w-0 rounded-lg border border-hairline bg-card text-ui text-card-foreground"
+        className="min-w-0 rounded-lg bg-card text-ui text-card-foreground"
       >
         <div className="flex min-h-8 min-w-0 items-center gap-2 px-2.5 py-1.5">
           <BrowsersIcon

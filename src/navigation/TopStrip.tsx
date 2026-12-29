@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 
+import { WorkspaceSwitcher } from "@/workspace/projects/WorkspaceSwitcher";
+
 import lynxLogo from "../../assets/logo.svg";
 
 /** Where a page puts things in the strip: its own context, the side panel's tools, then the window controls. */
@@ -23,17 +25,18 @@ function attachControls(element: HTMLElement | null) {
 /** The strip across the top of the window: the logo over the rail, then what the page on screen puts there. */
 export function TopStrip() {
   return (
-    <header className="flex h-11 shrink-0 items-center gap-2 pr-1.5 max-[580px]:px-1.5 max-[580px]:[&:not(:has(button))]:hidden">
+    <div className="flex h-11 shrink-0 items-center gap-2 pr-1.5 max-[580px]:px-1.5 max-[580px]:[&:not(:has(button))]:hidden">
       <div className="-mr-2 grid w-[46px] shrink-0 place-items-center max-[1120px]:w-[42px] max-[1000px]:w-[39px] max-[580px]:hidden">
         <img src={lynxLogo} alt="Lynx" className="size-6" />
       </div>
+      <WorkspaceSwitcher />
       <div
         ref={attachPage}
         className="flex h-full min-w-0 flex-1 items-center gap-3 max-[1120px]:gap-1.5"
       />
       <div ref={attachPanel} className="flex shrink-0 items-center gap-1" />
       <div ref={attachControls} className="flex shrink-0 items-center gap-1" />
-    </header>
+    </div>
   );
 }
 

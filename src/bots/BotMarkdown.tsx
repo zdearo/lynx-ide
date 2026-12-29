@@ -129,14 +129,14 @@ const CHAT_COMPONENTS: Components = {
   strong: ({ children }) => (
     <strong className="font-semibold">{children}</strong>
   ),
-  hr: () => <hr className="my-4 border-border" />,
+  hr: () => <hr className="my-4" />,
   blockquote: ({ children }) => (
     <blockquote className="my-3 border-l border-border pl-3 text-muted-foreground">
       {children}
     </blockquote>
   ),
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto rounded-lg border border-border">
+    <div className="my-3 overflow-x-auto rounded-lg bg-muted/40">
       <table className="w-full border-collapse text-meta">{children}</table>
     </div>
   ),

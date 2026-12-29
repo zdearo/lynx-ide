@@ -323,7 +323,7 @@ export function BrowserCreateDialog({
           )}
 
           {ownerKind !== "personal" && (
-            <div className="grid gap-2 rounded-md border border-hairline bg-muted/25 p-3">
+            <div className="grid gap-2 rounded-md bg-muted/40 p-3">
               <p className="text-nested text-foreground">{permissionText}</p>
               <label className="flex items-start gap-2 text-meta text-muted-foreground">
                 <Switch

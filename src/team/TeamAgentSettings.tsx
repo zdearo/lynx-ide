@@ -349,7 +349,7 @@ function Settings({ member, label }: { member: TeamAgent; label: string }) {
                   {changed && (
                     <p
                       role="status"
-                      className="rounded-md border border-hairline bg-muted/35 px-2.5 py-2 text-nested"
+                      className="rounded-md bg-muted/40 px-2.5 py-2 text-nested"
                     >
                       {text.changed}
                     </p>
@@ -453,7 +453,7 @@ function RoleOption({
       title={label}
       disabled={disabled}
       className={cn(
-        "flex min-h-8 min-w-0 items-center gap-2 rounded-md border border-transparent px-1.5 text-left text-nested outline-none transition-colors hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-55",
+        "flex min-h-8 min-w-0 items-center gap-2 rounded-md px-1.5 text-left text-nested outline-none transition-colors hover:bg-muted/65 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-55",
         "aria-checked:border-hairline aria-checked:bg-muted/65 aria-checked:text-foreground",
         value === NEW && "text-muted-foreground",
       )}

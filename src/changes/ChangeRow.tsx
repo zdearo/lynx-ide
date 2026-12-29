@@ -89,7 +89,7 @@ export function ChangeRow({
           : file.path
       }
       className={cn(
-        "group/change absolute inset-x-0 flex h-6.5 cursor-default items-center gap-1.5 rounded-md pr-2 text-nested outline-none",
+        "group/change absolute inset-x-0 flex h-7 cursor-default items-center gap-1.5 rounded-md pr-2 text-nested outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
         open
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
@@ -115,7 +115,7 @@ export function ChangeRow({
           <TooltipIconButton
             label={copy.changes.discard.file(name)}
             tabIndex={-1}
-            className="size-5 opacity-0 group-hover/change:opacity-100 focus-visible:opacity-100"
+            className="size-6 opacity-0 group-hover/change:opacity-100 focus-visible:opacity-100"
             onClick={(event) => {
               event.stopPropagation();
               onDiscard();
@@ -134,7 +134,7 @@ export function ChangeRow({
                 : copy.changes.unstage(name)
             }
             tabIndex={-1}
-            className="size-5"
+            className="size-6"
             onClick={(event) => {
               event.stopPropagation();
               index.onRun();

@@ -28,7 +28,7 @@ function Centered({
     <div className="flex size-full min-h-0 flex-col items-center justify-center px-6 text-center">
       <div role={role} className="grid max-w-sm justify-items-center gap-2">
         {icon && (
-          <span className="grid size-9 place-items-center rounded-lg border border-hairline bg-card text-muted-foreground">
+          <span className="grid size-9 place-items-center rounded-lg bg-card text-muted-foreground">
             {icon}
           </span>
         )}

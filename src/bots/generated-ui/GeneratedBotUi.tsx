@@ -251,7 +251,7 @@ function TextFieldView({ props }: { props: Identified<"TextField"> }) {
     onValueChange: change,
     maxLength: 4000,
     className:
-      "block w-full rounded-md border border-input bg-background px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+      "block w-full rounded-md bg-muted px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ring",
   };
 
   return (
@@ -287,7 +287,7 @@ const { registry } = defineRegistry(catalog, {
     Card: ({ props, children }) => (
       <section
         aria-label={props.title}
-        className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3 text-card-foreground"
+        className="flex flex-col gap-2.5 rounded-lg bg-card p-3 text-card-foreground"
       >
         {props.title && <p className="text-ui font-medium">{props.title}</p>}
         {children}
@@ -492,7 +492,7 @@ export function GeneratedBotUi({
             className={cn(
               "my-2.5 w-full min-w-0 max-w-3xl",
               !hasSurface &&
-                "rounded-lg border border-border/70 bg-card p-3 text-card-foreground sm:p-4",
+                "rounded-lg bg-card p-3 text-card-foreground sm:p-4",
             )}
           >
             <Renderer spec={runtime} registry={registry} />

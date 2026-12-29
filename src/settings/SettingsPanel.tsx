@@ -138,7 +138,7 @@ export function SettingsPanel({
 
 function Card({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid min-w-0 gap-4 rounded-lg border border-hairline bg-sidebar p-3.5">
+    <div className="grid min-w-0 gap-4 rounded-lg bg-sidebar p-3.5">
       {children}
     </div>
   );
@@ -161,7 +161,7 @@ function Advanced() {
         </p>
         <code
           data-selectable
-          className="rounded-md border border-hairline bg-background px-2.5 py-2 text-nested break-all text-foreground"
+          className="rounded-md bg-muted px-2.5 py-2 text-nested break-all text-foreground"
         >
           {path}
         </code>
@@ -206,7 +206,7 @@ function Overview({ showTarget }: { showTarget: TargetAction }) {
         <h3 id="settings-common" className="text-ui font-semibold">
           {text.common}
         </h3>
-        <div className="grid divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+        <div className="grid divide-y divide-hairline rounded-lg bg-sidebar">
           <OverviewRow
             icon={TerminalIcon}
             label={text.sections.terminal.label}
@@ -231,7 +231,7 @@ function Overview({ showTarget }: { showTarget: TargetAction }) {
         <h3 id="settings-attention" className="text-ui font-semibold">
           {text.attention}
         </h3>
-        <div className="grid divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+        <div className="grid divide-y divide-hairline rounded-lg bg-sidebar">
           {hasUpdate && (
             <OverviewRow
               icon={ArrowsClockwiseIcon}

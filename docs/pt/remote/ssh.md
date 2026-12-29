@@ -34,10 +34,10 @@ A fase da conexão aparece como **Connecting**, **Connected**, **Reconnecting**,
 
 ## Abrir projetos do host
 
-No painel Projects, em **Add project**:
+No painel Home, em **Add project** → **From a remote host**, escolha:
 
-- **Open from a remote host**: registra um checkout Git que já existe na outra máquina (informe o **Remote path**, como `/home/me/projects/web`).
-- **Clone on a remote host**: baixa um repositório pela **Git URL**, usando o acesso do próprio host.
+- **Existing checkout**: registra um checkout Git que já existe na outra máquina (informe o **Remote path**, como `/home/me/projects/web`).
+- **Clone**: baixa um repositório pela **Git URL**, usando o acesso do próprio host.
 
 Escolha o **SSH host** e confirme. O projeto aparece com a marca `SSH · <host>`. Criar um worktree prepara o repositório no host em segundo plano, a partir de uma base Git já publicada: o Lynx nunca envia mudanças locais.
 

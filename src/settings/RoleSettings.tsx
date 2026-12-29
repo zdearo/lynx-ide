@@ -110,7 +110,7 @@ export function RoleSettings() {
         {selected ? (
           <RoleSection key={selected.id} project={selected} />
         ) : (
-          <div className="rounded-lg border border-hairline bg-sidebar px-4 py-3">
+          <div className="rounded-lg bg-sidebar px-4 py-3">
             {available?.error ? (
               <LoadError
                 error={available.error}
@@ -194,7 +194,7 @@ function RoleSection({ project }: { project: Repo | null }) {
           {text.global}
         </h3>
       )}
-      <div className="min-w-0 divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+      <div className="min-w-0 divide-y divide-hairline rounded-lg bg-sidebar">
         {!data && (
           <p
             role="status"
@@ -227,7 +227,7 @@ function RoleSection({ project }: { project: Repo | null }) {
                       aria-label={text.editNamed(role.name)}
                       onClick={(event) => open(event.currentTarget, role.id)}
                     >
-                      <span className="grid size-6 shrink-0 place-items-center rounded-md border border-hairline bg-background text-muted-foreground">
+                      <span className="grid size-6 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
                         <TagIcon aria-hidden className="size-3.5" />
                       </span>
                       <span className="min-w-0 flex-1 truncate">

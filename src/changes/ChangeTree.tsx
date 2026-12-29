@@ -4,7 +4,7 @@ import type { ChangeEntry, ChangeSection } from "@/changes/change-sections";
 import { indexesToDraw, windowRange } from "@/files/windowed-rows";
 
 /** Matches h-6.5 on ChangeRow. The section headers and separators have their own heights. */
-export const CHANGE_ROW_HEIGHT = 26;
+export const CHANGE_ROW_HEIGHT = 28;
 
 /** Each tree has its own origin inside the panel's shared scroll box. */
 export function ChangeTree({

@@ -137,7 +137,7 @@ export function RemotePreviewPane({
           {copy.noPreviews}
         </p>
       ) : (
-        <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-card">
+        <ul className="divide-y divide-hairline rounded-lg bg-card">
           {ports.map((slot) => (
             <PreviewRow
               key={slot.tunnel?.id ?? previewKey(slot.hostId, slot.port)}
@@ -417,7 +417,7 @@ function PreviewEngineNotice({
   const text = browserCopy.browser.engine;
   const title = needed === "outdated" ? text.outdatedTitle : text.missingTitle;
   return (
-    <div className="mt-2 space-y-1.5 rounded-md border border-hairline bg-background p-2.5">
+    <div className="mt-2 space-y-1.5 rounded-md bg-muted p-2.5">
       <div role="status">
         <p className="text-ui font-medium">{title}</p>
         <p className="text-meta text-muted-foreground">

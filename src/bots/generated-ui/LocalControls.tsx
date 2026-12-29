@@ -119,7 +119,7 @@ export function LocalSelect({ label, bind, options }: PropsOf<"Select">) {
       <SelectContent
         alignItemWithTrigger={false}
         sideOffset={4}
-        className="z-50 max-h-56 min-w-28 overflow-auto rounded-md border border-border bg-popover p-1 text-meta text-popover-foreground shadow-md"
+        className="z-50 max-h-56 min-w-28 overflow-auto rounded-md bg-popover p-1 text-meta text-popover-foreground shadow-md"
       >
         <SelectList>
           {options.map((option) => (

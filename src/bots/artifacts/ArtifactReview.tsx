@@ -80,7 +80,7 @@ export function ArtifactReview({
       </div>
 
       {shown ? (
-        <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-border p-3 text-ui">
+        <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md p-3 text-ui bg-muted/40">
           {shown.text}
         </pre>
       ) : (
@@ -154,7 +154,7 @@ export function ArtifactReview({
           ) : (
             <ul
               aria-label={copy.bots.artifacts.draftTitle}
-              className="max-h-72 overflow-auto rounded-md border border-border p-2 font-mono text-meta"
+              className="max-h-72 overflow-auto rounded-md p-2 font-mono text-meta bg-muted/40"
             >
               {diff.map((line, index) => (
                 <li

@@ -7,13 +7,17 @@ import { unwrap } from "@/lib/ipc-result";
 const MAX_BATCH = 32;
 // An undefined entry hasn't loaded yet; null means use the built-in icon.
 const useIcons = create<Record<string, string | null | undefined>>(() => ({}));
-const pending = { project: new Set<string>(), host: new Set<string>() };
+const pending = {
+  project: new Set<string>(),
+  host: new Set<string>(),
+  workspace: new Set<string>(),
+};
 const inFlight = new Set<string>();
 let scheduled = false;
 
 function flush() {
   scheduled = false;
-  for (const kind of ["project", "host"] as const) {
+  for (const kind of ["project", "host", "workspace"] as const) {
     const ids = [...pending[kind]];
     pending[kind].clear();
     for (let start = 0; start < ids.length; start += MAX_BATCH) {

@@ -4,10 +4,10 @@ import {
   FolderOpenIcon,
   FolderPlusIcon,
   PlugsConnectedIcon,
-  DownloadSimpleIcon,
 } from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
+import { SegmentedControl } from "@/components/SegmentedControl";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -66,6 +66,15 @@ function AddProjectSteps({
     state.folders.find(({ id }) => id === destination),
   );
   const destinationName = folder?.name ?? copy.workspaces.unassigned;
+  const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
+  // Groups are one level deep: only a workspace can take one.
+  const newGroup =
+    folder && folder.parentId === null
+      ? () => {
+          onClose();
+          askFolderDialog({ mode: "create", parentId: folder.id });
+        }
+      : undefined;
 
   return (
     <DialogContent className="sm:max-w-md">
@@ -78,8 +87,8 @@ function AddProjectSteps({
         />
       ) : mode === "import" || mode === "clone" ? (
         <RemoteProjectForm
-          key={mode}
           mode={mode}
+          onModeChange={setMode}
           scopeId={activeScope}
           onBack={() => setMode("choose")}
           onDone={onClose}
@@ -92,8 +101,8 @@ function AddProjectSteps({
             void openRepositoryFromPicker(destination);
           }}
           onCreate={() => setMode("create")}
-          onImport={() => setMode("import")}
-          onClone={() => setMode("clone")}
+          onRemote={() => setMode("import")}
+          onNewGroup={newGroup}
         />
       )}
     </DialogContent>
@@ -103,26 +112,25 @@ function AddProjectSteps({
 function ProjectChooser({
   onBrowse,
   onCreate,
-  onImport,
-  onClone,
+  onRemote,
+  onNewGroup,
   destinationName,
 }: {
   destinationName: string;
   onBrowse: () => void;
   onCreate: () => void;
-  onImport: () => void;
-  onClone: () => void;
+  onRemote: () => void;
+  onNewGroup?: () => void;
 }) {
   return (
     <>
       <DialogHeader>
         <DialogTitle>{copy.addProject.title}</DialogTitle>
-        <DialogDescription>{copy.addProject.description}</DialogDescription>
-        <p className="text-meta text-muted-foreground">
+        <DialogDescription>
           {copy.workspaces.addLocation(destinationName)}
-        </p>
+        </DialogDescription>
       </DialogHeader>
-      <div className="grid gap-2">
+      <div className="grid grid-cols-2 gap-2">
         <ProjectOption
           icon={FolderOpenIcon}
           title={copy.addProject.browse}
@@ -135,18 +143,17 @@ function ProjectChooser({
           description={copy.addProject.createDescription}
           onSelect={onCreate}
         />
-        <ProjectOption
-          icon={PlugsConnectedIcon}
-          title={remote.import}
-          description={remote.importHint}
-          onSelect={onImport}
-        />
-        <ProjectOption
-          icon={DownloadSimpleIcon}
-          title={remote.clone}
-          description={remote.cloneHint}
-          onSelect={onClone}
-        />
+      </div>
+      <div className="flex flex-wrap justify-between gap-2">
+        <Button variant="ghost" onClick={onRemote}>
+          <PlugsConnectedIcon aria-hidden />
+          {copy.addProject.remote}
+        </Button>
+        {onNewGroup && (
+          <Button variant="ghost" onClick={onNewGroup}>
+            {copy.folders.newFolder}
+          </Button>
+        )}
       </div>
     </>
   );
@@ -167,11 +174,9 @@ function ProjectOption({
     <button
       type="button"
       onClick={onSelect}
-      className="flex items-start gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      className="grid content-start gap-2 rounded-lg bg-muted/40 p-3 text-left transition-colors hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground">
-        <Icon aria-hidden className="size-4" />
-      </span>
+      <Icon aria-hidden className="size-4 text-muted-foreground" />
       <span className="grid min-w-0 gap-0.5">
         <span className="text-ui font-medium text-foreground">{title}</span>
         <span className="text-nested text-muted-foreground">{description}</span>
@@ -293,11 +298,13 @@ function CreateProjectForm({
 
 function RemoteProjectForm({
   mode,
+  onModeChange,
   scopeId,
   onBack,
   onDone,
 }: {
   mode: "import" | "clone";
+  onModeChange: (mode: "import" | "clone") => void;
   scopeId: string | null;
   onBack: () => void;
   onDone: () => void;
@@ -339,6 +346,15 @@ function RemoteProjectForm({
           {mode === "import" ? remote.importHint : remote.cloneHint}
         </DialogDescription>
       </DialogHeader>
+      <SegmentedControl
+        label={copy.addProject.remote}
+        options={[
+          { value: "import", label: copy.addProject.remoteExisting },
+          { value: "clone", label: copy.addProject.remoteClone },
+        ]}
+        value={mode}
+        onChange={onModeChange}
+      />
       <div className="grid gap-1.5">
         <Label htmlFor={`${id}-host`}>{remote.remoteHost}</Label>
         <RemoteHostPicker

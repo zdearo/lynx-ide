@@ -431,7 +431,7 @@ function Section({
         </h3>
         {action}
       </div>
-      <ul className="divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+      <ul className="divide-y divide-hairline rounded-lg bg-sidebar">
         {children}
       </ul>
     </section>
@@ -463,7 +463,7 @@ function AgentState({ entry }: { entry: AgentEntry }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-sm border border-hairline px-1.5 py-0.5 text-meta",
+        "inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-meta bg-muted/40",
         tone,
       )}
     >
@@ -484,8 +484,8 @@ function AgentIcon({
     <span
       className={
         muted
-          ? "flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-background/50 opacity-60"
-          : "flex size-7 shrink-0 items-center justify-center rounded-md border border-border/50 bg-background/50"
+          ? "flex size-7 shrink-0 items-center justify-center rounded-md bg-background/50 opacity-60"
+          : "flex size-7 shrink-0 items-center justify-center rounded-md bg-background/50"
       }
     >
       <AgentBrandIcon harness={harness} className="size-4 text-agent" />

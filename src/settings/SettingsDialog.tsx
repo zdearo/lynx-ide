@@ -138,7 +138,7 @@ export function SettingsDialog() {
       <DialogContent
         data-settings-page
         showCloseButton={false}
-        className="inset-0 h-dvh max-h-none w-full max-w-none translate-x-0 translate-y-0 grid-rows-[2.75rem_minmax(0,1fr)_1.625rem] gap-0 overflow-hidden rounded-none bg-background p-0 text-ui text-foreground ring-0 sm:max-w-none data-open:animate-none"
+        className="inset-0 h-dvh max-h-none w-full max-w-none translate-x-0 translate-y-0 grid-rows-[2.75rem_minmax(0,1fr)_1.625rem] gap-0 overflow-hidden rounded-none bg-frame p-0 text-ui text-foreground ring-0 sm:max-w-none data-open:animate-none"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           const focused = document.activeElement;
@@ -172,7 +172,7 @@ export function SettingsDialog() {
           }
         }}
       >
-        <header className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-sidebar px-3">
+        <header className="flex min-w-0 items-center justify-between gap-2 px-3">
           <div className="flex min-w-0 items-center gap-2">
             <img alt="" src={lynxLogo} className="size-[19px] shrink-0" />
             <DialogTitle className="truncate text-ui font-semibold">
@@ -202,8 +202,8 @@ export function SettingsDialog() {
           </div>
         </header>
 
-        <div className="grid min-h-0 min-w-0 grid-cols-[13.5rem_minmax(0,1fr)] min-[1050px]:grid-cols-[14.875rem_minmax(0,1fr)] max-[645px]:grid-cols-1 max-[645px]:grid-rows-[auto_minmax(0,1fr)]">
-          <aside className="flex min-h-0 min-w-0 flex-col gap-3 border-r border-hairline bg-sidebar px-3 pt-4 pb-3 max-[645px]:flex-row max-[645px]:items-center max-[645px]:gap-2 max-[645px]:border-r-0 max-[645px]:border-b max-[645px]:py-2">
+        <div className="grid min-h-0 min-w-0 gap-1.5 px-1.5 grid-cols-[13.5rem_minmax(0,1fr)] min-[1050px]:grid-cols-[14.875rem_minmax(0,1fr)] max-[645px]:grid-cols-1 max-[645px]:grid-rows-[auto_minmax(0,1fr)]">
+          <aside className="flex min-h-0 min-w-0 surface-block flex-col gap-3 bg-sidebar px-3 pt-4 pb-3 max-[645px]:flex-row max-[645px]:items-center max-[645px]:gap-2 max-[645px]:py-2">
             <div className="relative min-w-0 shrink-0 max-[645px]:flex-1">
               <MagnifyingGlassIcon
                 aria-hidden
@@ -217,7 +217,7 @@ export function SettingsDialog() {
                 value={query}
                 autoComplete="off"
                 spellCheck={false}
-                className="h-8 border-hairline bg-background pr-12 pl-7 text-nested focus-visible:ring-1 dark:bg-background [&::-webkit-search-cancel-button]:hidden"
+                className="h-7 bg-background pr-12 pl-7 text-nested focus-visible:ring-1 dark:bg-background [&::-webkit-search-cancel-button]:hidden"
                 onChange={(event) => {
                   setQuery(event.target.value);
                   setActiveResult(0);
@@ -284,7 +284,7 @@ export function SettingsDialog() {
                         data-settings-section={id}
                         onClick={() => go(defaultSettingsRoute(id), true)}
                         className={cn(
-                          "h-8 min-w-0 justify-start gap-2 px-2 text-left text-ui",
+                          "h-7 min-w-0 justify-start gap-2 px-2 text-left text-ui",
                           chosen
                             ? "bg-sidebar-accent text-foreground"
                             : "text-muted-foreground",
@@ -311,7 +311,7 @@ export function SettingsDialog() {
             </nav>
             <select
               aria-label={copy.settings.sections}
-              className="h-8 w-32 max-w-[43%] shrink-0 rounded-md border border-hairline bg-background px-1.5 text-nested min-[646px]:hidden"
+              className="h-7 w-32 max-w-[43%] shrink-0 rounded-md bg-muted px-1.5 text-nested min-[646px]:hidden"
               value={route.section}
               onChange={(event) =>
                 go(
@@ -331,7 +331,7 @@ export function SettingsDialog() {
           <main
             aria-label={copy.settings.title}
             ref={scrollRef}
-            className="min-h-0 min-w-0 overflow-auto"
+            className="surface-block bg-background min-h-0 min-w-0 overflow-auto"
           >
             <div className="mx-auto w-full max-w-[1155px] px-6 pt-8 pb-10 min-[1050px]:px-9 max-[645px]:px-3 max-[645px]:pt-5">
               {isSearching && (
@@ -342,7 +342,7 @@ export function SettingsDialog() {
                   />
                   {resultList.length > 0 ? (
                     <>
-                      <div className="grid divide-y divide-hairline rounded-lg border border-hairline bg-sidebar">
+                      <div className="grid divide-y divide-hairline rounded-lg bg-sidebar">
                         {resultList.map((target, index) => {
                           const Icon = SETTINGS_SECTIONS[target.section].icon;
                           const value = settingValue(target.id, config);
@@ -376,7 +376,7 @@ export function SettingsDialog() {
                               </span>
                               {value && (
                                 <span
-                                  className="max-w-[38%] shrink-0 truncate rounded-sm border border-hairline px-1.5 py-0.5 text-meta text-muted-foreground"
+                                  className="max-w-[38%] shrink-0 truncate rounded-sm px-1.5 py-0.5 text-meta text-muted-foreground bg-muted/40"
                                   title={value}
                                 >
                                   {value}
@@ -405,7 +405,7 @@ export function SettingsDialog() {
                   ) : (
                     <div
                       role="status"
-                      className="rounded-lg border border-hairline bg-sidebar px-4 py-3"
+                      className="rounded-lg bg-sidebar px-4 py-3"
                     >
                       <p>{text.noResults}</p>
                       <p className="mt-1 text-nested text-muted-foreground">
@@ -434,15 +434,14 @@ export function SettingsDialog() {
                     className="gap-5"
                   >
                     <TabsList
-                      variant="line"
                       aria-label={words.label}
-                      className="h-9! w-full justify-start gap-4 overflow-x-auto border-b border-hairline p-0"
+                      className="max-w-full justify-start gap-1 overflow-x-auto"
                     >
                       {section.tabs.map((item) => (
                         <TabsTrigger
                           key={item.id}
                           value={item.id}
-                          className="h-9 flex-none rounded-none px-0.5 text-ui after:bottom-0! after:bg-agent"
+                          className="flex-none px-2 text-ui"
                         >
                           <item.icon aria-hidden className="size-3.5" />
                           {item.label}
@@ -471,7 +470,7 @@ export function SettingsDialog() {
           </main>
         </div>
 
-        <footer className="flex items-center justify-between gap-2 border-t border-hairline bg-sidebar px-3 text-meta text-muted-foreground">
+        <footer className="flex items-center justify-between gap-2 px-3 text-meta text-muted-foreground">
           <span>{text.local}</span>
           {version && <span>{text.installed(version)}</span>}
         </footer>
@@ -495,7 +494,7 @@ function Keycap({
   return (
     <kbd
       className={cn(
-        "inline-flex h-4.5 items-center rounded-sm border border-hairline bg-card px-1 text-meta leading-none whitespace-nowrap text-muted-foreground",
+        "inline-flex h-4.5 items-center rounded-sm bg-card px-1 text-meta leading-none whitespace-nowrap text-muted-foreground",
         className,
       )}
     >
@@ -529,7 +528,7 @@ function PageHeading({
       </div>
       {scoped && (
         <span
-          className="mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-meta whitespace-nowrap text-muted-foreground"
+          className="mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-meta whitespace-nowrap text-muted-foreground bg-muted/40"
           title={text.globalHint}
         >
           <MonitorIcon aria-hidden className="size-3.5" />

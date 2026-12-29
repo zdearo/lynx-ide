@@ -80,3 +80,7 @@ Em **Agents & Team > Plan limits** o Lynx mostra no rodapé quanto dos planos do
 
 - Vários agentes cooperando: [Equipe](team.md).
 - Agentes em outra máquina: [Hosts SSH](../remote/ssh.md).
+
+## Inbox
+
+O **Inbox**, na barra lateral, junta o que os agentes de todos os workspaces esperam de você: pedidos de permissão do chat (respondidos ali mesmo), agentes esperando resposta, trabalhos prontos para revisar e o que ainda está em andamento. Um agente de terminal só pode ser respondido no terminal dele. **Esc** volta para onde você estava e as setas trocam de item.

@@ -28,6 +28,7 @@ const MAX_BATCH: usize = 32;
 pub enum SidebarIconKind {
     Project,
     Host,
+    Workspace,
 }
 
 impl SidebarIconKind {
@@ -35,20 +36,21 @@ impl SidebarIconKind {
         match self {
             Self::Project => "project",
             Self::Host => "host",
+            Self::Workspace => "workspace",
         }
     }
 
     fn valid_id(self, id: &str) -> bool {
         let id = match self {
             Self::Project => id.strip_prefix(PROJECT_PREFIX).unwrap_or(id),
-            Self::Host => id,
+            Self::Host | Self::Workspace => id,
         };
         id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
     }
 }
 
 fn normalize(data: &str) -> Result<Vec<u8>, AppError> {
-    const INVALID: AppError = AppError::ChangeRefused("Invalid square project or host image");
+    const INVALID: AppError = AppError::ChangeRefused("Invalid square image");
     if data.len() > MAX_PNG_BYTES.div_ceil(3) * 4 {
         return Err(INVALID);
     }
@@ -187,6 +189,11 @@ pub async fn sidebar_icon_save(
                 return Err(AppError::ChangeRefused("Remote host no longer exists"));
             }
             SidebarIconKind::Host => {}
+            SidebarIconKind::Workspace => {
+                if !service.list_folders()?.iter().any(|folder| folder.id == id) {
+                    return Err(AppError::ChangeRefused("Workspace no longer exists"));
+                }
+            }
         }
         save(&service.database, kind, &id, data.as_deref())
     })
@@ -224,6 +231,12 @@ mod tests {
         let replacement = save(&db, host, &id, Some(&png(SIDE, SIDE, 90))).unwrap();
         assert_ne!(replacement, host_png);
         assert_eq!(read(&db, host, &ids).unwrap().remove(&id), replacement);
+        let workspace = SidebarIconKind::Workspace;
+        let workspace_png = save(&db, workspace, &id, Some(&png(SIDE, SIDE, 120))).unwrap();
+        assert_eq!(
+            read(&db, workspace, &ids).unwrap().remove(&id),
+            workspace_png
+        );
         save(&db, project, &id, None).unwrap();
         assert!(read(&db, project, &ids).unwrap().is_empty());
         assert_eq!(read(&db, host, &ids).unwrap().remove(&id), replacement);

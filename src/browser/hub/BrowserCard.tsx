@@ -164,7 +164,7 @@ export function BrowserCard({
 
   return (
     <li className="min-w-0">
-      <article className="group/card relative min-w-0 overflow-hidden rounded-lg border border-hairline bg-card transition-colors hover:border-border focus-within:border-border">
+      <article className="group/card relative min-w-0 overflow-hidden rounded-lg bg-card transition-colors">
         <button
           type="button"
           aria-label={copy.card.open(title)}
@@ -173,7 +173,7 @@ export function BrowserCard({
         >
           <div
             aria-hidden="true"
-            className="flex aspect-[16/10] w-full min-w-0 flex-col overflow-hidden rounded-md border border-border bg-muted/25"
+            className="flex aspect-[16/10] w-full min-w-0 flex-col overflow-hidden rounded-md bg-muted/40"
           >
             <div className="flex h-6 shrink-0 items-center gap-1.5 border-b border-hairline bg-sidebar/60 px-2">
               <GlobeSimpleIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -193,7 +193,7 @@ export function BrowserCard({
                 />
               </div>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col justify-center gap-1 overflow-hidden bg-muted/25 px-2.5 py-2">
+              <div className="flex min-h-0 flex-1 flex-col justify-center gap-1 overflow-hidden bg-muted/40 px-2.5 py-2">
                 <p className="line-clamp-2 text-nested font-medium text-foreground">
                   {selectedTabTitle}
                 </p>
@@ -265,7 +265,7 @@ export function BrowserCard({
               <TooltipIconButton
                 label={copy.card.actions(title)}
                 className={cn(
-                  "size-6 border border-hairline bg-card/90 text-muted-foreground backdrop-blur-sm transition-opacity hover:text-foreground",
+                  "size-6 bg-card/90 text-muted-foreground backdrop-blur-sm transition-opacity hover:text-foreground",
                   "opacity-0 group-focus-within/card:opacity-100 group-hover/card:opacity-100 data-[state=open]:opacity-100",
                 )}
               >

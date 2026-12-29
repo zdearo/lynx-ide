@@ -149,7 +149,7 @@ export function TriggerInstructions({
         }}
       />
       {completion && (
-        <div className="min-w-0 rounded-md border border-border bg-popover text-popover-foreground">
+        <div className="min-w-0 rounded-md bg-popover text-popover-foreground">
           {candidates.length === 0 && (
             <p
               role="status"

@@ -455,6 +455,16 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE UNIQUE INDEX team_role_catalog_scope_name
          ON team_role_catalog (COALESCE(project_id, ''), name_key);",
+    // Workspaces take an icon too. SQLite cannot widen a CHECK, so the table is rebuilt.
+    "CREATE TABLE sidebar_icons_next (
+         kind      TEXT NOT NULL CHECK (kind IN ('project', 'host', 'workspace')),
+         target_id TEXT NOT NULL,
+         png       BLOB NOT NULL CHECK (length(png) BETWEEN 1 AND 49152),
+         PRIMARY KEY (kind, target_id)
+     ) WITHOUT ROWID;
+     INSERT INTO sidebar_icons_next SELECT kind, target_id, png FROM sidebar_icons;
+     DROP TABLE sidebar_icons;
+     ALTER TABLE sidebar_icons_next RENAME TO sidebar_icons;",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

@@ -10,6 +10,7 @@ import {
 import { CaretUpIcon, MinusIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { cn } from "@/lib/utils";
+import { mapCardStyle } from "@/team/map-card-style";
 
 export type MediaDataAttributes = Record<
   `data-${string}`,
@@ -78,10 +79,8 @@ function TeamMediaCardBase({
       onKeyUp={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
       className={cn(
-        "flex size-full min-h-0 flex-col overflow-hidden rounded-lg border bg-card text-ui text-card-foreground shadow-[0_3px_9px_rgb(0_0_0/0.2)]",
-        selected
-          ? "border-ring/60 ring-1 ring-ring/15"
-          : "border-border hover:border-muted-foreground/50",
+        "flex size-full min-h-0 flex-col overflow-hidden rounded-lg bg-card text-ui text-card-foreground shadow-[0_3px_9px_rgb(0_0_0/0.2)]",
+        mapCardStyle(selected),
         focused && "shadow-[0_8px_24px_rgb(0_0_0/0.35)]",
       )}
     >

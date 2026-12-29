@@ -11,6 +11,7 @@ import {
   TrashIcon,
 } from "@phosphor-icons/react";
 
+import { TopStripContent } from "@/navigation/TopStrip";
 import { commands } from "@/bindings";
 import { BrowserView } from "@/browser/BrowserView";
 import { useBrowserStore } from "@/browser/browser-store";
@@ -204,8 +205,8 @@ function HostTools({
       onValueChange={onTabChange}
       className="min-h-0 flex-1 gap-0"
     >
-      <div className="shrink-0 border-b border-hairline bg-sidebar px-3">
-        <TabsList variant="line" aria-label={copy.hostTabs}>
+      <div className="shrink-0 bg-sidebar px-3 pb-2">
+        <TabsList aria-label={copy.hostTabs}>
           <TabsTrigger value="terminal">
             <TerminalWindowIcon aria-hidden="true" />
             {copy.terminal}
@@ -269,127 +270,134 @@ function HostToolbar({
 
   return (
     <>
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 bg-sidebar px-3 py-1.5">
-        <div className="flex shrink-0 items-center gap-2">
-          {onToggleSidebar && (
-            <TooltipIconButton
-              label={hostsVisible ? copy.hideHosts : copy.showHosts}
-              onClick={onToggleSidebar}
-              aria-expanded={hostsVisible}
-            >
-              <SidebarSimpleIcon aria-hidden="true" />
-            </TooltipIconButton>
-          )}
-          <h1 className="text-ui font-semibold">{copy.title}</h1>
-        </div>
-        {host && !hostsVisible && (
-          <>
-            <Select
-              value={host.id}
-              onValueChange={(value) =>
-                useRemoteStore.getState().selectHost(value)
-              }
-            >
-              <SelectTrigger
-                aria-label={copy.host}
-                size="sm"
-                className="max-w-32 min-w-0 sm:max-w-48"
+      <TopStripContent slot="page">
+        <header className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2">
+            {onToggleSidebar && (
+              <TooltipIconButton
+                label={hostsVisible ? copy.hideHosts : copy.showHosts}
+                onClick={onToggleSidebar}
+                aria-expanded={hostsVisible}
+                className="min-[581px]:hidden"
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                {hosts.map((entry) => (
-                  <SelectItem key={entry.id} value={entry.id}>
-                    <SidebarEntityIcon kind="host" id={entry.id} />
-                    <span className="truncate">{entry.label}</span>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </>
-        )}
-        {host && !hostsVisible && (
-          <HostStatus phase={host.status ?? "offline"} />
-        )}
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          {!hostsVisible && <AddHostDialog compact={!!host} />}
-          {host && (
-            <DropdownMenu modal={false}>
-              <DropdownMenuTrigger asChild>
-                <TooltipIconButton
-                  label={copy.actions}
-                  ref={menuTrigger}
-                  size="icon-sm"
-                >
-                  <DotsThreeIcon aria-hidden="true" weight="bold" />
-                </TooltipIconButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                className="w-52"
-                onCloseAutoFocus={(event) => {
-                  if (openingDialog.current) {
-                    event.preventDefault();
-                    openingDialog.current = false;
-                  }
-                }}
+                <SidebarSimpleIcon aria-hidden="true" />
+              </TooltipIconButton>
+            )}
+            <h1 className="flex h-7 items-center rounded-md bg-muted px-2 text-ui font-medium">
+              {copy.title}
+            </h1>
+          </div>
+          {host && !hostsVisible && (
+            <>
+              <Select
+                value={host.id}
+                onValueChange={(value) =>
+                  useRemoteStore.getState().selectHost(value)
+                }
               >
-                <DropdownMenuItem
-                  disabled={probe?.phase === "checking"}
-                  onSelect={() => void useRemoteStore.getState().probe(host.id)}
+                <SelectTrigger
+                  aria-label={copy.host}
+                  size="sm"
+                  className="max-w-32 min-w-0 sm:max-w-48"
                 >
-                  <PlugsConnectedIcon aria-hidden="true" />
-                  {copy.checkHost}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    openingDialog.current = true;
-                    setPreparing(true);
-                  }}
-                >
-                  <WrenchIcon aria-hidden="true" />
-                  {copy.setup.title}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    openingDialog.current = true;
-                    setEditingIcon(true);
-                  }}
-                >
-                  <ImageIcon aria-hidden />
-                  {sidebarIconCopy.change}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => {
-                    openingDialog.current = true;
-                    setEditingDirectory(true);
-                  }}
-                >
-                  <FolderIcon aria-hidden="true" />
-                  {copy.editServerDirectory}
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  disabled={removing || hostHasProjects}
-                  onSelect={() => {
-                    openingDialog.current = true;
-                    setConfirm(true);
-                  }}
-                >
-                  <TrashIcon aria-hidden="true" />
-                  {copy.removeHost}
-                </DropdownMenuItem>
-                {hostHasProjects && (
-                  <p className="px-1.5 py-1 text-meta text-muted-foreground">
-                    {copy.hostHasProjects}
-                  </p>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper" align="start">
+                  {hosts.map((entry) => (
+                    <SelectItem key={entry.id} value={entry.id}>
+                      <SidebarEntityIcon kind="host" id={entry.id} />
+                      <span className="truncate">{entry.label}</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </>
           )}
-        </div>
-      </header>
+          {host && !hostsVisible && (
+            <HostStatus phase={host.status ?? "offline"} />
+          )}
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            {!hostsVisible && <AddHostDialog compact={!!host} />}
+            {host && (
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <TooltipIconButton
+                    label={copy.actions}
+                    ref={menuTrigger}
+                    size="icon-sm"
+                  >
+                    <DotsThreeIcon aria-hidden="true" weight="bold" />
+                  </TooltipIconButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="w-52"
+                  onCloseAutoFocus={(event) => {
+                    if (openingDialog.current) {
+                      event.preventDefault();
+                      openingDialog.current = false;
+                    }
+                  }}
+                >
+                  <DropdownMenuItem
+                    disabled={probe?.phase === "checking"}
+                    onSelect={() =>
+                      void useRemoteStore.getState().probe(host.id)
+                    }
+                  >
+                    <PlugsConnectedIcon aria-hidden="true" />
+                    {copy.checkHost}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      openingDialog.current = true;
+                      setPreparing(true);
+                    }}
+                  >
+                    <WrenchIcon aria-hidden="true" />
+                    {copy.setup.title}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      openingDialog.current = true;
+                      setEditingIcon(true);
+                    }}
+                  >
+                    <ImageIcon aria-hidden />
+                    {sidebarIconCopy.change}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      openingDialog.current = true;
+                      setEditingDirectory(true);
+                    }}
+                  >
+                    <FolderIcon aria-hidden="true" />
+                    {copy.editServerDirectory}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    disabled={removing || hostHasProjects}
+                    onSelect={() => {
+                      openingDialog.current = true;
+                      setConfirm(true);
+                    }}
+                  >
+                    <TrashIcon aria-hidden="true" />
+                    {copy.removeHost}
+                  </DropdownMenuItem>
+                  {hostHasProjects && (
+                    <p className="px-1.5 py-1 text-meta text-muted-foreground">
+                      {copy.hostHasProjects}
+                    </p>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+          </div>
+        </header>
+      </TopStripContent>
       {host && editingDirectory && (
         <EditServerDirectoryDialog
           host={host}

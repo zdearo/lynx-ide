@@ -181,7 +181,7 @@ export function TerminalSettings({ tab }: { tab: "appearance" | "behavior" }) {
                 }
               />
             </SettingsFieldGroup>
-            <details className="group/reset rounded-lg border border-hairline bg-sidebar">
+            <details className="group/reset rounded-lg bg-sidebar">
               <summary className="flex cursor-pointer list-none items-center gap-2 px-3.5 py-3 text-ui font-medium focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
                 <CaretRightIcon
                   aria-hidden

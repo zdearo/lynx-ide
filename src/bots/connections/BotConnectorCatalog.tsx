@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { botCatalog as text } from "@/ui-copy/bot-catalog";
 
 const choiceStyles =
-  "w-full min-w-0 rounded-lg border border-sidebar-border bg-card/50 text-left transition-colors hover:border-ring/40 hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring";
+  "w-full min-w-0 rounded-lg bg-muted/40 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring";
 
 export function BotConnectorCatalog({
   onSelect,
@@ -52,7 +52,7 @@ export function BotConnectorCatalog({
             type="search"
             autoComplete="off"
             value={query}
-            className="h-9 pl-9"
+            className="pl-9"
             onChange={(event) => setQuery(event.target.value)}
           />
         </div>
@@ -75,7 +75,7 @@ export function BotConnectorCatalog({
                       onClick={() => onSelect(entry)}
                     >
                       <span className="flex w-full items-start justify-between gap-1">
-                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted">
                           <BotConnectorMark entry={entry} className="size-6" />
                         </span>
                         <CaretRightIcon
@@ -114,7 +114,7 @@ export function BotConnectorCatalog({
                       className={`${choiceStyles} flex items-center gap-3 p-3`}
                       onClick={() => onWebhook(kind)}
                     >
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-md border border-sidebar-border bg-background">
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-md bg-muted">
                         <BotConnectorMark
                           entry={custom ? "webhook" : "github"}
                           className="size-5"

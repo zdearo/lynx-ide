@@ -1,3 +1,5 @@
+import { InboxDetail } from "@/inbox/InboxDetail";
+import { useInboxStore } from "@/inbox/inbox-store";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { FolderSimpleIcon } from "@phosphor-icons/react";
 
@@ -69,6 +71,9 @@ export function TerminalWorkspace({
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
   const botsView = useNavigationStore((state) => state.activeView === "bots");
+  const inboxView = useNavigationStore((state) => state.activeView === "inbox");
+  const inboxSelected = useInboxStore((state) => state.selected);
+  const decision = inboxView && !suspended ? inboxSelected : null;
   // Remembers each worktree seen, so its team stays mounted. Set during render, as React allows for derived state.
   if (path && !visited.includes(path)) setVisited([...visited, path]);
 
@@ -108,7 +113,7 @@ export function TerminalWorkspace({
       <div className="surface-block relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         {botsView ? (
           <BotWorkspace onToggleSidebar={onToggleSidebar} />
-        ) : suspended ? null : (
+        ) : suspended || decision ? null : (
           <TeamTopBar
             path={path}
             current={mapVisible}
@@ -132,6 +137,7 @@ export function TerminalWorkspace({
             )}
           </TeamTopBar>
         )}
+        {decision && <InboxDetail selected={decision} />}
         {creatingNote && path && !botsView && (
           <TeamNoteDialog key={path} worktree={path} />
         )}
@@ -142,7 +148,7 @@ export function TerminalWorkspace({
           // Park the Team canvas behind Bots without taking part in its layout.
           // Keep measurable PTYs instead of display:none (which measures 0x0).
           // Inert keeps the parked canvas out of tab order and a11y.
-          inert={botsView}
+          inert={botsView || decision !== null}
           className={cn(
             "min-h-0",
             botsView ? "invisible absolute inset-0" : "flex flex-1",

@@ -14,6 +14,7 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 
+import { TopStripContent } from "@/navigation/TopStrip";
 import { commands, type BrowserInstanceInfo } from "@/bindings";
 import { DotsThreeIcon, PlusIcon } from "@/components/icons/line-icons";
 import { SidebarSearch } from "@/components/SidebarSearch";
@@ -437,34 +438,36 @@ function GalleryHeader({
   onCreate: () => void;
 }) {
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 bg-sidebar px-3 max-[580px]:gap-1.5 max-[580px]:px-1.5">
-      <TooltipIconButton
-        label={appCopy.sidebar.toggle}
-        shortcut={shortcutLabel("toggleSidebar")}
-        className="min-[581px]:hidden"
-        onClick={onToggleSidebar}
-      >
-        <SidebarSimpleIcon />
-      </TooltipIconButton>
-      <div className="flex min-w-0 items-center gap-2">
-        <BrowsersIcon
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <h1 className="truncate text-ui font-semibold">{copy.title}</h1>
-        {count > 0 && (
-          <span className="shrink-0 text-meta text-muted-foreground tabular-nums">
-            {copy.count(count)}
-          </span>
-        )}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center">
-        <Button type="button" size="sm" onClick={onCreate}>
-          <PlusIcon className="size-3.5" />
-          {copy.newBrowser}
-        </Button>
-      </div>
-    </header>
+    <TopStripContent slot="page">
+      <header className="flex min-w-0 flex-1 items-center gap-3">
+        <TooltipIconButton
+          label={appCopy.sidebar.toggle}
+          shortcut={shortcutLabel("toggleSidebar")}
+          className="min-[581px]:hidden"
+          onClick={onToggleSidebar}
+        >
+          <SidebarSimpleIcon />
+        </TooltipIconButton>
+        <div className="flex h-7 min-w-0 items-center gap-2 rounded-md bg-muted px-2">
+          <BrowsersIcon
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+          <h1 className="truncate text-ui font-semibold">{copy.title}</h1>
+          {count > 0 && (
+            <span className="shrink-0 text-meta text-muted-foreground tabular-nums">
+              {copy.count(count)}
+            </span>
+          )}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center">
+          <Button type="button" size="sm" onClick={onCreate}>
+            <PlusIcon className="size-3.5" />
+            {copy.newBrowser}
+          </Button>
+        </div>
+      </header>
+    </TopStripContent>
   );
 }
 
@@ -493,73 +496,75 @@ function OpenHeader({
 }) {
   const title = displayTitle(instance.title) || copy.card.untitled;
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 bg-sidebar px-3 max-[580px]:gap-1 max-[580px]:px-1.5">
-      <TooltipIconButton label={copy.open.back} onClick={onBack}>
-        <ArrowLeftIcon />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={appCopy.sidebar.toggle}
-        shortcut={shortcutLabel("toggleSidebar")}
-        className="min-[581px]:hidden"
-        onClick={onToggleSidebar}
-      >
-        <SidebarSimpleIcon />
-      </TooltipIconButton>
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate text-ui font-semibold">{title}</h1>
-        <p className="truncate text-meta text-muted-foreground">
-          {owner.ownerLabel}
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        {owner.revealPath !== null && instance.tabs.length > 0 && (
-          <TooltipIconButton
-            label={copy.open.reveal}
-            onClick={() => onReveal(instance)}
-          >
-            <CrosshairIcon />
-          </TooltipIconButton>
-        )}
-        <TooltipIconButton
-          label={copy.open.history}
-          onClick={() => onHistory(instance)}
-        >
-          <ClockCounterClockwiseIcon />
+    <TopStripContent slot="page">
+      <header className="flex min-w-0 flex-1 items-center gap-2">
+        <TooltipIconButton label={copy.open.back} onClick={onBack}>
+          <ArrowLeftIcon />
         </TooltipIconButton>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <TooltipIconButton label={copy.open.actions}>
-              <DotsThreeIcon />
+        <TooltipIconButton
+          label={appCopy.sidebar.toggle}
+          shortcut={shortcutLabel("toggleSidebar")}
+          className="min-[581px]:hidden"
+          onClick={onToggleSidebar}
+        >
+          <SidebarSimpleIcon />
+        </TooltipIconButton>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-ui font-semibold">{title}</h1>
+          <p className="truncate text-meta text-muted-foreground">
+            {owner.ownerLabel}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {owner.revealPath !== null && instance.tabs.length > 0 && (
+            <TooltipIconButton
+              label={copy.open.reveal}
+              onClick={() => onReveal(instance)}
+            >
+              <CrosshairIcon />
             </TooltipIconButton>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-48">
-            <DropdownMenuItem onSelect={() => onReopen(instance)}>
-              <ArrowCounterClockwiseIcon aria-hidden="true" />
-              {copy.open.reopen}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <TooltipIconButton
-          label={copy.open.rename}
-          onClick={() => onRename(instance)}
-        >
-          <PencilSimpleIcon />
-        </TooltipIconButton>
-        <TooltipIconButton
-          label={copy.open.duplicate}
-          onClick={() => onDuplicate(instance)}
-        >
-          <CopyIcon />
-        </TooltipIconButton>
-        <TooltipIconButton
-          label={copy.open.close}
-          className="hover:text-destructive"
-          onClick={() => onClose(instance)}
-        >
-          <TrashIcon />
-        </TooltipIconButton>
-      </div>
-    </header>
+          )}
+          <TooltipIconButton
+            label={copy.open.history}
+            onClick={() => onHistory(instance)}
+          >
+            <ClockCounterClockwiseIcon />
+          </TooltipIconButton>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <TooltipIconButton label={copy.open.actions}>
+                <DotsThreeIcon />
+              </TooltipIconButton>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-48">
+              <DropdownMenuItem onSelect={() => onReopen(instance)}>
+                <ArrowCounterClockwiseIcon aria-hidden="true" />
+                {copy.open.reopen}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <TooltipIconButton
+            label={copy.open.rename}
+            onClick={() => onRename(instance)}
+          >
+            <PencilSimpleIcon />
+          </TooltipIconButton>
+          <TooltipIconButton
+            label={copy.open.duplicate}
+            onClick={() => onDuplicate(instance)}
+          >
+            <CopyIcon />
+          </TooltipIconButton>
+          <TooltipIconButton
+            label={copy.open.close}
+            className="hover:text-destructive"
+            onClick={() => onClose(instance)}
+          >
+            <TrashIcon />
+          </TooltipIconButton>
+        </div>
+      </header>
+    </TopStripContent>
   );
 }
 
@@ -572,19 +577,21 @@ function MissingOpen({
 }) {
   return (
     <>
-      <header className="flex h-12 shrink-0 items-center gap-2 bg-sidebar px-3 max-[580px]:px-1.5">
-        <TooltipIconButton label={copy.open.back} onClick={onBack}>
-          <ArrowLeftIcon />
-        </TooltipIconButton>
-        <TooltipIconButton
-          label={appCopy.sidebar.toggle}
-          shortcut={shortcutLabel("toggleSidebar")}
-          className="min-[581px]:hidden"
-          onClick={onToggleSidebar}
-        >
-          <SidebarSimpleIcon />
-        </TooltipIconButton>
-      </header>
+      <TopStripContent slot="page">
+        <header className="flex min-w-0 flex-1 items-center gap-2">
+          <TooltipIconButton label={copy.open.back} onClick={onBack}>
+            <ArrowLeftIcon />
+          </TooltipIconButton>
+          <TooltipIconButton
+            label={appCopy.sidebar.toggle}
+            shortcut={shortcutLabel("toggleSidebar")}
+            className="min-[581px]:hidden"
+            onClick={onToggleSidebar}
+          >
+            <SidebarSimpleIcon />
+          </TooltipIconButton>
+        </header>
+      </TopStripContent>
       <HubCentered
         icon={<WarningCircleIcon aria-hidden="true" />}
         title={copy.open.missingTitle}
@@ -619,7 +626,7 @@ function HubCentered({
     >
       <div role={role} className="grid max-w-sm justify-items-center gap-2">
         {icon && (
-          <span className="grid size-9 place-items-center rounded-lg border border-hairline bg-card text-muted-foreground">
+          <span className="grid size-9 place-items-center rounded-lg bg-card text-muted-foreground">
             {icon}
           </span>
         )}

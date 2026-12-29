@@ -154,9 +154,8 @@ export function TeamNotesPanel({
                         );
                       }}
                       className={cn(
-                        "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 rounded-md border border-transparent px-2 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
-                        selected?.name === note.name &&
-                          "border-hairline bg-card",
+                        "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 rounded-md px-2 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
+                        selected?.name === note.name && "bg-muted",
                       )}
                     >
                       <NoteIcon

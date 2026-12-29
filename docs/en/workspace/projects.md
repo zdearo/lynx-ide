@@ -16,11 +16,13 @@ A project is a git repository registered in Lynx. It appears in the **Projects**
 - **Browse project**: an existing repository.
 - **Create new project**: an empty repository, made with `git init` in a new folder inside the chosen **Location**.
 
+For a repository on another machine, use **From a remote host**; inside a workspace, **New group…** creates a group there.
+
 ## Organize
 
 The sidebar has two levels of organization:
 
-- **Workspace**: the top level, switched with the selector in the header. Loose projects live in **No workspace**.
+- **Workspace**: the top level, switched with the selector in the top strip: Ctrl+Shift+O (⌘O on macOS) opens it, Ctrl+1–9 (⌘1–9) switches, and each row's `⋯` renames or deletes it. Loose projects live in **No workspace**. The same `⋯` sets the workspace's icon under **Change icon…**.
 - **Group**: one layer inside a workspace. Groups contain projects, not other groups.
 
 Use **New workspace…** and **New group…** to create them. To move a project, use `⋯` → **Move project…** and pick the destination. Moving only changes the sidebar: files, worktrees and running terminals stay where they are.
@@ -35,7 +37,7 @@ On a workspace or group, choose **Choose folder…** (**Link to a folder on disk
 
 ## Search and filter
 
-**Search projects and branches** finds projects and branches. The **All / Active** filter shows only projects with a running terminal.
+**Search projects and branches** finds projects and branches. The **Active projects only** button beside the search shows only projects with a running terminal.
 
 ## Remove from the list
 

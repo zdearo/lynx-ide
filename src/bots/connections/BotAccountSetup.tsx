@@ -48,7 +48,7 @@ export function BotAccountDisconnectResult({
 }) {
   const [openFailed, setOpenFailed] = useState(false);
   return (
-    <div className="grid gap-1.5 rounded-md border border-sidebar-border bg-card/50 p-2.5">
+    <div className="grid gap-1.5 rounded-md bg-muted/40 p-2.5">
       <div role="status" className="grid gap-0.5">
         <p className="text-nested font-medium">{text.disconnected}</p>
         <p className={hint}>
@@ -180,7 +180,7 @@ function AccountSignIn({
           {text.signedInWithoutAccess}
         </p>
       ) : unavailable ? (
-        <div className="flex gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+        <div className="flex gap-2 rounded-md bg-muted/40 p-3">
           <InfoIcon
             aria-hidden="true"
             className="size-4 shrink-0 text-muted-foreground"
@@ -305,7 +305,7 @@ function AccountHeader({
   return (
     <DialogHeader className="pr-7">
       <div className="flex items-center gap-3">
-        <div className="grid size-9 shrink-0 place-items-center rounded-lg border border-sidebar-border bg-card">
+        <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-card">
           <BotConnectorMark entry={provider} className="size-5" />
         </div>
         <div className="min-w-0 space-y-1.5">
@@ -362,7 +362,7 @@ export function ProfileAccountSetup({
         </>
       ) : (
         <div className="grid gap-3">
-          <div className="flex min-w-0 items-start justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+          <div className="flex min-w-0 items-start justify-between gap-2 rounded-md bg-muted/40 p-3">
             <div className="min-w-0">
               <p className="truncate text-ui font-medium">{account.label}</p>
               <p className={hint}>{text.usedBy(account.usedBy.length)}</p>
@@ -487,7 +487,7 @@ function RepositoryGrants({
       {account.grants.length > 0 && (
         <ul
           aria-label={text.grants}
-          className="divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+          className="divide-y divide-sidebar-border rounded-md bg-muted/40"
         >
           {account.grants.map((grant) => (
             <li
@@ -581,7 +581,7 @@ function RepositoryGrants({
               onChange={setRepository}
             />
             {account.officialGithub && (
-              <div className="flex items-center justify-between gap-3 rounded-md border border-sidebar-border px-3 py-2">
+              <div className="flex items-center justify-between gap-3 rounded-md px-3 py-2 bg-muted/40">
                 <label htmlFor={permissionId} className="text-nested">
                   {text.allowComments}
                 </label>
@@ -669,7 +669,7 @@ export function BotAccountSetup({
         </div>
       ) : !view ? null : account ? (
         <>
-          <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+          <div className="flex min-w-0 items-center justify-between gap-2 rounded-md bg-muted/40 p-3">
             <p className="truncate text-nested font-medium">{account.label}</p>
             <span className="shrink-0 text-meta text-muted-foreground">
               {text.profileBadge}

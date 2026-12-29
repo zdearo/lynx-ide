@@ -22,11 +22,7 @@ export function SegmentedControl<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
-    >
+    <div role="group" aria-label={label} className="flex items-center gap-1">
       {options.map((option) => (
         <Button
           key={option.value}
@@ -36,9 +32,9 @@ export function SegmentedControl<T extends string>({
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
           className={cn(
-            "h-6 px-2 text-ui",
+            "px-2",
             value === option.value
-              ? "bg-background text-foreground shadow-sm"
+              ? "bg-muted text-foreground"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -49,7 +45,7 @@ export function SegmentedControl<T extends string>({
   );
 }
 
-/** View filters with an underline aligned to the list divider. */
+/** View filters above a list; the pressed one is filled. */
 export function FilterStrip<T extends string>({
   label,
   options,
@@ -68,7 +64,7 @@ export function FilterStrip<T extends string>({
       role="group"
       aria-label={label}
       className={cn(
-        "flex w-full shrink-0 gap-3 border-b border-hairline px-2",
+        "flex w-full shrink-0 items-center gap-1 px-2 py-1",
         className,
       )}
     >
@@ -78,7 +74,7 @@ export function FilterStrip<T extends string>({
           type="button"
           aria-pressed={value === option.value}
           onClick={() => onChange(option.value)}
-          className="relative -mb-px min-h-8 border-b-2 border-transparent px-1 text-nested font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:border-agent aria-pressed:text-foreground"
+          className="h-7 rounded-md px-2 text-nested font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-pressed:bg-muted aria-pressed:text-foreground"
         >
           {option.label}
         </button>

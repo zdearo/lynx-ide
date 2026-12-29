@@ -28,7 +28,7 @@ export function TooltipIconButton({
         <Button
           type="button"
           variant="ghost"
-          size="icon-xs"
+          size="icon-sm"
           aria-label={label}
           {...props}
         >

@@ -159,13 +159,13 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
   ) : skills === null ? (
     <p className="text-ui text-muted-foreground">{text.loading}</p>
   ) : skills.length === 0 ? (
-    <p className="rounded-md bg-card/50 px-3 py-2 text-nested text-muted-foreground">
+    <p className="rounded-md bg-muted/40 px-3 py-2 text-nested text-muted-foreground">
       {text.none}
     </p>
   ) : inline ? (
     <ul
       aria-label={text.title}
-      className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md border border-sidebar-border bg-card/50"
+      className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md bg-muted/40"
     >
       {skills.map((skill) => (
         <ToolShelfRow
@@ -293,7 +293,7 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
               <p className="text-meta font-medium text-muted-foreground">
                 {text.files}
               </p>
-              <ul className="max-h-24 overflow-y-auto rounded-md border border-border px-2.5 py-2 font-mono text-meta">
+              <ul className="max-h-24 overflow-y-auto rounded-md px-2.5 py-2 font-mono text-meta bg-muted/40">
                 {preview.skill.files.map((file) => (
                   <li key={file} className="break-all">
                     {file}
@@ -305,7 +305,7 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
               <p className="text-meta font-medium text-muted-foreground">
                 {text.markdown}
               </p>
-              <pre className="max-h-[40vh] overflow-auto rounded-md border border-border bg-muted/40 p-3 text-meta break-words whitespace-pre-wrap">
+              <pre className="max-h-[40vh] overflow-auto rounded-md bg-muted/40 p-3 text-meta break-words whitespace-pre-wrap">
                 {preview.skill.markdown}
               </pre>
             </section>

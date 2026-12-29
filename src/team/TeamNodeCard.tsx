@@ -26,6 +26,7 @@ import { teamMemberWindowClaim } from "@/team/team-window-claim";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { WindowClaimOwnerBadge } from "@/windows/WindowMenu";
+import { mapCardStyle } from "@/team/map-card-style";
 
 /**
  * One member on the map. A click picks it, a double click (or Enter) opens its terminal in the card, and the right
@@ -118,7 +119,7 @@ function TeamNodeCardBase({
               : copy.team.expand(member.role)
           }
           aria-expanded={expanded}
-          className="size-5 shrink-0"
+          className="size-6 shrink-0"
           onClick={(event) => {
             event.stopPropagation();
             void useTeamStore.getState().toggle(member.id);
@@ -231,10 +232,8 @@ function TeamNodeCardBase({
             }
           }}
           className={cn(
-            "group flex size-full flex-col gap-2 overflow-hidden rounded-lg border bg-card p-2.5 text-ui text-card-foreground shadow-[0_3px_9px_rgb(0_0_0/0.2)] outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-            selected
-              ? "border-agent/60 bg-agent/[0.07] ring-1 ring-agent/15"
-              : "border-border hover:border-muted-foreground/50",
+            "group flex size-full flex-col gap-2 overflow-hidden rounded-lg bg-card p-2.5 text-ui text-card-foreground shadow-[0_3px_9px_rgb(0_0_0/0.2)] outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+            mapCardStyle(selected),
             open && "gap-0 p-0",
           )}
         >

@@ -4,11 +4,18 @@
     flex-direction: column;
   }
 
+  /* Stacked, the panel opens in height instead of width. */
+  [data-context-panel] {
+    width: 100%;
+    height: 0;
+    margin: 0;
+  }
+
   [data-context-panel][data-open="true"] {
     height: 38%;
   }
 
-  [data-context-panel] > aside {
+  [data-context-panel] > [data-sidebar-content] {
     width: 100%;
   }
 }

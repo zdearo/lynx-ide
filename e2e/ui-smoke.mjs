@@ -378,7 +378,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 200);
   check(
     "Ctrl+Shift+B hides the sidebar",
-    (await p.locator('aside[aria-label="Projects"]').count()) === 0,
+    (await p.locator('aside[aria-label="Home"]').count()) === 0,
   );
   await p.keyboard.press("Control+Shift+B");
 
@@ -587,9 +587,9 @@ await session("?mock=full", 1200, 760, async (p) => {
 
 await session("?mock=full", 1200, 760, async (p) => {
   const nav = p.getByRole("navigation", { name: "Primary navigation" });
-  const projects = nav.getByRole("button", { name: "Projects" });
+  const projects = nav.getByRole("button", { name: "Home" });
   const settings = nav.getByRole("button", { name: "Settings" });
-  const panel = p.getByRole("complementary", { name: "Projects" });
+  const panel = p.getByRole("complementary", { name: "Home" });
 
   check(
     "the primary bar shows Projects as pressed with its panel open",
@@ -1280,7 +1280,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
   check("Capture detects short composer and frame delays", true);
   await composer.fill("");
-  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  await nav.getByRole("button", { name: "Home", exact: true }).click();
   const captureBox = await footerCapture.boundingBox();
   check(
     "Performance capture stays at the right end of the app footer",
@@ -2346,7 +2346,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 });
 
 await session("?mock=full", 1000, 700, async (p) => {
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await p.keyboard.press("Control+Shift+E");
   await settle(p, 500);
@@ -2793,7 +2793,7 @@ await session("?mock=full", 1300, 760, async (p) => {
 
 // The current workspace replaces Projects in the header; old top-level folders become scope choices.
 await session("?mock=full", 1300, 760, async (p) => {
-  const sidebar = p.getByRole("complementary", { name: "Projects" });
+  const sidebar = p.getByRole("complementary", { name: "Home" });
   const switcher = (name) =>
     sidebar.getByRole("button", {
       name: `Switch workspace: ${name}`,
@@ -2860,8 +2860,8 @@ await session("?mock=full", 1300, 760, async (p) => {
   );
 
   // Multiple groups are allowed, but there is no nested group creation action.
-  await sidebar.getByRole("button", { name: "Add to workspace" }).click();
-  await p.getByRole("menuitem", { name: "New group…" }).click();
+  await sidebar.getByRole("button", { name: "Add project" }).click();
+  await p.getByRole("button", { name: "New group…" }).click();
   await p.getByRole("textbox", { name: "Name" }).fill("Lab");
   await p.getByRole("button", { name: "Create group" }).click();
   await sidebar.getByRole("button", { name: "Collapse Lab" }).waitFor();
@@ -2906,7 +2906,7 @@ await session("?mock=full", 1300, 760, async (p) => {
 });
 
 await session("?mock=linked", 1300, 760, async (p) => {
-  const tree = p.getByRole("complementary", { name: "Projects" });
+  const tree = p.getByRole("complementary", { name: "Home" });
   await switchWorkspace(p, "Code");
   const clients = tree
     .locator("[data-folder-id]")
@@ -2925,18 +2925,11 @@ await session("?mock=linked", 1300, 760, async (p) => {
       .count()) === 0,
   );
 
-  const linkedMenu = async () => {
-    await tree.getByRole("button", { name: "Switch workspace: Code" }).click();
-    await p
-      .getByRole("menuitem", { name: "Manage current workspace" })
-      .press("ArrowRight");
-    await p
-      .getByRole("menuitem", { name: "Code", exact: true })
-      .press("ArrowRight");
-  };
+  const linkedMenu = () =>
+    p.getByRole("button", { name: "Switch workspace: Code" }).click();
   await p.evaluate(() => window.__lynxMock.cloneIntoLinkedFolder("fresh"));
   await linkedMenu();
-  await p.getByRole("menuitem", { name: "Rescan folder" }).click();
+  await p.getByRole("menuitem", { name: "Rescan Code" }).click();
   const fresh = tree.locator("[data-project-id]").filter({ hasText: "fresh" });
   await fresh.waitFor();
   check(
@@ -2945,7 +2938,7 @@ await session("?mock=linked", 1300, 760, async (p) => {
   );
   await p.evaluate(() => window.__lynxMock.setRepoMissing("fresh", true));
   await linkedMenu();
-  await p.getByRole("menuitem", { name: "Rescan folder" }).click();
+  await p.getByRole("menuitem", { name: "Rescan Code" }).click();
   await tree.getByText("Not found", { exact: true }).waitFor();
   check(
     "missing linked projects retain their visible warning",
@@ -3077,12 +3070,12 @@ await session("?mock=empty", 1000, 700, async (p) => {
     "its main worktree is selected and offers the launcher",
     await launcher.isVisible(),
   );
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   check(
     "browsing closes the chooser and adds the repository to the project tree",
     (await chooser.count()) === 0 &&
       (await p
-        .getByRole("complementary", { name: "Projects" })
+        .getByRole("complementary", { name: "Home" })
         .getByText("web-app", { exact: true })
         .count()) >= 1,
   );
@@ -3139,13 +3132,13 @@ await session("?mock=empty", 1000, 700, async (p) => {
     exact: true,
   });
   await launcher.waitFor();
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   check(
     "a valid name creates the project and adds it to the sidebar",
     (await p.getByRole("dialog", { name: "Create new project" }).count()) ===
       0 &&
       (await p
-        .getByRole("complementary", { name: "Projects" })
+        .getByRole("complementary", { name: "Home" })
         .getByText("notes", { exact: true })
         .count()) >= 1,
   );
@@ -3154,7 +3147,7 @@ await session("?mock=empty", 1000, 700, async (p) => {
 await session("?mock=full", 800, 700, async (p) => {
   check(
     "narrow window starts with the sidebar closed",
-    (await p.locator('aside[aria-label="Projects"]').count()) === 0 &&
+    (await p.locator('aside[aria-label="Home"]').count()) === 0 &&
       (await p.getByRole("heading", { name: "Projects" }).count()) === 0,
   );
   check("narrow window has no horizontal overflow", (await overflow(p)) <= 0);
@@ -3271,7 +3264,7 @@ await session("?mock=full", 1200, 760, async (p) => {
     .getByRole("navigation", { name: "Primary navigation" })
     .boundingBox();
   const projectPanel = await p
-    .getByRole("complementary", { name: "Projects" })
+    .getByRole("complementary", { name: "Home" })
     .boundingBox();
   check(
     "the status bar starts at the edge of the primary bar and the project panel stays above it",
@@ -4015,8 +4008,7 @@ await session("?mock=full", 1400, 760, async (p) => {
   await settle(p, 350);
   check(
     "background agent activity leaves Projects active",
-    (await browserButton(p, "Projects").getAttribute("aria-pressed")) ===
-      "true",
+    (await browserButton(p, "Home").getAttribute("aria-pressed")) === "true",
   );
   const pane = await openBrowserCard(p, "feat-auth");
   await pane.getByRole("tab", { name: /API tokens/ }).click();
@@ -4758,7 +4750,7 @@ await session("?mock=full", 1400, 800, async (p) => {
 await session("?mock=full", 900, 560, async (p) => {
   await p.evaluate(() => window.__lynxMock.setPullRequestMergeState("blocked"));
   if (!(await worktreeRow(p, /^feat\/auth/).isVisible())) {
-    await p.getByRole("button", { name: "Projects", exact: true }).click();
+    await p.getByRole("button", { name: "Home", exact: true }).click();
   }
   await worktreeRow(p, /^feat\/auth/).click();
   await settle(p, 400);
@@ -7105,7 +7097,7 @@ await session("?mock=full", 1440, 900, async (p) => {
     );
   });
   const bots = p.getByRole("button", { name: "Bots", exact: true });
-  const projects = p.getByRole("button", { name: "Projects", exact: true });
+  const projects = p.getByRole("button", { name: "Home", exact: true });
   const composer = p.getByRole("textbox", { name: "Message Lead" });
   const log = p.getByRole("log", { name: "Conversation with Lead" });
   const messages = log.locator("[data-message-id]");
@@ -7366,7 +7358,7 @@ await session("?mock=full", 2048, 840, async (p) => {
     "Resizing the full-height Bots layout preserves the draft",
     (await composer.inputValue()) === "Full-height draft",
   );
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   await terminal.waitFor();
   const restored = await terminal.evaluate(
     (el, original) => ({
@@ -7579,7 +7571,7 @@ await session("?mock=full", 1440, 840, async (p) => {
     (await composer.inputValue()) === "Draft kept across layouts",
   );
 
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   await area.waitFor({ state: "detached" });
   check(
     "Bot inspector does not open Projects Files",
@@ -8744,14 +8736,14 @@ await session("?mock=full", 1400, 860, async (p) => {
     name: "Which projects",
     exact: true,
   });
-  await projects.getByRole("button", { name: "Active", exact: true }).click();
+  await projects.getByRole("button", { name: "Active projects only" }).click();
   await settle(p, 300);
   check(
     "Active lists only the projects with a running terminal",
     (await p.getByText("api-server", { exact: true }).count()) === 0 &&
       (await p.getByText("lynx-ide", { exact: true }).count()) >= 1,
   );
-  await projects.getByRole("button", { name: "All", exact: true }).click();
+  await projects.getByRole("button", { name: "Active projects only" }).click();
   await settle(p, 300);
   check(
     "All still lists only projects in the current workspace",
@@ -10181,12 +10173,12 @@ await session("?mock=full", 1400, 860, async (p) => {
 
 // A narrow window keeps the map: the picked member's panel still opens over it.
 await session("?mock=full", 1000, 860, async (p) => {
-  const projects = p.getByRole("complementary", { name: "Projects" });
+  const projects = p.getByRole("complementary", { name: "Home" });
   check(
     "the project tree starts closed on a compact workspace",
     (await projects.count()) === 0,
   );
-  await p.getByRole("button", { name: "Projects", exact: true }).click();
+  await p.getByRole("button", { name: "Home", exact: true }).click();
   await worktreeRow(p, /^feat\/auth/).click();
   await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
   await settle(p, 400);
@@ -10396,7 +10388,7 @@ await session("?mock=full", 1400, 800, async (p) => {
   await settle(p, 300);
 
   // From Projects, the remote worktree offers its own detected ports.
-  await nav.getByRole("button", { name: "Projects", exact: true }).click();
+  await nav.getByRole("button", { name: "Home", exact: true }).click();
   await settle(p, 400);
   await p
     .getByRole("button", { name: "Actions for feat/preview", exact: true })

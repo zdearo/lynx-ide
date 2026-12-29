@@ -1,8 +1,18 @@
-import { BookBookmarkIcon, PlugsConnectedIcon } from "@phosphor-icons/react";
+import {
+  BookBookmarkIcon,
+  PlugsConnectedIcon,
+  StackIcon,
+} from "@phosphor-icons/react";
 
 import type { SidebarIconKind } from "@/bindings";
 import { cn } from "@/lib/utils";
 import { useSidebarIcon } from "@/sidebar-icons/sidebar-icon-store";
+
+const FALLBACKS = {
+  project: BookBookmarkIcon,
+  host: PlugsConnectedIcon,
+  workspace: StackIcon,
+};
 
 export function SidebarIconGlyph({
   kind,
@@ -13,7 +23,7 @@ export function SidebarIconGlyph({
   data?: string | null;
   previewLabel?: string;
 }) {
-  const Fallback = kind === "project" ? BookBookmarkIcon : PlugsConnectedIcon;
+  const Fallback = FALLBACKS[kind];
   const preview = previewLabel !== undefined;
   return (
     <span

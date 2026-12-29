@@ -43,10 +43,8 @@ export function WorktreeGroup({
         onSelect();
       }}
       className={cn(
-        "rounded-lg border",
-        selected
-          ? "border-hairline bg-card"
-          : "cursor-pointer border-transparent hover:bg-card/50",
+        "rounded-lg",
+        selected ? "bg-card" : "cursor-pointer hover:bg-card/50",
       )}
     >
       <WorktreeRow

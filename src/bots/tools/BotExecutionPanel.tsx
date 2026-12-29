@@ -284,7 +284,7 @@ export function BotExecutionPanel({ botId }: { botId: string }) {
 
   return (
     <section aria-label={text.title} className="grid min-w-0 gap-4 py-2">
-      <div className="min-w-0 rounded-md border border-sidebar-border">
+      <div className="min-w-0 rounded-md bg-muted/40">
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-2.5 py-2">
           <div className="flex min-w-0 max-w-full items-start gap-2">
             <ShieldCheckIcon
@@ -405,7 +405,7 @@ export function BotExecutionPanel({ botId }: { botId: string }) {
             <p className="text-meta text-muted-foreground">{text.noGrants}</p>
           ) : (
             <>
-              <ul className="divide-y divide-sidebar-border rounded-md border border-sidebar-border">
+              <ul className="divide-y divide-sidebar-border rounded-md bg-muted/40">
                 {settings.alwaysHosts.map((host) => (
                   <ActiveException
                     key={`host:${host}`}
@@ -452,7 +452,7 @@ export function BotExecutionPanel({ botId }: { botId: string }) {
           {choice && (
             <div
               id={editorId}
-              className="grid min-w-0 gap-2 rounded-md border border-sidebar-border px-2.5 py-2.5"
+              className="grid min-w-0 gap-2 rounded-md px-2.5 py-2.5 bg-muted/40"
             >
               <fieldset disabled={busy} className="grid min-w-0 gap-1.5">
                 <legend className="sr-only">{text.scope}</legend>
@@ -461,7 +461,7 @@ export function BotExecutionPanel({ botId }: { botId: string }) {
                     <label
                       key={scope}
                       className={cn(
-                        "inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border border-input px-2 text-meta focus-within:ring-2 focus-within:ring-ring",
+                        "inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md px-2 text-meta focus-within:ring-2 focus-within:ring-ring bg-muted/40",
                         choice.scope === scope
                           ? "bg-sidebar-accent text-sidebar-accent-foreground"
                           : "text-muted-foreground hover:bg-sidebar-accent/50",

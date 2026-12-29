@@ -48,7 +48,7 @@ export function PlanUsageDetails({
           <p className="font-medium">{name}</p>
           <p className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
             {plan && (
-              <span className="rounded-sm border border-border px-1 text-foreground">
+              <span className="rounded-sm px-1 text-foreground bg-muted/40">
                 {plan}
               </span>
             )}

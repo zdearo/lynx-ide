@@ -107,7 +107,7 @@ export function FileToolbar({
     <div
       role="toolbar"
       aria-label={copy.editor.toolbar}
-      className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-background px-3 py-1 text-ui"
+      className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 bg-background px-3 py-1 text-ui"
     >
       <span
         className="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground"

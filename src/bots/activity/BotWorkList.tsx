@@ -333,7 +333,7 @@ function BotWorkDetail({
         <p className="text-meta text-muted-foreground">{text.unavailable}</p>
       )}
       {item.acceptance && (
-        <div className="rounded-md border border-border px-2 py-1.5">
+        <div className="rounded-md px-2 py-1.5 bg-muted/40">
           <h3 className="text-meta font-medium">{text.doneWhen}</h3>
           <p className="break-words whitespace-pre-wrap text-nested text-muted-foreground">
             {item.acceptance}

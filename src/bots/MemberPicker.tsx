@@ -30,10 +30,10 @@ export function MemberPicker({
             aria-pressed={picked}
             onClick={() => toggle(bot.id)}
             className={cn(
-              "rounded-md border px-2.5 py-1 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "rounded-md px-2.5 py-1 text-meta outline-none focus-visible:ring-2 focus-visible:ring-ring",
               picked
-                ? "border-ring bg-accent text-foreground"
-                : "border-input text-muted-foreground",
+                ? "bg-accent text-foreground"
+                : "bg-muted/40 text-muted-foreground",
             )}
           >
             {bot.name}

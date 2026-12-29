@@ -35,6 +35,7 @@ export const filesCopy = {
     pin: "Open and pin",
     viewDiff: "View diff",
     copyFolderPath: "Copy folder path",
+    searchPlaceholder: "Find files",
     moreActions: "More actions",
     sendToAgent: "Send path to agent",
     selectAgent: "Select a running agent in this worktree",

@@ -181,7 +181,7 @@ export function WorktreesSettings() {
             {error}
           </p>
         )}
-        <div className="grid gap-1 rounded-md border border-hairline bg-background px-3 py-2.5">
+        <div className="grid gap-1 rounded-md bg-muted px-3 py-2.5">
           <p className="text-nested font-medium">{text.preview}</p>
           <p
             id="worktrees-directory-preview"

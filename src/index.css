@@ -7,9 +7,12 @@
 
 @theme {
   /* The app is dense: 13px for UI text and 11px for secondary metadata. */
+  /* shadcn's text-sm follows the app's one body size. */
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.125rem;
   --text-ui: 0.8125rem;
   --text-ui--line-height: 1.125rem;
-  --text-meta: 0.6875rem;
+  --text-meta: 0.75rem;
   --text-meta--line-height: 1rem;
   /* One step under text-ui: the rows nested under a worktree (its agents). */
   --text-nested: 0.75rem;
@@ -97,7 +100,7 @@
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
+  --border: oklch(0.935 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
   --chart-1: oklch(0.87 0 0);
@@ -140,7 +143,8 @@
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.205 0 0);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
+  /* Floating surfaces have no outline: a step above the blocks and a shadow set them apart. */
+  --popover: oklch(0.23 0 0);
   --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.922 0 0);
   --primary-foreground: oklch(0.205 0 0);
@@ -151,7 +155,7 @@
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.76 0.17 22.216);
-  --border: oklch(1 0 0 / 10%);
+  --border: oklch(1 0 0 / 6%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.556 0 0);
   --chart-1: oklch(0.87 0 0);
@@ -165,8 +169,8 @@
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-accent: oklch(0.269 0 0);
   --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --hairline: oklch(1 0 0 / 6%);
+  --sidebar-border: oklch(1 0 0 / 5%);
+  --hairline: oklch(1 0 0 / 4%);
   --frame: oklch(0.1 0 0);
   --sidebar-ring: oklch(0.556 0 0);
 }
@@ -174,7 +178,6 @@
 /* One area of the window, set apart from its neighbours by the frame showing between them. */
 @utility surface-block {
   overflow: hidden;
-  border: 1px solid var(--hairline);
   border-radius: var(--radius-lg);
 }
 

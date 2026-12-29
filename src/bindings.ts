@@ -2545,7 +2545,7 @@ export type ServerRule = {
 	tools: string[],
 };
 
-export type SidebarIconKind = "project" | "host";
+export type SidebarIconKind = "project" | "host" | "workspace";
 
 /**
  *  Where a pause stands. The stages a page id cannot survive (a closed tab, a new engine run, a lost

@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 
-use lynx_core::acp::ChatEvent;
+use lynx_core::chat::ChatEvent;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 use tauri_specta::Event;
 
-use super::chat_sessions::ChatSessions;
+use super::chat_models;
+use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
+use crate::bots::model_catalog::ModelOption;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 use crate::workspace::workspace_service::WorkspaceService;
@@ -25,13 +27,28 @@ pub struct ChatSessionEvent {
 #[specta::specta]
 pub async fn chat_send(
     worktree: String,
+    agent: ChatAgent,
+    choice: ChatChoice,
     text: String,
     workspace: State<'_, WorkspaceService>,
     sessions: State<'_, Arc<ChatSessions>>,
 ) -> Result<(), IpcError> {
     workspace.resolve_worktree(&worktree)?;
     let sessions = Arc::clone(&sessions);
-    run_blocking(move || Ok(sessions.send(&worktree, text)?)).await
+    run_blocking(move || Ok(sessions.send(&worktree, agent, choice, text)?)).await
+}
+
+/// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError> {
+    run_blocking(move || {
+        Ok::<_, AppError>(chat_models::list(agent).unwrap_or_else(|error| {
+            log::info!("no model list for the chat: {error}");
+            Vec::new()
+        }))
+    })
+    .await
 }
 
 #[tauri::command]

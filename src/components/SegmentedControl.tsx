@@ -15,14 +15,24 @@ export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
+  fill = false,
 }: {
   label: string;
   options: readonly SegmentOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  /** The options share the whole width equally. */
+  fill?: boolean;
 }) {
   return (
-    <div role="group" aria-label={label} className="flex items-center gap-1">
+    <div
+      role="group"
+      aria-label={label}
+      className={cn(
+        "items-center gap-1",
+        fill ? "grid auto-cols-fr grid-flow-col" : "flex",
+      )}
+    >
       {options.map((option) => (
         <Button
           key={option.value}

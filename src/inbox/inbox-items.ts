@@ -27,6 +27,7 @@ export function inboxItems(
   chats: Readonly<Record<string, Transcript | undefined>>,
   repos: readonly Repo[],
   worktrees: Readonly<Record<string, readonly WorktreeInfo[] | undefined>>,
+  chatAgents: Readonly<Record<string, HarnessId | undefined>> = {},
 ): InboxItem[] {
   const places = new Map<string, string>();
   for (const repo of repos)
@@ -44,7 +45,7 @@ export function inboxItems(
           kind: "permission",
           worktree,
           place: placeOf(worktree),
-          harness: "opencode",
+          harness: chatAgents[worktree] ?? "opencode",
           title: item.tool.title,
           permission: item,
         });

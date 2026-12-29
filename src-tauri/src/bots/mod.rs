@@ -51,7 +51,7 @@ pub(crate) mod chatgpt_mcp;
 pub mod chatgpt_protocol;
 mod chatgpt_skills;
 pub mod claude_cli;
-mod claude_models;
+pub mod claude_models;
 pub mod command_permissions;
 pub mod confidential_ledger;
 pub mod conversation_key;

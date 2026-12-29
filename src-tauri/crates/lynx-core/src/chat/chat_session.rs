@@ -13,7 +13,8 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, TextContent, ToolCallContent,
+    SelectedPermissionOutcome, SessionConfigOptionValue, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, TextContent, ToolCallContent,
 };
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo, Responder, V1};
 use futures::StreamExt;
@@ -24,7 +25,7 @@ use specta::Type;
 
 use crate::process::app_image_environment::clean_command;
 
-const START_TIMEOUT: Duration = Duration::from_secs(60);
+pub(super) const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(
@@ -100,10 +101,11 @@ pub enum ChatError {
 enum Order {
     Prompt(String),
     Cancel,
+    Configure(&'static str, String),
 }
 
 type Pending = Arc<Mutex<HashMap<u32, Responder<RequestPermissionResponse, V1>>>>;
-type Sink = Arc<dyn Fn(ChatEvent) + Send + Sync>;
+pub(super) type Sink = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 
 pub struct ChatSession {
     orders: UnboundedSender<Order>,
@@ -204,6 +206,14 @@ impl ChatSession {
         self.send(Order::Prompt(text))
     }
 
+    /// Picks an option of the agent's, such as its model. One it refuses is logged and left as it was.
+    pub fn configure(&self, option: &'static str, value: Option<&str>) -> Result<(), ChatError> {
+        match value {
+            Some(value) => self.send(Order::Configure(option, value.to_owned())),
+            None => Ok(()),
+        }
+    }
+
     /// Asks the agent to stop the turn. One that ignores it is stopped by dropping the session.
     pub fn cancel(&self) -> Result<(), ChatError> {
         self.send(Order::Cancel)
@@ -236,7 +246,7 @@ impl Drop for ChatSession {
     }
 }
 
-fn stop(child: &mut Child) {
+pub(super) fn stop(child: &mut Child) {
     // An exited process may have had its id reused, so it gets no signal.
     if matches!(child.try_wait(), Ok(None)) {
         #[cfg(unix)]
@@ -349,6 +359,20 @@ async fn drive(
                                 });
                                 Ok(())
                             })?;
+                    }
+                    Order::Configure(option, value) => {
+                        // Awaited, so the prompt after it runs with the new value.
+                        if let Err(error) = connection
+                            .send_request(SetSessionConfigOptionRequest::new(
+                                session.clone(),
+                                option,
+                                SessionConfigOptionValue::value_id(value),
+                            ))
+                            .block_task()
+                            .await
+                        {
+                            log::warn!("the agent refused {option}: {error}");
+                        }
                     }
                     Order::Cancel => {
                         connection.send_notification(CancelNotification::new(session.clone()))?;

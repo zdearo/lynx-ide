@@ -11,6 +11,8 @@ pub struct ModelOption {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    /// Reasoning effort levels the model takes; empty when it takes none.
+    pub efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]

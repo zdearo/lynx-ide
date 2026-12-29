@@ -13,6 +13,14 @@ export const commands = {
 	chatAnswer: (session: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { session, permission, choice })),
 	/**  The person's picks for a question: for each of its parts, in the order asked. */
 	chatReply: (session: string, question: number, answers: string[][]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_reply", { session, question, answers })),
+	/**  Opens the system's file picker: an image goes to the agent, any other file is named to it. */
+	chatPickAttachments: (worktree: string) => typedError<ChatAttachments, IpcError>(__TAURI_INVOKE("chat_pick_attachments", { worktree })),
+	/**  The clipboard's image, for where the webview's paste event does not carry one (WebKitGTK). */
+	chatClipboardImage: () => typedError<{
+	mime: string,
+	/**  Base64, as every protocol takes it. */
+	data: string,
+} | null, IpcError>(__TAURI_INVOKE("chat_clipboard_image")),
 	chatCancel: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { session })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
@@ -1396,6 +1404,13 @@ export type ChannelSummary = {
 
 /**  Who answers in a conversation. */
 export type ChatAgent = "opencode" | "claude" | "codex";
+
+/**  What the person picked to send along. */
+export type ChatAttachments = {
+	images: PromptImage[],
+	/**  Paths the agent reads itself, relative to the worktree when inside it. */
+	files: string[],
+};
 
 /**  What the person picked for the conversation; `None` keeps the agent's own. */
 export type ChatChoice = {
@@ -2865,6 +2880,8 @@ export type ToolActivity = {
 	kind: string | null,
 	status: string | null,
 	diffs: FileChange[],
+	/**  What the tool gave back to look at, such as a screenshot or an image it opened. */
+	images?: PromptImage[],
 };
 
 export type TriggerConfig = TriggerConfig_Serialize | TriggerConfig_Deserialize;

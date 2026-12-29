@@ -42,7 +42,9 @@ Na faixa do topo, **Browser** e **Emulator** abrem o que é do worktree atual ao
 - Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
 - Quando ele pergunta algo (Claude Code e Codex), marque as opções ou escreva a sua resposta e clique em **Answer**.
 - Enquanto ele trabalha, o que você enviar fica numa fila, acima da caixa, e vai quando a resposta terminar.
-- **@** procura um arquivo do worktree e põe o caminho na mensagem. Cole até 4 imagens (PNG, JPEG, WebP ou GIF, até 5 MB cada).
+- **@** procura um arquivo do worktree e põe o caminho na mensagem.
+- O **+** anexa imagens e arquivos: a imagem vai para o agente, e um outro arquivo entra como caminho na mensagem. Também dá para colar uma imagem na caixa. São até 4 imagens por mensagem (PNG, JPEG, WebP ou GIF, até 5 MB cada).
+- A resposta mostra as imagens que o agente abre ou que uma ferramenta devolve, e as que ele cita por um caminho do worktree. Clique para ampliar. Imagens da internet não são carregadas.
 - Uma conversa que terminou ou precisa de você aparece marcada na barra lateral e no Inbox, e avisa pelo sistema com a janela em segundo plano.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
 - O botão de parar cancela a resposta em andamento.

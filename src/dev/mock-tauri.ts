@@ -1964,6 +1964,9 @@ export function installMockTauri(scenario: string): void {
         }[];
       const keepChats = (chats: unknown) =>
         localStorage.setItem("lynx.mock.chats", JSON.stringify(chats));
+      if (command === "chat_pick_attachments")
+        return { images: [], files: ["src/App.tsx"] };
+      if (command === "chat_clipboard_image") return null;
       if (command === "chat_list") return savedChats();
       if (command === "chat_close")
         keepChats(savedChats().filter((c) => c.id !== args.session));
@@ -2029,8 +2032,25 @@ export function installMockTauri(scenario: string): void {
               type: "thought",
               text: "The file does not exist yet, so I will write it.",
             });
-            say({ type: "message", text: "I will create **hello.txt**." });
+            say({
+              type: "message",
+              text: "I will create **hello.txt**.\n\n![The mockup](docs/mockup.png)",
+            });
             say({ type: "tool", ...tool });
+            say({
+              type: "tool",
+              id: "shot",
+              title: "Read: screenshot.png",
+              kind: "read",
+              status: "completed",
+              diffs: [],
+              images: [
+                {
+                  mime: "image/png",
+                  data: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC",
+                },
+              ],
+            });
             say({
               type: "permission",
               id: 1,

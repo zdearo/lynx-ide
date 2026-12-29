@@ -105,6 +105,7 @@ function merged(last: ToolActivity, next: ToolActivity): ToolActivity {
     kind: next.kind ?? last.kind,
     status: next.status ?? last.status,
     diffs: next.diffs.length ? next.diffs : last.diffs,
+    images: next.images?.length ? next.images : last.images,
   };
 }
 

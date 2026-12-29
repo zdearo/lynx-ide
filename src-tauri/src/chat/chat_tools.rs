@@ -12,6 +12,9 @@ use crate::team::team_service::TeamService;
 
 use super::chat_sessions::{ChatAgent, ChatSessions};
 
+const IMAGES_CONTEXT: &str = "The person sees images: an image you open with your read tool is \
+    shown to them, and `![description](path/inside/the/worktree.png)` in your answer shows that file.\n";
+
 pub struct ChatTools {
     hub: HookHub,
     owners: SessionOwners,
@@ -53,13 +56,16 @@ impl ChatTools {
 
     /// What the agent is told about Lynx, with the command the tools run by.
     pub fn context(&self) -> String {
-        match &self.executable {
-            Some(executable) => format!(
-                "{LYNX_CONTEXT}The Lynx tools (workers, browser, Android emulator) run from your shell: \
+        let tools = self.executable.as_ref().map(|executable| {
+            format!(
+                "The Lynx tools (workers, browser, Android emulator) run from your shell: \
                  `\"{executable}\" --cli list` lists them.\n"
-            ),
-            None => LYNX_CONTEXT.to_owned(),
-        }
+            )
+        });
+        format!(
+            "{LYNX_CONTEXT}{}{IMAGES_CONTEXT}",
+            tools.unwrap_or_default()
+        )
     }
 
     /// Gives a conversation that is about to coordinate its place in the worktree's team.

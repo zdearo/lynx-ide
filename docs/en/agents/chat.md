@@ -41,7 +41,9 @@ In the top strip, **Browser** and **Emulator** open what belongs to the current 
 - The picker beside the model says what the agent may do: **Full access** (never asks), **Ask first** or **Plan** (reads and proposes, changes nothing). The default comes from **Launch mode** in Settings → Agents & Team → Agents: YOLO starts with Full access and Manual with Ask first.
 - When the agent asks a question (Claude Code and Codex), pick options or write your own answer and click **Answer**.
 - What you send while it works waits above the box and goes when the answer ends.
-- **@** finds a file of the worktree and puts its path in the message. Paste up to 4 images (PNG, JPEG, WebP or GIF, up to 5 MB each).
+- **@** finds a file of the worktree and puts its path in the message.
+- **+** attaches images and files: an image goes to the agent, and any other file goes into the message as a path. You can also paste an image into the box. Up to 4 images per message (PNG, JPEG, WebP or GIF, up to 5 MB each).
+- A reply shows the images the agent opens or a tool returns, and those it names by a path of the worktree. Click to enlarge. Images from the internet are not loaded.
 - A conversation that finished or needs you is marked in the sidebar and the Inbox, and notifies you when the window is in the background.
 - When the agent asks for permission, the request shows in the conversation, with what an edit removes and adds.
 - Each answer starts with a **Worked for** line, with the time and the number of steps. While the agent works, it shows the thought or tool of the moment. Click the arrow to see every step and thought.

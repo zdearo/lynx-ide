@@ -245,7 +245,7 @@ function TeamEmulatorNodeBase({
   );
 
   const statePanel = (content: ReactNode) => (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-muted/30 px-5 py-4 text-center">
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-muted/40 px-5 py-4 text-center">
       {content}
     </div>
   );
@@ -275,7 +275,7 @@ function TeamEmulatorNodeBase({
         </p>
         <button
           type="button"
-          className="mt-1 rounded-md border border-hairline bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mt-1 rounded-md bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
           onClick={reconnect}
         >
           {text.reconnect}
@@ -291,7 +291,7 @@ function TeamEmulatorNodeBase({
         </p>
         <button
           type="button"
-          className="mt-1 rounded-md border border-hairline bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mt-1 rounded-md bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
           onClick={resume}
         >
           {text.resume}
@@ -309,7 +309,7 @@ function TeamEmulatorNodeBase({
         )}
         <button
           type="button"
-          className="mt-1 rounded-md border border-hairline bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mt-1 rounded-md bg-sidebar px-2.5 py-1 text-meta text-foreground hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
           onClick={reconnect}
         >
           {text.retry}

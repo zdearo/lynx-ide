@@ -2,6 +2,8 @@ import { lazy, Suspense, useState } from "react";
 import { GearIcon, QuestionIcon } from "@phosphor-icons/react";
 
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { waiting } from "@/inbox/inbox-items";
+import { useInboxItems } from "@/inbox/use-inbox-items";
 import { cn } from "@/lib/utils";
 import { NAVIGATION_VIEWS } from "@/navigation/navigation-views";
 import { useNavigationStore } from "@/navigation/navigation-store";
@@ -21,6 +23,7 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
   const [helpOpen, setHelpOpen] = useState(false);
   const activeView = useNavigationStore((state) => state.activeView);
   const selectView = useNavigationStore((state) => state.selectView);
+  const count = waiting(useInboxItems()).length;
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
   const openSettings = useNavigationStore((state) => state.openSettings);
 
@@ -35,9 +38,22 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
           const pressed =
             view.id === activeView && (fullScreen || panelVisible);
           return (
-            <li key={view.id}>
+            <li
+              key={view.id}
+              // Home and Inbox are where you work; the rest are tools.
+              className={cn(
+                "relative",
+                view.id === "browsers" &&
+                  "before:mx-auto before:mb-2 before:block before:h-px before:w-4 before:bg-border",
+              )}
+            >
               <TooltipIconButton
-                label={view.label}
+                size="icon"
+                label={
+                  view.id === "inbox" && count > 0
+                    ? `${view.label}, ${copy.inbox.count(count)}`
+                    : view.label
+                }
                 tooltipSide="right"
                 aria-pressed={pressed}
                 onClick={() => {
@@ -50,25 +66,33 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
                   selectView(view.id, wide);
                 }}
                 className={cn(
-                  "size-[34px]",
                   pressed
                     ? "bg-sidebar-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <view.icon className="size-4" />
+                <view.icon />
               </TooltipIconButton>
+              {view.id === "inbox" && count > 0 && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-amber-400 px-1 text-meta font-semibold text-black tabular-nums"
+                >
+                  {count > 9 ? "9+" : count}
+                </span>
+              )}
             </li>
           );
         })}
       </ul>
       <TooltipIconButton
-        className="mt-auto size-9 text-muted-foreground hover:text-foreground"
+        size="icon"
+        className="mt-auto text-muted-foreground hover:text-foreground"
         label={navigator.language.startsWith("pt") ? "Ajuda" : "Help"}
         tooltipSide="right"
         onClick={() => setHelpOpen(true)}
       >
-        <QuestionIcon className="size-5" />
+        <QuestionIcon />
       </TooltipIconButton>
       {helpOpen && (
         <Suspense fallback={null}>
@@ -80,9 +104,10 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
         shortcut={shortcutLabel("openSettings")}
         tooltipSide="right"
         onClick={() => openSettings()}
-        className="size-9 text-muted-foreground hover:text-foreground"
+        size="icon"
+        className="text-muted-foreground hover:text-foreground"
       >
-        <GearIcon className="size-5" />
+        <GearIcon />
       </TooltipIconButton>
     </nav>
   );

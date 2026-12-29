@@ -189,7 +189,7 @@ export function BrowserView({
               data-browser-overlay={picker}
               inert={!picker}
               className={cn(
-                "mt-2.5 flex h-[calc(100%-0.625rem)] flex-col overflow-hidden rounded-lg border border-hairline bg-card transition-[transform,visibility] duration-[225ms] ease-out motion-reduce:transition-none",
+                "mt-2.5 flex h-[calc(100%-0.625rem)] flex-col overflow-hidden rounded-lg bg-card transition-[transform,visibility] duration-[225ms] ease-out motion-reduce:transition-none",
                 picker
                   ? "pointer-events-auto visible translate-y-0"
                   : "invisible -translate-y-[calc(100%+0.625rem)]",
@@ -335,7 +335,7 @@ function Toolbar({
           placeholder={copy.browser.addressPlaceholder}
           disabled={!hasPage}
           readOnly={previewOnly}
-          className="h-[30px] rounded-md border-hairline bg-background font-mono text-nested shadow-none"
+          className="h-7 rounded-md bg-background font-mono text-nested shadow-none"
           // What was typed wins while the field is being edited; otherwise it follows the page.
           value={typed ?? state.url}
           onChange={(event) => setTyped(event.target.value)}
@@ -351,8 +351,8 @@ function Toolbar({
           aria-controls="browser-tab-picker"
           aria-expanded={picker}
           className={cn(
-            "h-[30px] w-8 shrink-0 border border-hairline bg-card",
-            picker && "border-border bg-sidebar-accent text-foreground",
+            "size-7 shrink-0 bg-card",
+            picker && "bg-sidebar-accent text-foreground",
           )}
           onClick={togglePicker}
           onKeyDown={(event) => {

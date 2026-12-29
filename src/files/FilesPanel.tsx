@@ -538,7 +538,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
         <SidebarSearch
           ref={searchRef}
           aria-label={copy.files.search}
-          placeholder={copy.files.search}
+          placeholder={copy.files.searchPlaceholder}
           value={query}
           onChange={(event) => changeQuery(event.target.value)}
           onKeyDown={(event) => {
@@ -561,10 +561,10 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
           </TooltipIconButton>
         </div>
       )}
-      <div className="flex shrink-0 items-end">
+      <div className="flex shrink-0 items-center">
         <div className="min-w-0 flex-1">
           <FilterStrip
-            className="gap-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&>button]:mb-0"
+            className="gap-1.5 overflow-x-auto whitespace-nowrap [scrollbar-width:none]"
             label={copy.files.views.label}
             options={[
               { value: "all", label: copy.files.views.all },
@@ -584,7 +584,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
             }}
           />
         </div>
-        <div className="flex h-8 shrink-0 items-center border-b border-hairline pr-2">
+        <div className="flex h-9 shrink-0 items-center pr-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <TooltipIconButton label={copy.files.visibility}>
@@ -731,7 +731,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
                         role="none"
                         style={{ paddingLeft: 6 + row.depth * 12 + 20 }}
                         className={cn(
-                          "h-6 truncate pr-2 text-meta leading-6",
+                          "h-7 truncate pr-2 text-meta leading-7",
                           row.kind === "error"
                             ? "text-destructive"
                             : "text-muted-foreground",

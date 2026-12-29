@@ -98,8 +98,7 @@ function MoveForm({
     }
   }
 
-  const selectStyle =
-    "h-8 w-full rounded-md border border-input bg-background px-2 text-ui";
+  const selectStyle = "h-7 w-full rounded-md bg-muted px-2 text-ui";
   return (
     <DialogContent className="sm:max-w-md">
       <form onSubmit={submit} className="grid gap-4">

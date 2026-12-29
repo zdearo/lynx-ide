@@ -427,7 +427,7 @@ export function StepperSetting({
       <div
         className={cn(
           "flex w-fit items-center",
-          inline ? "rounded-md border border-hairline bg-background" : "gap-2",
+          inline ? "rounded-md bg-muted" : "gap-2",
         )}
       >
         <TooltipIconButton

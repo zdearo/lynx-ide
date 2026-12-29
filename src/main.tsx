@@ -28,7 +28,7 @@ void installDevBackend().then(() => {
   }
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <React.StrictMode>
-      <IconContext.Provider value={{ size: 18, weight: "regular" }}>
+      <IconContext.Provider value={{ size: 16, weight: "regular" }}>
         {detached ? <DetachedBrowserApp /> : <App />}
       </IconContext.Provider>
     </React.StrictMode>,

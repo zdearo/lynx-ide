@@ -59,7 +59,7 @@ export function McpRulesSection({
 
   if (loadFailed)
     return (
-      <div className="flex min-w-0 items-center gap-2 rounded-md border border-border p-2.5">
+      <div className="flex min-w-0 items-center gap-2 rounded-md p-2.5 bg-muted/40">
         <p role="alert" className="min-w-0 flex-1 text-nested text-destructive">
           {text.loadFailed}
         </p>

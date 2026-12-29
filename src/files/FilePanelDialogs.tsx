@@ -177,7 +177,7 @@ export function SendPathDialog({
           {agents.length ? (
             <select
               aria-label={copy.files.selectAgent}
-              className="h-9 w-full rounded-md border bg-background px-2 text-ui"
+              className="h-7 w-full rounded-md bg-muted px-2 text-ui"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               disabled={busy}

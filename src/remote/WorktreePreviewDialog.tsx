@@ -161,7 +161,7 @@ export function WorktreePreviewDialog() {
             {copy.worktreePreviewNone}
           </p>
         ) : (
-          <ul className="divide-y divide-hairline rounded-lg border border-hairline">
+          <ul className="divide-y divide-hairline rounded-lg bg-muted/40">
             {ports.map((port) => (
               <li
                 key={port}

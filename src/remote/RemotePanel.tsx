@@ -47,7 +47,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
               aria-current={selected === host.id}
               className={cn(
                 "h-auto min-h-10 w-full justify-start gap-2 px-2 py-1.5 font-normal",
-                selected === host.id && "border-hairline bg-card",
+                selected === host.id && "bg-card",
               )}
               onClick={() => {
                 useRemoteStore.getState().selectHost(host.id);

@@ -119,7 +119,7 @@ function Files({ botId }: { botId: string }) {
         />
       ) : (
         <div className="min-h-0 min-w-0 flex-1 space-y-5 overflow-auto p-3">
-          <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-sidebar-border bg-card/60 p-3">
+          <div className="flex min-w-0 items-center gap-2.5 rounded-lg bg-muted/40 p-3">
             {bot ? (
               <BotAvatar
                 size="md"
@@ -304,7 +304,7 @@ function ListRow({
         className={cn(
           "flex size-full min-w-0 rounded-md text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring",
           featured
-            ? "flex-col items-start gap-2 border border-sidebar-border bg-card/50 p-2.5"
+            ? "flex-col items-start gap-2 bg-muted/40 p-2.5"
             : "items-center gap-2 px-1.5 py-2",
         )}
         data-bot-home-open={key}
@@ -496,7 +496,7 @@ function Document({
         </TooltipIconButton>
         <Icon
           aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground"
+          className="size-6 shrink-0 text-muted-foreground"
         />
         <div className="min-w-0 flex-1">
           <h3
@@ -531,7 +531,7 @@ function Document({
         {file.kind === "report" && versions && versions.length > 1 && (
           <select
             aria-label={words.versions}
-            className="max-w-full rounded-md border border-border bg-sidebar p-1 text-meta scheme-light dark:scheme-dark"
+            className="max-w-full rounded-md bg-sidebar p-1 text-meta scheme-light dark:scheme-dark"
             value={file.version}
             onChange={(event) => onVersion(Number(event.target.value))}
           >
@@ -558,7 +558,7 @@ function Document({
           </div>
         )}
         {latest && (
-          <div className="grid gap-1 rounded-md border border-border p-2 text-meta">
+          <div className="grid gap-1 rounded-md p-2 text-meta bg-muted/40">
             <p className="font-medium">{words.diskCopy}</p>
             <pre className="max-h-32 overflow-auto whitespace-pre-wrap">
               {latest.text}
@@ -591,7 +591,7 @@ function Document({
             </div>
           ) : (
             <Textarea
-              className="min-h-40 flex-1 resize-none rounded-md border-transparent bg-transparent px-1 py-1 font-mono text-nested leading-relaxed shadow-none focus-visible:border-sidebar-border focus-visible:ring-0 dark:bg-transparent"
+              className="min-h-40 flex-1 resize-none rounded-md bg-transparent px-1 py-1 font-mono text-nested leading-relaxed shadow-none focus-visible:border-sidebar-border focus-visible:ring-0 dark:bg-transparent"
               data-bot-home-draft
               aria-label={title}
               spellCheck={false}

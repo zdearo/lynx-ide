@@ -360,7 +360,7 @@ export function BotTriggerForm({
             />
           </section>
           {branchFilters && (
-            <div className="min-w-0 divide-y divide-border rounded-md border border-border">
+            <div className="min-w-0 divide-y divide-border rounded-md bg-muted/40">
               <TriggerDisclosure
                 title={text.filters}
                 summary={filterSummary || text.noFilters}

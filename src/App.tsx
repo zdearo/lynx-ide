@@ -500,7 +500,7 @@ function WorkspaceFrame({
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 gap-1.5 pr-1.5 max-[580px]:pt-1.5 max-[580px]:pl-1.5">
-              {wide && panelVisible && <NavigationPanel />}
+              {wide && <NavigationPanel open={panelVisible} />}
               <TerminalWorkspace
                 onToggleSidebar={toggleSidebar}
                 suspended={remoteOpen || browsersOpen}

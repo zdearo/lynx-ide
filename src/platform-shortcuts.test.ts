@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { matchShortcut, shortcutLabel } from "@/platform-shortcuts";
+import {
+  matchShortcut,
+  shortcutLabel,
+  workspaceNumber,
+} from "@/platform-shortcuts";
 
 const press = (
   key: string,
@@ -92,5 +96,17 @@ describe("shortcutLabel", () => {
     expect(shortcutLabel("newTerminal", false)).toBe("Ctrl+Shift+T");
     expect(shortcutLabel("openSettings", true)).toBe("⌘,");
     expect(shortcutLabel("openSettings", false)).toBe("Ctrl+,");
+  });
+});
+
+describe("workspaceNumber", () => {
+  it("reads Cmd or Ctrl with a digit, and nothing else", () => {
+    expect(workspaceNumber(press("2", { meta: true }), true)).toBe(2);
+    expect(workspaceNumber(press("9", { ctrl: true }), false)).toBe(9);
+    expect(workspaceNumber(press("0", { ctrl: true }), false)).toBeNull();
+    expect(workspaceNumber(press("2", {}), false)).toBeNull();
+    expect(
+      workspaceNumber(press("2", { ctrl: true, shift: true }), false),
+    ).toBeNull();
   });
 });

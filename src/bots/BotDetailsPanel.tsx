@@ -538,7 +538,7 @@ function BotDetails({
             {switchingProvider && (
               <p
                 id={providerChangeNoteId}
-                className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-meta text-muted-foreground"
+                className="rounded-md bg-muted/40 px-2.5 py-2 text-meta text-muted-foreground"
               >
                 {text.providerChangeNote}
               </p>

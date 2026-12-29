@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { SidebarTrack } from "@/components/SidebarTrack";
 import { ActivityBar } from "@/navigation/ActivityBar";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { NAVIGATION_VIEWS } from "@/navigation/navigation-views";
@@ -15,7 +16,13 @@ export function NavigationRail({
 }
 
 /** The side panel of whichever view the rail has selected. The status bar sits below it. */
-export function NavigationPanel({ onNavigate }: { onNavigate?: () => void }) {
+export function NavigationPanel({
+  open = true,
+  onNavigate,
+}: {
+  open?: boolean;
+  onNavigate?: () => void;
+}) {
   const activeView = useNavigationStore((state) => state.activeView);
   const view =
     NAVIGATION_VIEWS.find((candidate) => candidate.id === activeView) ??
@@ -24,14 +31,24 @@ export function NavigationPanel({ onNavigate }: { onNavigate?: () => void }) {
   if (!Panel) return null;
 
   return (
-    <aside
-      aria-label={view.label}
-      className="surface-block w-64 shrink-0 min-[1001px]:max-[1120px]:w-[214px]"
+    <SidebarTrack
+      open={open}
+      side="left"
+      widthClass="w-64 min-[1001px]:max-[1120px]:w-[214px]"
     >
-      <Suspense fallback={null}>
-        <Panel onNavigate={onNavigate} />
-      </Suspense>
-    </aside>
+      {(present) =>
+        present && (
+          <aside
+            aria-label={view.label}
+            className="surface-block min-h-0 flex-1"
+          >
+            <Suspense fallback={null}>
+              <Panel onNavigate={onNavigate} />
+            </Suspense>
+          </aside>
+        )
+      }
+    </SidebarTrack>
   );
 }
 

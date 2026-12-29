@@ -95,7 +95,7 @@ export const BotMessageImage = memo(function BotMessageImage({
   return (
     <div ref={ref} className="mt-2 max-w-lg">
       {failed ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-hairline p-2 text-meta text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 rounded-md p-2 text-meta text-muted-foreground bg-muted/40">
           <span>{text.imageReadFailed}</span>
           <Button
             size="sm"
@@ -114,7 +114,7 @@ export const BotMessageImage = memo(function BotMessageImage({
           <button
             type="button"
             aria-label={text.imageOpen(image.name)}
-            className="block max-w-full overflow-hidden rounded-lg border border-hairline bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+            className="block max-w-full overflow-hidden rounded-lg bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             style={frame}
             onClick={() => setOpen(true)}
           >
@@ -151,7 +151,7 @@ export const BotMessageImage = memo(function BotMessageImage({
       ) : (
         <p
           style={frame}
-          className="max-w-full overflow-hidden rounded-md border border-hairline bg-muted/40 p-2 text-meta text-muted-foreground"
+          className="max-w-full overflow-hidden rounded-md bg-muted/40 p-2 text-meta text-muted-foreground"
         >
           {image.name}
         </p>

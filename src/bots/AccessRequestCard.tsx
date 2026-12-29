@@ -56,7 +56,7 @@ export function AccessRequestCard({
   return (
     <section
       aria-labelledby={headingId}
-      className="mt-1 grid gap-2 rounded-lg border border-border bg-muted/40 p-3"
+      className="mt-1 grid gap-2 rounded-lg bg-muted/40 p-3"
     >
       <h3 id={headingId} className="font-medium">
         {title}

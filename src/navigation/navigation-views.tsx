@@ -2,12 +2,14 @@ import { lazy, type ComponentType } from "react";
 import {
   BrowsersIcon,
   DesktopTowerIcon,
-  SquaresFourIcon,
+  HouseIcon,
   RobotIcon,
+  TrayIcon,
 } from "@phosphor-icons/react";
 import type { IconComponent } from "@/components/icons/icon-component";
 
 import { BotsPanel } from "@/bots/BotsPanel";
+import { InboxPanel } from "@/inbox/InboxPanel";
 import type { NavigationViewId } from "@/navigation/navigation-store";
 import { browserHubCopy } from "@/ui-copy/browser-hub";
 import { copy } from "@/ui-copy";
@@ -24,9 +26,15 @@ export interface NavigationView {
 /** Add a view here and it appears in the primary bar. */
 export const NAVIGATION_VIEWS: readonly NavigationView[] = [
   {
+    id: "inbox",
+    label: copy.inbox.title,
+    icon: TrayIcon,
+    panel: InboxPanel,
+  },
+  {
     id: "projects",
     label: copy.navigation.projects,
-    icon: SquaresFourIcon,
+    icon: HouseIcon,
     panel: ProjectsPanel,
   },
   {

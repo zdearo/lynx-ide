@@ -29,7 +29,7 @@ export function BotToolsPanel({ botId }: { botId: string }) {
         <DialogTrigger asChild>
           <button
             type="button"
-            className="flex min-w-0 items-center gap-2 rounded-md border border-sidebar-border px-3 py-2.5 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex min-w-0 items-center gap-2 rounded-md px-3 py-2.5 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring bg-muted/40"
           >
             <ShieldCheckIcon
               aria-hidden="true"
@@ -56,7 +56,7 @@ export function BotToolsPanel({ botId }: { botId: string }) {
             activationMode="manual"
             className="min-w-0"
           >
-            <TabsList variant="line" className="max-w-full">
+            <TabsList className="max-w-full">
               <TabsTrigger value="execution">{text.execution}</TabsTrigger>
               <TabsTrigger value="approvals">{text.approvals}</TabsTrigger>
               <TabsTrigger value="commands">{text.commands}</TabsTrigger>

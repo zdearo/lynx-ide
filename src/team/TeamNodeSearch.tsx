@@ -134,8 +134,8 @@ export function TeamNodeSearch({
       <DialogTrigger asChild>
         <TooltipIconButton
           label={text.title}
-          size="default"
-          className="absolute top-[15px] left-4 z-10 h-[30px] w-[34px] border border-hairline bg-sidebar px-0"
+          size="icon"
+          className="absolute top-[15px] left-4 z-10 size-7 bg-sidebar px-0"
         >
           <MagnifyingGlassIcon />
         </TooltipIconButton>
@@ -169,7 +169,7 @@ export function TeamNodeSearch({
               <li key={result.key}>
                 <button
                   type="button"
-                  className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                  className="flex min-h-7 w-full items-center gap-2 rounded-md px-2 text-left text-ui hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   onClick={() => pick(result.target)}
                 >
                   <span

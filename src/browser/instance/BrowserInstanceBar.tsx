@@ -234,7 +234,7 @@ export function BrowserInstanceBar({
           aria-keyshortcuts="Control+L Meta+L"
           placeholder={copy.bar.addressPlaceholder}
           disabled={!canUsePage}
-          className="h-[30px] rounded-md border-hairline bg-background font-mono text-nested shadow-none"
+          className="h-7 rounded-md bg-background font-mono text-nested shadow-none"
           value={typed ?? currentUrl}
           onChange={(event) => setTyped(event.target.value)}
           onCompositionStart={() => {

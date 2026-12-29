@@ -105,7 +105,7 @@ function ThreadView({
   }
 
   return (
-    <li className="grid gap-1.5 rounded-md border border-border p-2">
+    <li className="grid gap-1.5 rounded-md p-2 bg-muted/40">
       <p className="flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
         <span className="min-w-0 truncate font-mono" title={thread.path}>
           {thread.path}

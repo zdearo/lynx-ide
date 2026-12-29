@@ -228,7 +228,7 @@ export function ChangesPanel({
         </div>
       )}
 
-      <div className="flex shrink-0 items-end">
+      <div className="flex shrink-0 items-center">
         <div className="min-w-0 flex-1">
           <FilterStrip
             label={copy.changes.views.label}
@@ -241,7 +241,7 @@ export function ChangesPanel({
           />
         </div>
         {compact && (
-          <div className="flex h-8 shrink-0 items-center border-b border-hairline pr-2">
+          <div className="flex h-9 shrink-0 items-center pr-2">
             <ExpandSectionButton section="changes" />
           </div>
         )}
@@ -350,7 +350,7 @@ export function ChangesPanel({
                           label={copy.changes.discard.all(
                             copy.changes.sections[section.id],
                           )}
-                          className="size-5 shrink-0"
+                          className="size-6 shrink-0"
                           onClick={() =>
                             useDialogStore.getState().askDiscard({
                               worktreePath: path,
@@ -368,7 +368,7 @@ export function ChangesPanel({
                           label={copy.changes.stageAll(
                             copy.changes.sections[section.id],
                           )}
-                          className="mr-1 size-5 shrink-0"
+                          className="mr-1 size-6 shrink-0"
                           onClick={() =>
                             void stageFiles(
                               path,

@@ -37,7 +37,7 @@ export function BrowserPageTile({
           shown ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
         )}
       >
-        <span className="block aspect-[16/10] w-full overflow-hidden rounded-md border border-border bg-muted">
+        <span className="block aspect-[16/10] w-full overflow-hidden rounded-md bg-muted">
           {thumbnail && (
             <img
               src={`data:image/png;base64,${thumbnail}`}

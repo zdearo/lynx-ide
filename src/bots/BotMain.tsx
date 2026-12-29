@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
+import { TopStripContent } from "@/navigation/TopStrip";
 import { commands, type BotSummary, type ChannelSummary } from "@/bindings";
 import { BotInspectorDock } from "@/bots/BotInspectorDock";
 import { BotAvatar } from "@/bots/BotAvatar";
@@ -145,10 +146,7 @@ export function BotTopBar({
   menuRef?: React.Ref<HTMLButtonElement>;
 }) {
   return (
-    <header
-      data-bot-top-bar
-      className="flex h-12 shrink-0 items-center gap-2 px-2.5"
-    >
+    <header data-bot-top-bar className="flex min-w-0 flex-1 items-center gap-2">
       <TooltipIconButton
         label={copy.sidebar.toggle}
         shortcut={shortcutLabel("toggleSidebar")}
@@ -164,7 +162,7 @@ export function BotTopBar({
             type="button"
             onClick={onSettings}
             aria-label={`${text.configuration}: ${bot?.name ?? channel?.name}`}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex h-7 min-w-0 items-center gap-2 rounded-md bg-muted px-2 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring"
           >
             {bot ? (
               <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
@@ -173,7 +171,7 @@ export function BotTopBar({
                 #
               </span>
             )}
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-baseline gap-2">
               <h1 className="truncate text-ui leading-tight font-medium">
                 {bot?.name ?? channel?.name}
               </h1>
@@ -492,15 +490,11 @@ function BotWorkspaceContent({
         >
           <TabsList
             aria-label={text.sections}
-            variant="line"
-            className="w-full shrink-0 justify-between gap-0 border-b border-sidebar-border px-2"
+
+            className="w-full shrink-0 justify-between gap-0 px-2"
           >
             {sections.map(({ id, label, Icon }) => (
-              <TabsTrigger
-                key={id}
-                value={id}
-                className="gap-1 px-1 text-meta after:bottom-[-2px]"
-              >
+              <TabsTrigger key={id} value={id} className="gap-1 px-1 text-meta">
                 <Icon
                   aria-hidden="true"
                   className="hidden size-3 @min-[342px]/bot-inspector:inline"
@@ -554,23 +548,25 @@ function BotWorkspaceContent({
   return (
     <div ref={scope} data-bot-workspace className="flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <BotTopBar
-          bot={bot}
-          channel={channel}
-          threadTitle={threadTitle}
-          projectContext={projectContext}
-          panelId={panelId}
-          open={open}
-          needs={needs}
-          onToggleSidebar={onToggleSidebar}
-          onToggleInspector={() => {
-            if (section !== "activity") chooseSection("activity", true);
-            else useBotInspector.getState().toggle();
-          }}
-          onSettings={() => setSettingsFor(subject)}
-          followRef={followRef}
-          menuRef={menuRef}
-        />
+        <TopStripContent slot="page">
+          <BotTopBar
+            bot={bot}
+            channel={channel}
+            threadTitle={threadTitle}
+            projectContext={projectContext}
+            panelId={panelId}
+            open={open}
+            needs={needs}
+            onToggleSidebar={onToggleSidebar}
+            onToggleInspector={() => {
+              if (section !== "activity") chooseSection("activity", true);
+              else useBotInspector.getState().toggle();
+            }}
+            onSettings={() => setSettingsFor(subject)}
+            followRef={followRef}
+            menuRef={menuRef}
+          />
+        </TopStripContent>
         <div data-bot-chat-area className="relative min-h-0 min-w-0 flex-1">
           {channel ? (
             <Suspense fallback={null}>

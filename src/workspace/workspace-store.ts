@@ -432,6 +432,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
     async deleteFolder(folderId) {
       await unwrap(commands.deleteFolder(folderId));
+      forgetSidebarIcon("workspace", folderId);
       await get().refreshStructure();
     },
 

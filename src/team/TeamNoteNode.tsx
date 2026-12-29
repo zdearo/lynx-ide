@@ -12,17 +12,28 @@ import {
 import { Button } from "@/components/ui/button";
 import { startTeamNoteDraft } from "@/team/team-note-drafts";
 import { useTeamStore } from "@/team/team-store";
+import { cn } from "@/lib/utils";
+import { mapCardStyle } from "@/team/map-card-style";
 import { copy } from "@/ui-copy";
 
 /** A note the team shares, drawn as a card on the map. */
-export function TeamNoteNode({ note }: { note: TeamNote }) {
+export function TeamNoteNode({
+  note,
+  selected = false,
+}: {
+  note: TeamNote;
+  selected?: boolean;
+}) {
   const { name, body, worktree } = note;
   const [confirming, setConfirming] = useState(false);
 
   return (
     <section
       aria-label={copy.team.note.label(name)}
-      className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3"
+      className={cn(
+        "flex min-w-0 flex-col gap-2 rounded-lg bg-card p-3",
+        mapCardStyle(selected),
+      )}
     >
       <header className="flex h-6 items-center gap-1.5">
         <h3 className="min-w-0 flex-1 truncate text-ui font-medium">{name}</h3>

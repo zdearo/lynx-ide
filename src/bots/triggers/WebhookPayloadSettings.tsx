@@ -124,7 +124,7 @@ export function WebhookPayloadSettings({
 
   return (
     <section
-      className="min-w-0 rounded-md border border-border"
+      className="min-w-0 rounded-md bg-muted/40"
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target instanceof HTMLInputElement)
           event.preventDefault();
@@ -185,7 +185,7 @@ export function WebhookPayloadSettings({
                 <p className={hint}>{text.filtersHelp}</p>
                 {config.filters.map((filter, index) => (
                   <div
-                    className="grid min-w-0 gap-2 rounded-md border border-border p-2"
+                    className="grid min-w-0 gap-2 rounded-md p-2 bg-muted/40"
                     key={filterKeys[index]}
                   >
                     <div className="flex min-w-0 items-start gap-2">
@@ -379,13 +379,13 @@ export function WebhookPayloadSettings({
                 )}
                 {preview && (
                   <div className="grid min-w-0 gap-2">
-                    <section className="grid gap-1 rounded-md border border-border px-2.5 py-2">
+                    <section className="grid gap-1 rounded-md px-2.5 py-2 bg-muted/40">
                       <h4 className={hint}>{text.filterResult}</h4>
                       <p role="status" className="text-nested font-medium">
                         {preview.match ? text.wouldRun : text.wouldNotRun}
                       </p>
                     </section>
-                    <section className="grid min-w-0 gap-1.5 rounded-md border border-border px-2.5 py-2">
+                    <section className="grid min-w-0 gap-1.5 rounded-md px-2.5 py-2 bg-muted/40">
                       <h4 className="text-nested font-medium">
                         {text.receives}
                       </h4>

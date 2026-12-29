@@ -264,7 +264,13 @@ pub async fn delete_folder(
     folder_id: String,
 ) -> Result<(), IpcError> {
     let service = service.inner().clone();
-    run_blocking(move || service.delete_folder(&folder_id)).await
+    run_blocking(move || {
+        service.delete_folder(&folder_id)?;
+        use super::sidebar_icons::{self, SidebarIconKind};
+        sidebar_icons::forget(&service, SidebarIconKind::Workspace, &folder_id);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

@@ -28,6 +28,7 @@ function normalize(text: string) {
   return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 const start: Record<NavigationViewId, string> = {
+  inbox: "agents/overview",
   projects: "getting-started/first-project",
   browsers: "workspace/browser",
   bots: "bots/connectors",

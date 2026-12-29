@@ -18,6 +18,7 @@ export function PanelControls() {
         const shown = open && section === id;
         return (
           <TooltipIconButton
+            size="icon"
             key={id}
             label={copy.rightPanel.openSection(label)}
             aria-pressed={shown}
@@ -34,6 +35,7 @@ export function PanelControls() {
         );
       })}
       <TooltipIconButton
+        size="icon"
         label={copy.rightPanel.toggle}
         shortcut={shortcutLabel("toggleFilesPanel")}
         aria-expanded={open}

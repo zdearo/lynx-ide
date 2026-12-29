@@ -112,7 +112,7 @@ export function BrowserFindBar({
         aria-keyshortcuts="Control+F Meta+F"
         placeholder={copy.find.placeholder}
         value={text}
-        className="h-7 min-w-0 flex-1 rounded-md border-hairline bg-background font-mono text-nested shadow-none"
+        className="h-7 min-w-0 flex-1 rounded-md bg-background font-mono text-nested shadow-none"
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => handleChange(event.target.value)}

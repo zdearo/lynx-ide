@@ -10,7 +10,8 @@ export type ShortcutAction =
   | "toggleSidebar"
   | "openSettings"
   | "toggleFilesPanel"
-  | "toggleTerminalFocus";
+  | "toggleTerminalFocus"
+  | "switchWorkspace";
 
 interface ShortcutDefinition {
   key: string;
@@ -28,6 +29,7 @@ const SHORTCUTS: Record<ShortcutAction, ShortcutDefinition> = {
   openSettings: { key: ",", shellKey: false },
   toggleFilesPanel: { key: "e", shellKey: true },
   toggleTerminalFocus: { key: "f", shellKey: true, shiftOnMac: true },
+  switchWorkspace: { key: "o", shellKey: true },
 };
 
 const ACTIONS = Object.keys(SHORTCUTS) as ShortcutAction[];
@@ -80,4 +82,15 @@ export function shortcutLabel(
   const shown = key.toUpperCase();
   if (mac) return `${shiftOnMac ? "⌘⇧" : "⌘"}${shown}`;
   return shellKey ? `Ctrl+Shift+${shown}` : `Ctrl+${shown}`;
+}
+
+/** Cmd+1–9 on macOS, Ctrl+1–9 elsewhere: the workspace at that position. */
+export function workspaceNumber(
+  event: KeyEventLike,
+  mac = isMacPlatform(),
+): number | null {
+  if (!/^[1-9]$/.test(event.key)) return null;
+  return modifiersMatch(event, { key: event.key, shellKey: false }, mac)
+    ? Number(event.key)
+    : null;
 }

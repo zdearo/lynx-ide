@@ -699,7 +699,7 @@ export function EmulatorSurface({
             </p>
             <button
               type="button"
-              className="mt-2 rounded-md border border-hairline bg-sidebar px-2 py-1 text-meta text-foreground hover:bg-sidebar-accent"
+              className="mt-2 rounded-md bg-sidebar px-2 py-1 text-meta text-foreground hover:bg-sidebar-accent"
               onClick={() => {
                 setStreamKey((key) => key + 1);
               }}

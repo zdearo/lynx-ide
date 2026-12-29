@@ -37,7 +37,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
   const remoteWorktree = selected?.worktree.destination
     ? selected.worktree
     : null;
-  const control = "h-[30px] w-[34px] border border-hairline bg-sidebar px-0";
+  const control = "size-7 bg-sidebar px-0";
   const addBrowser = () => {
     if (!currentWorktree || creatingBrowser) return;
     setCreatingBrowser(true);
@@ -52,11 +52,11 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
     <div
       role="group"
       aria-label={copy.team.mapActionsLabel}
-      className="absolute top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-hairline bg-sidebar p-1"
+      className="absolute top-2.5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-lg bg-sidebar p-1"
     >
       <TooltipIconButton
         label={copy.team.newTerminal}
-        size="default"
+        size="icon"
         className={control}
         onClick={() => void startShellInSelectedWorktree()}
       >
@@ -64,7 +64,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
       </TooltipIconButton>
       <TooltipIconButton
         label={teamBrowserCopy.teamBrowser.newBrowser}
-        size="default"
+        size="icon"
         className={control}
         disabled={!currentWorktree || creatingBrowser}
         onClick={addBrowser}
@@ -73,7 +73,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
       </TooltipIconButton>
       <TooltipIconButton
         label={emulatorCopy.emulator.add}
-        size="default"
+        size="icon"
         className={control}
         disabled={!currentWorktree}
         onClick={() => {
@@ -85,7 +85,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.note.create}
-        size="default"
+        size="icon"
         className={control}
         onClick={() => useTeamStore.getState().startNote({ pinToMap: true })}
       >
@@ -93,7 +93,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
       </TooltipIconButton>
       <TooltipIconButton
         label={copy.team.recruit}
-        size="default"
+        size="icon"
         className={control}
         onClick={() => useTeamStore.getState().setAddOpen(true)}
       >
@@ -102,7 +102,7 @@ export function TeamMapActions({ worktree }: { worktree?: string } = {}) {
       {remoteWorktree && (
         <TooltipIconButton
           label={remoteCopy.worktreePreview}
-          size="default"
+          size="icon"
           className={control}
           onClick={() =>
             useDialogStore.getState().askWorktreePreview(remoteWorktree)
@@ -129,7 +129,7 @@ export function TeamZoomControls({
     <div
       role="group"
       aria-label={copy.team.zoomLabel}
-      className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-card p-0.75 shadow-[0_4px_18px_rgb(0_0_0/0.35)]"
+      className="absolute bottom-4 left-4 z-10 flex items-center gap-0.5 rounded-lg bg-card p-0.75 shadow-[0_4px_18px_rgb(0_0_0/0.35)]"
     >
       <TooltipIconButton
         label={copy.team.zoomOut}

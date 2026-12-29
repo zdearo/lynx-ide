@@ -11,7 +11,7 @@ Pré-requisito: o Lynx [instalado](./installation.md) e ao menos um agente ligad
 
 ## 1. Adicionar o projeto
 
-Na tela inicial (**Add a project to get started**) ou em **Projects → Add project**, escolha:
+Na tela inicial (**Add a project to get started**) ou em **Home → Add project**, escolha:
 
 - **Browse project**: seleciona um repositório git que já existe no computador.
 - **Create new project**: informe **Project name**, escolha a **Location** e confirme com **Create project**. O Lynx cria a pasta do projeto dentro dessa localização e roda `git init` nela.

@@ -925,7 +925,7 @@ const Message = memo(function Message({
         )}
         <div className="mt-0.5 text-ui break-words">
           {trigger ? (
-            <div className="rounded-md border border-sidebar-border bg-sidebar-accent/35">
+            <div className="rounded-md bg-sidebar-accent/35">
               <TriggerDisclosure title={triggerCopy.messageDetails}>
                 <p className="whitespace-pre-wrap break-words text-meta text-muted-foreground">
                   {message.text}
@@ -1089,7 +1089,7 @@ function Reply({
         ) : !hasActivity ? (
           <span
             role="status"
-            className="mt-1 inline-flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-1 text-meta text-muted-foreground"
+            className="mt-1 inline-flex items-center gap-2 rounded-md bg-muted px-3 py-1 text-meta text-muted-foreground"
           >
             {text.working}
             <ThinkingDots />

@@ -375,7 +375,7 @@ function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
               <h4 className={hint}>{botCatalog.current}</h4>
               <ul
                 aria-label={botCatalog.current}
-                className="min-w-0 divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+                className="min-w-0 divide-y divide-sidebar-border rounded-md bg-muted/40"
               >
                 {assigned.map((account) => {
                   const label = botCatalog.providers[account.provider].label;
@@ -441,7 +441,7 @@ function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
               <h4 className={hint}>{text.incoming}</h4>
               <ul
                 aria-label={text.list}
-                className="min-w-0 divide-y divide-sidebar-border rounded-md border border-sidebar-border bg-card/50"
+                className="min-w-0 divide-y divide-sidebar-border rounded-md bg-muted/40"
               >
                 {connections.map((item) => {
                   const Icon =
@@ -527,7 +527,7 @@ function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
             </DropdownMenu>
           </header>
           <div className="grid min-w-0 gap-4 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-sidebar-border bg-card/50 p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 p-2.5">
               <p className={hint}>{connectionHint(current)}</p>
               {current.shared ||
               current.needsRepositoryAccess ||
@@ -574,7 +574,7 @@ function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
                 {problem || text.listError}
               </p>
             )}
-            <section className="min-w-0 rounded-md border border-sidebar-border">
+            <section className="min-w-0 rounded-md bg-muted/40">
               <button
                 type="button"
                 aria-expanded={showSetup}
@@ -819,7 +819,7 @@ function ConnectionWorkspace({ botId, onTriggers }: PanelProps) {
                           </Button>
                         )}
                         {!!currentReusable?.length && (
-                          <div className="grid gap-2 rounded-md border border-sidebar-border bg-card/50 p-3">
+                          <div className="grid gap-2 rounded-md bg-muted/40 p-3">
                             <p className="text-nested font-medium">
                               {text.reuseWebhook}
                             </p>

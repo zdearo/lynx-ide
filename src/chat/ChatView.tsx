@@ -6,7 +6,6 @@ import {
   StopIcon,
 } from "@phosphor-icons/react";
 
-import type { ToolActivity } from "@/bindings";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
@@ -14,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
+import { PermissionCard, ToolLine } from "./PermissionCard";
 import { useChatStore } from "./chat-store";
 import {
   chatRows,
@@ -95,7 +95,7 @@ function Item({ item, worktree }: { item: ChatRow; worktree: string }) {
   switch (item.kind) {
     case "user":
       return (
-        <div className="justify-self-end rounded-lg border border-hairline bg-card px-3 py-2 whitespace-pre-wrap">
+        <div className="justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
           <span className="sr-only">{copy.chat.you}: </span>
           {item.text}
         </div>
@@ -110,27 +110,7 @@ function Item({ item, worktree }: { item: ChatRow; worktree: string }) {
     case "turn":
       return <Turn {...item} />;
     case "permission":
-      return (
-        <div className="grid grid-cols-1 gap-2 rounded-lg border border-hairline bg-card p-3">
-          <h3 className="font-medium">{copy.chat.permissionTitle}</h3>
-          <ToolLine tool={item.tool} />
-          <Diffs tool={item.tool} />
-          <div className="flex flex-wrap gap-2">
-            {item.choices.map((choice) => (
-              <Button
-                key={choice.id}
-                size="sm"
-                variant={choice.kind === "allow_once" ? "default" : "outline"}
-                onClick={() =>
-                  useChatStore.getState().answer(worktree, item.id, choice.id)
-                }
-              >
-                {choice.name}
-              </Button>
-            ))}
-          </div>
-        </div>
-      );
+      return <PermissionCard worktree={worktree} item={item} />;
     case "error":
       return (
         <p role="alert" className="text-destructive">
@@ -209,40 +189,6 @@ function Live({ step }: { step?: StepItem }) {
       {latest}
     </p>
   );
-}
-
-function ToolLine({ tool }: { tool: ToolActivity }) {
-  return (
-    <p className="truncate font-mono text-nested text-muted-foreground">
-      {tool.title ?? tool.kind ?? copy.chat.tool}
-      {tool.status && ` · ${tool.status.replace("_", " ")}`}
-    </p>
-  );
-}
-
-/** What the person is about to allow. */
-function Diffs({ tool }: { tool: ToolActivity }) {
-  return tool.diffs.map((diff) => (
-    <div
-      key={diff.path}
-      tabIndex={0}
-      className="max-h-60 overflow-auto rounded-md border border-hairline font-mono text-nested"
-    >
-      <p className="border-b border-hairline px-2 py-1 break-all">
-        {diff.path}
-      </p>
-      {diff.oldText && (
-        <pre className="bg-diff-removed/10 px-2 py-1">
-          <span className="sr-only">{copy.chat.before}: </span>
-          {diff.oldText}
-        </pre>
-      )}
-      <pre className="bg-diff-added/10 px-2 py-1">
-        <span className="sr-only">{copy.chat.after}: </span>
-        {diff.newText}
-      </pre>
-    </div>
-  ));
 }
 
 function Composer({ worktree, busy }: { worktree: string; busy: boolean }) {

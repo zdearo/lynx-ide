@@ -1,3 +1,4 @@
+import { inboxCopy } from "@/ui-copy/inbox";
 import { shellCopy } from "@/ui-copy/shell";
 import { settingsCopy } from "@/ui-copy/settings";
 import { browserCopy } from "@/ui-copy/browser";
@@ -15,6 +16,7 @@ import { windowsCopy } from "@/ui-copy/windows";
 /** Every user-facing string lives under src/ui-copy, one file per area, so the interface can be translated later. */
 export const copy = {
   appName: "Lynx",
+  ...inboxCopy,
   ...shellCopy,
   ...settingsCopy,
   ...browserCopy,

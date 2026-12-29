@@ -14,7 +14,7 @@ export function SettingsFieldGroup({
       <h3 id={id} className="text-ui font-semibold">
         {title}
       </h3>
-      <div className="divide-y divide-hairline overflow-hidden rounded-lg border border-hairline bg-sidebar">
+      <div className="divide-y divide-hairline overflow-hidden rounded-lg bg-sidebar">
         {Children.map(children, (child) =>
           child ? <div className="min-w-0 px-3.5 py-3">{child}</div> : null,
         )}

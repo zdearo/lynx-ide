@@ -7,14 +7,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import { PlusIcon } from "@/components/icons/line-icons";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 
-import { FilterStrip, type SegmentOption } from "@/components/SegmentedControl";
+import { PulseIcon } from "@phosphor-icons/react";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { SidebarSearch } from "@/components/SidebarSearch";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -27,37 +21,21 @@ import { RemoteProjectTaskRow } from "@/remote/RemoteProjectRows";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
 import { remoteTaskMatches } from "@/remote/remote-project-state";
 import { copy } from "@/ui-copy";
-import { agentsByWorktree } from "@/workspace/projects/collapsed-summary";
+import type { ScopeId } from "@/workspace/projects/project-scopes";
+import { useWorkspaceScopes } from "@/workspace/projects/use-workspace-scopes";
 import {
   activeRepoIds,
   onlyActive,
-  type ProjectFilter,
   searchProjects,
 } from "@/workspace/projects/project-filter";
 import { useProjectFilterStore } from "@/workspace/projects/project-filter-store";
-import {
-  projectScopes,
-  type ScopeId,
-} from "@/workspace/projects/project-scopes";
-import { WorkspaceSwitcher } from "@/workspace/projects/WorkspaceSwitcher";
 import { ProjectTree } from "@/workspace/projects/ProjectTree";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
-import {
-  filterScopeForWindow,
-  filterWorktreesForWindow,
-  ownerOfRepo,
-  ownerOfWorktree,
-  windowContentFilter,
-} from "@/windows/window-ownership";
+import { ownerOfRepo, ownerOfWorktree } from "@/windows/window-ownership";
 import { useWindowStore } from "@/windows/window-store";
 import { MAIN_WINDOW_LABEL } from "@/windows/window-identity";
 
 const scrollPositions = new Map<ScopeId, number>();
-
-const FILTER_OPTIONS: readonly SegmentOption<ProjectFilter>[] = [
-  { value: "all", label: copy.sidebar.filterAll },
-  { value: "active", label: copy.sidebar.filterActive },
-];
 
 /** Moves focus between folder headers, repo headers and worktree rows with the arrow keys. */
 function moveFocus(event: KeyboardEvent<HTMLElement>) {
@@ -82,55 +60,14 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const selectedPath = useWorkspaceStore((state) => state.selectedWorktreePath);
   const selectWorktree = useWorkspaceStore((state) => state.selectWorktree);
   const askAddProject = useDialogStore((state) => state.askAddProject);
-  const sessions = useTerminalStore((state) => state.sessions);
-  const agents = useMemo(() => agentsByWorktree(sessions), [sessions]);
   const loaded = useWorkspaceStore((state) => state.loaded);
   const activeId = useWorkspaceStore((state) => state.activeWorkspaceId);
-  const switchWorkspace = useWorkspaceStore((state) => state.switchWorkspace);
-  const askFolderDialog = useDialogStore((state) => state.askFolderDialog);
   const windowLabel = useWindowStore((state) => state.label);
   const windows = useWindowStore((state) => state.windows);
-  const index = useMemo(() => projectScopes(folders, repos), [folders, repos]);
-  const windowFilter = useMemo(
-    () => windowContentFilter(windows, windowLabel),
-    [windows, windowLabel],
-  );
-  const visibleScopes = useMemo(() => {
-    if (windowFilter.workspaces === null) return index.scopes;
-    return index.scopes.flatMap((scope) => {
-      const filtered = filterScopeForWindow(scope, worktrees, windowFilter);
-      return filtered ? [filtered] : [];
-    });
-  }, [index, worktrees, windowFilter]);
+  const { active, visibleWorktrees, windowFilter, agents } =
+    useWorkspaceScopes();
   const tasks = useRemoteProjectState((state) => state.tasks);
-  const active =
-    visibleScopes.find((scope) => (scope.workspace?.id ?? null) === activeId) ??
-    visibleScopes[0];
-  const visibleWorktrees = useMemo(
-    () =>
-      active && windowFilter.worktrees !== null
-        ? filterWorktreesForWindow(active, worktrees, windowFilter)
-        : worktrees,
-    [active, worktrees, windowFilter],
-  );
-  const attention = useMemo(() => {
-    const result = new Set<ScopeId>();
-    for (const [repoId, id] of index.byRepo) {
-      if (
-        visibleWorktrees[repoId]?.some(
-          ({ path }) => agents.get(path)?.needingYou,
-        )
-      )
-        result.add(id);
-    }
-    return result;
-  }, [index, visibleWorktrees, agents]);
-  const options =
-    active && visibleScopes.includes(active)
-      ? visibleScopes
-      : active
-        ? [...visibleScopes, active]
-        : visibleScopes;
+  const sessions = useTerminalStore((state) => state.sessions);
   const filter = useProjectFilterStore((state) => state.filter);
   const shown = useMemo(
     () =>
@@ -148,6 +85,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
     id: activeId,
     text: "",
   });
+  if (search.id !== activeId) setSearch({ id: activeId, text: "" });
   const query = search.id === activeId ? search.text : "";
   const setQuery = (text: string) => setSearch({ id: activeId, text });
   const searched = useMemo(
@@ -230,60 +168,11 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
     [onNavigate, selectWorktree],
   );
 
-  function onSwitch(id: ScopeId) {
-    if (id === activeId) return;
-    const previous = useWorkspaceStore.getState().selectedWorktreePath;
-    setSearch({ id, text: "" });
-    useProjectFilterStore.getState().setFilter("all");
-    switchWorkspace(id);
-    if (previous !== useWorkspaceStore.getState().selectedWorktreePath) {
-      useBrowserStore.getState().setOpen(false);
-      useRightPanelStore.getState().expandSection(null);
-    }
-  }
-
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="mx-2 mb-1 flex h-12 shrink-0 items-center justify-between pr-1 pl-1.5">
-        {loaded && active ? (
-          <WorkspaceSwitcher
-            scopes={options}
-            active={active}
-            attention={attention}
-            onSwitch={onSwitch}
-          />
-        ) : (
-          <h2 className="text-ui font-semibold">{copy.sidebar.title}</h2>
-        )}
-        {loaded && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <TooltipIconButton
-                label={copy.workspaces.add}
-                className="shrink-0"
-              >
-                <PlusIcon />
-              </TooltipIconButton>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-40">
-              <DropdownMenuItem onSelect={() => askAddProject(true)}>
-                {copy.sidebar.addProject}
-              </DropdownMenuItem>
-              {activeId !== null && (
-                <DropdownMenuItem
-                  onSelect={() =>
-                    askFolderDialog({ mode: "create", parentId: activeId })
-                  }
-                >
-                  {copy.folders.newFolder}
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-      {!empty && (
-        <div className="flex flex-col items-start gap-2 px-2 pb-2">
+      <h2 className="sr-only">{copy.sidebar.title}</h2>
+      <div className="flex items-center gap-1 p-2">
+        <div className="min-w-0 flex-1">
           <SidebarSearch
             data-project-search
             value={query}
@@ -294,16 +183,31 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
               if (event.key === "Escape") setQuery("");
             }}
           />
-          <FilterStrip
-            label={copy.sidebar.filterLabel}
-            options={FILTER_OPTIONS}
-            value={filter}
-            onChange={(next) =>
-              useProjectFilterStore.getState().setFilter(next)
-            }
-          />
         </div>
-      )}
+        <TooltipIconButton
+          size="icon"
+          label={copy.sidebar.activeOnly}
+          aria-pressed={filter === "active"}
+          className="shrink-0 aria-pressed:bg-muted aria-pressed:text-live"
+          onClick={() =>
+            useProjectFilterStore
+              .getState()
+              .setFilter(filter === "active" ? "all" : "active")
+          }
+        >
+          <PulseIcon />
+        </TooltipIconButton>
+        {loaded && (
+          <TooltipIconButton
+            size="icon"
+            label={copy.sidebar.addProject}
+            className="shrink-0"
+            onClick={() => askAddProject(true)}
+          >
+            <PlusIcon />
+          </TooltipIconButton>
+        )}
+      </div>
 
       <ScrollArea ref={tree} className="min-h-0 flex-1">
         {empty ? (

@@ -31,6 +31,7 @@ function TeamTopBarBase({
     <>
       <TopStripContent slot="page">
         <TooltipIconButton
+          size="icon"
           label={copy.sidebar.toggle}
           shortcut={shortcutLabel("toggleSidebar")}
           className="min-[581px]:hidden"
@@ -41,7 +42,7 @@ function TeamTopBarBase({
         {branch && (
           <button
             type="button"
-            className="flex h-8 min-w-0 max-w-[min(42%,14rem)] shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-semibold hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className="flex h-7 min-w-0 max-w-[min(42%,14rem)] shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring group-has-[[role=tablist]]/strip:aria-[current=page]:bg-muted"
             title={copy.team.switchToTeam}
             aria-label={copy.team.switchToTeamFor(branch)}
             aria-current={current ? "page" : undefined}

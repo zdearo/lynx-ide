@@ -59,7 +59,7 @@ export function TerminalSettingsPreview({
         <h3 className="text-ui font-semibold">{text.title}</h3>
         <span className="text-meta text-muted-foreground">{text.sample}</span>
       </div>
-      <div className="min-w-0 overflow-hidden rounded-lg border border-hairline bg-sidebar">
+      <div className="min-w-0 overflow-hidden rounded-lg bg-sidebar">
         <div className="flex min-h-9 items-center justify-between gap-2 border-b border-hairline px-2.5 py-1.5 text-meta">
           <span className="flex items-center gap-2 whitespace-nowrap text-muted-foreground">
             <TerminalIcon aria-hidden className="size-3.5 shrink-0" />
@@ -67,7 +67,7 @@ export function TerminalSettingsPreview({
           </span>
           <span
             title={copy.settings.terminal.themes[terminal.colorScheme]}
-            className="truncate rounded-sm border border-hairline px-1.5 py-0.5"
+            className="truncate rounded-sm px-1.5 py-0.5 bg-muted/40"
           >
             {copy.settings.terminal.themes[terminal.colorScheme]}
           </span>

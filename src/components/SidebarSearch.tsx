@@ -21,8 +21,8 @@ export function SidebarSearch({
         {...props}
         type="search"
         className={cn(
-          "border-hairline bg-muted/35 pl-7 text-nested shadow-none focus-visible:bg-muted/60 dark:bg-muted/35 dark:focus-visible:bg-muted/60",
-          compact ? "h-7" : "h-[34px]",
+          "bg-muted/40 pl-7 text-nested shadow-none focus-visible:bg-muted/60 dark:bg-muted/35 dark:focus-visible:bg-muted/60",
+          compact ? "h-6" : "h-7",
         )}
       />
     </div>

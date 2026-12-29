@@ -48,7 +48,7 @@ export function ConnectionsSettings() {
                 className="h-auto min-h-14 w-full justify-start gap-3 bg-sidebar p-3 text-left font-normal"
                 onClick={() => setSelected(provider)}
               >
-                <span className="grid size-8 shrink-0 place-items-center rounded-md border border-sidebar-border bg-card">
+                <span className="grid size-8 shrink-0 place-items-center rounded-md bg-card">
                   <BotConnectorMark entry={provider} className="size-4" />
                 </span>
                 <span className="grid min-w-0 flex-1 gap-0.5">

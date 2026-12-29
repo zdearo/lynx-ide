@@ -262,7 +262,7 @@ function EmulatorAddDialogForWorktree({ worktree }: { worktree: string }) {
                   setError(null);
                 }}
                 className={cn(
-                  "flex w-full items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                  "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                   disabled
                     ? "cursor-not-allowed opacity-55"
                     : "cursor-pointer hover:bg-sidebar-accent",

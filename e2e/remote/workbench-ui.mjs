@@ -314,10 +314,11 @@ try {
 
   async function addRemote(action, host, field, input) {
     await sidebar()
-      .getByRole("button", { name: "Add to workspace", exact: true })
+      .getByRole("button", { name: "Add project", exact: true })
       .click();
-    await role("menuitem", "Add project").click();
-    await page.getByRole("button", { name: new RegExp(`^${action}`) }).click();
+    await role("button", "From a remote host").click();
+    if (action === "Clone on a remote host")
+      await role("button", "Clone").click();
     const dialog = role("dialog", action);
     await dialog.getByRole("combobox", { name: "SSH host" }).click();
     await role("option", host).click();

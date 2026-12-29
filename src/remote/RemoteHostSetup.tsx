@@ -175,7 +175,7 @@ export function RemoteHostSetup({
       <div className="grid gap-3" aria-busy={busy}>
         <div
           role="status"
-          className="flex min-w-0 items-center gap-2 rounded-md border border-hairline bg-muted/40 px-3 py-2 text-ui font-medium"
+          className="flex min-w-0 items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-ui font-medium"
         >
           {busy ? (
             <SpinnerIcon
@@ -205,12 +205,12 @@ export function RemoteHostSetup({
               ref={interactiveSlot}
               role="region"
               aria-label={copy.setup.installWithSudo}
-              className="h-36 min-w-0 overflow-hidden rounded-md border border-hairline bg-background p-2"
+              className="h-36 min-w-0 overflow-hidden rounded-md bg-muted p-2"
             />
           </div>
         )}
         {report && !interactive && (
-          <dl className="divide-y divide-hairline rounded-md border border-hairline px-3">
+          <dl className="divide-y divide-hairline rounded-md px-3 bg-muted/40">
             {report.manager && (
               <div className="flex items-center justify-between gap-2 py-2 text-ui">
                 <dt className="font-medium">{copy.setup.packageManager}</dt>
@@ -270,7 +270,7 @@ export function RemoteHostSetup({
               {manual ? copy.setup.manualCommand : copy.setup.manualOther}
             </p>
             {manual && (
-              <div className="flex min-w-0 flex-wrap items-start gap-2 rounded-md border border-hairline bg-muted/40 p-2">
+              <div className="flex min-w-0 flex-wrap items-start gap-2 rounded-md bg-muted/40 p-2">
                 <code className="min-w-0 flex-1 break-words text-meta">
                   {manual}
                 </code>

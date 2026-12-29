@@ -32,7 +32,7 @@ export function GeneratedPlot({
   const detail = hovered ?? focused ?? pinned;
 
   return (
-    <figure className="my-1 w-full max-w-xl overflow-hidden rounded-lg border border-border/70 bg-card">
+    <figure className="my-1 w-full max-w-xl overflow-hidden rounded-lg bg-card">
       <figcaption
         id={caption}
         className="border-b border-border/60 px-3 py-2.5 text-ui font-medium"

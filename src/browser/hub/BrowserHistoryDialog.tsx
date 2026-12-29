@@ -230,7 +230,7 @@ export function BrowserHistoryDialog({
           </DialogHeader>
 
           {temporary ? (
-            <div className="flex items-start gap-2 rounded-lg border border-hairline bg-muted/25 px-3 py-2.5">
+            <div className="flex items-start gap-2 rounded-lg bg-muted/40 px-3 py-2.5">
               <GlobeSimpleIcon
                 aria-hidden="true"
                 className="mt-0.5 size-4 shrink-0 text-muted-foreground"
@@ -280,7 +280,7 @@ export function BrowserHistoryDialog({
                 </div>
               )}
 
-              <div className="max-h-[min(24rem,55vh)] min-h-32 overflow-y-auto rounded-lg border border-hairline">
+              <div className="max-h-[min(24rem,55vh)] min-h-32 overflow-y-auto rounded-lg bg-muted/40">
                 {loading ? (
                   <p
                     role="status"

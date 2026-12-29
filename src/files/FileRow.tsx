@@ -123,7 +123,7 @@ export function FileRow({
       }}
       style={{ paddingLeft: BASE_PADDING_PX + row.depth * INDENT_PX }}
       className={cn(
-        "group/file relative flex h-6 cursor-default items-center gap-1 rounded-md pr-1 text-ui outline-none",
+        "group/file relative flex h-7 cursor-default items-center gap-1 rounded-md pr-1 text-ui outline-none",
         "focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset",
         selected
           ? "bg-sidebar-accent text-sidebar-accent-foreground"
@@ -180,7 +180,7 @@ export function FileRow({
             <TooltipIconButton
               label={copy.files.actions(row.name)}
               tabIndex={-1}
-              className="size-5"
+              className="size-6"
               onClick={(event) => event.stopPropagation()}
             >
               <DotsThreeIcon />

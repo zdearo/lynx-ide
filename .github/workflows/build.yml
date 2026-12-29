@@ -1,6 +1,6 @@
 name: Build
 
-# `verify` checks the frontend and the backend and runs the Rust tests: the terminal code has
+# `frontend` and `rust` check both sides and run the Rust tests: the terminal code has
 # Windows-only paths that nothing else here compiles. It runs on every pull request, which is where
 # changes reach main (main accepts no direct pushes). A push to main runs it again only to save the
 # Rust cache: a pull request can read main's caches, never another pull request's. `package`
@@ -31,18 +31,48 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
-    name: Verify
-    # A tag is already verified. A push to main runs it to save the cache pull requests start from.
+  # A tag is already verified. A push to main runs these to save the cache pull requests start from.
+  # The frontend does not depend on the platform, so only Linux checks it.
+  frontend:
+    name: Frontend
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
+      - name: Check the frontend
+        run: bun run check
+
+  # Clippy and the tests share no build output, so each gets its own runner.
+  rust:
+    name: Rust ${{ matrix.task }} (${{ matrix.name }})
+    needs: changes
+    if: (github.event_name != 'push' || github.ref == 'refs/heads/main') && needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [Linux, Windows]
+        task: [check, test]
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     env:
       # Test binaries do not need debug info; on Windows, linking the PDB is most of the time.
+      # The test profile in Cargo.toml sets its own, so the dev variable alone does not reach it.
       CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Linux libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
@@ -57,60 +87,19 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: verify
+          key: verify-${{ matrix.task }}
           cache-on-failure: true
           # Pull request caches only fill the 10 GB quota and push main's out.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - run: bun install --frozen-lockfile
-
-      # The frontend does not depend on the platform, so only Linux checks it.
-      - name: Check the frontend
-        run: bun run check
-
-      - name: Check the backend
-        run: bun run rust:check
-
-      # A step's result on Windows is its last command's, so a failed check could hide behind
-      # a passing test run. The test step still runs after a failed check, to show both.
-      - name: Test the backend
-        if: always()
-        run: bun run rust:test
-
-  verify-windows:
-    name: Verify Windows
-    needs: changes
-    # Only the Rust code can fail on Windows alone, so only a change to it runs this job.
-    if: (github.event_name != 'push' || github.ref == 'refs/heads/main') && needs.changes.outputs.rust == 'true'
-    runs-on: windows-latest
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: oven-sh/setup-bun@v2
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          key: verify
-          cache-on-failure: true
-          # Pull request caches only fill the 10 GB quota and push main's out.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - run: bun install --frozen-lockfile
-
-      - name: Check the backend
-        run: bun run rust:check
-
-      - name: Test the backend
-        if: always()
-        run: bun run rust:test
+      # The package scripts need no dependencies, so there is no `bun install`.
+      - name: Run the backend ${{ matrix.task }}
+        run: bun run rust:${{ matrix.task }}
 
   remote-server:
     name: Lynx Server ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -294,8 +283,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           rust=true
-          # A pull request that leaves the Rust code, its toolchain and CI alone cannot break the Windows Rust checks.
-          if [ "$EVENT" = pull_request ] && ! git diff --name-only "$BASE" "$GITHUB_SHA" -- src-tauri rust-toolchain.toml .github | grep -q .; then
+          # A pull request that leaves these alone cannot break the Rust jobs. Besides the crates, they
+          # are what the Rust code and its tests read: the guides, the bindings, two other files.
+          if [ "$EVENT" = pull_request ] && ! git diff --name-only "$BASE" "$GITHUB_SHA" -- \
+              src-tauri rust-toolchain.toml .github package.json scripts/build-lynx-server.sh \
+              docs src/bindings.ts src/bots/generated-ui e2e/remote | grep -q .; then
             rust=false
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"

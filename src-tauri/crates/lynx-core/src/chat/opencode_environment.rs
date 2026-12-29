@@ -10,7 +10,8 @@ pub const VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
 /// What the context file tells the agent.
 pub const LYNX_CONTEXT: &str = "You are running inside Lynx.\n\
 When you delegate work to a subagent or worker, always use Lynx workers: load the `lynx` skill \
-and start them with its tools. Never delegate any other way.\n";
+and start them with its tools. Never delegate any other way.\n\
+Answer in the language the person writes in.\n";
 
 #[derive(Debug, thiserror::Error)]
 #[error("{VARIABLE} is set in your environment but is not a JSON object")]

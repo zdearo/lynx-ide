@@ -5,9 +5,11 @@ import {
   commands,
   events,
   type ChatAgent,
-  type ChatChoice,
+  type ChatMode,
   type ModelOption,
+  type PromptImage,
 } from "@/bindings";
+import { useConfigStore } from "@/config/config-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
@@ -18,7 +20,8 @@ import {
   restored,
   type Transcript,
 } from "./chat-transcript";
-import { resolveChoice } from "./chat-models";
+import { announce, type Attention } from "./chat-attention";
+import { resolveChoice, type ModelChoice } from "./chat-models";
 
 /** A conversation the user started. It runs in one worktree. */
 export interface Chat {
@@ -34,6 +37,17 @@ export const CHAT_AGENTS = ["opencode", "claude", "codex"] as const;
 
 export const toChatAgent = (name: string): ChatAgent =>
   CHAT_AGENTS.find((agent) => agent === name) ?? "opencode";
+
+export interface Message {
+  text: string;
+  images: PromptImage[];
+}
+
+/** The mode a conversation starts with: the YOLO setting of the terminals. */
+export const defaultMode = (): ChatMode =>
+  useConfigStore.getState().snapshot?.config.agents.launchMode === "manual"
+    ? "ask"
+    : "all";
 
 /** What the composer's picks hang on before the first message makes the conversation. */
 const draftKey = (worktree: string) => `draft:${worktree}`;
@@ -61,15 +75,28 @@ interface ChatState {
   /** Who answers in each conversation; OpenCode until the user picks. */
   agents: Record<string, ChatAgent | undefined>;
   choose: (key: string, agent: ChatAgent) => void;
-  choices: Record<string, ChatChoice | undefined>;
-  pick: (key: string, choice: ChatChoice) => void;
+  choices: Record<string, ModelChoice | undefined>;
+  pick: (key: string, choice: ModelChoice) => void;
   /** What each agent offers, read once. */
   models: Partial<Record<ChatAgent, ModelOption[]>>;
   loadModels: (agent: ChatAgent) => Promise<ModelOption[]>;
   /** The last pick of each agent, which a new conversation starts with. */
-  last: Partial<Record<ChatAgent, ChatChoice>>;
-  send: (worktree: string, text: string) => Promise<void>;
+  last: Partial<Record<ChatAgent, ModelChoice>>;
+  /** How much each conversation may do without asking, when not the default. */
+  modes: Record<string, ChatMode | undefined>;
+  setMode: (key: string, mode: ChatMode) => void;
+  /** Conversations that finished while not on screen. */
+  unseen: Record<string, boolean | undefined>;
+  send: (
+    worktree: string,
+    text: string,
+    images?: PromptImage[],
+  ) => Promise<void>;
+  /** Messages waiting for the turn to end, per conversation. */
+  queue: Record<string, Message[] | undefined>;
+  unqueue: (id: string, index: number) => void;
   answer: (id: string, permission: number, choice: string) => void;
+  reply: (id: string, question: number, answers: string[][]) => void;
   stop: (id: string) => void;
 }
 
@@ -110,10 +137,87 @@ export const useChatStore = create<ChatState>((set, get) => {
   const report = (title: string) => (error: unknown) =>
     toast.error(title, { description: errorMessage(error) });
 
-  const listen = () =>
-    (listening ??= events.chatSessionEvent.listen(({ payload }) => {
-      update(payload.session, (state) => applyEvent(state, payload.event));
+  const setQueue = (id: string, next: (waiting: Message[]) => Message[]) =>
+    set(({ queue }) => ({
+      queue: { ...queue, [id]: next(queue[id] ?? []) },
     }));
+
+  /** Sends to a conversation that exists, or queues it while the agent works. */
+  const deliver = async (session: string, message: Message) => {
+    const { text, images } = message;
+    const chat = get().chats.find((entry) => entry.id === session);
+    if (!chat) return;
+    if (get().transcripts[session]?.busy) {
+      setQueue(session, (waiting) => [...waiting, message]);
+      return;
+    }
+    update(session, ({ items }) => ({
+      items: [
+        ...items,
+        { kind: "user", text, ...(images.length > 0 && { images }) },
+        { kind: "turn", startedAt: Date.now() },
+      ],
+      busy: true,
+    }));
+    try {
+      await listen();
+      const agent = get().agents[session] ?? "opencode";
+      const picked = resolveChoice(
+        await get().loadModels(agent),
+        get().choices[session] ?? get().last[agent],
+      );
+      const mode = get().modes[session] ?? defaultMode();
+      const choice = { ...picked, mode };
+      // Kept, so a pick made elsewhere does not change this conversation.
+      set(({ choices, modes }) => ({
+        choices: { ...choices, [session]: choice },
+        modes: { ...modes, [session]: mode },
+      }));
+      await unwrap(
+        commands.chatSend(session, chat.worktree, agent, choice, text, images),
+      );
+    } catch (error) {
+      update(session, (state) =>
+        applyEvent(state, { type: "failed", message: errorMessage(error) }),
+      );
+      report(copy.chat.sendFailed)(error);
+    }
+  };
+
+  /** Says what a conversation needs of the person, unless it is in front of them. */
+  const attention = (id: string, next: Attention) => {
+    const chat = get().chats.find((entry) => entry.id === id);
+    if (!chat) return;
+    const { current, terminal, agents } = get();
+    const shown = announce(chat, agents[id] ?? "opencode", next, {
+      current: current[chat.worktree] === id && !terminal[chat.worktree],
+    });
+    if (next === "done" && !shown)
+      set(({ unseen }) => ({ unseen: { ...unseen, [id]: true } }));
+  };
+
+  const listen = () =>
+    (listening ??= Promise.all([
+      events.chatSessionEvent.listen(({ payload }) => {
+        const { session, event } = payload;
+        update(session, (state) => applyEvent(state, event));
+        const [next, ...rest] = get().queue[session] ?? [];
+        if (event.type === "turnEnded" && next !== undefined) {
+          setQueue(session, () => rest);
+          void deliver(session, next);
+        } else if (event.type === "permission" || event.type === "question") {
+          attention(session, "needsYou");
+        } else if (
+          event.type === "failed" ||
+          (event.type === "turnEnded" && event.stopReason !== "cancelled")
+        ) {
+          attention(session, "done");
+        }
+      }),
+      events.chatReport.listen(({ payload }) => {
+        void deliver(payload.session, { text: payload.text, images: [] });
+      }),
+    ]));
 
   return {
     chats: [],
@@ -125,7 +229,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     async load() {
       await listen();
       const records = await unwrap(commands.chatList());
-      set(({ chats, agents, choices, transcripts }) => {
+      set(({ chats, agents, choices, modes, transcripts }) => {
         const saved = records.filter(
           (record) => !chats.some((chat) => chat.id === record.id),
         );
@@ -146,8 +250,12 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...agents,
           },
           choices: {
-            ...byId(({ model, effort }) => ({ model, effort })),
+            ...byId(({ model, effort, mode }) => ({ model, effort, mode })),
             ...choices,
+          },
+          modes: {
+            ...byId(({ mode }) => mode ?? undefined),
+            ...modes,
           },
           transcripts: {
             ...byId((record) => restored(record.items)),
@@ -158,7 +266,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     open({ id, worktree }) {
-      set(({ current, terminal }) => ({
+      set(({ current, terminal, unseen }) => ({
+        unseen: { ...unseen, [id]: false },
         current: { ...current, [worktree]: id },
         terminal: { ...terminal, [worktree]: undefined },
       }));
@@ -234,9 +343,19 @@ export const useChatStore = create<ChatState>((set, get) => {
       return known ? Promise.resolve(known) : reading[agent];
     },
 
-    async send(worktree, text) {
+    queue: {},
+    modes: {},
+    unseen: {},
+    setMode(key, mode) {
+      set(({ modes }) => ({ modes: { ...modes, [key]: mode } }));
+    },
+    unqueue(id, index) {
+      setQueue(id, (waiting) => waiting.filter((_, at) => at !== index));
+    },
+
+    async send(worktree, text, images = []) {
       // Listening before the first send, so no piece of its answer is missed.
-      const listened = listen();
+      await listen();
       let id = get().current[worktree];
       if (!id) {
         const draft = draftKey(worktree);
@@ -244,44 +363,18 @@ export const useChatStore = create<ChatState>((set, get) => {
         const chat: Chat = {
           id,
           worktree,
-          title: text.split("\n")[0],
+          title: text.split("\n")[0] || copy.chat.imageTitle,
           startedAt: Math.floor(Date.now() / 1000),
         };
-        set(({ chats, current, agents, choices }) => ({
+        set(({ chats, current, agents, choices, modes }) => ({
           chats: [...chats, chat],
           current: { ...current, [worktree]: chat.id },
           agents: { ...agents, [chat.id]: agents[draft] },
           choices: { ...choices, [chat.id]: choices[draft] },
+          modes: { ...modes, [chat.id]: modes[draft] },
         }));
       }
-      const session = id;
-      if (get().transcripts[session]?.busy) return;
-      update(session, ({ items }) => ({
-        items: [
-          ...items,
-          { kind: "user", text },
-          { kind: "turn", startedAt: Date.now() },
-        ],
-        busy: true,
-      }));
-      try {
-        await listened;
-        const agent = get().agents[session] ?? "opencode";
-        const choice = resolveChoice(
-          await get().loadModels(agent),
-          get().choices[session] ?? get().last[agent],
-        );
-        // Kept, so a pick made elsewhere does not change this conversation.
-        set(({ choices }) => ({
-          choices: { ...choices, [session]: choice },
-        }));
-        await unwrap(commands.chatSend(session, worktree, agent, choice, text));
-      } catch (error) {
-        update(session, (state) =>
-          applyEvent(state, { type: "failed", message: errorMessage(error) }),
-        );
-        report(copy.chat.sendFailed)(error);
-      }
+      await deliver(id, { text, images });
     },
 
     answer(id, permission, choice) {
@@ -291,6 +384,19 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...state,
             items: state.items.filter(
               (item) => item.kind !== "permission" || item.id !== permission,
+            ),
+          })),
+        )
+        .catch(report(copy.chat.answerFailed));
+    },
+
+    reply(id, question, answers) {
+      unwrap(commands.chatReply(id, question, answers))
+        .then(() =>
+          update(id, (state) => ({
+            ...state,
+            items: state.items.filter(
+              (item) => item.kind !== "question" || item.id !== question,
             ),
           })),
         )

@@ -177,7 +177,7 @@ fn real_opencode_cancels_a_running_command() {
     let mut command = std::process::Command::new("opencode");
     command
         .arg("acp")
-        .env(VARIABLE, config_content(None, &context).unwrap());
+        .env(VARIABLE, config_content(None, &context, None).unwrap());
     let (sent, events) = channel();
     let session = ChatSession::start(
         command,

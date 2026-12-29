@@ -1,6 +1,6 @@
 ---
 title: Chat
-description: Talk to Claude Code, Codex or OpenCode about a worktree without a terminal, approving each action that asks for permission.
+description: Talk to Claude Code, Codex or OpenCode about a worktree, without a terminal, with Lynx's workers, browser and emulator.
 order: 3
 icon: bot
 ---
@@ -38,18 +38,25 @@ In the top strip, **Browser** and **Emulator** open what belongs to the current 
 - Left of the send button is the answer's speed (**tok/s**), estimated from the text as it arrives, leaving out the pauses for tools and permissions.
 - The message box grows with what you type, up to a limit; past it, it scrolls.
 - **Enter** sends and **Shift+Enter** breaks the line.
+- The picker beside the model says what the agent may do: **Full access** (never asks), **Ask first** or **Plan** (reads and proposes, changes nothing). The default comes from **Launch mode** in Settings → Agents & Team → Agents: YOLO starts with Full access and Manual with Ask first.
+- When the agent asks a question (Claude Code and Codex), pick options or write your own answer and click **Answer**.
+- What you send while it works waits above the box and goes when the answer ends.
+- **@** finds a file of the worktree and puts its path in the message. Paste up to 4 images (PNG, JPEG, WebP or GIF, up to 5 MB each).
+- A conversation that finished or needs you is marked in the sidebar and the Inbox, and notifies you when the window is in the background.
 - When the agent asks for permission, the request shows in the conversation, with what an edit removes and adds.
 - Each answer starts with a **Worked for** line, with the time and the number of steps. While the agent works, it shows the thought or tool of the moment. Click the arrow to see every step and thought.
 - The stop button cancels the answer in progress.
 - **New session** opens another conversation; the previous one stays in the list.
 
-Whether permissions are asked at all is decided by the agent's own configuration.
+## Workers, browser and emulator
+
+The chat's agent uses Lynx's tools as a terminal does. When it delegates, the conversation joins the worktree's Team as an orchestrator, and each worker's report reaches it as a message.
 
 ## What Lynx changes
 
-For the chat process only, Lynx turns off the agent's native subagents (in Claude Code, its multiple-choice questions too) and adds an instruction to delegate through Lynx workers. Your configuration files are not edited.
+In the chat's process only, Lynx turns off the agent's native subagents and adds an instruction to delegate through Lynx workers. Your configuration files are not changed.
 
 ## Current limits
 
-- Chat cannot start Lynx workers yet.
-- There are no SSH hosts and no Codex.
+- No SSH hosts.
+- OpenCode asks no multiple-choice questions in the chat.

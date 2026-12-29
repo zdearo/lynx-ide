@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::ChatMode;
 use serde_json::{Map, Value, json};
 
 pub const VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
@@ -16,7 +17,11 @@ and start them with its tools. Never delegate any other way.\n";
 pub struct InvalidConfig;
 
 /// Adds Lynx's settings to what the user already has in the variable.
-pub fn config_content(existing: Option<&str>, context: &Path) -> Result<String, InvalidConfig> {
+pub fn config_content(
+    existing: Option<&str>,
+    context: &Path,
+    mode: Option<ChatMode>,
+) -> Result<String, InvalidConfig> {
     let mut config = match existing.map(str::trim).filter(|text| !text.is_empty()) {
         Some(text) => {
             serde_json::from_str::<Map<String, Value>>(text).map_err(|_| InvalidConfig)?
@@ -30,6 +35,22 @@ pub fn config_content(existing: Option<&str>, context: &Path) -> Result<String, 
         Some(all) => Map::from_iter([("*".to_owned(), all)]),
         None => Map::new(),
     };
+    // Over what the user set: the mode of the conversation is their latest word.
+    let rules: &[(&str, &str)] = match mode {
+        Some(ChatMode::All) => &[
+            ("*", "allow"),
+            ("edit", "allow"),
+            ("bash", "allow"),
+            ("webfetch", "allow"),
+            ("external_directory", "allow"),
+        ],
+        Some(ChatMode::Ask) => &[("edit", "ask"), ("bash", "ask"), ("webfetch", "ask")],
+        Some(ChatMode::Plan) => &[("edit", "deny"), ("bash", "ask")],
+        None => &[],
+    };
+    for (tool, rule) in rules {
+        permission.insert((*tool).to_owned(), json!(rule));
+    }
     // Native subagents hang the turn over ACP, and delegation belongs to Lynx workers.
     permission.insert("task".to_owned(), json!("deny"));
     config.insert("permission".to_owned(), Value::Object(permission));
@@ -49,7 +70,8 @@ mod tests {
     use super::*;
 
     fn parsed(existing: Option<&str>) -> Value {
-        serde_json::from_str(&config_content(existing, Path::new("lynx.md")).unwrap()).unwrap()
+        serde_json::from_str(&config_content(existing, Path::new("lynx.md"), None).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -75,6 +97,6 @@ mod tests {
 
     #[test]
     fn refuses_to_overwrite_what_it_cannot_read() {
-        assert!(config_content(Some("{ // jsonc"), Path::new("lynx.md")).is_err());
+        assert!(config_content(Some("{ // jsonc"), Path::new("lynx.md"), None).is_err());
     }
 }

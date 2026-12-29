@@ -103,13 +103,13 @@ pub struct WorktreesConfig {
     pub directory: Option<String>,
 }
 
-/// How every agent starts from a new terminal: `Manual` keeps its permission prompts, and `Yolo`
-/// adds each agent's own flag that skips them.
+/// How every agent starts, in a new terminal or a new conversation: `Manual` keeps its permission
+/// prompts, and `Yolo` adds each agent's own flag that skips them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum LaunchMode {
-    #[default]
     Manual,
+    #[default]
     Yolo,
 }
 
@@ -861,7 +861,7 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("terminal.colorScheme", r#""nord""#, r#""neon""#),
     ("terminal.textColorScheme", r#""dracula""#, r#""red""#),
     ("worktrees.directory", r#""~/trees""#, r#""relative/path""#),
-    ("agents.launchMode", r#""yolo""#, r#""fast""#),
+    ("agents.launchMode", r#""manual""#, r#""fast""#),
     (
         "agents.launchArguments",
         r#"{"claude":"--model opus"}"#,
@@ -1187,18 +1187,18 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_launch_mode_and_manual_is_the_default() {
-        assert_eq!(parse(json!({})).0.agents.launch_mode, LaunchMode::Manual);
-        let (config, issues) = parse(json!({ "agents": { "launchMode": "yolo" } }));
+    fn reads_the_launch_mode_and_yolo_is_the_default() {
+        assert_eq!(parse(json!({})).0.agents.launch_mode, LaunchMode::Yolo);
+        let (config, issues) = parse(json!({ "agents": { "launchMode": "manual" } }));
         assert!(issues.is_empty());
-        assert_eq!(config.agents.launch_mode, LaunchMode::Yolo);
+        assert_eq!(config.agents.launch_mode, LaunchMode::Manual);
     }
 
     #[test]
-    fn an_unknown_launch_mode_is_reported_and_manual_is_used() {
+    fn an_unknown_launch_mode_is_reported_and_the_default_is_used() {
         let (config, issues) = parse(json!({ "agents": { "launchMode": "fast" } }));
         assert_eq!(keys(&issues), ["agents.launchMode"]);
-        assert_eq!(config.agents.launch_mode, LaunchMode::Manual);
+        assert_eq!(config.agents.launch_mode, LaunchMode::Yolo);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Chat conversations: a row per conversation, per message and per part of an answer.
 
+use lynx_core::chat::{ChatMode, PromptImage};
 use std::collections::HashMap;
 
 use lynx_core::chat::ToolActivity;
@@ -19,6 +20,7 @@ pub struct ChatRecord {
     pub started_at: u32,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub mode: Option<ChatMode>,
     pub items: String,
 }
 
@@ -29,7 +31,10 @@ pub struct NewChatMessage<'a> {
     pub agent: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub mode: Option<ChatMode>,
     pub text: &'a str,
+    /// shortcut: kept inline and loaded with every conversation; files would be the next step.
+    pub images: &'a [PromptImage],
     /// Milliseconds.
     pub at: i64,
 }
@@ -62,11 +67,19 @@ impl AppDatabase {
     pub fn add_chat_message(&self, message: &NewChatMessage) -> Result<(), DatabaseError> {
         let mut connection = self.lock();
         let transaction = connection.transaction()?;
+        let mode = message
+            .mode
+            .and_then(|mode| serde_json::to_value(mode).ok())
+            .and_then(|value| value.as_str().map(str::to_owned));
+        let mut said = json!({ "kind": "user", "text": message.text });
+        if !message.images.is_empty() {
+            said["images"] = serde_json::to_value(message.images).unwrap_or_default();
+        }
         transaction.execute(
-            "INSERT INTO chats (id, worktree, agent, title, started_at, model, effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO chats (id, worktree, agent, title, started_at, model, effort, mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, model = excluded.model,
-                 effort = excluded.effort",
+                 effort = excluded.effort, mode = excluded.mode",
             params![
                 message.chat,
                 message.worktree,
@@ -74,17 +87,15 @@ impl AppDatabase {
                 message.text.lines().next().unwrap_or_default(),
                 message.at / 1000,
                 message.model,
-                message.effort
+                message.effort,
+                mode
             ],
         )?;
         let add = "INSERT INTO chat_messages (chat_id, role, created_at) VALUES (?1, ?2, ?3)";
         transaction.execute(add, params![message.chat, "user", message.at])?;
         transaction.execute(
             "INSERT INTO chat_parts (message_id, ordinal, kind, data) VALUES (?1, 0, 'user', ?2)",
-            params![
-                transaction.last_insert_rowid(),
-                json!({ "kind": "user", "text": message.text }).to_string()
-            ],
+            params![transaction.last_insert_rowid(), said.to_string()],
         )?;
         transaction.execute(add, params![message.chat, "assistant", message.at])?;
         transaction.commit()?;
@@ -170,7 +181,7 @@ impl AppDatabase {
             }
         }
         let mut statement = connection.prepare(
-            "SELECT id, worktree, agent, title, started_at, model, effort
+            "SELECT id, worktree, agent, title, started_at, model, effort, mode
              FROM chats ORDER BY started_at, rowid",
         )?;
         let chats = statement.query_map([], |row| {
@@ -184,6 +195,9 @@ impl AppDatabase {
                 started_at: row.get(4)?,
                 model: row.get(5)?,
                 effort: row.get(6)?,
+                mode: row
+                    .get::<_, Option<String>>(7)?
+                    .and_then(|name| serde_json::from_value(Value::from(name)).ok()),
                 items,
             })
         })?;

@@ -4,14 +4,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use lynx_core::chat::{
-    ChatError, ChatEvent, ChatSession, ClaudeSession, CodexSession, claude_session,
-    opencode_environment,
+    ChatError, ChatEvent, ChatMode, ChatSession, ClaudeSession, CodexSession, Prompt,
+    claude_session, opencode_environment,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
+
+use super::chat_tools::ChatTools;
 
 /// What a terminal session of Lynx carries. A chat must not act as the one Lynx was started from.
 const SESSION_VARIABLES: [&str; 4] = [
@@ -46,6 +48,7 @@ impl ChatAgent {
 pub struct ChatChoice {
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub mode: Option<ChatMode>,
 }
 
 enum Session {
@@ -60,21 +63,31 @@ impl Session {
         match self {
             Self::Acp(session) => {
                 session.configure("model", choice.model.as_deref())?;
-                session.configure("effort", choice.effort.as_deref())
+                session.configure("effort", choice.effort.as_deref())?;
+                // Its planning agent, where it has one; the permissions are set when it starts.
+                let agent = choice.mode.map(|mode| match mode {
+                    ChatMode::Plan => "plan",
+                    ChatMode::Ask | ChatMode::All => "build",
+                });
+                session.configure("mode", agent)
             }
             Self::Claude(_) => Ok(()),
             Self::Codex(session) => {
-                session.configure(choice.model.as_deref(), choice.effort.as_deref());
+                session.configure(
+                    choice.model.as_deref(),
+                    choice.effort.as_deref(),
+                    choice.mode,
+                );
                 Ok(())
             }
         }
     }
 
-    fn prompt(&self, text: String) -> Result<(), ChatError> {
+    fn prompt(&self, prompt: Prompt) -> Result<(), ChatError> {
         match self {
-            Self::Acp(session) => session.prompt(text),
-            Self::Claude(session) => session.prompt(text),
-            Self::Codex(session) => session.prompt(text),
+            Self::Acp(session) => session.prompt(prompt),
+            Self::Claude(session) => session.prompt(prompt),
+            Self::Codex(session) => session.prompt(prompt),
         }
     }
 
@@ -94,6 +107,15 @@ impl Session {
         }
     }
 
+    fn reply(&self, question: u32, answers: Vec<Vec<String>>) -> Result<(), ChatError> {
+        match self {
+            // ACP has no questions, so there is none to answer.
+            Self::Acp(_) => Err(ChatError::UnknownPermission),
+            Self::Claude(session) => session.reply(question, answers),
+            Self::Codex(session) => session.reply(question, answers),
+        }
+    }
+
     fn answer(&self, permission: u32, choice: String) -> Result<(), ChatError> {
         match self {
             Self::Acp(session) => session.answer(permission, choice),
@@ -107,6 +129,7 @@ type Sink = Arc<dyn Fn(&str, ChatEvent) + Send + Sync>;
 
 struct Conversation {
     agent: ChatAgent,
+    worktree: String,
     choice: ChatChoice,
     session: Session,
     /// Set before the session is dropped, so its last events do not reach the next one.
@@ -119,6 +142,8 @@ pub struct ChatSessions {
     home: PathBuf,
     sink: Sink,
     slots: Mutex<HashMap<String, Slot>>,
+    /// Absent in tests: the agent then runs without the Lynx tools.
+    tools: OnceLock<Arc<ChatTools>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,7 +162,20 @@ impl ChatSessions {
             home,
             sink: Arc::new(sink),
             slots: Mutex::default(),
+            tools: OnceLock::new(),
         }
+    }
+
+    pub fn connect(&self, tools: Arc<ChatTools>) {
+        let _ = self.tools.set(tools);
+    }
+
+    /// The worktree and agent of a running conversation.
+    pub fn origin(&self, id: &str) -> Option<(String, ChatAgent)> {
+        let slot = lock(&self.slots).get(id).cloned()?;
+        lock(&slot)
+            .as_ref()
+            .map(|current| (current.worktree.clone(), current.agent))
     }
 
     /// Sends `text` to the session's agent, starting it in `worktree` first if it is not running.
@@ -149,33 +187,38 @@ impl ChatSessions {
         agent: ChatAgent,
         choice: ChatChoice,
         resume: Option<&str>,
-        text: String,
+        prompt: impl Into<Prompt>,
     ) -> Result<(), ChatStartError> {
+        let prompt = prompt.into();
         match agent {
             ChatAgent::Opencode => {
-                let context = self.context_file()?;
+                let context = self.context_file(&self.context())?;
                 let existing = std::env::var(opencode_environment::VARIABLE).ok();
-                let config = opencode_environment::config_content(existing.as_deref(), &context)?;
+                let config = opencode_environment::config_content(
+                    existing.as_deref(),
+                    &context,
+                    choice.mode,
+                )?;
                 // shortcut: an npm-installed `opencode.cmd` is not found on Windows.
                 let mut command = program("opencode");
                 command
                     .arg("acp")
                     .env(opencode_environment::VARIABLE, &config);
-                self.send_with(session, worktree, agent, choice, resume, text, command)
+                self.send_with(session, worktree, agent, choice, resume, prompt, command)
             }
             ChatAgent::Codex => {
                 // shortcut: an npm-installed `codex.cmd` is not found on Windows.
                 let mut command = program("codex");
                 command.arg("app-server");
-                self.send_with(session, worktree, agent, choice, resume, text, command)
+                self.send_with(session, worktree, agent, choice, resume, prompt, command)
             }
             ChatAgent::Claude => {
                 let mut command = program("claude");
                 command
                     .args(claude_session::PROTOCOL_ARGUMENTS)
-                    // Delegating is Lynx's job, and there is no screen for the agent's questions yet.
-                    .args(["--disallowedTools", "Task,Agent,AskUserQuestion"])
-                    .args(["--append-system-prompt", opencode_environment::LYNX_CONTEXT])
+                    // Delegating is Lynx's job.
+                    .args(["--disallowedTools", "Task,Agent"])
+                    .args(["--append-system-prompt", &self.context()])
                     .env_remove("CLAUDECODE");
                 if let Some(model) = &choice.model {
                     command.arg(format!("--model={model}"));
@@ -183,7 +226,15 @@ impl ChatSessions {
                 if let Some(effort) = &choice.effort {
                     command.arg(format!("--effort={effort}"));
                 }
-                self.send_with(session, worktree, agent, choice, resume, text, command)
+                if let Some(mode) = choice.mode {
+                    let mode = match mode {
+                        ChatMode::Plan => "plan",
+                        ChatMode::Ask => "default",
+                        ChatMode::All => "bypassPermissions",
+                    };
+                    command.arg(format!("--permission-mode={mode}"));
+                }
+                self.send_with(session, worktree, agent, choice, resume, prompt, command)
             }
         }
     }
@@ -196,7 +247,7 @@ impl ChatSessions {
         agent: ChatAgent,
         choice: ChatChoice,
         resume: Option<&str>,
-        text: String,
+        prompt: Prompt,
         mut command: Command,
     ) -> Result<(), ChatStartError> {
         let slot = self.slot(id);
@@ -206,20 +257,22 @@ impl ChatSessions {
         }
         // The agent's own id of the conversation, for when a new process has to take it up.
         let mut resume = resume.map(str::to_owned);
-        // Claude takes model and effort only at start: a new pick resumes the same conversation.
-        if let Some(Conversation {
-            session: Session::Claude(session),
-            choice: current,
-            ..
-        }) = conversation.as_ref()
-            && *current != choice
+        // Claude takes its picks only at start, and OpenCode its permissions: a new pick resumes the
+        // same conversation in another process.
+        if let Some(current) = conversation.as_ref()
+            && match current.agent {
+                ChatAgent::Claude => current.choice != choice,
+                ChatAgent::Opencode => current.choice.mode != choice.mode,
+                ChatAgent::Codex => false,
+            }
         {
-            resume = session.session_id().or(resume);
+            resume = current.session.id().or(resume);
             retire(conversation.take());
         }
-        if let Some(current) = conversation.as_ref() {
+        if let Some(current) = conversation.as_mut() {
             current.session.configure(&choice)?;
-            match current.session.prompt(text.clone()) {
+            current.choice = choice.clone();
+            match current.session.prompt(prompt.clone()) {
                 // The agent died since the last message: start another one below.
                 Err(ChatError::Closed) => {
                     resume = current.session.id().or(resume);
@@ -227,6 +280,9 @@ impl ChatSessions {
                 }
                 result => return Ok(result?),
             }
+        }
+        if let Some(tools) = self.tools.get() {
+            command.envs(tools.open(id, worktree));
         }
         let retired = Arc::new(AtomicBool::new(false));
         let (silent, sink, name) = (retired.clone(), self.sink.clone(), id.to_owned());
@@ -246,14 +302,19 @@ impl ChatSessions {
                 Session::Acp(ChatSession::start(command, directory, resume, emit)?)
             }
             ChatAgent::Claude => Session::Claude(ClaudeSession::start(command, directory, emit)?),
-            ChatAgent::Codex => {
-                Session::Codex(CodexSession::start(command, directory, resume, emit)?)
-            }
+            ChatAgent::Codex => Session::Codex(CodexSession::start(
+                command,
+                directory,
+                resume,
+                self.context(),
+                emit,
+            )?),
         };
         session.configure(&choice)?;
-        session.prompt(text)?;
+        session.prompt(prompt)?;
         *conversation = Some(Conversation {
             agent,
+            worktree: worktree.to_owned(),
             choice,
             session,
             retired,
@@ -276,6 +337,18 @@ impl ChatSessions {
         }
     }
 
+    pub fn reply(
+        &self,
+        id: &str,
+        question: u32,
+        answers: Vec<Vec<String>>,
+    ) -> Result<(), ChatError> {
+        match lock(&self.slot(id)).as_ref() {
+            Some(current) => current.session.reply(question, answers),
+            None => Err(ChatError::Closed),
+        }
+    }
+
     pub fn cancel(&self, id: &str) -> Result<(), ChatError> {
         match lock(&self.slot(id)).as_ref() {
             Some(current) => current.session.cancel(),
@@ -286,6 +359,9 @@ impl ChatSessions {
     pub fn close(&self, id: &str) {
         if let Some(slot) = lock(&self.slots).remove(id) {
             retire(lock(&slot).take());
+        }
+        if let Some(tools) = self.tools.get() {
+            tools.forget(id);
         }
     }
 
@@ -301,11 +377,18 @@ impl ChatSessions {
         lock(&self.slots).entry(id.to_owned()).or_default().clone()
     }
 
-    fn context_file(&self) -> std::io::Result<PathBuf> {
+    fn context(&self) -> String {
+        self.tools.get().map_or_else(
+            || opencode_environment::LYNX_CONTEXT.to_owned(),
+            |tools| tools.context(),
+        )
+    }
+
+    fn context_file(&self, context: &str) -> std::io::Result<PathBuf> {
         let directory: &Path = &self.home.join("chat");
         std::fs::create_dir_all(directory)?;
         let file = directory.join("lynx-context.md");
-        std::fs::write(&file, opencode_environment::LYNX_CONTEXT)?;
+        std::fs::write(&file, context)?;
         Ok(file)
     }
 }
@@ -371,7 +454,7 @@ mod tests {
                     ChatAgent::Opencode,
                     ChatChoice::default(),
                     None,
-                    "go".to_owned(),
+                    "go".to_owned().into(),
                     short_lived_agent(),
                 )
                 .unwrap();
@@ -403,6 +486,7 @@ mod tests {
         let pick = |model: &str| ChatChoice {
             model: Some(model.to_owned()),
             effort: Some("low".to_owned()),
+            mode: Some(ChatMode::All),
         };
         for (agent, first, second) in [
             (ChatAgent::Claude, "haiku", "sonnet"),

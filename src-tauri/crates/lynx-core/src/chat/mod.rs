@@ -6,7 +6,8 @@ pub mod codex_session;
 pub mod opencode_environment;
 
 pub use chat_session::{
-    ChatError, ChatEvent, ChatSession, FileChange, PermissionChoice, ToolActivity,
+    ChatError, ChatEvent, ChatMode, ChatSession, FileChange, PermissionChoice, Prompt, PromptImage,
+    Question, QuestionOption, ToolActivity,
 };
 pub use claude_session::ClaudeSession;
 pub use codex_session::CodexSession;

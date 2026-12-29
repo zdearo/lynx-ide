@@ -456,6 +456,19 @@ pub fn run() {
                 .with_catalog(bot_catalog),
             );
             app.manage(Arc::clone(&bot_tools));
+            let chat_sessions = Arc::clone(&app.state::<Arc<chat::chat_sessions::ChatSessions>>());
+            let team_screen = app.handle().clone();
+            let chat_tools = Arc::new(chat::chat_tools::ChatTools::new(
+                hook_hub.clone(),
+                owners.clone(),
+                Arc::clone(&team),
+                app_image_environment::launch_executable(std::env::current_exe().ok())
+                    .map(|path| path.display().to_string()),
+                Box::new(move || {
+                    let _ = team::team_events::TeamChanged {}.emit(&team_screen);
+                }),
+            ));
+            chat_sessions.connect(Arc::clone(&chat_tools));
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(
                     Arc::new(browser::AgentToolBridge::new(
@@ -473,7 +486,8 @@ pub fn run() {
                     app.handle().clone(),
                 )))
                 .with_bots(bot_tools)
-                .with_triggers(trigger_runtime.clone()),
+                .with_triggers(trigger_runtime.clone())
+                .with_joins(move |session| chat_tools.join_team(&chat_sessions, session)),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());

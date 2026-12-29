@@ -7,10 +7,12 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
 	chatList: () => typedError<ChatRecord[], IpcError>(__TAURI_INVOKE("chat_list")),
-	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text })),
+	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string, images: PromptImage[]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text, images })),
 	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
 	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
 	chatAnswer: (session: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { session, permission, choice })),
+	/**  The person's picks for a question: for each of its parts, in the order asked. */
+	chatReply: (session: string, question: number, answers: string[][]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_reply", { session, question, answers })),
 	chatCancel: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { session })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
@@ -707,6 +709,7 @@ export const events = {
 	channelStatus: makeEvent<ChannelStatus>("channel-status"),
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
+	chatReport: makeEvent<ChatReport>("chat-report"),
 	chatSessionEvent: makeEvent<ChatSessionEvent>("chat-session-event"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
 	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
@@ -1398,13 +1401,16 @@ export type ChatAgent = "opencode" | "claude" | "codex";
 export type ChatChoice = {
 	model: string | null,
 	effort: string | null,
+	mode: ChatMode | null,
 };
 
-export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | {
+export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tool?: never } | {
 	type: "tool",
-} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; stopReason?: never; text?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; stopReason?: never; text?: never; tool?: never } | 
+} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; questions?: never; stopReason?: never; text?: never } | 
+/**  The agent asks the person to pick before it goes on. */
+({ type: "question"; id: number; questions: Question[] }) & { choices?: never; message?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; questions?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; questions?: never; stopReason?: never; text?: never; tool?: never } | 
 /**  The agent is gone; the session takes no more commands. */
-({ type: "closed" }) & { choices?: never; id?: never; message?: never; stopReason?: never; text?: never; tool?: never };
+({ type: "closed" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; text?: never; tool?: never };
 
 /**  The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished. */
 export type ChatGptAuthChanged = {
@@ -1491,6 +1497,13 @@ export type ChatMessage_Serialize = {
 	stopped?: boolean,
 };
 
+/**  How much the agent may do without asking. */
+export type ChatMode = 
+/**  Reads and proposes; changes nothing. */
+"plan" | "ask" | 
+/**  Everything is allowed, the YOLO of the terminals. */
+"all";
+
 /**  A saved conversation; `items` is its transcript in the shape the screen draws. */
 export type ChatRecord = {
 	id: string,
@@ -1500,7 +1513,14 @@ export type ChatRecord = {
 	startedAt: number,
 	model: string | null,
 	effort: string | null,
+	mode: ChatMode | null,
 	items: string,
+};
+
+/**  What the workers of a conversation reported. The screen sends it on as the next message. */
+export type ChatReport = {
+	session: string,
+	text: string,
 };
 
 /**  Something the agent of a conversation said or asked. */
@@ -2082,8 +2102,8 @@ export type LastCommitMessage = {
 };
 
 /**
- *  How every agent starts from a new terminal: `Manual` keeps its permission prompts, and `Yolo`
- *  adds each agent's own flag that skips them.
+ *  How every agent starts, in a new terminal or a new conversation: `Manual` keeps its permission
+ *  prompts, and `Yolo` adds each agent's own flag that skips them.
  */
 export type LaunchMode = "manual" | "yolo";
 
@@ -2336,6 +2356,12 @@ export type ProgressState =
 /**  Cancelled, or its process ended while the task still ran. */
 "stopped";
 
+export type PromptImage = {
+	mime: string,
+	/**  Base64, as every protocol takes it. */
+	data: string,
+};
+
 /**  How a pull joins the remote's commits. */
 export type PullKind = 
 /**  Only moves forward: refused when the branch has commits of its own. */
@@ -2420,6 +2446,20 @@ export type QueryState = "waiting" | "answered" | "endedWithoutAnswer";
 export type QueryView = {
 	query: TeamQuery,
 	display: QueryDisplay,
+};
+
+export type Question = {
+	question: string,
+	/**  A word or two that name it. */
+	header: string,
+	options: QuestionOption[],
+	/**  Whether several options may be picked. */
+	multiple: boolean,
+};
+
+export type QuestionOption = {
+	label: string,
+	description: string,
 };
 
 export type RemoteCheckout = {

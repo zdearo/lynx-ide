@@ -41,7 +41,11 @@ use crate::workspace::workspace_service::WorkspaceService;
 use crate::workspace::worktree_target::WorktreeTarget;
 
 use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
+use super::reports::ReportSource;
+use super::service::Orchestration;
 use super::service::{FirstPrompt, WorkerHost, quote_for_shell};
+use crate::chat::chat_commands::ChatReport;
+use crate::chat::chat_history::ChatHistory;
 
 /// How often, and how many times, a worker's screen is looked at for its prompt before giving up (30 s).
 const SUBMIT_POLL: Duration = Duration::from_millis(500);
@@ -74,12 +78,40 @@ impl AppWorkers {
     }
 }
 
+/// A chat has no terminal to paste into: its screen gets the reports and queues them as a message.
+/// shortcut: a report is lost if the window reloads while it waits in that queue.
+fn hand_to_chat(app: AppHandle, session: String) {
+    // Off the caller's thread, which may hold the team's turn.
+    std::thread::spawn(move || {
+        let source: Arc<dyn ReportSource> = app.state::<Arc<Orchestration>>().inner().clone();
+        let Some(reports) = source.take(&session) else {
+            return;
+        };
+        let report = ChatReport {
+            session,
+            text: reports.text.clone(),
+        };
+        match report.emit_to(&app, "main") {
+            Ok(()) => source.sent(&reports),
+            Err(error) => {
+                log::error!("could not hand reports to a chat: {error}");
+                source.undelivered(&reports);
+            }
+        }
+    });
+}
+
 impl WorkerHost for AppWorkers {
     fn settings(&self) -> OrchestrationConfig {
         self.config.config().orchestration
     }
 
     fn notify(&self, session: &str) {
+        let chat_history = self.app.try_state::<Arc<ChatHistory>>();
+        if chat_history.is_some_and(|history| history.contains(session)) {
+            hand_to_chat(self.app.clone(), session.to_owned());
+            return;
+        }
         let Ok(key) = session.parse::<SessionKey>() else {
             // An agent orchestrator is woken through its terminal, once it is idle.
             if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {

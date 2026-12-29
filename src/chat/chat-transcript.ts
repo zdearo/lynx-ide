@@ -1,7 +1,14 @@
-import type { ChatEvent, PermissionChoice, ToolActivity } from "@/bindings";
+import type {
+  ChatEvent,
+  PermissionChoice,
+  PromptImage,
+  Question,
+  ToolActivity,
+} from "@/bindings";
 
 export type ChatItem =
-  | { kind: "user" | "assistant" | "error"; text: string }
+  | { kind: "user"; text: string; images?: PromptImage[] }
+  | { kind: "assistant" | "error"; text: string }
   | { kind: "thought"; text: string }
   | { kind: "notice"; text: "closed" }
   /** Heads the agent's answer to one message; `endedAt` is absent while it works. */
@@ -12,7 +19,8 @@ export type ChatItem =
       id: number;
       tool: ToolActivity;
       choices: PermissionChoice[];
-    };
+    }
+  | { kind: "question"; id: number; questions: Question[] };
 
 export interface Transcript {
   items: ChatItem[];
@@ -23,10 +31,14 @@ export interface Transcript {
 
 export const emptyTranscript: Transcript = { items: [], busy: false };
 
-/** When a turn ends, its clock stops and the permissions still waiting go. */
+/** Whether the item waits for the person, which only a running agent can hear. */
+export const isAsking = (item: ChatItem) =>
+  item.kind === "permission" || item.kind === "question";
+
+/** When a turn ends, its clock stops and what still waited for the person goes. */
 const settled = (items: ChatItem[], now: number) =>
   items
-    .filter((item) => item.kind !== "permission")
+    .filter((item) => !isAsking(item))
     .map((item) =>
       item.kind === "turn" && item.endedAt === undefined
         ? { ...item, endedAt: now }
@@ -48,7 +60,7 @@ export function restored(json: string): Transcript {
   return {
     busy: false,
     items: items
-      .filter((item) => item.kind !== "permission")
+      .filter((item) => !isAsking(item))
       .map((item) =>
         item.kind === "turn" && item.endedAt === undefined
           ? { ...item, endedAt: item.startedAt }
@@ -165,6 +177,13 @@ export function applyEvent(
       return {
         ...state,
         items: [...items, { kind: "permission", id, tool, choices }],
+      };
+    }
+    case "question": {
+      const { id, questions } = event;
+      return {
+        ...state,
+        items: [...items, { kind: "question", id, questions }],
       };
     }
     case "turnEnded":

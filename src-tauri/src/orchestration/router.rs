@@ -12,6 +12,8 @@ use lynx_core::agents::emulator_tools;
 use super::service::Orchestration;
 use super::tools::{self, PREFIX};
 
+type Joins = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct ToolRouter {
     browser: Arc<dyn ToolHandler>,
     orchestration: Arc<Orchestration>,
@@ -20,6 +22,8 @@ pub struct ToolRouter {
     /// through to the browser, which answers them as unknown.
     bots: Option<Arc<dyn ToolHandler>>,
     triggers: Option<Arc<dyn ToolHandler>>,
+    /// Runs before an orchestration call, so a caller that is not in a team yet can join.
+    joins: Option<Joins>,
 }
 
 impl ToolRouter {
@@ -30,6 +34,7 @@ impl ToolRouter {
             emulator: None,
             bots: None,
             triggers: None,
+            joins: None,
         }
     }
 
@@ -39,6 +44,10 @@ impl ToolRouter {
     }
     pub fn with_bots(mut self, bots: Arc<dyn ToolHandler>) -> Self {
         self.bots = Some(bots);
+        self
+    }
+    pub fn with_joins(mut self, joins: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.joins = Some(Box::new(joins));
         self
     }
     pub fn with_triggers(mut self, triggers: Arc<dyn ToolHandler>) -> Self {
@@ -67,6 +76,9 @@ impl ToolHandler for ToolRouter {
         {
             bots.call(session_id, agent, tool, arguments)
         } else if tool.starts_with(PREFIX) {
+            if let Some(join) = &self.joins {
+                join(session_id);
+            }
             tools::call(&self.orchestration, session_id, tool, &arguments)
         } else if tool.starts_with(emulator_tools::PREFIX) {
             match &self.emulator {

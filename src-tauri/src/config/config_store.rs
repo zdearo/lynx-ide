@@ -824,15 +824,15 @@ mod tests {
     }
 
     #[test]
-    fn the_launch_mode_is_written_only_when_it_is_yolo() {
+    fn the_launch_mode_is_written_only_when_it_is_manual() {
         let (store, _dir) = setup();
         let mut config = AppConfig::default();
-        config.agents.launch_mode = LaunchMode::Yolo;
+        config.agents.launch_mode = LaunchMode::Manual;
 
         store.update(config).expect("update");
         assert_eq!(
             file_json(&store),
-            json!({ "agents": { "launchMode": "yolo" } })
+            json!({ "agents": { "launchMode": "manual" } })
         );
 
         store.update(AppConfig::default()).expect("back to manual");

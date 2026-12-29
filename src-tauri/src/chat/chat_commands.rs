@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use lynx_core::chat::ChatEvent;
+use lynx_core::chat::{ChatError, ChatEvent, Prompt, PromptImage};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -30,6 +30,14 @@ pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatR
 pub struct ChatSessionEvent {
     pub session: String,
     pub event: ChatEvent,
+}
+
+/// What the workers of a conversation reported. The screen sends it on as the next message.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReport {
+    pub session: String,
+    pub text: String,
 }
 
 /// Keeps what an agent said, then tells the screen.
@@ -70,11 +78,13 @@ pub async fn chat_send(
     agent: ChatAgent,
     choice: ChatChoice,
     text: String,
+    images: Vec<PromptImage>,
     workspace: State<'_, WorkspaceService>,
     sessions: State<'_, Arc<ChatSessions>>,
     history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
     workspace.resolve_worktree(&worktree)?;
+    check_images(&images)?;
     let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
     run_blocking(move || {
         history.sent(&NewChatMessage {
@@ -83,13 +93,21 @@ pub async fn chat_send(
             agent: agent.name(),
             model: choice.model.as_deref(),
             effort: choice.effort.as_deref(),
+            mode: choice.mode,
             text: &text,
+            images: &images,
             at: chat_history::now(),
         })?;
         let resume = history.agent_session(&session)?;
-        if let Err(error) =
-            sessions.send(&session, &worktree, agent, choice, resume.as_deref(), text)
-        {
+        let prompt = Prompt { text, images };
+        if let Err(error) = sessions.send(
+            &session,
+            &worktree,
+            agent,
+            choice,
+            resume.as_deref(),
+            prompt,
+        ) {
             history.record(
                 &session,
                 &ChatEvent::Failed {
@@ -102,6 +120,29 @@ pub async fn chat_send(
         Ok::<_, AppError>(())
     })
     .await
+}
+
+const MAX_IMAGES: usize = 4;
+/// Base64 characters of one image, about 5 MB of it.
+const MAX_IMAGE: usize = 7_000_000;
+
+/// What the screen sends goes on to the agent's API, so it is checked here.
+fn check_images(images: &[PromptImage]) -> Result<(), AppError> {
+    let fine = |image: &PromptImage| {
+        matches!(
+            image.mime.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) && image.data.len() <= MAX_IMAGE
+            && image
+                .data
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+    };
+    if images.len() <= MAX_IMAGES && images.iter().all(fine) {
+        Ok(())
+    } else {
+        Err(AppError::Chat(ChatError::Images.into()))
+    }
 }
 
 /// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
@@ -129,6 +170,24 @@ pub async fn chat_answer(
     run_blocking(move || {
         sessions
             .answer(&session, permission, choice)
+            .map_err(|error| AppError::Chat(error.into()))
+    })
+    .await
+}
+
+/// The person's picks for a question: for each of its parts, in the order asked.
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_reply(
+    session: String,
+    question: u32,
+    answers: Vec<Vec<String>>,
+    sessions: State<'_, Arc<ChatSessions>>,
+) -> Result<(), IpcError> {
+    let sessions = Arc::clone(&sessions);
+    run_blocking(move || {
+        sessions
+            .reply(&session, question, answers)
             .map_err(|error| AppError::Chat(error.into()))
     })
     .await

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use super::chat_session::{START_TIMEOUT, Sink, stop};
 use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
+use super::{Prompt, Question, QuestionOption};
 use crate::process::app_image_environment::clean_command;
 
 /// The flags that turn the CLI into the protocol; a caller adds its own around them.
@@ -34,6 +35,8 @@ struct Ask {
     request_id: String,
     input: Value,
     suggestions: Value,
+    /// The texts of an `AskUserQuestion`, which its answers are keyed by.
+    questions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -143,14 +146,15 @@ impl ClaudeSession {
         lock(&self.shared.session_id).clone()
     }
 
-    pub fn prompt(&self, text: String) -> Result<(), ChatError> {
+    pub fn prompt(&self, prompt: impl Into<Prompt>) -> Result<(), ChatError> {
+        let prompt = prompt.into();
         if self.shared.busy.swap(true, Ordering::SeqCst) {
             return Err(ChatError::Busy);
         }
         self.shared.cancelled.store(false, Ordering::SeqCst);
         self.shared.write(&json!({
             "type": "user",
-            "message": { "role": "user", "content": text },
+            "message": { "role": "user", "content": content(prompt) },
             "parent_tool_use_id": null,
             "session_id": "",
         }))
@@ -176,6 +180,25 @@ impl ClaudeSession {
             "request_id": "interrupt",
             "request": { "subtype": "interrupt" },
         }))
+    }
+
+    /// Answers a question: the picks for each of its parts, in the order asked.
+    pub fn reply(&self, question: u32, answers: Vec<Vec<String>>) -> Result<(), ChatError> {
+        let ask = lock(&self.shared.pending)
+            .remove(&question)
+            .ok_or(ChatError::UnknownPermission)?;
+        let mut input = ask.input;
+        input["answers"] = ask
+            .questions
+            .into_iter()
+            .zip(answers)
+            .map(|(question, picks)| (question, Value::from(picks.join(", "))))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        self.shared.respond(
+            &ask.request_id,
+            &json!({ "behavior": "allow", "updatedInput": input }),
+        )
     }
 
     pub fn answer(&self, permission: u32, choice: String) -> Result<(), ChatError> {
@@ -235,6 +258,23 @@ impl Shared {
                     return;
                 }
                 *next_permission += 1;
+                if request["tool_name"] == "AskUserQuestion" {
+                    let questions = questions_of(&request["input"]["questions"]);
+                    lock(&self.pending).insert(
+                        *next_permission,
+                        Ask {
+                            request_id: request_id.to_owned(),
+                            input: request["input"].clone(),
+                            suggestions: Value::Null,
+                            questions: questions.iter().map(|q| q.question.clone()).collect(),
+                        },
+                    );
+                    sink(ChatEvent::Question {
+                        id: *next_permission,
+                        questions,
+                    });
+                    return;
+                }
                 let suggestions = request["permission_suggestions"].clone();
                 let mut choices = vec![choice("allow", "Allow", "allow_once")];
                 if suggestions.as_array().is_some_and(|all| !all.is_empty()) {
@@ -247,6 +287,7 @@ impl Shared {
                         request_id: request_id.to_owned(),
                         input: request["input"].clone(),
                         suggestions,
+                        questions: Vec::new(),
                     },
                 );
                 sink(ChatEvent::Permission {
@@ -283,6 +324,44 @@ impl Shared {
             _ => events_of(message).into_iter().for_each(|event| sink(event)),
         }
     }
+}
+
+/// Plain text stays a string; images make it a list of blocks.
+fn content(prompt: Prompt) -> Value {
+    if prompt.images.is_empty() {
+        return prompt.text.into();
+    }
+    let images = prompt.images.into_iter().map(|image| {
+        json!({ "type": "image", "source": {
+            "type": "base64", "media_type": image.mime, "data": image.data,
+        } })
+    });
+    images
+        .chain([json!({ "type": "text", "text": prompt.text })])
+        .collect()
+}
+
+/// The questions of Claude's and Codex's question tools, which share this shape.
+pub(super) fn questions_of(list: &Value) -> Vec<Question> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|question| Question {
+            question: text(&question["question"]),
+            header: text(&question["header"]),
+            multiple: question["multiSelect"] == true,
+            options: question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| QuestionOption {
+                    label: text(&option["label"]),
+                    description: text(&option["description"]),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// What the screen shows of one line: streamed text, tool calls and their results.
@@ -440,6 +519,43 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_answered_by_the_text_it_asked() {
+        let fake = r#"
+            read -r init
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+            read -r prompt
+            echo '{"type":"control_request","request_id":"q","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which?","header":"Pick","multiSelect":true,"options":[{"label":"a","description":""}]}]}}}'
+            read -r answer
+            case "$answer" in *'"answers":{"Which?":"a, mine"}'*) error=false ;; *) error=true ;; esac
+            echo "{\"type\":\"result\",\"is_error\":$error,\"result\":\"wrong\"}"
+            read -r rest
+        "#;
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("sh");
+        command.args(["-c", fake]);
+        let session = ClaudeSession::start(command, PathBuf::from("/"), move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        session.prompt("go".to_owned()).unwrap();
+        let ChatEvent::Question { id, questions } = next() else {
+            panic!("no question");
+        };
+        assert!(questions[0].multiple);
+        session
+            .reply(id, vec![vec!["a".to_owned(), "mine".to_owned()]])
+            .unwrap();
+        assert_eq!(
+            next(),
+            ChatEvent::TurnEnded {
+                stop_reason: "end_turn".to_owned()
+            }
+        );
+    }
+
+    #[test]
     fn a_program_that_fails_to_start_says_why() {
         let mut command = Command::new("sh");
         command.args(["-c", "read -r init; echo 'not logged in' >&2"]);
@@ -485,5 +601,63 @@ mod tests {
             }
         }
         assert!(folder.path().join("ok.txt").exists());
+    }
+
+    /// The question tool has to reach the person even when nothing else asks, and an image has to
+    /// be read. `cargo test -p lynx-core real_claude_full_access -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the user's Claude plan"]
+    fn real_claude_full_access_still_asks_questions_and_reads_images() {
+        let folder = tempfile::tempdir().unwrap();
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("claude");
+        command.args(PROTOCOL_ARGUMENTS).args([
+            "--model",
+            "haiku",
+            "--setting-sources",
+            "project",
+            "--permission-mode",
+            "bypassPermissions",
+            "--no-session-persistence",
+        ]);
+        let session = ClaudeSession::start(command, folder.path().to_owned(), move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        // A 8x8 red square.
+        let image = crate::chat::PromptImage {
+            mime: "image/png".to_owned(),
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC".to_owned(),
+        };
+        session
+            .prompt(crate::chat::Prompt {
+                text:
+                    "What colour is this image? Then use AskUserQuestion to ask me whether I like \
+                       it (options Yes and No), and repeat my answer."
+                        .to_owned(),
+                images: vec![image],
+            })
+            .unwrap();
+        let mut said = String::new();
+        let mut asked = false;
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(90)).unwrap();
+            println!("{event:?}");
+            match event {
+                ChatEvent::Question { id, .. } => {
+                    asked = true;
+                    session.reply(id, vec![vec!["Yes".to_owned()]]).unwrap();
+                }
+                ChatEvent::Message { text } => said.push_str(&text),
+                ChatEvent::TurnEnded { .. } => break,
+                ChatEvent::Failed { message } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        assert!(asked, "no question: {said}");
+        assert!(
+            said.to_lowercase().contains("red") && said.contains("Yes"),
+            "{said}"
+        );
     }
 }

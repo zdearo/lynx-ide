@@ -10,5 +10,13 @@ export function useSessions(worktrees: WorktreeInfo[]) {
   const transcripts = useChatStore((state) => state.transcripts);
   const agents = useChatStore((state) => state.agents);
   const terminals = useTerminalStore((state) => state.sessions);
-  return projectSessions(worktrees, chats, transcripts, agents, terminals);
+  const unseen = useChatStore((state) => state.unseen);
+  return projectSessions(
+    worktrees,
+    chats,
+    transcripts,
+    agents,
+    terminals,
+    unseen,
+  );
 }

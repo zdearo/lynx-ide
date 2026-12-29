@@ -506,6 +506,7 @@ const MIGRATIONS: &[&str] = &[
          data       TEXT NOT NULL,
          PRIMARY KEY (message_id, ordinal)
      ) WITHOUT ROWID;",
+    "ALTER TABLE chats ADD COLUMN mode TEXT;",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

@@ -24,11 +24,11 @@ Para agrupá-los em outro lugar, defina **Settings → Projects → Worktrees �
 
 ## Na sidebar
 
-Cada worktree mostra o status dos agentes (até 3 badges, depois `+X`) e os rótulos **primary**, **detached** ou **Locked** quando for o caso. O menu `⋯` mostra quantos terminais estão rodando. **Folder is missing** indica que a pasta saiu do disco.
+A barra lateral mostra as sessões de cada projeto, com o branch quando rodam fora do worktree original. Os worktrees ficam no `⋯` do projeto → **Worktrees**, com os terminais rodando e as ações de cada um.
 
 ## Remover
 
-`⋯` → **Remove worktree…** apaga a pasta e fecha os terminais. O branch só é apagado se todos os commits estiverem mesclados; senão ele é mantido e o Lynx avisa o motivo.
+`⋯` do projeto → **Worktrees** → o worktree → **Remove worktree…** apaga a pasta e fecha os terminais. O branch só é apagado se todos os commits estiverem mesclados; senão ele é mantido e o Lynx avisa o motivo.
 
 Com alterações não commitadas, o Lynx pede confirmação extra: **Discard changes and remove** descarta tudo e não dá para desfazer.
 

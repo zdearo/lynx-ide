@@ -24,11 +24,11 @@ To group them elsewhere, set **Settings → Projects → Worktrees → Worktrees
 
 ## In the sidebar
 
-Each worktree shows its agents' status (up to 3 badges, then `+X`) and the labels **primary**, **detached** or **Locked** when they apply. The `⋯` menu shows how many terminals are running. **Folder is missing** means the folder left the disk.
+The sidebar shows each project's sessions, with the branch when they run outside the original worktree. Worktrees are under the project's `⋯` → **Worktrees**, with their running terminals and actions.
 
 ## Remove
 
-`⋯` → **Remove worktree…** deletes the folder and closes its terminals. The branch is deleted only if all its commits are merged; otherwise it is kept and Lynx tells you why.
+The project's `⋯` → **Worktrees** → the worktree → **Remove worktree…** deletes the folder and closes its terminals. The branch is deleted only if all its commits are merged; otherwise it is kept and Lynx tells you why.
 
 With uncommitted changes, Lynx asks for extra confirmation: **Discard changes and remove** throws everything away and cannot be undone.
 

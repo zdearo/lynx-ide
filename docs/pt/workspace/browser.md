@@ -1,6 +1,6 @@
 ---
 title: Browser
-description: Use a galeria Browsers do Lynx, o canvas do Team, perfis e histórico, e deixe agentes navegarem com ferramentas, permissões, compartilhamento e limites explícitos.
+description: Use a galeria Browsers do Lynx, a aba Browser do worktree, perfis e histórico, e deixe agentes navegarem com ferramentas, permissões, compartilhamento e limites explícitos.
 order: 4
 icon: globe
 ---
@@ -26,7 +26,7 @@ Se o motor foi feito para outra versão do Lynx, aparece **The browser engine ne
 - A busca encontra browsers por título, abas, endereços e dono. Os filtros são **All**, **Personal**, **Projects**, **Agents** e **Bots**.
 - Os cartões são agrupados por dono: **Personal**, projeto/worktree e **Bot**. Cada cartão mostra a miniatura da aba selecionada (não em browsers personal ou de perfil temporário), endereço, quantidade de abas, estado (**Loading**, **Page error**, **Open**, **In another window**, **Saved**, agente trabalhando ou **You have control**), a marca **Agent's tab**, as marcas **Worker's tab** e de membros com quem foi compartilhado, e o perfil quando não é o padrão.
 - Abrir um cartão mostra o browser na própria view **Browsers** sem trocar o worktree selecionado. **Back to browsers** volta à galeria.
-- O menu do cartão oferece **Open here**, **Open a tab** (para abrir uma aba específica), **Reopen closed tab**, **History**, **Reveal in canvas**, **Rename…**, **Duplicate** e **Close…** (com confirmação). **Reveal in canvas** existe para browsers de worktree e leva ao projeto e ao nó no mapa.
+- O menu do cartão oferece **Open here**, **Open a tab** (para abrir uma aba específica), **Reopen closed tab**, **History**, **Rename…**, **Duplicate** e **Close…** (com confirmação).
 
 ## Criar um browser, donos e perfis
 
@@ -49,7 +49,7 @@ Na galeria, a pane de um browser tem a faixa de abas, a barra de navegação e a
 - A barra de endereço aceita URL ou texto de busca; voltar, avançar, recarregar (com **Shift** para recarregar do servidor), parar e fechar a aba. Feche com `Cmd/Ctrl+W`.
 - **Find in page** (`Cmd/Ctrl+F`) busca ao vivo; **Enter** vai ao próximo resultado e **Shift+Enter** ao anterior, **Aa** liga a diferença de maiúsculas e **Esc** fecha. O termo vai só ao motor, não é guardado nem registrado em log.
 - O menu de ações traz **Find in page**, **Zoom** com nível atual (**Zoom in**, **Zoom out**, **Reset zoom**; atalhos `Cmd/Ctrl++`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`, de 25% a 500%), **Mute tab**/**Unmute tab** (com indicador de áudio silenciado) e **Reload**/**Hard reload**.
-- O seletor de viewport (o tamanho da área de visualização da página) alterna **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** e **Mobile · 390 × 844**. O preset de viewport é independente do zoom da página e do zoom da câmera do canvas. Se um agente definiu um viewport para a aba, a barra mostra um chip **Agent viewport** e o menu oferece **Follow the canvas** para limpá-lo.
+- O seletor de viewport (o tamanho da área de visualização da página) alterna **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** e **Mobile · 390 × 844**. O preset de viewport é independente do zoom da página. Se um agente definiu um viewport para a aba, a barra mostra um chip **Agent viewport** e o menu oferece **Follow the canvas** para limpá-lo.
 - **Open in a separate window** move a aba para uma janela própria; fechar a janela traz a aba de volta. Encerrar o motor fecha as janelas destacadas.
 
 ## Histórico e reabertura
@@ -60,16 +60,9 @@ O histórico guarda só endereços `http`/`https` sem usuário/senha, consulta o
 
 **Reopen closed tab** reabre a aba fechada mais recentemente daquele browser, até 20 por instância, na ordem inversa de fechamento (LIFO). A aba volta selecionada, no perfil original e com uma página viva nova; ela não é atribuída ao agente nem ligada a uma conversa de bot. Sem aba fechada, aparece **There is no closed tab to reopen.** Fechar o browser descarta a pilha de abas fechadas; parar o motor não a descarta, e uma falha ao reabrir devolve a aba à pilha e preserva a seleção anterior.
 
-## Canvas do Team e caixa de ferramentas
+## Aba Browser do worktree
 
-Browsers de worktree aparecem no mapa **Team** do worktree. Browsers personal e de bot ficam só na galeria.
-
-- Na galeria, as abas ficam agrupadas no cartão de cada browser. No canvas, **cada aba de um browser de workspace tem o seu próprio nó**, com a sua pane fixada naquela aba e sem faixa de abas. Fechar a aba remove o nó; criar uma aba nova abre o nó dela e o revela.
-- A barra de título do nó é a alça de arrastar e mostra o título, a marca de **Agent's tab**, as marcas de membros com quem foi compartilhado, **Minimize**/**Restore** e **Focus**/**Exit focus**. Duplo clique na barra alterna o foco; dentro da pane, **Shift+Esc** sai do foco, e **Esc** fora da pane também sai. Minimizado, o nó não mantém uma pane viva; em foco, ele ocupa a área do mapa sem remontar a página.
-- O nó do browser é ligado ao dono e aos membros com quem foi compartilhado por arestas no mapa: aresta sólida para o worker cuja sessão é dona da aba, e tracejada para cada membro com que a aba foi compartilhada. As ligações acompanham a Equipe viva e somem quando a sessão ou o membro sai dela.
-- O nó é livre: arraste pelo mapa, redimensione pela borda direita, inferior ou pelo canto, e ele se afasta dos vizinhos para não sobrepor outro nó ou terminal. Posição, tamanho e estado minimizado ficam salvos por worktree no `localStorage`; salvar na galeria e revelar um nó seleciona o worktree e o nó existente sem duplicar.
-- No topo do mapa, a caixa de ferramentas (**Team actions**) reúne **New terminal**, **New browser**, **New note** e **Add member** (e o botão de preview de porta quando o worktree é remoto). **New browser** cria um browser do worktree atual, seleciona e revela o nó dele.
-- A lupa no canto superior esquerdo (**Find a node**) busca agentes, shells, notas e browsers no worktree e centraliza o nó escolhido. No canto inferior esquerdo ficam o zoom da câmera (**Zoom out**, percentual, **Zoom in**) e **Fit to screen**. Pan e zoom da câmera não mudam o viewport nem o zoom da página.
+A aba **Browser** da área de trabalho mostra os browsers do worktree selecionado, com um seletor quando há mais de um e **New browser** para criar outro. O botão dela na faixa do topo ganha um ponto quando um agente está agindo numa página. Browsers personal e de bot ficam só na galeria.
 
 ## Deixar o agente usar uma aba
 
@@ -87,7 +80,7 @@ Uma aba de worktree pode ser compartilhada com outro membro da **Equipe do mesmo
 - O orquestrador da Equipe pode fazer o mesmo pelo shell com `browser_tab_share` (`tabId`, `memberId`) e `browser_tab_revoke` (`tabId`, `memberId`). Só um membro vivo da Equipe marcado como orquestrador pode chamar, e só sobre uma aba que a própria sessão criou. `memberId` precisa ser um membro real da Equipe do mesmo worktree, nunca o próprio chamador.
 - Um membro com quem a aba foi compartilhada pode listar a aba (marcada `granted`), selecioná-la com `browser_tab_select` ou passar o `tabId` estável a qualquer ferramenta de página. Ele age sob as mesmas permissões e limites do browser da sua sessão. Não pode fechar a aba, duplicá-la, fechar o browser, compartilhá-la nem revogar um compartilhamento, e não é dono dela.
 - O compartilhamento fica ligado à sessão atual do membro. Revogar vale na próxima checagem, limpa só a seleção daquela aba pelo membro e preserva outros compartilhamentos. Os compartilhamentos de uma aba também caem quando a aba ou o browser é fechado ou apagado, e quando a sessão dona ou a sessão que recebeu o compartilhamento termina, é fechada, reatribuída ou dispensada da Equipe. Nada que o agente envie depois restaura um compartilhamento revogado.
-- Uma aba compartilhada com outro membro continua aparecendo na galeria e no canvas, com **Shared with <papéis>** e a contagem. O compartilhamento é só para abas de Equipe de worktree: abas de bot e personal não podem ser compartilhadas por essas ferramentas (uma thread de bot liga a própria aba ao seu thread).
+- Uma aba compartilhada com outro membro continua aparecendo na galeria, com **Shared with <papéis>** e a contagem. O compartilhamento é só para abas de Equipe de worktree: abas de bot e personal não podem ser compartilhadas por essas ferramentas (uma thread de bot liga a própria aba ao seu thread).
 
 ## Assumir o controle e privacidade da página
 
@@ -268,7 +261,7 @@ Notas para bots: as ferramentas do browser existem só no chat direto de um bot 
 
 ## Previews de hosts SSH
 
-**Open in Lynx**, num preview de porta de um host remoto, abre um browser do worktree com a página e revela a aba no mapa. Veja [Hosts SSH](../remote/ssh.md).
+**Open in Lynx**, num preview de porta de um host remoto, abre um browser do worktree com a página; ele aparece na aba **Browser** da área de trabalho. Veja [Hosts SSH](../remote/ssh.md).
 
 ## Limitações conhecidas
 

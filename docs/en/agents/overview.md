@@ -46,7 +46,7 @@ Enable **Launch arguments** for an agent to type arguments after its command in 
 
 ## Read the status
 
-The sidebar shows, under each worktree, one badge per agent (up to 3, then `+X`). The status comes **only from the agent's own hooks**, never from terminal output:
+The sidebar shows the status of each agent session. The status comes **only from the agent's own hooks**, never from terminal output:
 
 | Status    | Meaning                                          |
 | --------- | ------------------------------------------------ |
@@ -56,7 +56,7 @@ The sidebar shows, under each worktree, one badge per agent (up to 3, then `+X`)
 | Waiting   | No task in progress                              |
 | Unknown   | No hook: Lynx only knows the process is running  |
 
-Plain shells have no badge. A manual interruption sends no stop event, so the card can stay on **Working** until the next hook.
+Plain shells have no status. A manual interruption sends no stop event, so the card can stay on **Working** until the next hook.
 
 Collapsed folders and repos show a summary of running agents and of those that need you. If another workspace has an agent waiting, the workspace switcher flags it.
 
@@ -66,7 +66,7 @@ While the Lynx window is not in front, the system notifies you when an agent fin
 
 ## Resume conversations
 
-When the agent reports its conversation id, the ended session appears in the sidebar's resumable list. The resume button restarts the conversation with the same launch mode. Claude Code, Codex and OpenCode can resume; OMP reports no id and cannot.
+After reopening the app, a terminal that was open shows **Restore**: it starts again in the worktree with the same launch mode. Claude Code, Codex and OpenCode resume the conversation; OMP reports no id and starts fresh.
 
 ## Fix with AI
 

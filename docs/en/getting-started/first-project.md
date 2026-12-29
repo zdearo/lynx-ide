@@ -33,7 +33,7 @@ More in [Worktrees](../workspace/worktrees.md).
 
 An empty worktree says **Start an agent or open a shell.** Open the **New terminal** menu (`Ctrl+Shift+T`; on macOS, `⌘T`) and choose the agent or **Shell**. The terminal opens already inside the worktree folder.
 
-The sidebar shows the agent's status: `working`, `needs you`, `done` or `idle`. See [Terminals](../workspace/terminals.md).
+The session in the sidebar shows the agent's status: `working`, `needs you`, `done` or `idle`. See [Terminals](../workspace/terminals.md).
 
 ## 4. Repeat in parallel
 

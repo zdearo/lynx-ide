@@ -46,7 +46,7 @@ Constraints:
 
 ## Brand Commitments
 
-- **Visual direction: a compact, terminal-first workspace.** Keep the chrome dark and neutral, with three distinct zones: the project and worktree tree, terminal tabs and the source-control panel. Use compact type, hairline dividers, status dots and agent glyphs so users can scan many worktrees without distracting from the terminal.
+- **Visual direction: a compact, terminal-first workspace.** Keep the chrome dark and neutral, with three distinct zones: the project and worktree tree, terminal tabs and the source-control panel. Use compact type, rounded blocks set apart by the window frame (borders barely visible), status dots and agent glyphs so users can scan many worktrees without distracting from the terminal.
 - **Craft bar: fast lists and keyboard-first actions.** Keep lists dense, consistent and responsive. Make frequent actions easy to find and use from the keyboard.
 - **Get the core workflow right first.** Make it quick to find worktrees, switch terminals and see which agents need attention. Defer refinements to default panel visibility, sidebar density and status-bar emphasis until those basics work well.
 - **Product name: Lynx**, as the initial name (owner's decision). User data lives in `~/.lynx/`; `LYNX_HOME` overrides it. The technical name of the project (repository, crate, package and bundle identifier) is `lynx-ide`.

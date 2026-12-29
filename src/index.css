@@ -56,6 +56,7 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-hairline: var(--hairline);
+  --color-frame: var(--frame);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
@@ -129,6 +130,8 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --hairline: oklch(0.922 0 0);
+  /* The window behind the blocks. */
+  --frame: oklch(0.945 0 0);
   --sidebar-ring: oklch(0.708 0 0);
 }
 
@@ -164,7 +167,15 @@
   --sidebar-accent-foreground: oklch(0.985 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
   --hairline: oklch(1 0 0 / 6%);
+  --frame: oklch(0.1 0 0);
   --sidebar-ring: oklch(0.556 0 0);
+}
+
+/* One area of the window, set apart from its neighbours by the frame showing between them. */
+@utility surface-block {
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-lg);
 }
 
 @layer base {

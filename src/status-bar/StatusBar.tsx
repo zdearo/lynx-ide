@@ -9,7 +9,7 @@ export function StatusBar() {
   return (
     <footer
       aria-label={copy.statusBar.label}
-      className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-sidebar-border bg-sidebar px-3 text-meta text-muted-foreground"
+      className="flex h-6 shrink-0 items-center justify-between gap-3 bg-frame px-3 text-meta text-muted-foreground"
     >
       <PlanUsageSegments />
       <div className="ml-auto flex min-w-0 items-center gap-2 sm:gap-3">

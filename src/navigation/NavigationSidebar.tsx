@@ -26,7 +26,7 @@ export function NavigationPanel({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <aside
       aria-label={view.label}
-      className="w-64 shrink-0 border-r border-sidebar-border min-[1001px]:max-[1120px]:w-[214px]"
+      className="surface-block w-64 shrink-0 min-[1001px]:max-[1120px]:w-[214px]"
     >
       <Suspense fallback={null}>
         <Panel onNavigate={onNavigate} />

@@ -35,7 +35,7 @@ export function RemotePanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-sidebar">
-      <header className="flex min-h-11 shrink-0 items-center justify-between gap-2 px-3">
+      <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 px-3">
         <h2 className="text-ui font-semibold">{copy.hosts}</h2>
         <AddHostDialog compact />
       </header>

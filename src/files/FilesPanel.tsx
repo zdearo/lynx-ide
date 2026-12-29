@@ -10,6 +10,7 @@ import {
   ArrowsClockwiseIcon,
   ArrowsInSimpleIcon,
   CrosshairIcon,
+  DotsThreeIcon,
   EyeIcon,
   FunnelSimpleIcon,
   GitBranchIcon,
@@ -117,18 +118,6 @@ export function FilesPanelActions() {
 
   return (
     <>
-      <TooltipIconButton
-        label={copy.files.reveal}
-        disabled={!active}
-        onClick={() => {
-          if (active)
-            void useExplorerStore
-              .getState()
-              .reveal(path, editorFilePath(active));
-        }}
-      >
-        <CrosshairIcon />
-      </TooltipIconButton>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <TooltipIconButton label={copy.files.newPath}>
@@ -156,18 +145,39 @@ export function FilesPanelActions() {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <TooltipIconButton
-        label={copy.files.refresh}
-        onClick={() => void useExplorerStore.getState().refresh(path)}
-      >
-        <ArrowsClockwiseIcon className={cn(loading && "animate-spin")} />
-      </TooltipIconButton>
-      <TooltipIconButton
-        label={copy.files.collapseAll}
-        onClick={() => useExplorerStore.getState().collapseAll(path)}
-      >
-        <ArrowsInSimpleIcon />
-      </TooltipIconButton>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <TooltipIconButton label={copy.files.moreActions}>
+            <DotsThreeIcon />
+          </TooltipIconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuItem
+            disabled={!active}
+            onSelect={() => {
+              if (active)
+                void useExplorerStore
+                  .getState()
+                  .reveal(path, editorFilePath(active));
+            }}
+          >
+            <CrosshairIcon />
+            {copy.files.reveal}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => void useExplorerStore.getState().refresh(path)}
+          >
+            <ArrowsClockwiseIcon className={cn(loading && "animate-spin")} />
+            {copy.files.refresh}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => useExplorerStore.getState().collapseAll(path)}
+          >
+            <ArrowsInSimpleIcon />
+            {copy.files.collapseAll}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>
   );
 }
@@ -524,7 +534,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
         </div>
       )}
 
-      <div className="shrink-0 px-3 pt-2 pb-1">
+      <div className="flex shrink-0 items-center gap-1 px-3 pt-2 pb-1">
         <SidebarSearch
           ref={searchRef}
           aria-label={copy.files.search}
@@ -538,6 +548,7 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
             }
           }}
         />
+        {embedded && <FilesPanelActions />}
       </div>
       {scope && (
         <div className="flex items-center justify-between gap-2 px-3 py-1 text-meta text-muted-foreground">

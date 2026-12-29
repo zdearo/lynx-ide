@@ -24,6 +24,7 @@ import { useDialogStore } from "@/dialog-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { FilterStrip } from "@/components/SegmentedControl";
 import { cn } from "@/lib/utils";
+import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
@@ -227,15 +228,24 @@ export function ChangesPanel({
         </div>
       )}
 
-      <FilterStrip
-        label={copy.changes.views.label}
-        options={(["changes", "commits"] as const).map((id) => ({
-          value: id,
-          label: copy.changes.views[id],
-        }))}
-        value={view}
-        onChange={setView}
-      />
+      <div className="flex shrink-0 items-end">
+        <div className="min-w-0 flex-1">
+          <FilterStrip
+            label={copy.changes.views.label}
+            options={(["changes", "commits"] as const).map((id) => ({
+              value: id,
+              label: copy.changes.views[id],
+            }))}
+            value={view}
+            onChange={setView}
+          />
+        </div>
+        {compact && (
+          <div className="flex h-8 shrink-0 items-center border-b border-hairline pr-2">
+            <ExpandSectionButton section="changes" />
+          </div>
+        )}
+      </div>
 
       <div className={cn("flex min-h-0 flex-col", !compact && "flex-1")}>
         {compact && view === "changes" && sections.length > 0 && (

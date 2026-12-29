@@ -11,6 +11,7 @@ import { teamNoteKey, useTeamNoteDrafts } from "@/team/team-note-drafts";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
+import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 
 const text = copy.team.note;
 
@@ -86,19 +87,24 @@ export function TeamNotesPanel({
             <span className="min-w-0 truncate text-nested font-medium">
               {text.count(notes.length)}
             </span>
-            <Button
-              ref={newNote}
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                useTeamNoteCreations.getState().update(worktree, { open: true })
-              }
-              disabled={creating}
-            >
-              <PlusIcon />{" "}
-              {hasCreationDraft && !creating ? text.resumeDraft : text.create}
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                ref={newNote}
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  useTeamNoteCreations
+                    .getState()
+                    .update(worktree, { open: true })
+                }
+                disabled={creating}
+              >
+                <PlusIcon />{" "}
+                {hasCreationDraft && !creating ? text.resumeDraft : text.create}
+              </Button>
+              {!expanded && <ExpandSectionButton section="notes" />}
+            </div>
           </header>
           {notes.length > 0 && (
             <div className="relative shrink-0 px-3 pb-2">

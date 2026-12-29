@@ -1,8 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { GearIcon, QuestionIcon } from "@phosphor-icons/react";
 
-import lynxLogo from "../../assets/logo.svg";
-
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { cn } from "@/lib/utils";
 import { NAVIGATION_VIEWS } from "@/navigation/navigation-views";
@@ -29,9 +27,8 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
   return (
     <nav
       aria-label={copy.navigation.label}
-      className="flex w-[46px] shrink-0 flex-col items-center border-r border-sidebar-border bg-background pt-2.5 pb-1.5 max-[1120px]:w-[42px] max-[1000px]:w-[39px]"
+      className="flex w-[46px] shrink-0 flex-col items-center bg-frame pt-1 pb-1.5 max-[1120px]:w-[42px] max-[1000px]:w-[39px]"
     >
-      <img src={lynxLogo} alt="Lynx" className="mb-4 size-6 shrink-0" />
       <ul className="flex flex-col gap-2">
         {NAVIGATION_VIEWS.map((view) => {
           const fullScreen = view.panel === undefined;

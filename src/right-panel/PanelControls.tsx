@@ -23,7 +23,8 @@ export function PanelControls() {
             aria-pressed={shown}
             className={shown ? "bg-sidebar-accent" : "max-[580px]:hidden"}
             onClick={() => {
-              if (shown) return state.toggle(true);
+              // Pressing the section on screen again goes back to the overview.
+              if (shown) return state.selectSection(null);
               state.selectSection(id);
               state.openDocked();
             }}

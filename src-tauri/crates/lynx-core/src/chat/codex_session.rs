@@ -99,7 +99,7 @@ impl CodexSession {
 
         let errors = Arc::new(Mutex::new(VecDeque::new()));
         let tail = errors.clone();
-        thread::Builder::new()
+        let errors_reader = thread::Builder::new()
             .name("codex-chat-errors".to_owned())
             .spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -171,6 +171,8 @@ impl CodexSession {
                 }
                 let said = || lock(&errors).iter().cloned().collect::<Vec<_>>().join("\n");
                 if !running {
+                    // Stderr may still be unread when stdout closes.
+                    let _ = errors_reader.join();
                     let _ = ready.send(Err(said()));
                 } else if shared.busy.swap(false, Ordering::SeqCst) {
                     sink(ChatEvent::Failed { message: said() });
@@ -629,7 +631,7 @@ mod tests {
         echo '{"method":"turn/started","params":{"threadId":"th","turn":{"id":"tu"}}}'
         echo '{"method":"item/agentMessage/delta","params":{"threadId":"other","delta":"not ours"}}'
         echo '{"method":"item/agentMessage/delta","params":{"threadId":"th","delta":"hi"}}'
-        echo '{"method":"item/started","params":{"threadId":"th","item":{"type":"fileChange","id":"f","status":"inProgress","changes":[{"path":"a.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n keep\n-a\n+b\n"}]}}}'
+        printf '%s\n' '{"method":"item/started","params":{"threadId":"th","item":{"type":"fileChange","id":"f","status":"inProgress","changes":[{"path":"a.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n keep\n-a\n+b\n"}]}}}'
         echo '{"id":"r1","method":"item/fileChange/requestApproval","params":{"threadId":"th","itemId":"f"}}'
         read -r answer
         case "$answer" in *'"decision":"accept"'*) status=completed ;; *) status=failed ;; esac

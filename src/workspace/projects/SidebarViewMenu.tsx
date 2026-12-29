@@ -23,8 +23,8 @@ import {
 const GROUPS: GroupBy[] = ["project", "status", "none"];
 const SORTS: SortBy[] = ["manual", "recent"];
 
-/** How Home lists things. Grouping is about sessions, so only the chat layout offers it. */
-export function SidebarViewMenu({ sessions }: { sessions: boolean }) {
+/** How Home lists things. */
+export function SidebarViewMenu() {
   const { group, sort, set } = useSidebarViewStore();
   const { filter, setFilter } = useProjectFilterStore();
   const narrowed = filter === "active";
@@ -40,22 +40,20 @@ export function SidebarViewMenu({ sessions }: { sessions: boolean }) {
         </TooltipIconButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-44">
-        {sessions && (
-          <>
-            <DropdownMenuLabel>{copy.sessions.groupBy}</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={group}
-              onValueChange={(value) => set({ group: value as GroupBy })}
-            >
-              {GROUPS.map((value) => (
-                <DropdownMenuRadioItem key={value} value={value}>
-                  {copy.sessions.groups[value]}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        )}
+        <>
+          <DropdownMenuLabel>{copy.sessions.groupBy}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={group}
+            onValueChange={(value) => set({ group: value as GroupBy })}
+          >
+            {GROUPS.map((value) => (
+              <DropdownMenuRadioItem key={value} value={value}>
+                {copy.sessions.groups[value]}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          <DropdownMenuSeparator />
+        </>
         <DropdownMenuLabel>{copy.sessions.sortBy}</DropdownMenuLabel>
         <DropdownMenuRadioGroup
           value={sort}

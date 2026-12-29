@@ -1,9 +1,4 @@
-import {
-  ArrowLeftIcon,
-  NoteIcon,
-  PushPinIcon,
-  PushPinSlashIcon,
-} from "@phosphor-icons/react";
+import { ArrowLeftIcon, NoteIcon } from "@phosphor-icons/react";
 import { useId, useRef, useState, type Ref } from "react";
 
 import type { TeamNote, TeamNoteLink } from "@/bindings";
@@ -19,7 +14,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { TeamNoteEditor } from "@/team/TeamNoteEditor";
 import {
   startTeamNoteDraft,
@@ -28,7 +22,7 @@ import {
 } from "@/team/team-note-drafts";
 import type { TeamAgent, TeamMember } from "@/team/team-fixtures";
 import { linkCandidates, linkedMemberIds } from "@/team/team-note-links";
-import { agentNameOf, isNoteOnMap, useTeamStore } from "@/team/team-store";
+import { agentNameOf, useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
 
 const text = copy.team.note;
@@ -216,12 +210,10 @@ export function TeamNotePanel({
   note,
   onBack,
   titleRef,
-  showClose = true,
 }: {
   note: TeamNote;
   onBack?: () => void;
   titleRef?: Ref<HTMLHeadingElement>;
-  showClose?: boolean;
 }) {
   const { name, body, worktree } = note;
   const members = useTeamStore((state) => state.members).filter(
@@ -229,9 +221,6 @@ export function TeamNotePanel({
   );
   const links = useTeamStore((state) => state.noteLinks);
   const draft = useTeamNoteDrafts((state) => state.drafts[teamNoteKey(note)]);
-  const shownOnMap = useTeamStore((state) =>
-    isNoteOnMap(state.noteMapVisibility, worktree, name),
-  );
   const [confirming, setConfirming] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
   const back = onBack ?? (() => useTeamStore.getState().selectNote(null));
@@ -257,15 +246,6 @@ export function TeamNotePanel({
         >
           {text.label(name)}
         </h2>
-        <TooltipIconButton
-          label={shownOnMap ? text.hideOnMap : text.showOnMap}
-          aria-pressed={shownOnMap}
-          onClick={() =>
-            useTeamStore.getState().setNoteOnMap(worktree, name, !shownOnMap)
-          }
-        >
-          {shownOnMap ? <PushPinSlashIcon /> : <PushPinIcon />}
-        </TooltipIconButton>
         {!draft && (
           <Button
             type="button"
@@ -277,14 +257,6 @@ export function TeamNotePanel({
           >
             <PencilSimpleIcon /> {text.editAction}
           </Button>
-        )}
-        {showClose && (
-          <TooltipIconButton
-            label={copy.rightPanel.close}
-            onClick={() => useRightPanelStore.getState().toggle(true)}
-          >
-            <XIcon />
-          </TooltipIconButton>
         )}
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto">

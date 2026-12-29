@@ -143,9 +143,7 @@ function Speed({ chat }: { chat: string }) {
 
 /** Lives in the top bar, with the other controls of the workspace. */
 export function NewConversation({ worktree }: { worktree: string }) {
-  const draft = useChatStore(
-    (state) => !state.current[worktree] && !state.terminal[worktree],
-  );
+  const draft = useChatStore((state) => !state.current[worktree]);
   return (
     <Button
       variant="ghost"

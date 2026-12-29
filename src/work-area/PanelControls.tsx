@@ -1,28 +1,39 @@
-import { SidebarSimpleIcon } from "@phosphor-icons/react";
+import { SidebarSimpleIcon, TerminalWindowIcon } from "@phosphor-icons/react";
 
 import { useBrowserInUse } from "@/browser/use-worktree-browsers";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { shortcutLabel } from "@/platform-shortcuts";
-import { RIGHT_PANEL_TABS } from "@/right-panel/right-panel-tabs";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { cn } from "@/lib/utils";
-import { closeWide } from "@/right-panel/close-wide";
+import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-/** The top bar's way into the side panel: one button per section, then the panel itself. */
+import { toggleTerminal } from "./toggle-terminal";
+import { useWorkAreaStore } from "./work-area-store";
+import { WORK_SECTIONS } from "./work-sections";
+
+/** The top bar's way into the work area: the terminal, one button per section, then the area itself. */
 export function PanelControls() {
-  const open = useRightPanelStore((state) => state.dockedOpen);
-  const section = useRightPanelStore((state) => state.workspaceSection);
-  const expanded = useRightPanelStore((state) => state.expandedSection);
+  const open = useWorkAreaStore((state) => state.open);
   const path = useWorkspaceStore((state) => state.selectedWorktreePath);
+  const picked = useWorkAreaStore((state) =>
+    path ? state.active[path] : undefined,
+  );
   const browserInUse = useBrowserInUse(path);
-  const state = useRightPanelStore.getState();
 
   return (
     <>
-      {RIGHT_PANEL_TABS.map(({ id, label, icon: Icon }) => {
-        const shown = expanded ? expanded === id : open && section === id;
+      <TooltipIconButton
+        size="icon"
+        label={copy.workArea.terminal}
+        shortcut={shortcutLabel("toggleTerminal")}
+        aria-pressed={open && picked?.startsWith("terminal:")}
+        className="aria-pressed:bg-sidebar-accent"
+        onClick={() => void toggleTerminal()}
+      >
+        <TerminalWindowIcon />
+      </TooltipIconButton>
+      {WORK_SECTIONS.map(({ id, label, icon: Icon }) => {
+        const shown = open && picked === `section:${id}`;
         const inUse = id === "browser" && browserInUse;
         return (
           <TooltipIconButton
@@ -39,12 +50,8 @@ export function PanelControls() {
               shown ? "bg-sidebar-accent" : "max-[580px]:hidden",
             )}
             onClick={() => {
-              // Pressing what is expanded brings it back to the side panel.
-              if (expanded) closeWide(path);
-              // Pressing the section on screen again goes back to the overview.
-              else if (shown) return state.selectSection(null);
-              state.selectSection(id);
-              state.openDocked();
+              const path = useWorkspaceStore.getState().selectedWorktreePath;
+              if (path) useWorkAreaStore.getState().show(path, id);
             }}
           >
             <Icon />
@@ -59,11 +66,11 @@ export function PanelControls() {
       })}
       <TooltipIconButton
         size="icon"
-        label={copy.rightPanel.toggle}
+        label={copy.workArea.toggle}
         shortcut={shortcutLabel("toggleFilesPanel")}
         aria-expanded={open}
-        aria-controls="workspace-context"
-        onClick={() => (expanded ? closeWide(path) : state.toggle(true))}
+        aria-controls="work-area"
+        onClick={() => useWorkAreaStore.getState().setOpen(!open)}
       >
         <SidebarSimpleIcon mirrored />
       </TooltipIconButton>

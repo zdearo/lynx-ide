@@ -146,21 +146,6 @@ pub struct GitConfig {
     pub commit_message_instructions: Option<String>,
 }
 
-/// How the worktree's main area is drawn. Switching never ends anything that is running.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum LayoutMode {
-    #[default]
-    Canvas,
-    Chat,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LayoutConfig {
-    pub mode: LayoutMode,
-}
-
 /// Orchestration: a coordinator agent starts workers for its tasks. Off until the user turns it on.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -327,7 +312,6 @@ pub struct PerformanceConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
-    pub layout: LayoutConfig,
     pub terminal: TerminalConfig,
     pub worktrees: WorktreesConfig,
     pub agents: AgentsConfig,
@@ -460,7 +444,6 @@ pub(super) const SETTINGS: &[Setting] = &[
         key: "agents.launchArguments",
         kind: Kind::Arguments,
     },
-    named::<LayoutMode>("layout.mode", "must be canvas or chat"),
     flag("notifications.onDone"),
     flag("notifications.onNeedsYou"),
     flag("notifications.onUpdate"),
@@ -867,7 +850,6 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
         r#"{"claude":"--model opus"}"#,
         r#"{"claude":7}"#,
     ),
-    ("layout.mode", r#""chat""#, r#""grid""#),
     ("notifications.onDone", "false", r#""no""#),
     ("notifications.onNeedsYou", "false", "2"),
     ("notifications.onUpdate", "false", r#""no""#),

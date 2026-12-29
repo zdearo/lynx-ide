@@ -31,7 +31,7 @@ import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
 import { isMockBackend } from "@/dev/mock-mode";
 import { useExplorerStore } from "@/files/explorer-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { Toaster } from "@/components/ui/sonner";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -138,7 +138,6 @@ function App() {
   }, [wide]);
 
   const toggleFilesPanel = useCallback(() => {
-    const panel = useRightPanelStore.getState();
     if (useNavigationStore.getState().activeView === "bots") {
       const { selectedId, selectedChannelId } = useBotsStore.getState();
       if (
@@ -149,9 +148,11 @@ function App() {
       }
       return;
     }
-    if (panel.dockedOpen && panel.workspaceSection === "files")
-      panel.toggle(true);
-    else panel.show("files", true);
+    const area = useWorkAreaStore.getState();
+    const path = useWorkspaceStore.getState().selectedWorktreePath;
+    if (area.open && path && area.active[path] === "section:files")
+      area.setOpen(false);
+    else if (path) area.show(path, "files");
   }, []);
   useAppShortcuts(toggleSidebar, toggleFilesPanel);
   useQuitGuard();

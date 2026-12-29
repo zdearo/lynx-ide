@@ -35,7 +35,6 @@ import {
   sortChecks,
   type PullRequestBadge,
 } from "@/pull-request/pull-request-view";
-import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -144,9 +143,7 @@ export function PullRequestPanel({
       )}
 
       {embedded && !full && !(view?.status === "ready" && view.pullRequest) && (
-        <div className="absolute top-2 right-2 z-10">
-          <ExpandSectionButton section="pull-request" />
-        </div>
+        <div className="absolute top-2 right-2 z-10"></div>
       )}
 
       {!view || view.status === "loading" ? (
@@ -397,7 +394,6 @@ function PullRequestDetails({
             </span>
             <div className="flex items-center gap-1.5">
               <StateChip badge={badge} />
-              <ExpandSectionButton section="pull-request" />
             </div>
           </div>
           <h3 className="text-ui font-semibold break-words">

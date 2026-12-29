@@ -4,7 +4,6 @@ import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
 import { useNavigationStore } from "@/navigation/navigation-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 export interface BrowserRevealPending {
@@ -45,7 +44,6 @@ export const useBrowserReveal = create<BrowserRevealState>((set, get) => ({
     useWorkspaceStore.getState().selectWorktree(worktreePath);
     useEditorStore.getState().show(worktreePath, null);
     useBrowserStore.getState().setOpen(false);
-    useRightPanelStore.getState().expandSection(null);
     const navigation = useNavigationStore.getState();
     const wide = isWideLayout();
     navigation.showProjects(wide, true);

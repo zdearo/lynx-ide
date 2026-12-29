@@ -10,7 +10,7 @@ export type ShortcutAction =
   | "toggleSidebar"
   | "openSettings"
   | "toggleFilesPanel"
-  | "toggleTerminalFocus"
+  | "toggleTerminal"
   | "switchWorkspace";
 
 interface ShortcutDefinition {
@@ -28,7 +28,7 @@ const SHORTCUTS: Record<ShortcutAction, ShortcutDefinition> = {
   toggleSidebar: { key: "b", shellKey: true },
   openSettings: { key: ",", shellKey: false },
   toggleFilesPanel: { key: "e", shellKey: true },
-  toggleTerminalFocus: { key: "f", shellKey: true, shiftOnMac: true },
+  toggleTerminal: { key: "`", shellKey: false },
   switchWorkspace: { key: "o", shellKey: true },
 };
 
@@ -41,7 +41,7 @@ export function isMacPlatform(): boolean {
 type KeyEventLike = Pick<
   KeyboardEvent,
   "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey"
->;
+> & { code?: string };
 
 function modifiersMatch(
   event: KeyEventLike,
@@ -65,10 +65,12 @@ export function matchShortcut(
   mac = isMacPlatform(),
 ): ShortcutAction | null {
   const key = event.key.toLowerCase();
+  // Some layouts make the backquote a dead key; its place on the keyboard still names it.
+  const at = event.code === "Backquote" ? "`" : key;
   return (
     ACTIONS.find(
       (action) =>
-        SHORTCUTS[action].key === key &&
+        (SHORTCUTS[action].key === key || SHORTCUTS[action].key === at) &&
         modifiersMatch(event, SHORTCUTS[action], mac),
     ) ?? null
   );

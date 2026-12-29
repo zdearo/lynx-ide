@@ -1,10 +1,6 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { ImageIcon } from "@phosphor-icons/react";
-import {
-  CaretRightIcon,
-  DotsThreeIcon,
-  PlusIcon,
-} from "@/components/icons/line-icons";
+import { DotsThreeIcon, PlusIcon } from "@/components/icons/line-icons";
 
 import type { Repo, WorktreeInfo } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
@@ -17,14 +13,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { useChatStore } from "@/chat/chat-store";
-import { useConfigStore } from "@/config/config-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useDialogStore } from "@/dialog-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
-import { shortcutLabel } from "@/platform-shortcuts";
-import { tabTitles } from "@/terminal/terminal-tab-title";
 import { useTerminalStore } from "@/terminal/terminal-store";
-import type { AgentItem } from "@/agents/AgentGroup";
 import { LinkedRemotePreparationRows } from "@/remote/RemoteProjectRows";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
@@ -41,7 +34,6 @@ import { useReorder } from "@/workspace/projects/use-reorder";
 import { CollapsedSummary } from "@/workspace/projects/CollapsedSummary";
 import type { GroupSummary } from "@/workspace/projects/collapsed-summary";
 import { SessionList } from "@/workspace/projects/SessionList";
-import { WorktreeGroup } from "@/workspace/worktrees/WorktreeGroup";
 import { WorktreesSubmenu } from "@/workspace/worktrees/WorktreesSubmenu";
 import {
   useWorkspaceStore,
@@ -57,7 +49,6 @@ interface RepoSectionProps {
   selectedPath: string | null;
   onSelectWorktree: (path: string) => void;
   windowOwner?: string;
-  worktreeOwners?: Record<string, string>;
 }
 
 function RepoSectionView({
@@ -69,10 +60,8 @@ function RepoSectionView({
   selectedPath,
   onSelectWorktree,
   windowOwner,
-  worktreeOwners,
 }: RepoSectionProps) {
   const toggleRepo = useWorkspaceStore((state) => state.toggleRepo);
-  const openNewWorktree = useWorkspaceStore((state) => state.openNewWorktree);
   const refreshWorktrees = useWorkspaceStore((state) => state.refreshWorktrees);
   const askRemoveRepo = useDialogStore((state) => state.askRemoveRepo);
   const askMove = useDialogStore((state) => state.askMove);
@@ -80,21 +69,20 @@ function RepoSectionView({
   const reorder = useReorder("projects");
   const [editingIcon, setEditingIcon] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  // The chat layout is about sessions: they sit under the project, and worktrees behind its menu.
-  const bySession = useConfigStore(
-    (state) => state.snapshot?.config.layout.mode === "chat",
-  );
   // The session on screen is never hidden: its project cannot be folded meanwhile.
-  const terminals = useTerminalStore((state) => state.sessions);
+  const beside = useWorkAreaStore(
+    (state) =>
+      state.open &&
+      selectedPath !== null &&
+      state.active[selectedPath]?.startsWith("terminal:"),
+  );
   const holdsSession = useChatStore(
     (state) =>
       selectedPath !== null &&
       worktrees.some((worktree) => worktree.path === selectedPath) &&
-      (state.current[selectedPath] !== undefined ||
-        terminals.some((t) => t.id === state.terminal[selectedPath])),
+      (state.current[selectedPath] !== undefined || Boolean(beside)),
   );
-  const held = bySession && holdsSession;
-  const folded = collapsed && !held;
+  const folded = collapsed && !holdsSession;
   const allProjectIds = () =>
     byOrder(
       useWorkspaceStore.getState().repos.map((entry) => entry.id),
@@ -132,41 +120,6 @@ function RepoSectionView({
     return counts;
   }, [sessions]);
 
-  // Agents are the sessions started from a known agent; plain shells stay in the tab bar.
-  const agentsByPath = useMemo(() => {
-    const grouped = new Map<string, AgentItem[]>();
-    const byPath = new Map<string, typeof sessions>();
-    for (const session of sessions) {
-      byPath.set(session.worktreePath, [
-        ...(byPath.get(session.worktreePath) ?? []),
-        session,
-      ]);
-    }
-    for (const [path, own] of byPath) {
-      // Titles are numbered across all of the worktree's tabs, so they match the tab bar.
-      const titles = tabTitles(own);
-      grouped.set(
-        path,
-        own.flatMap((session) =>
-          session.harness === null
-            ? []
-            : [
-                {
-                  id: session.id,
-                  harness: session.harness,
-                  title: titles.get(session.id) ?? session.shell,
-                  running: session.running,
-                  exitCode: session.exitCode,
-                  startedAt: session.startedAt,
-                  status: session.agentStatus,
-                },
-              ],
-        ),
-      );
-    }
-    return grouped;
-  }, [sessions]);
-
   return (
     // Every repo sits one step in from the folder rows, inside a folder or not.
     <li>
@@ -185,15 +138,11 @@ function RepoSectionView({
           data-project-id={repo.id}
           {...reorder(repo.id, allProjectIds, shownProjectIds())}
           aria-describedby={folded ? `repo-summary-${repo.id}` : undefined}
-          aria-disabled={held || undefined}
+          aria-disabled={holdsSession || undefined}
           onClick={() => {
-            if (!held) toggleRepo(repo.id);
+            if (!holdsSession) toggleRepo(repo.id);
           }}
-          className={cn(
-            "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground group-hover/repo:bg-sidebar-accent/50 group-hover/repo:pr-20 group-has-[:focus-visible]/repo:pr-20",
-            bySession &&
-              "group-hover/repo:pr-14 group-has-[:focus-visible]/repo:pr-14",
-          )}
+          className="flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground group-hover/repo:bg-sidebar-accent/50 group-hover/repo:pr-14 group-has-[:focus-visible]/repo:pr-14"
         >
           <SidebarEntityIcon kind="project" id={repo.id} />
           <span
@@ -214,7 +163,7 @@ function RepoSectionView({
           {folded && (
             <CollapsedSummary
               id={`repo-summary-${repo.id}`}
-              kind={bySession ? "sessions" : "repo"}
+              kind="sessions"
               summary={summary}
             />
           )}
@@ -223,11 +172,8 @@ function RepoSectionView({
           <TooltipIconButton
             size="icon-xs"
             className="pointer-events-auto"
-            label={bySession ? copy.sessions.new : copy.repo.newWorktree}
-            shortcut={bySession ? undefined : shortcutLabel("newWorktree")}
-            onClick={() =>
-              bySession ? newSession() : openNewWorktree(repo.id)
-            }
+            label={copy.sessions.new}
+            onClick={newSession}
           >
             <PlusIcon />
           </TooltipIconButton>
@@ -251,15 +197,11 @@ function RepoSectionView({
                 openingIcon.current = false;
               }}
             >
-              {bySession && (
-                <>
-                  <WorktreesSubmenu
-                    repoId={repo.id}
-                    worktrees={worktrees}
-                    runningByPath={runningByPath}
-                  />
-                </>
-              )}
+              <WorktreesSubmenu
+                repoId={repo.id}
+                worktrees={worktrees}
+                runningByPath={runningByPath}
+              />
               <DropdownMenuItem
                 onSelect={() => {
                   openingIcon.current = true;
@@ -290,20 +232,6 @@ function RepoSectionView({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          {!bySession && (
-            <span
-              aria-hidden
-              className="pointer-events-none grid size-6 place-items-center text-muted-foreground"
-            >
-              <CaretRightIcon
-                data-icon="chevron-right"
-                className={cn(
-                  "size-3.5 transition-transform",
-                  !collapsed && "rotate-90",
-                )}
-              />
-            </span>
-          )}
         </div>
       </div>
 
@@ -316,21 +244,9 @@ function RepoSectionView({
           onRestoreFocus={() => menuTrigger.current?.focus()}
         />
       )}
-      {!folded && bySession && <SessionList worktrees={worktrees} />}
+      {!folded && <SessionList worktrees={worktrees} />}
       {!folded && (
         <ul className="grid grid-cols-1 gap-1">
-          {(bySession ? [] : worktrees).map((worktree) => (
-            <WorktreeGroup
-              key={worktree.path}
-              repoId={repo.id}
-              worktree={worktree}
-              selected={worktree.path === selectedPath}
-              runningCount={runningByPath.get(worktree.path) ?? 0}
-              agents={agentsByPath.get(worktree.path) ?? []}
-              windowOwner={worktreeOwners?.[worktree.path]}
-              onSelect={() => onSelectWorktree(worktree.path)}
-            />
-          ))}
           <LinkedRemotePreparationRows repoId={repo.id} />
           {pending.map((item) => (
             <li
@@ -360,7 +276,6 @@ export const RepoSection = memo(RepoSectionView, (before, after) => {
     before.selectedPath === after.selectedPath &&
     before.onSelectWorktree === after.onSelectWorktree &&
     before.windowOwner === after.windowOwner &&
-    before.worktreeOwners === after.worktreeOwners &&
     same(before.pending, after.pending) &&
     before.summary.projects === after.summary.projects &&
     before.summary.worktrees === after.summary.worktrees &&

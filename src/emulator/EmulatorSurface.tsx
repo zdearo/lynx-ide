@@ -26,7 +26,7 @@ import {
   type EmulatorTouchPoint,
 } from "@/emulator/emulator-api";
 import { emulatorScreenRect } from "@/emulator/emulator-screen";
-import { emulatorVisualSize } from "@/emulator/team-emulator";
+import { emulatorVisualSize } from "@/emulator/emulator-visual-size";
 import { useDocumentVisible } from "@/emulator/use-document-visible";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";

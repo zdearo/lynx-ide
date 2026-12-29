@@ -14,7 +14,6 @@ import {
   type OpenFile,
 } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { copy } from "@/ui-copy";
 
 function Segment<T extends string>({
@@ -151,7 +150,6 @@ export function FileToolbar({
           variant="ghost"
           size="sm"
           onClick={() => {
-            useRightPanelStore.getState().expandSection(null);
             void useEditorStore
               .getState()
               .open(worktreePath, realPath, { view: "edit" });
@@ -164,10 +162,6 @@ export function FileToolbar({
           label={copy.editor.viewGroup}
           value={file.view}
           onChange={(view) => {
-            // Editing leaves the expanded review: the editor shows the same file, still open.
-            if (view === "edit") {
-              useRightPanelStore.getState().expandSection(null);
-            }
             useEditorStore.getState().setView(worktreePath, file.path, view);
           }}
           options={[

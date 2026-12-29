@@ -31,8 +31,9 @@ import { useMediaQuery } from "@/hooks/use-media-query";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { useNavigationStore } from "@/navigation/navigation-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useTeamStore } from "@/team/team-store";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { ownerOfWorktree } from "@/windows/window-ownership";
 import { useWindowStore } from "@/windows/window-store";
@@ -262,7 +263,7 @@ function BotWorkDetail({
       if (!wide) useNavigationStore.getState().setDrawerOpen(false);
       workspaceState.selectWorktree(targetPath);
       if (changes) {
-        useRightPanelStore.getState().show("changes", wide);
+        useWorkAreaStore.getState().show(targetPath, "changes");
       } else {
         await useTeamStore.getState().load();
         const team = useTeamStore.getState();
@@ -278,13 +279,8 @@ function BotWorkDetail({
         if (thread && parent?.kind === "bot" && parent.botId === bot) {
           bindTeamBotThread(parent.id, thread);
         }
-        if (
-          current.sessionId &&
-          (await useTeamStore.getState().revealMember(current.memberId))
-        ) {
-          useTeamStore.getState().select(current.memberId);
-          useRightPanelStore.getState().openDocked();
-        }
+        if (current.sessionId)
+          useTerminalStore.getState().setActive(targetPath, current.sessionId);
       }
     } catch (error) {
       toast.error(text.openFailed, { description: errorMessage(error) });

@@ -60,17 +60,16 @@ describe("matchShortcut", () => {
     expect(matchShortcut(press("e", { ctrl: true }), false)).toBeNull();
   });
 
-  it("focuses the terminal without claiming plain Ctrl+F or Cmd+F", () => {
-    expect(matchShortcut(press("F", { ctrl: true, shift: true }), false)).toBe(
-      "toggleTerminalFocus",
+  it("opens the terminal with the backquote, by key or by its place", () => {
+    expect(matchShortcut(press("`", { ctrl: true }), false)).toBe(
+      "toggleTerminal",
     );
-    expect(matchShortcut(press("F", { meta: true, shift: true }), true)).toBe(
-      "toggleTerminalFocus",
-    );
-    expect(matchShortcut(press("f", { ctrl: true }), false)).toBeNull();
-    expect(matchShortcut(press("f", { meta: true }), true)).toBeNull();
-    expect(shortcutLabel("toggleTerminalFocus", true)).toBe("⌘⇧F");
-    expect(shortcutLabel("toggleTerminalFocus", false)).toBe("Ctrl+Shift+F");
+    expect(
+      matchShortcut(
+        { ...press("Dead", { meta: true }), code: "Backquote" },
+        true,
+      ),
+    ).toBe("toggleTerminal");
   });
 
   it("ignores other modifier combinations and unknown keys", () => {

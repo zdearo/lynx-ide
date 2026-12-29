@@ -18,7 +18,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useDialogStore } from "@/dialog-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { RemoteProjectTaskRow } from "@/remote/RemoteProjectRows";
 import { useRemoteProjectState } from "@/remote/remote-project-ipc";
@@ -31,7 +30,6 @@ import {
   sortRepos,
 } from "@/workspace/projects/project-filter";
 import { useChatStore } from "@/chat/chat-store";
-import { useConfigStore } from "@/config/config-store";
 import { FlatSessions } from "@/workspace/projects/FlatSessions";
 import {
   NewSessionAction,
@@ -138,13 +136,10 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
           : active.nodes,
     [active, visibleWorktrees, sessions, filter, chats, transcripts],
   );
-  const bySession = useConfigStore(
-    (state) => state.snapshot?.config.layout.mode === "chat",
-  );
   const group = useSidebarViewStore((state) => state.group);
   const sort = useSidebarViewStore((state) => state.sort);
   const projectOrder = useSidebarViewStore((state) => state.order.projects);
-  const flat = bySession && group !== "project";
+  const flat = group !== "project";
   const sorted = useMemo(
     () =>
       sortRepos(shown, (ids) => {
@@ -233,7 +228,6 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
       }
       useHomeBotsStore.getState().leave();
       useBrowserStore.getState().setOpen(false);
-      useRightPanelStore.getState().expandSection(null);
       useEditorStore.getState().show(path, null);
       selectWorktree(path);
       onNavigate?.();
@@ -244,23 +238,19 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
       <h2 className="sr-only">{copy.sidebar.title}</h2>
-      {bySession && (
-        <div className="px-2 pt-2">
-          <NewSessionAction onNavigate={onNavigate} />
-        </div>
-      )}
+      <div className="px-2 pt-2">
+        <NewSessionAction onNavigate={onNavigate} />
+      </div>
       <InboxEntry />
-      {bySession && (
-        <div className="px-2">
-          <SearchSessionsAction onNavigate={onNavigate} />
-        </div>
-      )}
+      <div className="px-2">
+        <SearchSessionsAction onNavigate={onNavigate} />
+      </div>
       <PinnedBots onNavigate={onNavigate} />
       <div className="flex h-9 shrink-0 items-center gap-0.5 pr-2 pl-3.5">
         <h3 className="flex-1 text-meta text-muted-foreground">
           {flat ? copy.sessions.heading : copy.sidebar.title}
         </h3>
-        <SidebarViewMenu sessions={bySession} />
+        <SidebarViewMenu />
         {loaded && (
           <TooltipIconButton
             size="icon-xs"

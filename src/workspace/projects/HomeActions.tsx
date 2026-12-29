@@ -25,7 +25,6 @@ import {
 } from "@/components/ui/dialog";
 import { useEditorStore } from "@/editor/editor-store";
 import { revealInProject } from "@/inbox/reveal-worktree";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -46,7 +45,6 @@ export function NewSessionAction({ onNavigate }: { onNavigate?: () => void }) {
     if (!path) return;
     useHomeBotsStore.getState().leave();
     useEditorStore.getState().show(path, null);
-    useRightPanelStore.getState().expandSection(null);
     useWorkspaceStore.getState().selectWorktree(path);
     useChatStore.getState().fresh(path);
     onNavigate?.();

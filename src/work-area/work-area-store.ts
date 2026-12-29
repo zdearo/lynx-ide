@@ -1,0 +1,108 @@
+import { create } from "zustand";
+
+/** The panels of the work area that are not a file or a terminal. */
+export type WorkSection =
+  "files" | "changes" | "pull-request" | "notes" | "browser" | "emulator";
+
+export type TabKey =
+  `section:${WorkSection}` | `file:${string}` | `terminal:${string}`;
+
+/** The conversation's width until the person drags it, and the least it takes. */
+export const CHAT_WIDTH = 600;
+export const CHAT_MIN_WIDTH = 450;
+/** The least the work area takes beside it. */
+export const AREA_MIN_WIDTH = 480;
+
+const OPEN_KEY = "lynx.workArea.open";
+const WIDTH_KEY = "lynx.workArea.chatWidth";
+
+interface WorkAreaState {
+  /** Beside the conversation. Remembered between sessions. */
+  open: boolean;
+  /** The sections that have a tab, in the order they were opened. */
+  sections: WorkSection[];
+  /** The tab picked in each worktree. */
+  active: Record<string, TabKey>;
+  chatWidth: number;
+  /** The file tree beside an open file. */
+  tree: boolean;
+
+  /** Opens the area on a section of `worktree`, giving it a tab. */
+  show: (worktree: string, section: WorkSection) => void;
+  /** Opens the area on a file or terminal of `worktree`. */
+  reveal: (worktree: string, tab: TabKey) => void;
+  closeSection: (section: WorkSection) => void;
+  setOpen: (open: boolean) => void;
+  resize: (chatWidth: number, save: boolean) => void;
+  toggleTree: () => void;
+}
+
+export const useWorkAreaStore = create<WorkAreaState>((set, get) => ({
+  open: read(OPEN_KEY) === "true",
+  sections: [],
+  active: {},
+  chatWidth: Math.max(CHAT_MIN_WIDTH, Number(read(WIDTH_KEY)) || CHAT_WIDTH),
+  tree: true,
+
+  show(worktree, section) {
+    set(({ sections, active }) => ({
+      sections: sections.includes(section) ? sections : [...sections, section],
+      active: { ...active, [worktree]: `section:${section}` },
+    }));
+    get().setOpen(true);
+  },
+
+  reveal(worktree, tab) {
+    // Changes shows the diff of the file it picks: it keeps the screen.
+    const keeps =
+      tab.startsWith("file:") &&
+      get().active[worktree] === "section:changes" &&
+      get().open;
+    if (!keeps)
+      set(({ active }) => ({ active: { ...active, [worktree]: tab } }));
+    get().setOpen(true);
+  },
+
+  closeSection: (section) =>
+    set(({ sections }) => ({
+      sections: sections.filter((open) => open !== section),
+    })),
+
+  setOpen(open) {
+    set({ open });
+    remember(OPEN_KEY, String(open));
+  },
+
+  resize(width, save) {
+    const chatWidth = Math.max(CHAT_MIN_WIDTH, Math.round(width));
+    set({ chatWidth });
+    if (save) remember(WIDTH_KEY, String(chatWidth));
+  },
+
+  toggleTree: () => set(({ tree }) => ({ tree: !tree })),
+}));
+
+/** The tab on screen: the picked one while it exists, else the newest. */
+export function shownTab(
+  tabs: readonly TabKey[],
+  picked: TabKey | undefined,
+): TabKey | null {
+  return picked && tabs.includes(picked) ? picked : (tabs.at(-1) ?? null);
+}
+
+// localStorage can be blocked; the layout is only a convenience.
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not remembering is fine.
+  }
+}

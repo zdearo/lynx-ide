@@ -9,12 +9,9 @@ import { errorMessage } from "@/lib/error-message";
 import { currentPresets } from "@/agents/agent-catalog-store";
 import type { TerminalPreset } from "@/agents/agent-presets";
 import { useHomeBotsStore } from "@/bots/home-bots-store";
-import { useChatStore } from "@/chat/chat-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
-import { useTeamStore } from "@/team/team-store";
 import { activeSessionId, useTerminalStore } from "@/terminal/terminal-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
@@ -47,17 +44,11 @@ export async function startTerminal(
   command: string | null,
 ): Promise<boolean> {
   try {
-    const session = await useTerminalStore
-      .getState()
-      .create(worktreePath, command);
+    await useTerminalStore.getState().create(worktreePath, command);
     useWorkspaceStore.getState().selectWorktree(worktreePath);
-    // The chat layout shows the session picked in its sidebar.
-    useChatStore.getState().openTerminal(worktreePath, session.id);
     useHomeBotsStore.getState().leave();
     useBrowserStore.getState().setOpen(false);
     useEditorStore.getState().show(worktreePath, null);
-    useRightPanelStore.getState().expandSection(null);
-    useTeamStore.getState().showSession(session.id, { keepCamera: true });
     return true;
   } catch (error) {
     toast.error(copy.terminal.createFailed, {

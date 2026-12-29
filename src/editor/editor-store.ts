@@ -10,6 +10,7 @@ import { isImagePath } from "@/editor/image-file";
 import { errorMessage } from "@/lib/error-message";
 import { IpcRequestError, unwrap } from "@/lib/ipc-result";
 import { useTerminalStore } from "@/terminal/terminal-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 
 /** What a file's tab shows: its text to edit, or its changes against HEAD. */
 export type FileView = "edit" | "diff";
@@ -180,6 +181,7 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
     active: {},
 
     async open(worktreePath, path, options = {}) {
+      useWorkAreaStore.getState().reveal(worktreePath, `file:${path}`);
       const preview = options.preview ?? false;
       const existing = find(worktreePath, path);
       if (existing) {
@@ -268,6 +270,8 @@ export const useEditorStore = create<EditorStoreState>((set, get) => {
 
     show(worktreePath, path) {
       set((state) => ({ active: { ...state.active, [worktreePath]: path } }));
+      if (path !== null)
+        useWorkAreaStore.getState().reveal(worktreePath, `file:${path}`);
     },
 
     markDirty(worktreePath, path) {

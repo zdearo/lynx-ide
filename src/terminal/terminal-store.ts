@@ -11,6 +11,7 @@ import {
 import { unwrap } from "@/lib/ipc-result";
 import { errorMessage } from "@/lib/error-message";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { copy } from "@/ui-copy";
 
 // The real size is sent as soon as the view fits itself.
@@ -133,6 +134,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
         [worktreePath]: session.id,
       },
     }));
+    useWorkAreaStore.getState().reveal(worktreePath, `terminal:${session.id}`);
     return session;
   },
 
@@ -178,6 +180,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set((state) => ({
       activeByWorktree: { ...state.activeByWorktree, [worktreePath]: id },
     }));
+    useWorkAreaStore.getState().reveal(worktreePath, `terminal:${id}`);
   },
 
   requestFocus(id) {

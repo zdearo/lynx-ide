@@ -173,8 +173,6 @@ export const teamCopy = {
       noMatches: "No notes match your search.",
       unsaved: "Unsaved draft",
       discardDraft: "Discard draft",
-      showOnMap: "Show on Team map",
-      hideOnMap: "Remove from Team map",
       context: "Agent context",
       contextHint:
         "The current note is available on demand only to linked nodes. Linking sends nothing automatically; unlinking stops future reads.",

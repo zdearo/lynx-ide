@@ -19,7 +19,6 @@ import {
 } from "@/emulator/emulator-store";
 import { useDocumentVisible } from "@/emulator/use-document-visible";
 import { errorMessage } from "@/lib/error-message";
-import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { emulatorCopy } from "@/ui-copy/emulator";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -27,7 +26,7 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 const node = emulatorCopy.emulator.node;
 
 /** The Android emulators of the selected worktree, beside the conversation. */
-export function EmulatorSection({ expanded = false }: { expanded?: boolean }) {
+export function EmulatorSection() {
   const path = useWorkspaceStore((state) => state.selectedWorktreePath);
   const sessions = useWorktreeEmulatorSessions(path);
   const visible = useDocumentVisible();
@@ -93,7 +92,6 @@ export function EmulatorSection({ expanded = false }: { expanded?: boolean }) {
             </TooltipIconButton>
           </>
         )}
-        {!expanded && <ExpandSectionButton section="emulator" />}
       </div>
       {!session ? (
         <div className="grid justify-items-center gap-2 px-4 py-6 text-center">

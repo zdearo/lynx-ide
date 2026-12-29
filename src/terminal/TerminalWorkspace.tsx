@@ -1,3 +1,10 @@
+import { BrowserSection } from "@/browser/BrowserSection";
+import { closeWide } from "@/right-panel/close-wide";
+import { XIcon } from "@/components/icons/line-icons";
+import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { EmulatorAddDialog } from "@/emulator/EmulatorAddDialog";
+import { EmulatorSection } from "@/emulator/EmulatorSection";
+import { RIGHT_PANEL_TABS } from "@/right-panel/right-panel-tabs";
 import { InboxDetail } from "@/inbox/InboxDetail";
 import { useChatStore } from "@/chat/chat-store";
 import { useInboxStore } from "@/inbox/inbox-store";
@@ -122,7 +129,12 @@ export function TerminalWorkspace({
   }, [shownTerminal, member]);
   const chatVisible = chatLayout && !shownTerminal;
   const editorVisible = Boolean(openFile && !expanded);
-  const mapVisible = !botsView && !expanded && !editorVisible;
+  // Whatever needs room takes half of the workspace; the conversation or map keeps the other.
+  const wide = !botsView && !decision && Boolean(expanded || editorVisible);
+  const mapVisible = !botsView;
+  const wideTitle = expanded
+    ? RIGHT_PANEL_TABS.find((tab) => tab.id === expanded)?.label
+    : openFile?.path.split("/").pop();
 
   const returnToTeam = () => {
     if (path) useEditorStore.getState().show(path, null);
@@ -146,7 +158,7 @@ export function TerminalWorkspace({
         ) : suspended || decision ? null : (
           <TeamTopBar
             path={path}
-            current={mapVisible}
+            current={mapVisible && !wide}
             onReturn={returnToTeam}
             onToggleSidebar={onToggleSidebar}
             actions={
@@ -154,7 +166,7 @@ export function TerminalWorkspace({
                 {chatLayout && mapVisible && path && (
                   <NewConversation worktree={path} />
                 )}
-                {!expanded && <PanelControls />}
+                <PanelControls />
               </>
             }
           >
@@ -213,28 +225,45 @@ export function TerminalWorkspace({
                 </Suspense>
               </div>
             )}
-            {!botsView &&
-              (expanded === "pull-request" ? (
-                <PullRequestPanel embedded full />
-              ) : expanded === "notes" && path ? (
-                <Suspense fallback={null}>
-                  <ExpandedNotes worktree={path} />
-                </Suspense>
-              ) : expanded === "changes" ? (
-                <ExpandedChanges path={path} openFile={openFile} />
-              ) : editorVisible && path && openFile ? (
-                <div
-                  data-workspace-file-editor
-                  className={cn("absolute inset-0 ")}
-                >
-                  <Suspense fallback={null}>
-                    <FileEditor worktreePath={path} file={openFile} />
-                  </Suspense>
-                </div>
-              ) : null)}
           </div>
         </div>
       </div>
+      {wide && (
+        <section
+          aria-label={wideTitle}
+          className="surface-block relative flex min-h-0 min-w-0 flex-1 flex-col bg-background max-[900px]:absolute max-[900px]:inset-0 max-[900px]:z-30"
+        >
+          <header className="flex h-9 shrink-0 items-center gap-2 pr-1 pl-3">
+            <h2 className="min-w-0 flex-1 truncate text-ui">{wideTitle}</h2>
+            <TooltipIconButton
+              label={copy.rightPanel.hide(wideTitle ?? "")}
+              onClick={() => closeWide(path)}
+            >
+              <XIcon />
+            </TooltipIconButton>
+          </header>
+          <div className="relative min-h-0 flex-1">
+            <Suspense fallback={null}>
+              {expanded === "pull-request" ? (
+                <PullRequestPanel embedded full />
+              ) : expanded === "notes" && path ? (
+                <ExpandedNotes worktree={path} />
+              ) : expanded === "changes" ? (
+                <ExpandedChanges path={path} openFile={openFile} />
+              ) : expanded === "browser" ? (
+                <BrowserSection expanded />
+              ) : expanded === "emulator" ? (
+                <EmulatorSection expanded />
+              ) : path && openFile ? (
+                <div data-workspace-file-editor className="absolute inset-0">
+                  <FileEditor worktreePath={path} file={openFile} />
+                </div>
+              ) : null}
+            </Suspense>
+          </div>
+        </section>
+      )}
+      <EmulatorAddDialog />
       <Suspense fallback={null}>
         {!botsView && !expanded && <WorkspaceContext />}
       </Suspense>
@@ -282,8 +311,8 @@ function ExpandedChanges({
 
   return (
     <div className="@container h-full min-h-0">
-      <div className="grid h-full min-h-0 grid-rows-[min(42%,17.5rem)_minmax(0,1fr)] @min-[36rem]:grid-cols-[min(14.625rem,32%)_minmax(0,1fr)] @min-[36rem]:grid-rows-1">
-        <aside className="min-h-0 border-b border-hairline bg-sidebar @min-[36rem]:border-r @min-[36rem]:border-b-0">
+      <div className="grid h-full min-h-0 grid-rows-[min(42%,17.5rem)_minmax(0,1fr)] @min-[30rem]:grid-cols-[min(14.625rem,40%)_minmax(0,1fr)] @min-[30rem]:grid-rows-1">
+        <aside className="min-h-0 border-b border-hairline bg-sidebar @min-[30rem]:border-r @min-[30rem]:border-b-0">
           <ChangesPanel embedded />
         </aside>
         {path && shownFile ? (

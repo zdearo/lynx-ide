@@ -1,11 +1,12 @@
 import { create } from "zustand";
 
 /** The sections of the Projects right-hand panel. */
-export type WorkspaceSection = "files" | "changes" | "pull-request" | "notes";
+export type WorkspaceSection =
+  "files" | "changes" | "pull-request" | "notes" | "browser" | "emulator";
 export type RightPanelTabId = WorkspaceSection;
 export type ExpandedSection = Extract<
   WorkspaceSection,
-  "changes" | "pull-request" | "notes"
+  "changes" | "pull-request" | "notes" | "browser" | "emulator"
 >;
 
 const DOCKED_OPEN_KEY = "lynx-ide.rightPanelOpen";

@@ -290,9 +290,7 @@ const openSidePanelSection = async (p, name) => {
 const openPullRequest = async (p, expanded) => {
   await openSidePanelSection(p, "Pull request");
   if (expanded) {
-    await p
-      .getByRole("button", { name: "Open Pull request in workspace" })
-      .click();
+    await p.getByRole("button", { name: "Expand Pull request" }).click();
     // The expanded view has the Checks filter once there is a pull request to read; without a remote it has none.
     const checks = p.getByRole("button", { name: /^Checks \(/ });
     await checks
@@ -9487,7 +9485,7 @@ await session("?mock=full", 1330, 830, async (p) => {
   });
   await draft.fill("Do not lose this draft.");
   await panel
-    .getByRole("button", { name: "Open Notes in workspace", exact: true })
+    .getByRole("button", { name: "Expand Notes", exact: true })
     .click();
   const expanded = p.locator('[aria-labelledby="expanded-team-notes-heading"]');
   await expanded.waitFor();

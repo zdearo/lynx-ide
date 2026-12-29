@@ -3,7 +3,6 @@ import { memo, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import { useBotsStore } from "@/bots/bots-store";
-import { EmulatorAddDialog } from "@/emulator/EmulatorAddDialog";
 import { useWorktreeEmulatorSessions } from "@/emulator/emulator-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
@@ -112,7 +111,6 @@ function TeamViewBase({
       </div>
       {selected && <TeamAddDialog />}
       {selected && <TeamAgentSettings />}
-      {selected && <EmulatorAddDialog />}
     </div>
   );
 }

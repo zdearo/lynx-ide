@@ -1,6 +1,10 @@
 import type { ComponentType } from "react";
+import { BrowserSection } from "@/browser/BrowserSection";
 import { ChangesPanel } from "@/changes/ChangesPanel";
+import { EmulatorSection } from "@/emulator/EmulatorSection";
 import {
+  BrowsersIcon,
+  DeviceMobileIcon,
   GitDiffIcon,
   GitPullRequestIcon,
   NoteIcon,
@@ -51,5 +55,18 @@ export const RIGHT_PANEL_TABS: readonly RightPanelTab<WorkspaceSection>[] = [
     label: copy.team.note.tab,
     icon: NoteIcon,
     panel: WorkspaceNotes,
+  },
+  {
+    id: "browser",
+    label: copy.rightPanel.browser.tab,
+    icon: BrowsersIcon,
+    panel: BrowserSection,
+    separatorBefore: true,
+  },
+  {
+    id: "emulator",
+    label: copy.rightPanel.emulator.tab,
+    icon: DeviceMobileIcon,
+    panel: EmulatorSection,
   },
 ];

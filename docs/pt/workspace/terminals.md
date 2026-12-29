@@ -11,7 +11,7 @@ Cada worktree tem os seus terminais, em abas da área de trabalho. Um terminal s
 
 ## Abrir
 
-Use o **+** das abas, o botão de terminal da faixa do topo ou `Ctrl+Shift+T` (macOS: `⌘T`), que abre um shell. No **+**:
+Use o **+** da faixa do topo ou `Ctrl+Shift+T` (macOS: `⌘T`), que abre um shell. No **+**:
 
 - **Shell**: um shell comum.
 - Um agente (Claude Code, Codex, OpenCode, OMP): só aparece se estiver ligado em **Settings → Agents & Team → Agents**.

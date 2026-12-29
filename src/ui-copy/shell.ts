@@ -27,7 +27,6 @@ export const shellCopy = {
     label: "Side panel",
     tabs: "Side panel tabs",
     toggle: "Toggle context panel",
-    openSection: (name: string) => `Show ${name}`,
     close: "Close context panel",
     back: "Back to context",
     expand: (name: string) => `Expand ${name}`,

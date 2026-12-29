@@ -43,15 +43,18 @@ const SHOWN = 5;
 
 /** One project's sessions, the older ones behind "Show all". */
 export function SessionList({ worktrees }: { worktrees: WorktreeInfo[] }) {
-  return <SessionRows rows={useSessions(worktrees)} limit={SHOWN} />;
+  return <SessionRows rows={useSessions(worktrees)} limit={SHOWN} nested />;
 }
 
 export function SessionRows({
   rows: all_,
   limit = Infinity,
+  nested = false,
 }: {
   rows: (ProjectSession & { project?: string })[];
   limit?: number;
+  /** Under its project, along a guide line from the project's icon. */
+  nested?: boolean;
 }) {
   const current = useChatStore((state) => state.current);
   // The terminal tab on screen beside the conversation, in each worktree.
@@ -109,12 +112,18 @@ export function SessionRows({
   };
 
   return (
-    <ul className="grid grid-cols-1 gap-1">
+    <ul
+      className={cn(
+        "grid grid-cols-1 gap-1",
+        nested &&
+          "relative pt-0.5 pl-5 before:absolute before:inset-y-1 before:left-3.5 before:w-px before:bg-sidebar-border",
+      )}
+    >
       {hidden > 0 && (
         <li>
           <button
             type="button"
-            className="flex h-7 w-full items-center rounded-md pl-7 text-meta text-muted-foreground hover:bg-sidebar-accent/50"
+            className="flex h-7 w-full items-center rounded-md pl-2 text-meta text-muted-foreground hover:bg-sidebar-accent/50"
             onClick={() => setAll(true)}
           >
             {copy.sessions.showAll(rows.length)}
@@ -135,7 +144,10 @@ export function SessionRows({
             data-nav-item
             aria-current={onScreen(row) ? "true" : undefined}
             onClick={() => show(row)}
-            className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md pr-2 pl-4 text-left text-nested outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              "flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md pr-2 text-left text-nested outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              nested ? "pl-2" : "pl-4",
+            )}
           >
             {row.harness ? (
               <AgentBrandIcon

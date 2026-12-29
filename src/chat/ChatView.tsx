@@ -28,7 +28,6 @@ import {
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -138,21 +137,6 @@ function Speed({ chat }: { chat: string }) {
     >
       {copy.chat.speed(speed)}
     </span>
-  );
-}
-
-/** Lives in the top bar, with the other controls of the workspace. */
-export function NewConversation({ worktree }: { worktree: string }) {
-  const draft = useChatStore((state) => !state.current[worktree]);
-  return (
-    <Button
-      variant="ghost"
-      disabled={draft}
-      onClick={() => useChatStore.getState().fresh(worktree)}
-    >
-      <PlusIcon />
-      {copy.chat.newConversation}
-    </Button>
   );
 }
 

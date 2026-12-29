@@ -23,7 +23,6 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 interface FolderSectionProps {
   folder: Folder;
-  searching: boolean;
   summary: GroupSummary;
   /** Nothing inside: say so instead of drawing an empty list. */
   empty: boolean;
@@ -33,7 +32,6 @@ interface FolderSectionProps {
 /** A group header in the workspace, with projects aligned to the same gutter. */
 export function FolderSection({
   folder,
-  searching,
   summary,
   empty,
   children,
@@ -52,7 +50,7 @@ export function FolderSection({
   );
   const linked = isLinkedRoot(folder);
   const mirrored = isMirrored(folder);
-  const expanded = searching || !folder.collapsed;
+  const expanded = !folder.collapsed;
 
   async function toggle() {
     try {
@@ -88,9 +86,8 @@ export function FolderSection({
               ? copy.folders.collapse(folder.name)
               : copy.folders.expand(folder.name)
           }
-          aria-disabled={searching || undefined}
           onClick={() => {
-            if (!searching) void toggle();
+            void toggle();
           }}
           className={cn(
             "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui text-sidebar-foreground hover:bg-sidebar-accent/50",

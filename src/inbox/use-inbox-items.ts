@@ -7,12 +7,23 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 export function useInboxItems() {
   const sessions = useTerminalStore((state) => state.sessions);
-  const chats = useChatStore((state) => state.byWorktree);
-  const chatAgents = useChatStore((state) => state.agents);
+  const chats = useChatStore((state) => state.chats);
+  const transcripts = useChatStore((state) => state.transcripts);
+  const agents = useChatStore((state) => state.agents);
   const repos = useWorkspaceStore((state) => state.repos);
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   return useMemo(
-    () => inboxItems(sessions, chats, repos, worktrees, chatAgents),
-    [sessions, chats, repos, worktrees, chatAgents],
+    () =>
+      inboxItems(
+        sessions,
+        chats.map((chat) => ({
+          ...chat,
+          agent: agents[chat.id] ?? "opencode",
+          transcript: transcripts[chat.id],
+        })),
+        repos,
+        worktrees,
+      ),
+    [sessions, chats, transcripts, agents, repos, worktrees],
   );
 }

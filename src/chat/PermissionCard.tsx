@@ -6,10 +6,10 @@ import { copy } from "@/ui-copy";
 import { useChatStore } from "./chat-store";
 
 export function PermissionCard({
-  worktree,
+  chat,
   item,
 }: {
-  worktree: string;
+  chat: string;
   item: InboxPermission;
 }) {
   return (
@@ -24,7 +24,7 @@ export function PermissionCard({
             size="sm"
             variant={choice.kind === "allow_once" ? "default" : "outline"}
             onClick={() =>
-              useChatStore.getState().answer(worktree, item.id, choice.id)
+              useChatStore.getState().answer(chat, item.id, choice.id)
             }
           >
             {choice.name}

@@ -272,6 +272,11 @@ export const botsCopy = {
       },
     },
     title: "Bots",
+    pinned: {
+      choose: "Pin bots",
+      openAll: "Open Bots",
+      none: "Pin up to three bots here.",
+    },
     newBot: "New bot",
     loadFailed: "Could not load the bots",
     none: "No bots yet.",

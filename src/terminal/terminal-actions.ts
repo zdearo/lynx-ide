@@ -8,6 +8,8 @@ import { copy } from "@/ui-copy";
 import { errorMessage } from "@/lib/error-message";
 import { currentPresets } from "@/agents/agent-catalog-store";
 import type { TerminalPreset } from "@/agents/agent-presets";
+import { useHomeBotsStore } from "@/bots/home-bots-store";
+import { useChatStore } from "@/chat/chat-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
@@ -49,6 +51,9 @@ export async function startTerminal(
       .getState()
       .create(worktreePath, command);
     useWorkspaceStore.getState().selectWorktree(worktreePath);
+    // The chat layout shows the session picked in its sidebar.
+    useChatStore.getState().openTerminal(worktreePath, session.id);
+    useHomeBotsStore.getState().leave();
     useBrowserStore.getState().setOpen(false);
     useEditorStore.getState().show(worktreePath, null);
     useRightPanelStore.getState().expandSection(null);

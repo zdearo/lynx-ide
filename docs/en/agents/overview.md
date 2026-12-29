@@ -81,6 +81,8 @@ Under **Agents & Team > Plan limits**, Lynx shows in the footer how much of your
 - Several agents cooperating: [Team](team.md).
 - Agents on another machine: [SSH hosts](../remote/ssh.md).
 
+Below the Inbox you can **pin up to three bots** (with the **pin** by **Bots**). Clicking one opens its chat in the centre without leaving Home; the arrow goes to the Bots screen.
+
 ## Inbox
 
-The **Inbox**, in the side bar, gathers what agents in every workspace are waiting on you for: chat permission requests (answered right there), agents waiting for a reply, finished work to review and what is still in progress. A terminal agent can only be answered in its terminal. **Esc** takes you back to where you were and the arrow keys walk the list.
+The **Inbox**, at the top of **Home**, gathers what agents in every workspace are waiting on you for: chat permission requests (answered right there), agents waiting for a reply, finished work to review and what is still in progress. A terminal agent can only be answered in its terminal. **Esc** takes you back to where you were and the arrow keys walk the list.

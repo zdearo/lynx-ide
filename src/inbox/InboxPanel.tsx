@@ -1,8 +1,12 @@
+import { ArrowLeftIcon } from "@phosphor-icons/react";
+
+import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import type { InboxItem, InboxKind } from "@/inbox/inbox-items";
 import { useInboxStore } from "@/inbox/inbox-store";
 import { useInboxItems } from "@/inbox/use-inbox-items";
+import { useNavigationStore } from "@/navigation/navigation-store";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
@@ -17,7 +21,17 @@ export function InboxPanel({ onNavigate }: { onNavigate?: () => void }) {
   const selected = useInboxStore((state) => state.selected);
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <h2 className="sr-only">{copy.inbox.title}</h2>
+      <div className="flex items-center gap-1 p-2">
+        <TooltipIconButton
+          size="icon"
+          label={copy.inbox.back}
+          // Keeps the panel or drawer as it is; only what it lists changes.
+          onClick={() => useNavigationStore.getState().showProjects(true, true)}
+        >
+          <ArrowLeftIcon />
+        </TooltipIconButton>
+        <h2 className="text-ui font-medium">{copy.inbox.title}</h2>
+      </div>
       <ScrollArea className="min-h-0 flex-1 [&>div>div]:block!">
         {items.length === 0 && (
           <p className="p-3 text-ui text-muted-foreground">

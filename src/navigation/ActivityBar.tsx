@@ -33,14 +33,19 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
       className="flex w-[46px] shrink-0 flex-col items-center bg-frame pt-1 pb-1.5 max-[1120px]:w-[42px] max-[1000px]:w-[39px]"
     >
       <ul className="flex flex-col gap-2">
-        {NAVIGATION_VIEWS.map((view) => {
+        {NAVIGATION_VIEWS.filter((view) => !view.inside).map((view) => {
           const fullScreen = view.panel === undefined;
+          const holds = NAVIGATION_VIEWS.some(
+            (other) => other.id === activeView && other.inside === view.id,
+          );
           const pressed =
-            view.id === activeView && (fullScreen || panelVisible);
+            (view.id === activeView || holds) && (fullScreen || panelVisible);
+          // The inbox lives in Home, so its count is shown there.
+          const badge = view.id === "projects" ? count : 0;
           return (
             <li
               key={view.id}
-              // Home and Inbox are where you work; the rest are tools.
+              // Home is where you work; the rest are tools.
               className={cn(
                 "relative",
                 view.id === "browsers" &&
@@ -50,8 +55,8 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
               <TooltipIconButton
                 size="icon"
                 label={
-                  view.id === "inbox" && count > 0
-                    ? `${view.label}, ${copy.inbox.count(count)}`
+                  badge > 0
+                    ? `${view.label}, ${copy.inbox.count(badge)}`
                     : view.label
                 }
                 tooltipSide="right"
@@ -73,12 +78,12 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
               >
                 <view.icon />
               </TooltipIconButton>
-              {view.id === "inbox" && count > 0 && (
+              {badge > 0 && (
                 <span
                   aria-hidden
                   className="pointer-events-none absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-amber-400 px-1 text-meta font-semibold text-black tabular-nums"
                 >
-                  {count > 9 ? "9+" : count}
+                  {badge > 9 ? "9+" : badge}
                 </span>
               )}
             </li>

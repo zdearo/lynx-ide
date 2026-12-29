@@ -13,8 +13,9 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
     RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigOptionValue, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest, TextContent, ToolCallContent,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOptionValue, SessionId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, TextContent,
+    ToolCallContent,
 };
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo, Responder, V1};
 use futures::StreamExt;
@@ -112,13 +113,16 @@ pub struct ChatSession {
     pending: Pending,
     busy: Arc<AtomicBool>,
     child: Option<Child>,
+    id: String,
 }
 
 impl ChatSession {
-    /// Starts `command` (for example `opencode acp`) and opens a conversation in `directory`.
+    /// Starts `command` (for example `opencode acp`) and opens a conversation in `directory`,
+    /// or takes up the one `resume` names, without its history being told again.
     pub fn start(
         mut command: Command,
         directory: PathBuf,
+        resume: Option<String>,
         sink: impl Fn(ChatEvent) + Send + Sync + 'static,
     ) -> Result<Self, ChatError> {
         clean_command(&mut command);
@@ -140,7 +144,7 @@ impl ChatSession {
             blocking::Unblock::new(stdin),
             blocking::Unblock::new(stdout),
         );
-        match Self::connect(transport, directory, sink) {
+        match Self::connect(transport, directory, resume, sink) {
             Ok(mut session) => {
                 session.child = Some(child);
                 Ok(session)
@@ -155,6 +159,7 @@ impl ChatSession {
     pub(super) fn connect(
         transport: impl ConnectTo<Client> + 'static,
         directory: PathBuf,
+        resume: Option<String>,
         sink: impl Fn(ChatEvent) + Send + Sync + 'static,
     ) -> Result<Self, ChatError> {
         let (orders, received) = unbounded();
@@ -171,6 +176,7 @@ impl ChatSession {
                 let result = async_io::block_on(drive(
                     transport,
                     directory,
+                    resume,
                     received,
                     ready.clone(),
                     pending,
@@ -188,7 +194,8 @@ impl ChatSession {
             })?;
 
         match started.recv_timeout(START_TIMEOUT) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(id)) => Ok(Self {
+                id,
                 orders,
                 pending,
                 busy,
@@ -197,6 +204,11 @@ impl ChatSession {
             Ok(Err(message)) => Err(ChatError::Start(message)),
             Err(error) => Err(ChatError::Start(error.to_string())),
         }
+    }
+
+    /// The agent's own id of the conversation.
+    pub fn session_id(&self) -> Option<String> {
+        Some(self.id.clone())
     }
 
     pub fn prompt(&self, text: String) -> Result<(), ChatError> {
@@ -268,11 +280,13 @@ fn lock(
     pending.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     transport: impl ConnectTo<Client> + 'static,
     directory: PathBuf,
+    resume: Option<String>,
     mut orders: UnboundedReceiver<Order>,
-    ready: mpsc::Sender<Result<(), String>>,
+    ready: mpsc::Sender<Result<String, String>>,
     pending: Pending,
     busy: Arc<AtomicBool>,
     sink: Sink,
@@ -328,12 +342,24 @@ async fn drive(
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            let session = connection
-                .send_request(NewSessionRequest::new(directory))
-                .block_task()
-                .await?
-                .session_id;
-            let _ = ready.send(Ok(()));
+            let session = match resume {
+                Some(id) => {
+                    let session = SessionId::new(id);
+                    connection
+                        .send_request(ResumeSessionRequest::new(session.clone(), directory))
+                        .block_task()
+                        .await?;
+                    session
+                }
+                None => {
+                    connection
+                        .send_request(NewSessionRequest::new(directory))
+                        .block_task()
+                        .await?
+                        .session_id
+                }
+            };
+            let _ = ready.send(Ok(session.to_string()));
 
             // The crate does not end this closure when the agent goes away, so watch for it.
             let mut gone = std::pin::pin!(connection.incoming_closed());

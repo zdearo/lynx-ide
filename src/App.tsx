@@ -25,6 +25,7 @@ import { invalidateBotActivity } from "@/bots/activity/bot-activity-store";
 import { useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotInspector } from "@/bots/bot-inspector-store";
 import { useBotsStore } from "@/bots/bots-store";
+import { useChatStore } from "@/chat/chat-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
@@ -177,6 +178,13 @@ function App() {
     ]).catch((error: unknown) => {
       toast.error(copy.sidebar.loadError, { description: errorMessage(error) });
     });
+
+    useChatStore
+      .getState()
+      .load()
+      .catch((error: unknown) => {
+        toast.error(copy.chat.loadFailed, { description: errorMessage(error) });
+      });
 
     // Agents report through the hub. When it did not start, the person is told once and why.
     void commands.hubStatus().then((status) => {

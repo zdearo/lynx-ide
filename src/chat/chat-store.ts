@@ -15,27 +15,57 @@ import { copy } from "@/ui-copy";
 import {
   applyEvent,
   emptyTranscript,
+  restored,
   type Transcript,
 } from "./chat-transcript";
 import { resolveChoice } from "./chat-models";
 
+/** A conversation the user started. It runs in one worktree. */
+export interface Chat {
+  id: string;
+  worktree: string;
+  /** The first message, which names it. */
+  title: string;
+  /** Seconds, as terminal sessions have it. */
+  startedAt: number;
+}
+
+/** What the composer's picks hang on before the first message makes the conversation. */
+const draftKey = (worktree: string) => `draft:${worktree}`;
+
+export const chatKey = (
+  state: { current: Record<string, string | undefined> },
+  worktree: string,
+) => state.current[worktree] ?? draftKey(worktree);
+
 interface ChatState {
-  // shortcut: lives only in memory, so a reload forgets it; persistence is the next stage.
-  byWorktree: Record<string, Transcript | undefined>;
-  /** Who answers in each worktree; OpenCode until the user picks. */
+  chats: Chat[];
+  /** The conversation on screen in each worktree; none while a new one is being written. */
+  current: Record<string, string | undefined>;
+  /** A terminal session on screen in the worktree, in place of its conversation. */
+  terminal: Record<string, string | undefined>;
+  transcripts: Record<string, Transcript | undefined>;
+  /** Brings the saved conversations back, once the app is up. */
+  load: () => Promise<void>;
+  /** Puts a conversation on screen. */
+  open: (chat: Chat) => void;
+  openTerminal: (worktree: string, sessionId: string) => void;
+  /** Puts a new, empty conversation on screen. */
+  fresh: (worktree: string) => void;
+  close: (id: string) => void;
+  /** Who answers in each conversation; OpenCode until the user picks. */
   agents: Record<string, ChatAgent | undefined>;
-  choose: (worktree: string, agent: ChatAgent) => void;
+  choose: (key: string, agent: ChatAgent) => void;
   choices: Record<string, ChatChoice | undefined>;
-  pick: (worktree: string, choice: ChatChoice) => void;
+  pick: (key: string, choice: ChatChoice) => void;
   /** What each agent offers, read once. */
   models: Partial<Record<ChatAgent, ModelOption[]>>;
   loadModels: (agent: ChatAgent) => Promise<ModelOption[]>;
   /** The last pick of each agent, which a new conversation starts with. */
   last: Partial<Record<ChatAgent, ChatChoice>>;
   send: (worktree: string, text: string) => Promise<void>;
-  answer: (worktree: string, id: number, choice: string) => void;
-  stop: (worktree: string) => void;
-  startOver: (worktree: string) => void;
+  answer: (id: string, permission: number, choice: string) => void;
+  stop: (id: string) => void;
 }
 
 let listening: Promise<unknown> | null = null;
@@ -64,37 +94,133 @@ function remember(key: string, value: object) {
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
-  const update = (worktree: string, next: (state: Transcript) => Transcript) =>
-    set(({ byWorktree }) => ({
-      byWorktree: {
-        ...byWorktree,
-        [worktree]: next(byWorktree[worktree] ?? emptyTranscript),
+  const update = (id: string, next: (state: Transcript) => Transcript) =>
+    set(({ transcripts }) => ({
+      transcripts: {
+        ...transcripts,
+        [id]: next(transcripts[id] ?? emptyTranscript),
       },
     }));
 
   const report = (title: string) => (error: unknown) =>
     toast.error(title, { description: errorMessage(error) });
 
+  const listen = () =>
+    (listening ??= events.chatSessionEvent.listen(({ payload }) => {
+      update(payload.session, (state) => applyEvent(state, payload.event));
+      // Not on each piece of text: what matters is kept by the time the turn ends.
+      if (!["message", "thought"].includes(payload.event.type))
+        save(payload.session);
+    }));
+
+  const save = (id: string) => {
+    const { chats, agents, choices, transcripts } = get();
+    const chat = chats.find((entry) => entry.id === id);
+    if (!chat) return;
+    unwrap(
+      commands.chatSave({
+        ...chat,
+        agent: agents[id] ?? "opencode",
+        model: choices[id]?.model ?? null,
+        effort: choices[id]?.effort ?? null,
+        items: JSON.stringify(transcripts[id]?.items ?? []),
+      }),
+    ).catch(report(copy.chat.saveFailed));
+  };
+
   return {
-    byWorktree: {},
+    chats: [],
+    current: {},
+    terminal: {},
+    transcripts: {},
     agents: {},
 
-    choose(worktree, agent) {
+    async load() {
+      await listen();
+      const records = await unwrap(commands.chatList());
+      set(({ chats, agents, choices, transcripts }) => {
+        const saved = records.filter(
+          (record) => !chats.some((chat) => chat.id === record.id),
+        );
+        const byId = <T>(read: (record: (typeof saved)[number]) => T) =>
+          Object.fromEntries(saved.map((record) => [record.id, read(record)]));
+        return {
+          chats: [
+            ...saved.map(({ id, worktree, title, startedAt }) => ({
+              id,
+              worktree,
+              title,
+              startedAt,
+            })),
+            ...chats,
+          ],
+          agents: {
+            ...byId((record): ChatAgent =>
+              record.agent === "claude" ? "claude" : "opencode",
+            ),
+            ...agents,
+          },
+          choices: {
+            ...byId(({ model, effort }) => ({ model, effort })),
+            ...choices,
+          },
+          transcripts: {
+            ...byId((record) => restored(record.items)),
+            ...transcripts,
+          },
+        };
+      });
+    },
+
+    open({ id, worktree }) {
+      set(({ current, terminal }) => ({
+        current: { ...current, [worktree]: id },
+        terminal: { ...terminal, [worktree]: undefined },
+      }));
+    },
+
+    openTerminal(worktree, sessionId) {
+      set(({ terminal }) => ({
+        terminal: { ...terminal, [worktree]: sessionId },
+      }));
+    },
+
+    fresh(worktree) {
+      set(({ current, terminal }) => ({
+        current: { ...current, [worktree]: undefined },
+        terminal: { ...terminal, [worktree]: undefined },
+      }));
+    },
+
+    close(id) {
+      unwrap(commands.chatClose(id))
+        .then(() =>
+          set(({ chats, current }) => ({
+            chats: chats.filter((chat) => chat.id !== id),
+            current: Object.fromEntries(
+              Object.entries(current).filter(([, open]) => open !== id),
+            ),
+          })),
+        )
+        .catch(report(copy.chat.stopFailed));
+    },
+
+    choose(key, agent) {
       // A model belongs to its agent.
       set(({ agents, choices }) => ({
-        agents: { ...agents, [worktree]: agent },
-        choices: { ...choices, [worktree]: undefined },
+        agents: { ...agents, [key]: agent },
+        choices: { ...choices, [key]: undefined },
       }));
     },
 
     choices: {},
     last: remembered(LAST_KEY),
-    pick(worktree, choice) {
-      const agent = get().agents[worktree] ?? "opencode";
+    pick(key, choice) {
+      const agent = get().agents[key] ?? "opencode";
       const last = { ...get().last, [agent]: choice };
       set(({ choices }) => ({
         last,
-        choices: { ...choices, [worktree]: choice },
+        choices: { ...choices, [key]: choice },
       }));
       remember(LAST_KEY, last);
     },
@@ -125,11 +251,27 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     async send(worktree, text) {
       // Listening before the first send, so no piece of its answer is missed.
-      listening ??= events.chatSessionEvent.listen(({ payload }) =>
-        update(payload.worktree, (state) => applyEvent(state, payload.event)),
-      );
-      if (get().byWorktree[worktree]?.busy) return;
-      update(worktree, ({ items }) => ({
+      const listened = listen();
+      let id = get().current[worktree];
+      if (!id) {
+        const draft = draftKey(worktree);
+        id = crypto.randomUUID();
+        const chat: Chat = {
+          id,
+          worktree,
+          title: text.split("\n")[0],
+          startedAt: Math.floor(Date.now() / 1000),
+        };
+        set(({ chats, current, agents, choices }) => ({
+          chats: [...chats, chat],
+          current: { ...current, [worktree]: chat.id },
+          agents: { ...agents, [chat.id]: agents[draft] },
+          choices: { ...choices, [chat.id]: choices[draft] },
+        }));
+      }
+      const session = id;
+      if (get().transcripts[session]?.busy) return;
+      update(session, ({ items }) => ({
         items: [
           ...items,
           { kind: "user", text },
@@ -138,46 +280,42 @@ export const useChatStore = create<ChatState>((set, get) => {
         busy: true,
       }));
       try {
-        await listening;
-        const agent = get().agents[worktree] ?? "opencode";
+        await listened;
+        const agent = get().agents[session] ?? "opencode";
         const choice = resolveChoice(
           await get().loadModels(agent),
-          get().choices[worktree] ?? get().last[agent],
+          get().choices[session] ?? get().last[agent],
         );
         // Kept, so a pick made elsewhere does not change this conversation.
         set(({ choices }) => ({
-          choices: { ...choices, [worktree]: choice },
+          choices: { ...choices, [session]: choice },
         }));
-        await unwrap(commands.chatSend(worktree, agent, choice, text));
+        // Kept before the answer, so closing the app now does not lose the message.
+        save(session);
+        await unwrap(commands.chatSend(session, worktree, agent, choice, text));
       } catch (error) {
-        update(worktree, (state) =>
+        update(session, (state) =>
           applyEvent(state, { type: "failed", message: errorMessage(error) }),
         );
         report(copy.chat.sendFailed)(error);
       }
     },
 
-    answer(worktree, id, choice) {
-      unwrap(commands.chatAnswer(worktree, id, choice))
+    answer(id, permission, choice) {
+      unwrap(commands.chatAnswer(id, permission, choice))
         .then(() =>
-          update(worktree, (state) => ({
+          update(id, (state) => ({
             ...state,
             items: state.items.filter(
-              (item) => item.kind !== "permission" || item.id !== id,
+              (item) => item.kind !== "permission" || item.id !== permission,
             ),
           })),
         )
         .catch(report(copy.chat.answerFailed));
     },
 
-    stop(worktree) {
-      unwrap(commands.chatCancel(worktree)).catch(report(copy.chat.stopFailed));
-    },
-
-    startOver(worktree) {
-      unwrap(commands.chatClose(worktree))
-        .then(() => update(worktree, () => emptyTranscript))
-        .catch(report(copy.chat.stopFailed));
+    stop(id) {
+      unwrap(commands.chatCancel(id)).catch(report(copy.chat.stopFailed));
     },
   };
 });

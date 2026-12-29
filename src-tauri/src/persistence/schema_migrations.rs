@@ -465,6 +465,18 @@ const MIGRATIONS: &[&str] = &[
      INSERT INTO sidebar_icons_next SELECT kind, target_id, png FROM sidebar_icons;
      DROP TABLE sidebar_icons;
      ALTER TABLE sidebar_icons_next RENAME TO sidebar_icons;",
+    // Chat conversations: what the screen shows, and the agent's own id that resumes it.
+    "CREATE TABLE chats (
+         id            TEXT PRIMARY KEY,
+         worktree      TEXT NOT NULL,
+         agent         TEXT NOT NULL,
+         title         TEXT NOT NULL,
+         started_at    INTEGER NOT NULL,
+         model         TEXT,
+         effort        TEXT,
+         items         TEXT NOT NULL,
+         agent_session TEXT
+     );",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

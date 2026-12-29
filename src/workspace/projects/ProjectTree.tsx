@@ -19,7 +19,6 @@ export interface ProjectContext {
   /** Running agents per worktree path, for the summary of collapsed rows. */
   agents: ReadonlyMap<string, AgentCount>;
   selectedPath: string | null;
-  searching: boolean;
   onSelectWorktree: (path: string) => void;
   /** Window labels for items owned elsewhere, shown as a marker in the main tree. */
   windowOwners?: {
@@ -49,7 +48,6 @@ export function ProjectTree({
             key={`folder-${node.folder.id}`}
             folder={node.folder}
             empty={node.children.length === 0}
-            searching={context.searching}
             summary={summarizeChildren(
               node.children,
               context.worktrees,
@@ -71,15 +69,11 @@ export function ProjectTree({
               pending={context.pending.filter(
                 (item) => item.repoId === node.repo.id,
               )}
-              collapsed={
-                !context.searching &&
-                (context.collapsedRepoIds[node.repo.id] ?? false)
-              }
+              collapsed={context.collapsedRepoIds[node.repo.id] ?? false}
               summary={summarizeRepo(
                 context.worktrees[node.repo.id] ?? [],
                 context.agents,
               )}
-              searching={context.searching}
               selectedPath={context.selectedPath}
               onSelectWorktree={context.onSelectWorktree}
               windowOwner={context.windowOwners?.repos[node.repo.id]}

@@ -6,6 +6,7 @@ import {
   applyEvent,
   chatRows,
   emptyTranscript,
+  restored,
   tokensPerSecond,
   workedFor,
 } from "./chat-transcript";
@@ -114,5 +115,24 @@ describe("tokensPerSecond", () => {
     write(20_200);
     // 120 characters after the first piece of each run, over 1.2 s.
     expect(tokensPerSecond(state.stream)).toBe(25);
+  });
+});
+
+describe("restored", () => {
+  it("closes the turn that was running and drops its open permission", () => {
+    const saved = JSON.stringify([
+      { kind: "user", text: "go" },
+      { kind: "turn", startedAt: 5 },
+      { kind: "permission", id: 1, tool: {}, choices: [] },
+    ]);
+
+    expect(restored(saved)).toEqual({
+      busy: false,
+      items: [
+        { kind: "user", text: "go" },
+        { kind: "turn", startedAt: 5, endedAt: 5 },
+      ],
+    });
+    expect(restored("not json").items).toEqual([]);
   });
 });

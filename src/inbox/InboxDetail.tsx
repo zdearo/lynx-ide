@@ -86,7 +86,7 @@ export function InboxDetail({ selected }: { selected: string }) {
             </p>
           </header>
           {item.permission ? (
-            <PermissionCard worktree={item.worktree} item={item.permission} />
+            <PermissionCard chat={item.chatId!} item={item.permission} />
           ) : (
             <p className="text-ui text-muted-foreground">
               {copy.inbox.explain[item.kind]}
@@ -95,7 +95,7 @@ export function InboxDetail({ selected }: { selected: string }) {
           <div className="flex flex-wrap gap-2">
             <Button
               variant={item.permission ? "outline" : "default"}
-              onClick={() => revealInProject(item.worktree, item.sessionId)}
+              onClick={() => revealInProject(item.worktree, item)}
             >
               <ArrowSquareOutIcon aria-hidden />
               {item.permission ? copy.inbox.openProject : copy.inbox.openAgent}

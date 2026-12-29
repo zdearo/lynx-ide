@@ -20,13 +20,13 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
-import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import lynxLogo from "../../assets/logo.svg";
 
 import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
 import { PermissionCard, ToolLine } from "./PermissionCard";
-import { useChatStore } from "./chat-store";
+import { chatKey, useChatStore } from "./chat-store";
+import { SessionPlace } from "./SessionPlace";
 import {
   chatRows,
   emptyTranscript,
@@ -37,8 +37,10 @@ import {
 } from "./chat-transcript";
 
 export function ChatView({ worktree }: { worktree: string }) {
+  const chat = useChatStore((state) => chatKey(state, worktree));
+  const draft = useChatStore((state) => !state.current[worktree]);
   const { items, busy } = useChatStore(
-    (state) => state.byWorktree[worktree] ?? emptyTranscript,
+    (state) => state.transcripts[chat] ?? emptyTranscript,
   );
   const empty = items.length === 0;
   const log = useRef<HTMLDivElement>(null);
@@ -82,7 +84,7 @@ export function ChatView({ worktree }: { worktree: string }) {
       >
         <div className="mx-auto grid max-w-3xl grid-cols-1 gap-3 py-3 text-ui">
           {chatRows(items).map((item, index) => (
-            <Item key={index} item={item} worktree={worktree} />
+            <Item key={index} item={item} chat={chat} />
           ))}
           {/* The turn line ticks every second, so only this is announced. */}
           <p role="status" className="sr-only">
@@ -90,17 +92,23 @@ export function ChatView({ worktree }: { worktree: string }) {
           </p>
         </div>
       </div>
-      <Composer key={worktree} worktree={worktree} busy={busy} />
+      {/* One draft field, so what is typed survives picking where to run it. */}
+      <Composer
+        key={draft ? "draft" : chat}
+        chat={chat}
+        worktree={worktree}
+        busy={busy}
+      />
       {/* Room below keeps the composer above the middle, where the eye goes. */}
-      {empty && <Place worktree={worktree} />}
+      {empty && <SessionPlace worktree={worktree} />}
     </section>
   );
 }
 
 /** How fast the answer is being written, or the last one was. */
-function Speed({ worktree }: { worktree: string }) {
+function Speed({ chat }: { chat: string }) {
   const speed = useChatStore((state) =>
-    tokensPerSecond(state.byWorktree[worktree]?.stream),
+    tokensPerSecond(state.transcripts[chat]?.stream),
   );
   if (speed === null) return null;
   return (
@@ -113,42 +121,24 @@ function Speed({ worktree }: { worktree: string }) {
   );
 }
 
-/** Where the first message will run. */
-function Place({ worktree }: { worktree: string }) {
-  const place = useWorkspaceStore((state) => {
-    for (const repo of state.repos) {
-      const entry = state.worktrees[repo.id]?.find((w) => w.path === worktree);
-      if (entry) return `${repo.name} / ${entry.branch ?? entry.name}`;
-    }
-    return "";
-  });
-  return (
-    <div className="mx-auto flex w-full max-w-3xl justify-between gap-4 px-6 pb-[20vh] text-meta text-muted-foreground">
-      <span className="shrink-0">{place}</span>
-      <span className="truncate">{worktree}</span>
-    </div>
-  );
-}
-
 /** Lives in the top bar, with the other controls of the workspace. */
 export function NewConversation({ worktree }: { worktree: string }) {
-  const empty = useChatStore(
-    (state) => !state.byWorktree[worktree]?.items.length,
+  const draft = useChatStore(
+    (state) => !state.current[worktree] && !state.terminal[worktree],
   );
   return (
     <Button
       variant="ghost"
-      size="sm"
-      disabled={empty}
-      onClick={() => useChatStore.getState().startOver(worktree)}
+      disabled={draft}
+      onClick={() => useChatStore.getState().fresh(worktree)}
     >
       <PlusIcon />
-      <span className="max-[1000px]:sr-only">{copy.chat.newConversation}</span>
+      {copy.chat.newConversation}
     </Button>
   );
 }
 
-function Item({ item, worktree }: { item: ChatRow; worktree: string }) {
+function Item({ item, chat }: { item: ChatRow; chat: string }) {
   switch (item.kind) {
     case "user":
       return (
@@ -167,7 +157,7 @@ function Item({ item, worktree }: { item: ChatRow; worktree: string }) {
     case "turn":
       return <Turn {...item} />;
     case "permission":
-      return <PermissionCard worktree={worktree} item={item} />;
+      return <PermissionCard chat={chat} item={item} />;
     case "error":
       return (
         <p role="alert" className="text-destructive">
@@ -248,7 +238,15 @@ function Live({ step }: { step?: StepItem }) {
   );
 }
 
-function Composer({ worktree, busy }: { worktree: string; busy: boolean }) {
+function Composer({
+  chat,
+  worktree,
+  busy,
+}: {
+  chat: string;
+  worktree: string;
+  busy: boolean;
+}) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   // Grows with what is typed, up to its max height; measured, as WebKitGTK lacks `field-sizing`.
@@ -269,10 +267,10 @@ function Composer({ worktree, busy }: { worktree: string; busy: boolean }) {
     const limit = parseFloat(getComputedStyle(element).maxHeight);
     element.style.overflowY = parseFloat(after) > limit ? "auto" : "hidden";
   }, [text]);
-  const agent = useChatStore((state) => state.agents[worktree] ?? "opencode");
+  const agent = useChatStore((state) => state.agents[chat] ?? "opencode");
   // A conversation keeps its agent: another one would not know what was said.
   const started = useChatStore(
-    (state) => (state.byWorktree[worktree]?.items.length ?? 0) > 0,
+    (state) => (state.transcripts[chat]?.items.length ?? 0) > 0,
   );
   const submit = () => {
     if (busy || !text.trim()) return;
@@ -306,7 +304,7 @@ function Composer({ worktree, busy }: { worktree: string; busy: boolean }) {
             onValueChange={(value) =>
               useChatStore
                 .getState()
-                .choose(worktree, value === "claude" ? "claude" : "opencode")
+                .choose(chat, value === "claude" ? "claude" : "opencode")
             }
           >
             <SelectTrigger
@@ -324,14 +322,14 @@ function Composer({ worktree, busy }: { worktree: string; busy: boolean }) {
               ))}
             </SelectContent>
           </Select>
-          <ModelPicker worktree={worktree} agent={agent} />
+          <ModelPicker chat={chat} agent={agent} />
           <span className="flex-1" />
-          <Speed worktree={worktree} />
+          <Speed chat={chat} />
           {busy ? (
             <TooltipIconButton
               label={copy.chat.stop}
               variant="default"
-              onClick={() => useChatStore.getState().stop(worktree)}
+              onClick={() => useChatStore.getState().stop(chat)}
             >
               <StopIcon weight="fill" />
             </TooltipIconButton>

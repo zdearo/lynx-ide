@@ -15,6 +15,19 @@ Em **Settings → System → Layout**, escolha **Chat** em **Worktree view**. Es
 
 Escolha o agente ao lado da caixa de mensagem: [OpenCode](https://opencode.ai) ou [Claude Code](https://code.claude.com). Ele precisa estar instalado e logado, e é iniciado na sua primeira mensagem, no worktree selecionado. A conversa fica com o mesmo agente até você começar uma nova.
 
+## Sessões
+
+No layout Chat, a barra lateral mostra cada projeto com as suas **sessões**: conversas e terminais, com o branch ao lado quando rodam fora do worktree original. Várias podem trabalhar ao mesmo tempo.
+
+- **New session**, no topo da Home, abre uma sessão no worktree atual. Embaixo da caixa você troca o projeto e o worktree, ou cria um novo, antes de enviar.
+- **Search sessions** procura em todas as sessões por título, projeto ou branch.
+- Clique no **+** do projeto para abrir uma sessão nova. Clicar no nome recolhe ou expande; o projeto da sessão na tela fica sempre aberto.
+- No **⋯** do projeto ficam **Worktrees**, um submenu para criar, remover e abrir sessões em cada um.
+- As conversas ficam salvas: depois de fechar o app, elas voltam e o agente continua de onde parou. O que ele fazia no momento do fechamento é interrompido.
+- O **×** de uma conversa a apaga, depois de confirmar.
+
+No ícone de filtro da lista você agrupa as sessões por **projeto**, **status** ou **nada**, ordena em **Manual** (arraste, ou use Alt+↑/↓) ou **Recent**, e mostra **só as ativas**.
+
 ## Usar
 
 - Ao lado do agente fica o seletor de **modelo** e **effort** (quanto ele pensa): o botão sempre mostra o que está em uso. A lista é a que a própria CLI informa, com busca: no OpenCode, escolha o provedor e depois o modelo; no Claude, o modelo e depois a versão. O effort fica embaixo dela. Uma conversa nova começa com a sua última escolha para aquele agente. Dá para trocar entre uma mensagem e outra; a conversa continua.
@@ -24,7 +37,7 @@ Escolha o agente ao lado da caixa de mensagem: [OpenCode](https://opencode.ai) o
 - Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
 - O botão de parar cancela a resposta em andamento.
-- O botão de nova conversa encerra o agente e limpa a tela.
+- **New session** abre outra conversa; a anterior continua na lista.
 
 Se as permissões aparecem ou não é decidido pela configuração do próprio agente.
 
@@ -34,6 +47,5 @@ Só no processo do chat, o Lynx desliga os subagents nativos do agente (no Claud
 
 ## Limitações atuais
 
-- A conversa não é salva: fechar o Lynx a apaga.
 - O chat ainda não consegue iniciar workers do Lynx.
 - Não há hosts SSH nem Codex.

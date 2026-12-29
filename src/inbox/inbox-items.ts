@@ -16,6 +16,7 @@ export interface InboxItem {
   /** The conversation's name, when the agent gave it one. */
   title: string | null;
   sessionId?: string;
+  chatId?: string;
   permission?: InboxPermission;
 }
 
@@ -24,10 +25,14 @@ const ORDER: InboxKind[] = ["permission", "needsYou", "done", "working"];
 /** Everything an agent is waiting with, or working on, in every workspace. Oldest first inside a kind. */
 export function inboxItems(
   sessions: readonly TerminalInfo[],
-  chats: Readonly<Record<string, Transcript | undefined>>,
+  chats: readonly {
+    id: string;
+    worktree: string;
+    agent: HarnessId;
+    transcript?: Transcript;
+  }[],
   repos: readonly Repo[],
   worktrees: Readonly<Record<string, readonly WorktreeInfo[] | undefined>>,
-  chatAgents: Readonly<Record<string, HarnessId | undefined>> = {},
 ): InboxItem[] {
   const places = new Map<string, string>();
   for (const repo of repos)
@@ -37,16 +42,17 @@ export function inboxItems(
     places.get(path) ?? path.split(/[/\\]/).pop() ?? path;
 
   const items: InboxItem[] = [];
-  for (const [worktree, chat] of Object.entries(chats))
-    for (const item of chat?.items ?? [])
+  for (const { id, worktree, agent, transcript } of chats)
+    for (const item of transcript?.items ?? [])
       if (item.kind === "permission")
         items.push({
-          key: `chat:${worktree}:${item.id}`,
+          key: `chat:${id}:${item.id}`,
           kind: "permission",
           worktree,
           place: placeOf(worktree),
-          harness: chatAgents[worktree] ?? "opencode",
+          harness: agent,
           title: item.tool.title,
+          chatId: id,
           permission: item,
         });
   for (const session of [...sessions].sort(

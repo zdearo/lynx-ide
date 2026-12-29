@@ -1,0 +1,32 @@
+export const sessionsCopy = {
+  sessions: {
+    new: "New session",
+    search: "Search sessions",
+    searchHint: "Find a session by title, project or branch.",
+    recent: "Recent sessions",
+    noResults: "No session matches.",
+    view: "Group, sort and filter",
+    groupBy: "Group by",
+    groups: { project: "Project", status: "Status", none: "Nothing" },
+    sortBy: "Sort by",
+    sorts: { manual: "Manual", recent: "Recent" },
+    onlyActive: "Only active",
+    heading: "Sessions",
+    none: "No sessions yet.",
+    idle: "Idle",
+    worktrees: "Worktrees",
+    showAll: (count: number) => `Show all ${count} sessions`,
+    close: (title: string) => `Close ${title}`,
+    delete: (title: string) => `Delete ${title}`,
+    deleteTitle: "Delete this conversation?",
+    deleteBody: (title: string) =>
+      `“${title}” and its history are removed for good.`,
+    deleteKeep: "Cancel",
+    deleteConfirm: "Delete",
+    status: {
+      working: "Working",
+      needsYou: "Needs you",
+      done: "Done",
+    },
+  },
+};

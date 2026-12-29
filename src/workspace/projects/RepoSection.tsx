@@ -9,19 +9,17 @@ import {
 import type { Repo, WorktreeInfo } from "@/bindings";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger,
-} from "@/components/ui/context-menu";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useHomeBotsStore } from "@/bots/home-bots-store";
+import { useChatStore } from "@/chat/chat-store";
+import { useConfigStore } from "@/config/config-store";
 import { useDialogStore } from "@/dialog-store";
+import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { tabTitles } from "@/terminal/terminal-tab-title";
@@ -35,9 +33,16 @@ import { sidebarIconCopy } from "@/ui-copy/sidebar-icons";
 import { WindowOwnerBadge } from "@/windows/WindowOwnerBadge";
 import { WindowMenu } from "@/windows/WindowMenu";
 import { StateDot } from "@/workspace/worktrees/StateDot";
+import {
+  byOrder,
+  useSidebarViewStore,
+} from "@/workspace/projects/sidebar-view-store";
+import { useReorder } from "@/workspace/projects/use-reorder";
 import { CollapsedSummary } from "@/workspace/projects/CollapsedSummary";
 import type { GroupSummary } from "@/workspace/projects/collapsed-summary";
+import { SessionList } from "@/workspace/projects/SessionList";
 import { WorktreeGroup } from "@/workspace/worktrees/WorktreeGroup";
+import { WorktreesSubmenu } from "@/workspace/worktrees/WorktreesSubmenu";
 import {
   useWorkspaceStore,
   type PendingWorktree,
@@ -49,7 +54,6 @@ interface RepoSectionProps {
   worktrees: WorktreeInfo[];
   pending: PendingWorktree[];
   collapsed: boolean;
-  searching: boolean;
   selectedPath: string | null;
   onSelectWorktree: (path: string) => void;
   windowOwner?: string;
@@ -62,7 +66,6 @@ function RepoSectionView({
   worktrees,
   pending,
   collapsed,
-  searching,
   selectedPath,
   onSelectWorktree,
   windowOwner,
@@ -74,7 +77,45 @@ function RepoSectionView({
   const askRemoveRepo = useDialogStore((state) => state.askRemoveRepo);
   const askMove = useDialogStore((state) => state.askMove);
   const sessions = useTerminalStore((state) => state.sessions);
+  const reorder = useReorder("projects");
   const [editingIcon, setEditingIcon] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  // The chat layout is about sessions: they sit under the project, and worktrees behind its menu.
+  const bySession = useConfigStore(
+    (state) => state.snapshot?.config.layout.mode === "chat",
+  );
+  // The session on screen is never hidden: its project cannot be folded meanwhile.
+  const terminals = useTerminalStore((state) => state.sessions);
+  const holdsSession = useChatStore(
+    (state) =>
+      selectedPath !== null &&
+      worktrees.some((worktree) => worktree.path === selectedPath) &&
+      (state.current[selectedPath] !== undefined ||
+        terminals.some((t) => t.id === state.terminal[selectedPath])),
+  );
+  const held = bySession && holdsSession;
+  const folded = collapsed && !held;
+  const allProjectIds = () =>
+    byOrder(
+      useWorkspaceStore.getState().repos.map((entry) => entry.id),
+      useSidebarViewStore.getState().order.projects,
+      (id) => id,
+    );
+  // Read on the key press: which project sits above or below is what the tree shows.
+  const shownProjectIds = () =>
+    Array.from(
+      document.querySelectorAll<HTMLElement>("[data-project-id]"),
+      (element) => element.dataset.projectId ?? "",
+    );
+  const main = worktrees.find((worktree) => worktree.isMain) ?? worktrees[0];
+  const newSession = () => {
+    if (!main) return;
+    if (collapsed) toggleRepo(repo.id);
+    onSelectWorktree(main.path);
+    useHomeBotsStore.getState().leave();
+    useEditorStore.getState().show(main.path, null);
+    useChatStore.getState().fresh(main.path);
+  };
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const openingIcon = useRef(false);
 
@@ -130,98 +171,72 @@ function RepoSectionView({
     // Every repo sits one step in from the folder rows, inside a folder or not.
     <li>
       <div className="group/repo relative">
-        <ContextMenu>
-          <ContextMenuTrigger asChild>
-            <button
-              type="button"
-              data-nav-item
-              aria-expanded={!collapsed}
-              aria-label={
-                collapsed
-                  ? copy.repo.expand(repo.name)
-                  : copy.repo.collapse(repo.name)
-              }
-              data-project-id={repo.id}
-              aria-describedby={
-                collapsed ? `repo-summary-${repo.id}` : undefined
-              }
-              aria-disabled={searching || undefined}
-              onClick={() => {
-                if (!searching) toggleRepo(repo.id);
-              }}
-              className={cn(
-                "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground hover:bg-sidebar-accent/50",
-              )}
-            >
-              <SidebarEntityIcon kind="project" id={repo.id} />
-              <span
-                className={cn(
-                  "min-w-0 flex-1 truncate",
-                  repo.missing && "text-muted-foreground",
-                )}
-                title={
-                  repo.missing ? copy.repo.missingHint(repo.path) : repo.path
-                }
-              >
-                {repo.name}
-              </span>
-              <WindowOwnerBadge owner={windowOwner} />
-              {repo.missing && (
-                <span className="shrink-0 text-meta font-normal text-muted-foreground">
-                  {copy.repo.missing}
-                </span>
-              )}
-              {collapsed && (
-                <CollapsedSummary
-                  id={`repo-summary-${repo.id}`}
-                  kind="repo"
-                  summary={summary}
-                />
-              )}
-            </button>
-          </ContextMenuTrigger>
-          <ContextMenuContent className="min-w-44">
-            <ContextMenuItem
-              onSelect={() => {
-                setEditingIcon(true);
-              }}
-            >
-              <ImageIcon aria-hidden />
-              {sidebarIconCopy.change}
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => askMove({ kind: "repo", repo })}>
-              {copy.repo.moveToFolder}
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={() => void refreshWorktrees(repo.id)}>
-              {copy.repo.refresh}
-            </ContextMenuItem>
-            <WindowMenu
-              claim={{ kind: "project", id: repo.id }}
-              variant="context"
+        <button
+          type="button"
+          data-nav-item
+          onContextMenu={(event) => {
+            event.preventDefault();
+            setMenuOpen(true);
+          }}
+          aria-expanded={!folded}
+          aria-label={
+            folded ? copy.repo.expand(repo.name) : copy.repo.collapse(repo.name)
+          }
+          data-project-id={repo.id}
+          {...reorder(repo.id, allProjectIds, shownProjectIds())}
+          aria-describedby={folded ? `repo-summary-${repo.id}` : undefined}
+          aria-disabled={held || undefined}
+          onClick={() => {
+            if (!held) toggleRepo(repo.id);
+          }}
+          className={cn(
+            "flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left text-ui font-medium text-sidebar-foreground group-hover/repo:bg-sidebar-accent/50 group-hover/repo:pr-20 group-has-[:focus-visible]/repo:pr-20",
+            bySession &&
+              "group-hover/repo:pr-14 group-has-[:focus-visible]/repo:pr-14",
+          )}
+        >
+          <SidebarEntityIcon kind="project" id={repo.id} />
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate",
+              repo.missing && "text-muted-foreground",
+            )}
+            title={repo.missing ? copy.repo.missingHint(repo.path) : repo.path}
+          >
+            {repo.name}
+          </span>
+          <WindowOwnerBadge owner={windowOwner} />
+          {repo.missing && (
+            <span className="shrink-0 text-meta font-normal text-muted-foreground">
+              {copy.repo.missing}
+            </span>
+          )}
+          {folded && (
+            <CollapsedSummary
+              id={`repo-summary-${repo.id}`}
+              kind={bySession ? "sessions" : "repo"}
+              summary={summary}
             />
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              variant="destructive"
-              onSelect={() => askRemoveRepo(repo)}
-            >
-              {copy.repo.removeFromList}
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenu>
-        <div className="pointer-events-none absolute top-0.5 right-1 flex items-center gap-0.5 rounded-md bg-sidebar opacity-0 transition-opacity group-has-[:focus-visible]/repo:opacity-100 group-hover/repo:opacity-100">
+          )}
+        </button>
+        <div className="pointer-events-none absolute top-0.5 right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-has-[:focus-visible]/repo:opacity-100 group-hover/repo:opacity-100 has-[[data-state=open]]:opacity-100">
           <TooltipIconButton
+            size="icon-xs"
             className="pointer-events-auto"
-            label={copy.repo.newWorktree}
-            shortcut={shortcutLabel("newWorktree")}
-            onClick={() => openNewWorktree(repo.id)}
+            label={bySession ? copy.sessions.new : copy.repo.newWorktree}
+            shortcut={bySession ? undefined : shortcutLabel("newWorktree")}
+            onClick={() =>
+              bySession ? newSession() : openNewWorktree(repo.id)
+            }
           >
             <PlusIcon />
           </TooltipIconButton>
-          <DropdownMenu>
+          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <TooltipIconButton
                 label={copy.repo.actions(repo.name)}
                 ref={menuTrigger}
+                size="icon-xs"
                 className="pointer-events-auto"
               >
                 <DotsThreeIcon />
@@ -236,6 +251,15 @@ function RepoSectionView({
                 openingIcon.current = false;
               }}
             >
+              {bySession && (
+                <>
+                  <WorktreesSubmenu
+                    repoId={repo.id}
+                    worktrees={worktrees}
+                    runningByPath={runningByPath}
+                  />
+                </>
+              )}
               <DropdownMenuItem
                 onSelect={() => {
                   openingIcon.current = true;
@@ -257,6 +281,7 @@ function RepoSectionView({
                 claim={{ kind: "project", id: repo.id }}
                 variant="dropdown"
               />
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
                 onSelect={() => askRemoveRepo(repo)}
@@ -265,18 +290,20 @@ function RepoSectionView({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <span
-            aria-hidden
-            className="pointer-events-none grid size-6 place-items-center text-muted-foreground"
-          >
-            <CaretRightIcon
-              data-icon="chevron-right"
-              className={cn(
-                "size-3.5 transition-transform",
-                !collapsed && "rotate-90",
-              )}
-            />
-          </span>
+          {!bySession && (
+            <span
+              aria-hidden
+              className="pointer-events-none grid size-6 place-items-center text-muted-foreground"
+            >
+              <CaretRightIcon
+                data-icon="chevron-right"
+                className={cn(
+                  "size-3.5 transition-transform",
+                  !collapsed && "rotate-90",
+                )}
+              />
+            </span>
+          )}
         </div>
       </div>
 
@@ -289,9 +316,10 @@ function RepoSectionView({
           onRestoreFocus={() => menuTrigger.current?.focus()}
         />
       )}
-      {!collapsed && (
+      {!folded && bySession && <SessionList worktrees={worktrees} />}
+      {!folded && (
         <ul className="grid grid-cols-1 gap-1">
-          {worktrees.map((worktree) => (
+          {(bySession ? [] : worktrees).map((worktree) => (
             <WorktreeGroup
               key={worktree.path}
               repoId={repo.id}

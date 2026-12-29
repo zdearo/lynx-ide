@@ -88,7 +88,7 @@ impl ClaudeSession {
 
         let errors = Arc::new(Mutex::new(VecDeque::new()));
         let tail = errors.clone();
-        thread::Builder::new()
+        let errors_reader = thread::Builder::new()
             .name("claude-chat-errors".to_owned())
             .spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -119,6 +119,8 @@ impl ClaudeSession {
                     shared.receive(&message, &mut next_permission, &sink);
                 }
                 if !running {
+                    // Stderr may still be unread when stdout closes.
+                    let _ = errors_reader.join();
                     let said = lock(&errors).iter().cloned().collect::<Vec<_>>();
                     let _ = ready.send(Err(said.join("\n")));
                 } else if shared.busy.swap(false, Ordering::SeqCst) {

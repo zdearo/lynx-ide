@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
+import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { ConnectedBrowserPane } from "@/browser/registry/ConnectedBrowserPane";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,12 @@ import { useWorktreeBrowsers } from "./use-worktree-browsers";
 export function BrowserSection() {
   const path = useWorkspaceStore((state) => state.selectedWorktreePath);
   const instances = useWorktreeBrowsers(path);
-  const [picked, setPicked] = useState<string>();
+  const picked = useBrowserReveal((state) =>
+    path ? state.picked[path] : undefined,
+  );
+  const setPicked = (instanceId: string) => {
+    if (path) useBrowserReveal.getState().pick(path, instanceId);
+  };
   const instance =
     instances.find((entry) => entry.id === picked) ?? instances[0];
   const id = instance?.id;

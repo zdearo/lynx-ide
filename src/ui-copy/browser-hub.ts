@@ -68,7 +68,7 @@ export const browserHubCopy = {
         tabs: "Open a tab",
         reopen: "Reopen closed tab",
         history: "History",
-        reveal: "Reveal in canvas",
+        reveal: "Show in work area",
         rename: "Rename…",
         duplicate: "Duplicate",
         close: "Close…",
@@ -77,7 +77,7 @@ export const browserHubCopy = {
     open: {
       back: "Back to browsers",
       actions: "Browser actions",
-      reveal: "Reveal in canvas",
+      reveal: "Show in work area",
       history: "History",
       reopen: "Reopen closed tab",
       rename: "Rename browser",
@@ -177,7 +177,7 @@ export const browserHubCopy = {
     },
     rename: {
       title: "Rename browser",
-      description: "Change the name shown in Browsers and on the canvas.",
+      description: "Change the name shown in Browsers and in the work area.",
       label: "Name",
       placeholder: "Browser name",
       cancel: "Cancel",

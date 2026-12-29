@@ -66,7 +66,7 @@ export const browserInstanceCopy = {
         `Agent viewport · ${width} × ${height} · ${scale}×`,
       agentCompact: (width: number, height: number, scale: number) =>
         scale === 1 ? `${width}×${height}` : `${width}×${height} @${scale}×`,
-      followCanvas: "Follow the canvas",
+      followCanvas: "Follow the panel",
       clearAgent: "Clear the agent viewport",
     },
     profile: (profileId: string) => `Profile · ${profileId}`,

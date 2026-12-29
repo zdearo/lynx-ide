@@ -1,0 +1,626 @@
+//! A conversation with Codex over `codex app-server`, the protocol its own clients speak: JSON-RPC,
+//! one message per line. One thread reads the process; requests and answers are written to its input.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+
+use serde_json::{Value, json};
+
+use super::chat_session::{START_TIMEOUT, Sink, stop};
+use super::{
+    ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity, opencode_environment,
+};
+use crate::process::app_image_environment::clean_command;
+
+const STDERR_LINES: usize = 5;
+const INITIALIZE: u64 = 1;
+const THREAD: u64 = 2;
+
+/// A request of Codex waiting for the person.
+struct Ask {
+    id: Value,
+    method: String,
+    /// The permissions asked for, which allowing sends back.
+    permissions: Value,
+}
+
+#[derive(Default)]
+struct Shared {
+    stdin: Mutex<Option<ChildStdin>>,
+    pending: Mutex<HashMap<u32, Ask>>,
+    busy: AtomicBool,
+    cancelled: AtomicBool,
+    thread_id: Mutex<String>,
+    turn_id: Mutex<Option<String>>,
+    model: Mutex<Option<String>>,
+    effort: Mutex<Option<String>>,
+    requests: Mutex<u64>,
+}
+
+/// What the reading thread alone keeps.
+#[derive(Default)]
+struct Reading {
+    next_permission: u32,
+    /// Tools by item id: an approval names only the item.
+    tools: HashMap<String, ToolActivity>,
+}
+
+pub struct CodexSession {
+    shared: Arc<Shared>,
+    child: Child,
+}
+
+impl CodexSession {
+    /// Starts `command` (`codex app-server`) and opens a thread in `directory`, or takes up `resume`.
+    pub fn start(
+        mut command: Command,
+        directory: PathBuf,
+        resume: Option<String>,
+        sink: impl Fn(ChatEvent) + Send + Sync + 'static,
+    ) -> Result<Self, ChatError> {
+        clean_command(&mut command);
+        command
+            .current_dir(&directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            stop(&mut child);
+            return Err(ChatError::Start("no standard streams".to_owned()));
+        };
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(Some(stdin)),
+            requests: Mutex::new(THREAD),
+            ..Shared::default()
+        });
+        // From here on, dropping the session stops the process.
+        let session = Self {
+            shared: shared.clone(),
+            child,
+        };
+
+        let errors = Arc::new(Mutex::new(VecDeque::new()));
+        let tail = errors.clone();
+        thread::Builder::new()
+            .name("codex-chat-errors".to_owned())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let mut tail = lock(&tail);
+                    tail.push_back(line);
+                    if tail.len() > STDERR_LINES {
+                        tail.pop_front();
+                    }
+                }
+            })?;
+
+        // The user's own approval and sandbox settings apply; delegating is Lynx's job.
+        // shortcut: the Lynx context replaces `developer_instructions` of the user's config.
+        let mut open = json!({
+            "cwd": directory,
+            "developerInstructions": opencode_environment::LYNX_CONTEXT,
+            "config": { "features.multi_agent": false },
+        });
+        let open_method = match resume {
+            Some(id) => {
+                open["threadId"] = id.into();
+                "thread/resume"
+            }
+            None => "thread/start",
+        };
+
+        let (ready, started) = mpsc::channel();
+        let sink: Sink = Arc::new(sink);
+        thread::Builder::new()
+            .name("codex-chat".to_owned())
+            .spawn(move || {
+                let mut reading = Reading::default();
+                let mut running = false;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if running {
+                        shared.receive(&message, &mut reading, &sink);
+                        continue;
+                    }
+                    let Some(id) = message["id"].as_u64() else {
+                        continue;
+                    };
+                    if let Some(error) = message["error"]["message"].as_str() {
+                        let _ = ready.send(Err(error.to_owned()));
+                        return;
+                    }
+                    let asked = if id == INITIALIZE {
+                        shared
+                            .write(&json!({ "method": "initialized" }))
+                            .and_then(|()| {
+                                shared.write(
+                                    &json!({ "id": THREAD, "method": open_method, "params": open }),
+                                )
+                            })
+                    } else {
+                        *lock(&shared.thread_id) = message["result"]["thread"]["id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        running = true;
+                        let _ = ready.send(Ok(()));
+                        Ok(())
+                    };
+                    if asked.is_err() {
+                        break;
+                    }
+                }
+                let said = || lock(&errors).iter().cloned().collect::<Vec<_>>().join("\n");
+                if !running {
+                    let _ = ready.send(Err(said()));
+                } else if shared.busy.swap(false, Ordering::SeqCst) {
+                    sink(ChatEvent::Failed { message: said() });
+                }
+                sink(ChatEvent::Closed);
+            })?;
+
+        session.shared.write(&json!({
+            "id": INITIALIZE,
+            "method": "initialize",
+            "params": { "clientInfo": {
+                "name": "lynx", "title": "Lynx", "version": env!("CARGO_PKG_VERSION"),
+            } },
+        }))?;
+        match started.recv_timeout(START_TIMEOUT) {
+            Ok(Ok(())) => Ok(session),
+            Ok(Err(message)) => Err(ChatError::Start(message)),
+            Err(error) => Err(ChatError::Start(error.to_string())),
+        }
+    }
+
+    /// The thread's id, which resuming takes.
+    pub fn session_id(&self) -> Option<String> {
+        Some(lock(&self.shared.thread_id).clone()).filter(|id| !id.is_empty())
+    }
+
+    /// Model and effort of the next turns; `None` keeps Codex's own.
+    pub fn configure(&self, model: Option<&str>, effort: Option<&str>) {
+        *lock(&self.shared.model) = model.map(str::to_owned);
+        *lock(&self.shared.effort) = effort.map(str::to_owned);
+    }
+
+    pub fn prompt(&self, text: String) -> Result<(), ChatError> {
+        if self.shared.busy.swap(true, Ordering::SeqCst) {
+            return Err(ChatError::Busy);
+        }
+        self.shared.cancelled.store(false, Ordering::SeqCst);
+        lock(&self.shared.turn_id).take();
+        self.shared.request(
+            "turn/start",
+            json!({
+                "threadId": *lock(&self.shared.thread_id),
+                "input": [{ "type": "text", "text": text, "text_elements": [] }],
+                "model": *lock(&self.shared.model),
+                "effort": *lock(&self.shared.effort),
+            }),
+        )
+    }
+
+    pub fn cancel(&self) -> Result<(), ChatError> {
+        if !self.shared.busy.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.shared.cancelled.store(true, Ordering::SeqCst);
+        let open: Vec<Ask> = lock(&self.shared.pending)
+            .drain()
+            .map(|(_, ask)| ask)
+            .collect();
+        for ask in open {
+            self.shared.decide(&ask, "cancel")?;
+        }
+        self.shared.interrupt()
+    }
+
+    pub fn answer(&self, permission: u32, choice: String) -> Result<(), ChatError> {
+        let ask = lock(&self.shared.pending)
+            .remove(&permission)
+            .ok_or(ChatError::UnknownPermission)?;
+        self.shared.decide(&ask, &choice)
+    }
+}
+
+impl Drop for CodexSession {
+    fn drop(&mut self) {
+        lock(&self.shared.stdin).take();
+        stop(&mut self.child);
+    }
+}
+
+impl Shared {
+    fn write(&self, message: &Value) -> Result<(), ChatError> {
+        let mut stdin = lock(&self.stdin);
+        let stdin = stdin.as_mut().ok_or(ChatError::Closed)?;
+        writeln!(stdin, "{message}")
+            .and_then(|()| stdin.flush())
+            .map_err(|_| ChatError::Closed)
+    }
+
+    fn request(&self, method: &str, params: Value) -> Result<(), ChatError> {
+        let id = {
+            let mut requests = lock(&self.requests);
+            *requests += 1;
+            *requests
+        };
+        self.write(&json!({ "id": id, "method": method, "params": params }))
+    }
+
+    /// Stops the running turn; before Codex names it, `turn/started` calls this again.
+    fn interrupt(&self) -> Result<(), ChatError> {
+        let Some(turn) = lock(&self.turn_id).clone() else {
+            return Ok(());
+        };
+        let thread = lock(&self.thread_id).clone();
+        self.request(
+            "turn/interrupt",
+            json!({ "threadId": thread, "turnId": turn }),
+        )
+    }
+
+    /// `choice` is one of the ids offered with the request, or "cancel".
+    fn decide(&self, ask: &Ask, choice: &str) -> Result<(), ChatError> {
+        let allowed = matches!(choice, "allow" | "always");
+        let result = match ask.method.as_str() {
+            "item/permissions/requestApproval" => json!({
+                "permissions": if allowed { ask.permissions.clone() } else { json!({}) },
+                "scope": if choice == "always" { "session" } else { "turn" },
+            }),
+            "mcpServer/elicitation/request" => json!({
+                "action": if allowed { "accept" } else { "decline" },
+                "content": if allowed { json!({}) } else { Value::Null },
+            }),
+            _ => json!({ "decision": match choice {
+                "allow" => "accept",
+                "always" => "acceptForSession",
+                "cancel" => "cancel",
+                _ => "decline",
+            } }),
+        };
+        self.write(&json!({ "id": ask.id, "result": result }))
+    }
+
+    fn receive(&self, message: &Value, reading: &mut Reading, sink: &Sink) {
+        let method = message["method"].as_str();
+        let params = &message["params"];
+        // Threads of its own that Codex may open stay out of the conversation.
+        if params["threadId"]
+            .as_str()
+            .is_some_and(|id| id != lock(&self.thread_id).as_str())
+        {
+            return;
+        }
+        match (method, message.get("id")) {
+            (Some(method), Some(id)) => self.ask(method, id, params, reading, sink),
+            (Some(method), None) => self.notice(method, params, reading, sink),
+            (None, _) => {
+                // Of the answers, only a refused turn matters.
+                if let Some(error) = message["error"]["message"].as_str()
+                    && lock(&self.turn_id).is_none()
+                    && self.busy.swap(false, Ordering::SeqCst)
+                {
+                    sink(ChatEvent::Failed {
+                        message: error.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn ask(&self, method: &str, id: &Value, params: &Value, reading: &mut Reading, sink: &Sink) {
+        let item = params["itemId"].as_str().unwrap_or_default();
+        let known = reading.tools.get(item).cloned();
+        let named = |title: String| ToolActivity {
+            id: item.to_owned(),
+            title: Some(title),
+            status: Some("pending".to_owned()),
+            ..ToolActivity::default()
+        };
+        let reason = params["reason"].as_str().unwrap_or_default();
+        let tool = match method {
+            "item/commandExecution/requestApproval" => known.unwrap_or_else(|| {
+                named(format!(
+                    "shell: {}",
+                    params["command"].as_str().unwrap_or(reason)
+                ))
+            }),
+            "item/fileChange/requestApproval" => {
+                known.unwrap_or_else(|| named(format!("edit: {reason}")))
+            }
+            "item/permissions/requestApproval" => named(format!("permissions: {reason}")),
+            "mcpServer/elicitation/request" => named(format!(
+                "{}: {}",
+                params["serverName"].as_str().unwrap_or_default(),
+                params["message"].as_str().unwrap_or_default()
+            )),
+            _ => {
+                // Anything unanswered would hang the turn.
+                let _ = self.write(&json!({
+                    "id": id,
+                    "error": { "code": -32601, "message": "not supported" },
+                }));
+                return;
+            }
+        };
+        reading.next_permission += 1;
+        let mut choices = vec![choice("allow", "Allow", "allow_once")];
+        if method != "mcpServer/elicitation/request" {
+            choices.push(choice("always", "Allow for this session", "allow_always"));
+        }
+        choices.push(choice("deny", "Deny", "reject_once"));
+        lock(&self.pending).insert(
+            reading.next_permission,
+            Ask {
+                id: id.clone(),
+                method: method.to_owned(),
+                permissions: params["permissions"].clone(),
+            },
+        );
+        sink(ChatEvent::Permission {
+            id: reading.next_permission,
+            tool,
+            choices,
+        });
+    }
+
+    fn notice(&self, method: &str, params: &Value, reading: &mut Reading, sink: &Sink) {
+        let delta = || params["delta"].as_str().filter(|text| !text.is_empty());
+        match method {
+            "item/agentMessage/delta" => {
+                if let Some(text) = delta() {
+                    sink(ChatEvent::Message {
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if let Some(text) = delta() {
+                    sink(ChatEvent::Thought {
+                        text: text.to_owned(),
+                    });
+                }
+            }
+            "item/reasoning/summaryPartAdded" => sink(ChatEvent::Thought {
+                text: "\n\n".to_owned(),
+            }),
+            "item/started" | "item/completed" => {
+                if let Some(tool) = tool_call(&params["item"]) {
+                    reading.tools.insert(tool.id.clone(), tool.clone());
+                    sink(ChatEvent::Tool(tool));
+                }
+            }
+            "turn/started" => {
+                *lock(&self.turn_id) = params["turn"]["id"].as_str().map(str::to_owned);
+                if self.cancelled.load(Ordering::SeqCst) {
+                    let _ = self.interrupt();
+                }
+            }
+            "turn/completed" => {
+                self.busy.store(false, Ordering::SeqCst);
+                lock(&self.pending).clear();
+                reading.tools.clear();
+                let cancelled = self.cancelled.swap(false, Ordering::SeqCst);
+                let turn = &params["turn"];
+                sink(match turn["status"].as_str() {
+                    Some("failed") if !cancelled => ChatEvent::Failed {
+                        message: turn["error"]["message"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                    status => ChatEvent::TurnEnded {
+                        stop_reason: if cancelled || status == Some("interrupted") {
+                            "cancelled"
+                        } else {
+                            "end_turn"
+                        }
+                        .to_owned(),
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The items of a turn that are tool calls; text and reasoning arrive as deltas.
+fn tool_call(item: &Value) -> Option<ToolActivity> {
+    let text = |key: &str| item[key].as_str().unwrap_or_default();
+    let mut diffs = Vec::new();
+    let title = match text("type") {
+        "commandExecution" => format!("shell: {}", text("command")),
+        "fileChange" => {
+            diffs = item["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(file_change)
+                .collect();
+            let paths: Vec<_> = diffs.iter().map(|change| change.path.as_str()).collect();
+            format!("edit: {}", paths.join(", "))
+        }
+        "mcpToolCall" => format!("{}: {}", text("server"), text("tool")),
+        "dynamicToolCall" => text("tool").to_owned(),
+        "webSearch" => format!("web search: {}", text("query")),
+        _ => return None,
+    };
+    let status = match text("status") {
+        "completed" => "completed",
+        "failed" | "declined" => "failed",
+        _ => "in_progress",
+    };
+    Some(ToolActivity {
+        id: text("id").to_owned(),
+        title: Some(title),
+        kind: None,
+        status: Some(status.to_owned()),
+        diffs,
+    })
+}
+
+/// Codex gives a new or deleted file whole, and an edited one as a unified diff.
+fn file_change(change: &Value) -> FileChange {
+    let path = change["path"].as_str().unwrap_or_default().to_owned();
+    let diff = change["diff"].as_str().unwrap_or_default();
+    let (old_text, new_text) = match change["kind"]["type"].as_str() {
+        Some("add") => (None, diff.to_owned()),
+        Some("delete") => (Some(diff.to_owned()), String::new()),
+        _ => {
+            let side = |mark: char| {
+                diff.lines()
+                    .filter(|line| !line.starts_with("@@"))
+                    .filter_map(|line| line.strip_prefix(mark).or(line.strip_prefix(' ')))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (Some(side('-')), side('+'))
+        }
+    };
+    FileChange {
+        path,
+        old_text,
+        new_text,
+    }
+}
+
+fn choice(id: &str, name: &str, kind: &str) -> PermissionChoice {
+    PermissionChoice {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Opens a thread, then edits a file after asking, and ends the turn with what it was answered.
+    const FAKE: &str = r#"
+        read -r initialize
+        echo '{"id":1,"result":{}}'
+        read -r initialized
+        read -r thread
+        echo '{"id":2,"result":{"thread":{"id":"th"}}}'
+        read -r turn
+        echo '{"method":"turn/started","params":{"threadId":"th","turn":{"id":"tu"}}}'
+        echo '{"method":"item/agentMessage/delta","params":{"threadId":"other","delta":"not ours"}}'
+        echo '{"method":"item/agentMessage/delta","params":{"threadId":"th","delta":"hi"}}'
+        echo '{"method":"item/started","params":{"threadId":"th","item":{"type":"fileChange","id":"f","status":"inProgress","changes":[{"path":"a.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n keep\n-a\n+b\n"}]}}}'
+        echo '{"id":"r1","method":"item/fileChange/requestApproval","params":{"threadId":"th","itemId":"f"}}'
+        read -r answer
+        case "$answer" in *'"decision":"accept"'*) status=completed ;; *) status=failed ;; esac
+        echo "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"th\",\"turn\":{\"status\":\"$status\",\"error\":{\"message\":\"denied\"}}}}"
+        read -r rest
+    "#;
+
+    #[test]
+    fn streams_asks_and_ends_the_turn_with_the_answer() {
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("sh");
+        command.args(["-c", FAKE]);
+        let session = CodexSession::start(command, PathBuf::from("/"), None, move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        assert_eq!(session.session_id().as_deref(), Some("th"));
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        session.prompt("go".to_owned()).unwrap();
+        assert!(matches!(
+            session.prompt("again".to_owned()),
+            Err(ChatError::Busy)
+        ));
+        assert_eq!(
+            next(),
+            ChatEvent::Message {
+                text: "hi".to_owned()
+            }
+        );
+        let ChatEvent::Tool(tool) = next() else {
+            panic!("no tool");
+        };
+        assert_eq!(tool.diffs[0].old_text.as_deref(), Some("keep\na"));
+        assert_eq!(tool.diffs[0].new_text, "keep\nb");
+        let ChatEvent::Permission { id, tool, choices } = next() else {
+            panic!("no permission");
+        };
+        assert_eq!(tool.title.as_deref(), Some("edit: a.rs"));
+        assert_eq!(choices.len(), 3);
+        session.answer(id, "allow".to_owned()).unwrap();
+        assert_eq!(
+            next(),
+            ChatEvent::TurnEnded {
+                stop_reason: "end_turn".to_owned()
+            }
+        );
+    }
+
+    /// Needs a logged-in `codex`: `cargo test -p lynx-core real_codex -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the user's Codex plan"]
+    fn real_codex_edits_and_resumes() {
+        let folder = tempfile::tempdir().unwrap();
+        let (sent, events) = mpsc::channel();
+        let start = |resume: Option<String>| {
+            let sent = sent.clone();
+            let mut command = Command::new("codex");
+            command.arg("app-server");
+            let session =
+                CodexSession::start(command, folder.path().to_owned(), resume, move |event| {
+                    let _ = sent.send(event);
+                })
+                .unwrap();
+            session.configure(None, Some("low"));
+            session
+        };
+        let turn = |session: &CodexSession, text: &str| {
+            session.prompt(text.to_owned()).unwrap();
+            let mut said = String::new();
+            loop {
+                let event = events.recv_timeout(Duration::from_secs(120)).unwrap();
+                println!("{event:?}");
+                match event {
+                    ChatEvent::Message { text } => said.push_str(&text),
+                    ChatEvent::Permission { id, .. } => {
+                        session.answer(id, "allow".to_owned()).unwrap();
+                    }
+                    ChatEvent::TurnEnded { .. } => return said,
+                    ChatEvent::Failed { message } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+        };
+        let session = start(None);
+        turn(
+            &session,
+            "The code word is PINEAPPLE. Create a file ok.txt containing ok, using apply_patch.",
+        );
+        assert!(folder.path().join("ok.txt").exists());
+        let id = session.session_id();
+        drop(session);
+        while events.recv_timeout(Duration::from_secs(5)) != Ok(ChatEvent::Closed) {}
+        let said = turn(&start(id), "What is the code word? No tools.");
+        assert!(said.contains("PINEAPPLE"), "{said}");
+    }
+}

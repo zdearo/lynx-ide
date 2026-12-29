@@ -34,20 +34,6 @@ pub enum DatabaseError {
     InvalidData(String),
 }
 
-/// A chat conversation as the screen saves it; `items` is its transcript, as the screen wrote it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatRecord {
-    pub id: String,
-    pub worktree: String,
-    pub agent: String,
-    pub title: String,
-    pub started_at: u32,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub items: String,
-}
-
 /// App state in a single SQLite file. One connection behind a mutex is enough
 /// while all writers live in this process; revisit when the PTY daemon (a second
 /// process) starts writing, which WAL mode already tolerates.
@@ -356,70 +342,6 @@ impl AppDatabase {
     pub fn delete_worktree_meta(&self, path: &str) -> Result<(), DatabaseError> {
         self.lock()
             .execute("DELETE FROM worktree_meta WHERE path = ?1", [path])?;
-        Ok(())
-    }
-
-    pub fn list_chats(&self) -> Result<Vec<ChatRecord>, DatabaseError> {
-        let connection = self.lock();
-        let mut statement = connection.prepare(
-            "SELECT id, worktree, agent, title, started_at, model, effort, items
-             FROM chats ORDER BY started_at, rowid",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok(ChatRecord {
-                id: row.get(0)?,
-                worktree: row.get(1)?,
-                agent: row.get(2)?,
-                title: row.get(3)?,
-                started_at: row.get(4)?,
-                model: row.get(5)?,
-                effort: row.get(6)?,
-                items: row.get(7)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// Keeps the agent's id already stored when this save does not bring one.
-    pub fn save_chat(
-        &self,
-        chat: &ChatRecord,
-        agent_session: Option<&str>,
-    ) -> Result<(), DatabaseError> {
-        self.lock().execute(
-            "INSERT INTO chats (id, worktree, agent, title, started_at, model, effort, items, agent_session)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET model = excluded.model, effort = excluded.effort,
-                 items = excluded.items,
-                 agent_session = COALESCE(excluded.agent_session, agent_session)",
-            params![
-                chat.id,
-                chat.worktree,
-                chat.agent,
-                chat.title,
-                chat.started_at,
-                chat.model,
-                chat.effort,
-                chat.items,
-                agent_session
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn chat_agent_session(&self, id: &str) -> Result<Option<String>, DatabaseError> {
-        let connection = self.lock();
-        let mut statement = connection.prepare("SELECT agent_session FROM chats WHERE id = ?1")?;
-        let mut rows = statement.query([id])?;
-        Ok(match rows.next()? {
-            Some(row) => row.get(0)?,
-            None => None,
-        })
-    }
-
-    pub fn delete_chat(&self, id: &str) -> Result<(), DatabaseError> {
-        self.lock()
-            .execute("DELETE FROM chats WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -800,33 +722,6 @@ fn now_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_chat_keeps_the_agents_id_across_saves() {
-        let directory = tempfile::tempdir().expect("temp dir");
-        let database = AppDatabase::open(&directory.path().join("app.db")).expect("database");
-        let mut chat = ChatRecord {
-            id: "c".into(),
-            worktree: "/app".into(),
-            agent: "claude".into(),
-            title: "Hi".into(),
-            started_at: 1,
-            model: None,
-            effort: None,
-            items: "[]".into(),
-        };
-        database.save_chat(&chat, Some("agent-1")).expect("save");
-        chat.items = "[1]".into();
-        database.save_chat(&chat, None).expect("save again");
-
-        assert_eq!(database.list_chats().expect("list"), [chat]);
-        assert_eq!(
-            database.chat_agent_session("c").expect("id").as_deref(),
-            Some("agent-1")
-        );
-        database.delete_chat("c").expect("delete");
-        assert!(database.list_chats().expect("list").is_empty());
-    }
 
     fn database() -> (AppDatabase, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");

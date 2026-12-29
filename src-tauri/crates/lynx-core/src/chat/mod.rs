@@ -2,12 +2,14 @@
 
 mod chat_session;
 pub mod claude_session;
+pub mod codex_session;
 pub mod opencode_environment;
 
 pub use chat_session::{
     ChatError, ChatEvent, ChatSession, FileChange, PermissionChoice, ToolActivity,
 };
 pub use claude_session::ClaudeSession;
+pub use codex_session::CodexSession;
 
 #[cfg(test)]
 mod chat_session_tests;

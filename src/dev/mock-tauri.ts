@@ -1937,13 +1937,15 @@ export function installMockTauri(scenario: string): void {
 
       if (command === "chat_models")
         return (
-          args.agent === "claude"
-            ? ["Opus 5.6", "Sonnet 5.6", "Sonnet 4.6", "Haiku 5.5"]
-            : [
-                "opencode/Big Pickle",
-                "opencode-go/GLM 5.3",
-                "opencode-go/Sonnet 5.6",
-              ]
+          args.agent === "codex"
+            ? ["GPT-5.6 Codex", "GPT-5.5"]
+            : args.agent === "claude"
+              ? ["Opus 5.6", "Sonnet 5.6", "Sonnet 4.6", "Haiku 5.5"]
+              : [
+                  "opencode/Big Pickle",
+                  "opencode-go/GLM 5.3",
+                  "opencode-go/Sonnet 5.6",
+                ]
         ).map((entry) => {
           const name = entry.slice(entry.indexOf("/") + 1);
           return {
@@ -1958,15 +1960,11 @@ export function installMockTauri(scenario: string): void {
       const savedChats = () =>
         JSON.parse(localStorage.getItem("lynx.mock.chats") ?? "[]") as {
           id: string;
+          items: string;
         }[];
       const keepChats = (chats: unknown) =>
         localStorage.setItem("lynx.mock.chats", JSON.stringify(chats));
       if (command === "chat_list") return savedChats();
-      if (command === "chat_save") {
-        const chat = args.chat as { id: string };
-        keepChats([...savedChats().filter((c) => c.id !== chat.id), chat]);
-        return null;
-      }
       if (command === "chat_close")
         keepChats(savedChats().filter((c) => c.id !== args.session));
       if (command.startsWith("chat_")) {
@@ -1981,6 +1979,25 @@ export function installMockTauri(scenario: string): void {
           diffs: [{ path: "hello.txt", oldText: null, newText: "hi" }],
         };
         if (command === "chat_send") {
+          const known = savedChats().find((c) => c.id === session);
+          const at = Date.now();
+          keepChats([
+            ...savedChats().filter((c) => c.id !== session),
+            {
+              id: session,
+              worktree: String(args.worktree),
+              agent: String(args.agent),
+              title: String(args.text).split("\n")[0],
+              startedAt: Math.floor(at / 1000),
+              ...(args.choice as object),
+              ...known,
+              items: JSON.stringify([
+                ...(JSON.parse(known?.items ?? "[]") as object[]),
+                { kind: "user", text: args.text },
+                { kind: "turn", startedAt: at, endedAt: at },
+              ]),
+            },
+          ]);
           setTimeout(() => {
             say({
               type: "thought",

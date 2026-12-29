@@ -5,41 +5,23 @@ use std::sync::Arc;
 use lynx_core::chat::ChatEvent;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
+use super::chat_history::{self, ChatHistory};
 use super::chat_models;
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
 use crate::bots::model_catalog::ModelOption;
 use crate::error::{AppError, IpcError};
-use crate::persistence::{AppDatabase, ChatRecord};
+use crate::persistence::{ChatRecord, NewChatMessage};
 use crate::process::blocking_task::run_blocking;
 use crate::workspace::workspace_service::WorkspaceService;
-
-/// The saved conversations, on their own connection to the app database.
-pub struct ChatHistory(pub AppDatabase);
 
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatRecord>, IpcError> {
     let history = Arc::clone(&history);
-    run_blocking(move || Ok::<_, AppError>(history.0.list_chats()?)).await
-}
-
-/// Saves what the screen shows, with the id the running agent resumes it by.
-#[tauri::command]
-#[specta::specta]
-pub async fn chat_save(
-    chat: ChatRecord,
-    history: State<'_, Arc<ChatHistory>>,
-    sessions: State<'_, Arc<ChatSessions>>,
-) -> Result<(), IpcError> {
-    let (history, sessions) = (Arc::clone(&history), Arc::clone(&sessions));
-    run_blocking(move || {
-        let agent_session = sessions.agent_session(&chat.id);
-        Ok::<_, AppError>(history.0.save_chat(&chat, agent_session.as_deref())?)
-    })
-    .await
+    run_blocking(move || Ok::<_, AppError>(history.list()?)).await
 }
 
 /// Something the agent of a conversation said or asked.
@@ -48,6 +30,35 @@ pub async fn chat_save(
 pub struct ChatSessionEvent {
     pub session: String,
     pub event: ChatEvent,
+}
+
+/// Keeps what an agent said, then tells the screen.
+pub fn relay(app: &AppHandle, session: &str, event: ChatEvent) {
+    let history = app.state::<Arc<ChatHistory>>();
+    if let Err(error) = history.record(session, &event) {
+        log::error!("could not save a chat event: {error}");
+    }
+    // Not on other events: the agent may still be starting, with the conversation locked.
+    if matches!(event, ChatEvent::TurnEnded { .. }) {
+        keep_agent_session(&history, &app.state::<Arc<ChatSessions>>(), session);
+    }
+    let event = ChatSessionEvent {
+        session: session.to_owned(),
+        event,
+    };
+    if let Err(error) = event.emit(app) {
+        log::error!("could not send a chat event: {error}");
+    }
+}
+
+/// The id the agent resumes the conversation by, once it has one.
+fn keep_agent_session(history: &ChatHistory, sessions: &ChatSessions, session: &str) {
+    let Some(id) = sessions.agent_session(session) else {
+        return;
+    };
+    if let Err(error) = history.keep_agent_session(session, &id) {
+        log::error!("could not save the agent's session: {error}");
+    }
 }
 
 #[tauri::command]
@@ -66,8 +77,29 @@ pub async fn chat_send(
     workspace.resolve_worktree(&worktree)?;
     let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
     run_blocking(move || {
-        let resume = history.0.chat_agent_session(&session)?;
-        Ok(sessions.send(&session, &worktree, agent, choice, resume.as_deref(), text)?)
+        history.sent(&NewChatMessage {
+            chat: &session,
+            worktree: &worktree,
+            agent: agent.name(),
+            model: choice.model.as_deref(),
+            effort: choice.effort.as_deref(),
+            text: &text,
+            at: chat_history::now(),
+        })?;
+        let resume = history.agent_session(&session)?;
+        if let Err(error) =
+            sessions.send(&session, &worktree, agent, choice, resume.as_deref(), text)
+        {
+            history.record(
+                &session,
+                &ChatEvent::Failed {
+                    message: error.to_string(),
+                },
+            )?;
+            return Err(error.into());
+        }
+        keep_agent_session(&history, &sessions, &session);
+        Ok::<_, AppError>(())
     })
     .await
 }
@@ -128,7 +160,7 @@ pub async fn chat_close(
     let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
     run_blocking(move || {
         sessions.close(&session);
-        Ok::<_, AppError>(history.0.delete_chat(&session)?)
+        Ok::<_, AppError>(history.delete(&session)?)
     })
     .await
 }

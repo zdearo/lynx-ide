@@ -25,7 +25,7 @@ import lynxLogo from "../../assets/logo.svg";
 
 import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
 import { PermissionCard, ToolLine } from "./PermissionCard";
-import { chatKey, useChatStore } from "./chat-store";
+import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { SessionPlace } from "./SessionPlace";
 import {
   chatRows,
@@ -50,6 +50,7 @@ export function ChatView({ worktree }: { worktree: string }) {
   useEffect(() => {
     void useChatStore.getState().loadModels("opencode");
     void useChatStore.getState().loadModels("claude");
+    void useChatStore.getState().loadModels("codex");
   }, []);
 
   useEffect(() => {
@@ -302,9 +303,7 @@ function Composer({
             value={agent}
             disabled={started}
             onValueChange={(value) =>
-              useChatStore
-                .getState()
-                .choose(chat, value === "claude" ? "claude" : "opencode")
+              useChatStore.getState().choose(chat, toChatAgent(value))
             }
           >
             <SelectTrigger
@@ -314,7 +313,7 @@ function Composer({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(["opencode", "claude"] as const).map((id) => (
+              {CHAT_AGENTS.map((id) => (
                 <SelectItem key={id} value={id}>
                   <AgentBrandIcon harness={id} />
                   {copy.chat.agents[id]}

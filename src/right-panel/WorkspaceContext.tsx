@@ -21,6 +21,11 @@ export function WorkspaceContext() {
   const tab = RIGHT_PANEL_TABS.find((candidate) => candidate.id === section);
   const Panel = tab?.panel;
   useOpenOnPick();
+  // A page needs more room than a list: its toolbar does not fit the usual width.
+  const width =
+    section === "browser"
+      ? "w-[min(26rem,40vw)]"
+      : "w-(--workspace-context-width,282px)";
 
   return (
     <SidebarTrack
@@ -28,14 +33,17 @@ export function WorkspaceContext() {
       data-open={open}
       open={open}
       side="right"
-      widthClass="w-(--workspace-context-width,282px)"
+      widthClass={width}
     >
       {(present) => (
         <aside
           id="workspace-context"
           aria-label={copy.rightPanel.label}
           inert={!open}
-          className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 surface-block flex-col bg-sidebar text-sidebar-foreground"
+          className={cn(
+            "surface-block flex min-h-0 flex-1 flex-col bg-sidebar text-sidebar-foreground",
+            width,
+          )}
         >
           {present &&
             (section ? (
@@ -47,7 +55,7 @@ export function WorkspaceContext() {
                 <div
                   className={cn(
                     "flex min-h-0 flex-1 flex-col",
-                    section === "changes" || section === "notes"
+                    section !== "files" && section !== "pull-request"
                       ? "overflow-hidden"
                       : "overflow-y-auto",
                   )}

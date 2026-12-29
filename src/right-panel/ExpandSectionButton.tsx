@@ -12,9 +12,11 @@ const LABELS: Record<ExpandedSection, string> = {
   changes: copy.changes.title,
   "pull-request": copy.pullRequest.tab,
   notes: copy.team.note.tab,
+  browser: copy.rightPanel.browser.tab,
+  emulator: copy.rightPanel.emulator.tab,
 };
 
-/** Takes a side panel section to the whole workspace. Each section places it in a row it already has. */
+/** Takes a side panel section to half of the workspace, beside the conversation or map. Each section places it in a row it already has. */
 export function ExpandSectionButton({ section }: { section: ExpandedSection }) {
   return (
     <TooltipIconButton
@@ -24,8 +26,6 @@ export function ExpandSectionButton({ section }: { section: ExpandedSection }) {
         const panel = useRightPanelStore.getState();
         useBrowserStore.getState().setOpen(false);
         panel.expandSection(section);
-        // Notes returns to this same open panel. The other expanded views close it.
-        if (section !== "notes") panel.toggle(true);
       }}
     >
       <ArrowsOutIcon />

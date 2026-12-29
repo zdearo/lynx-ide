@@ -62,6 +62,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat::chat_models,
             chat::chat_answer,
             chat::chat_reply,
+            chat::chat_pick_attachments,
+            chat::chat_clipboard_image,
             chat::chat_cancel,
             chat::chat_close,
             remote::remote_hosts,

@@ -257,5 +257,10 @@ fn merged(last: ToolActivity, next: ToolActivity) -> ToolActivity {
         } else {
             next.diffs
         },
+        images: if next.images.is_empty() {
+            last.images
+        } else {
+            next.images
+        },
     }
 }

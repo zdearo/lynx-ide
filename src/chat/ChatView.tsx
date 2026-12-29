@@ -6,11 +6,18 @@ import {
   MAX_IMAGES,
   toPromptImage,
 } from "@/chat/prompt-images";
+import { ChatImage, WorktreeImage } from "@/chat/ChatImage";
 import { mention, mentionAt } from "@/chat/mentions";
 import { ModeSelect } from "@/chat/ModeSelect";
 import { QuestionCard } from "@/chat/QuestionCard";
 import { XIcon } from "@/components/icons/line-icons";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useCallback,
+} from "react";
 import {
   ArrowUpIcon,
   CaretRightIcon,
@@ -97,7 +104,7 @@ export function ChatView({ worktree }: { worktree: string }) {
       >
         <div className="mx-auto grid max-w-3xl grid-cols-1 gap-3 py-3 text-ui">
           {chatRows(items).map((item, index) => (
-            <Item key={index} item={item} chat={chat} />
+            <Item key={index} item={item} chat={chat} worktree={worktree} />
           ))}
           {/* The turn line ticks every second, so only this is announced. */}
           <p role="status" className="sr-only">
@@ -151,7 +158,30 @@ export function NewConversation({ worktree }: { worktree: string }) {
   );
 }
 
-function Item({ item, chat }: { item: ChatRow; chat: string }) {
+/** The reply, with the images it names read from the worktree. */
+function Reply({ text, worktree }: { text: string; worktree: string }) {
+  const image = useCallback(
+    ({ src, alt }: { src?: string | Blob; alt?: string }) => (
+      <WorktreeImage
+        worktree={worktree}
+        source={typeof src === "string" ? src : ""}
+        alt={alt ?? ""}
+      />
+    ),
+    [worktree],
+  );
+  return <ChatMarkdown image={image}>{text}</ChatMarkdown>;
+}
+
+function Item({
+  item,
+  chat,
+  worktree,
+}: {
+  item: ChatRow;
+  chat: string;
+  worktree: string;
+}) {
   switch (item.kind) {
     case "user":
       return (
@@ -160,11 +190,10 @@ function Item({ item, chat }: { item: ChatRow; chat: string }) {
           {item.images && (
             <span className="flex flex-wrap justify-end gap-2">
               {item.images.map((image, index) => (
-                <img
+                <ChatImage
                   key={index}
                   src={imageUrl(image)}
                   alt={copy.chat.attached(index + 1)}
-                  className="max-h-40 max-w-full rounded-md"
                 />
               ))}
             </span>
@@ -176,7 +205,7 @@ function Item({ item, chat }: { item: ChatRow; chat: string }) {
       return (
         <div className="min-w-0 break-words">
           <span className="sr-only">{copy.chat.agent}: </span>
-          <ChatMarkdown>{item.text}</ChatMarkdown>
+          <Reply text={item.text} worktree={worktree} />
         </div>
       );
     case "turn":
@@ -232,6 +261,7 @@ function Turn({
         <span>{copy.chat.steps(steps.length)}</span>
         <span aria-hidden className="h-px flex-1 bg-hairline" />
       </button>
+      <ToolImages steps={steps} />
       {!open && endedAt === undefined && <Live step={steps.at(-1)} />}
       {open &&
         steps.map((step, index) =>
@@ -247,6 +277,27 @@ function Turn({
             </p>
           ),
         )}
+    </div>
+  );
+}
+
+/** What the tools gave back to look at, in sight with the turn closed. */
+function ToolImages({ steps }: { steps: StepItem[] }) {
+  const shown = steps.flatMap((step) =>
+    step.kind === "tool"
+      ? (step.tool.images ?? []).map((image) => ({ image, tool: step.tool }))
+      : [],
+  );
+  if (shown.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {shown.map(({ image, tool }, index) => (
+        <ChatImage
+          key={index}
+          src={imageUrl(image)}
+          alt={tool.title ?? copy.chat.imageTitle}
+        />
+      ))}
     </div>
   );
 }
@@ -336,7 +387,18 @@ function Composer({
   };
   const paste = async (files: File[]) => {
     const read = await Promise.all(files.filter(isImage).map(toPromptImage));
-    setImages((own) => [...own, ...read].slice(0, MAX_IMAGES));
+    add(read);
+  };
+  const add = (more: PromptImage[]) =>
+    setImages((own) => [...own, ...more].slice(0, MAX_IMAGES));
+  const attach = async () => {
+    const picked = await unwrap(commands.chatPickAttachments(worktree));
+    add(picked.images);
+    if (picked.files.length > 0) {
+      const named = picked.files.map((path) => `@${path} `).join("");
+      setText((own) => own + (own && !/\s$/.test(own) ? " " : "") + named);
+    }
+    field.current?.focus();
   };
   const submit = () => {
     if (!text.trim() && images.length === 0) return;
@@ -442,9 +504,15 @@ function Composer({
           onBlur={() => setAt(null)}
           onPaste={(event) => {
             const files = [...event.clipboardData.files];
-            if (!files.some(isImage)) return;
-            event.preventDefault();
-            void paste(files);
+            if (files.some(isImage)) {
+              event.preventDefault();
+              void paste(files);
+            } else if (!event.clipboardData.getData("text/plain")) {
+              // WebKitGTK can leave a copied picture out of the event.
+              void unwrap(commands.chatClipboardImage()).then(
+                (image) => image && add([image]),
+              );
+            }
           }}
           onKeyDown={(event) => {
             if (open) {
@@ -477,6 +545,12 @@ function Composer({
           }}
         />
         <div className="flex items-center gap-1">
+          <TooltipIconButton
+            label={copy.chat.attach}
+            onClick={() => void attach()}
+          >
+            <PlusIcon />
+          </TooltipIconButton>
           <Select
             value={agent}
             disabled={started}

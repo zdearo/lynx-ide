@@ -256,7 +256,9 @@ pub trait WorkerHost: Send + Sync + 'static {
 /// Why an orchestration request is refused. The messages reach the agent, so they say what to do.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum OrchestrationError {
-    #[error("orchestration is turned off in Lynx's settings, so this tool does nothing")]
+    #[error(
+        "orchestration is turned off in Lynx's settings. Do not look for another way: ask the person to turn it on in Settings, Orchestration, then try again"
+    )]
     Disabled,
     #[error(
         "this agent is not in a team, so it has no members to orchestrate: the person adds it in the Team tab"

@@ -159,6 +159,8 @@ interface ChatMarkdownProps {
   children: string;
   /** Let paragraphs use the whole message column instead of the prose measure. */
   wideReplies?: boolean;
+  /** Draws an image the reply names. Without it, only its description is shown. */
+  image?: Components["img"];
 }
 
 // Draft renders and new provider deltas do not change earlier messages. Keep
@@ -166,6 +168,7 @@ interface ChatMarkdownProps {
 export const ChatMarkdown = memo(function ChatMarkdown({
   children,
   wideReplies = false,
+  image,
 }: ChatMarkdownProps) {
   if (!children) return null;
   return (
@@ -175,7 +178,12 @@ export const ChatMarkdown = memo(function ChatMarkdown({
         !wideReplies && "max-w-prose",
       )}
     >
-      <Markdown remarkPlugins={[remarkGfm]} components={CHAT_COMPONENTS}>
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        components={
+          image ? { ...CHAT_COMPONENTS, img: image } : CHAT_COMPONENTS
+        }
+      >
         {children}
       </Markdown>
     </div>

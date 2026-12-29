@@ -28,6 +28,8 @@ export const chatCopy = {
     modes: { all: "Full access", ask: "Ask first", plan: "Plan" },
     files: "Files",
     imageTitle: "Image",
+    attach: "Attach images or files",
+    enlarge: (name: string) => `Enlarge ${name}`,
     attached: (n: number) => `Attached image ${n}`,
     removeImage: (n: number) => `Remove image ${n}`,
     sendAnswer: "Answer",

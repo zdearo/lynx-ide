@@ -71,6 +71,9 @@ pub struct ToolActivity {
     pub kind: Option<String>,
     pub status: Option<String>,
     pub diffs: Vec<FileChange>,
+    /// What the tool gave back to look at, such as a screenshot or an image it opened.
+    #[serde(default)]
+    pub images: Vec<PromptImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -132,6 +135,39 @@ pub struct PromptImage {
     pub mime: String,
     /// Base64, as every protocol takes it.
     pub data: String,
+}
+
+/// About 5 MB of file, the most the agents' APIs take.
+const MAX_IMAGE_BASE64: usize = 7_000_000;
+const MAX_TOOL_IMAGES: usize = 4;
+
+impl PromptImage {
+    /// The image, if it is one a webview and the agents both take.
+    pub fn accepted(mime: &str, data: &str) -> Option<Self> {
+        let known = matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        );
+        (known
+            && data.len() <= MAX_IMAGE_BASE64
+            && data
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte)))
+        .then(|| Self {
+            mime: mime.to_owned(),
+            data: data.to_owned(),
+        })
+    }
+}
+
+/// The images among the content blocks a tool returned, each as `(mime, base64)`.
+pub(super) fn tool_images<'a>(
+    blocks: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<PromptImage> {
+    blocks
+        .filter_map(|(mime, data)| PromptImage::accepted(mime, data))
+        .take(MAX_TOOL_IMAGES)
+        .collect()
 }
 
 impl From<String> for Prompt {
@@ -377,6 +413,7 @@ async fn drive(
                     kind: call.fields.kind.and_then(name),
                     status: call.fields.status.and_then(name),
                     diffs: diffs(call.fields.content.unwrap_or_default()),
+                    images: Vec::new(),
                 };
                 let choices = request
                     .options
@@ -495,15 +532,20 @@ fn event_from(update: SessionUpdate) -> Option<ChatEvent> {
             title: Some(call.title),
             kind: name(call.kind),
             status: name(call.status),
+            images: images_of(&call.content),
             diffs: diffs(call.content),
         })),
-        SessionUpdate::ToolCallUpdate(call) => Some(ChatEvent::Tool(ToolActivity {
-            id: call.tool_call_id.to_string(),
-            title: call.fields.title,
-            kind: call.fields.kind.and_then(name),
-            status: call.fields.status.and_then(name),
-            diffs: diffs(call.fields.content.unwrap_or_default()),
-        })),
+        SessionUpdate::ToolCallUpdate(call) => {
+            let content = call.fields.content.unwrap_or_default();
+            Some(ChatEvent::Tool(ToolActivity {
+                id: call.tool_call_id.to_string(),
+                title: call.fields.title,
+                kind: call.fields.kind.and_then(name),
+                status: call.fields.status.and_then(name),
+                images: images_of(&content),
+                diffs: diffs(content),
+            }))
+        }
         _ => None,
     }
 }
@@ -513,6 +555,16 @@ fn text_of(content: ContentBlock) -> Option<String> {
         ContentBlock::Text(text) => Some(text.text),
         _ => None,
     }
+}
+
+fn images_of(content: &[ToolCallContent]) -> Vec<PromptImage> {
+    tool_images(content.iter().filter_map(|item| match item {
+        ToolCallContent::Content(block) => match &block.content {
+            ContentBlock::Image(image) => Some((image.mime_type.as_str(), image.data.as_str())),
+            _ => None,
+        },
+        _ => None,
+    }))
 }
 
 fn diffs(content: Vec<ToolCallContent>) -> Vec<FileChange> {

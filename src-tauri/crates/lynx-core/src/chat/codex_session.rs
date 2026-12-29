@@ -13,7 +13,11 @@ use serde_json::{Value, json};
 
 use super::chat_session::{START_TIMEOUT, Sink, stop};
 use super::claude_session::questions_of;
-use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use super::chat_session::tool_images;
+use super::{ChatError, ChatEvent, FileChange, PermissionChoice, PromptImage, ToolActivity};
 use super::{ChatMode, Prompt};
 use crate::process::app_image_environment::clean_command;
 
@@ -507,6 +511,7 @@ impl Shared {
 fn tool_call(item: &Value) -> Option<ToolActivity> {
     let text = |key: &str| item[key].as_str().unwrap_or_default();
     let mut diffs = Vec::new();
+    let mut images = Vec::new();
     let title = match text("type") {
         "commandExecution" => format!("shell: {}", text("command")),
         "fileChange" => {
@@ -519,12 +524,30 @@ fn tool_call(item: &Value) -> Option<ToolActivity> {
             let paths: Vec<_> = diffs.iter().map(|change| change.path.as_str()).collect();
             format!("edit: {}", paths.join(", "))
         }
-        "mcpToolCall" => format!("{}: {}", text("server"), text("tool")),
+        "mcpToolCall" => {
+            images = tool_images(
+                item["result"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|part| {
+                        (part["type"] == "image")
+                            .then(|| part["mimeType"].as_str().zip(part["data"].as_str()))
+                            .flatten()
+                    }),
+            );
+            format!("{}: {}", text("server"), text("tool"))
+        }
+        "imageView" => {
+            images = viewed_image(text("path")).into_iter().collect();
+            format!("view: {}", text("path"))
+        }
         "dynamicToolCall" => text("tool").to_owned(),
         "webSearch" => format!("web search: {}", text("query")),
         _ => return None,
     };
     let status = match text("status") {
+        _ if text("type") == "imageView" => "completed",
         "completed" => "completed",
         "failed" | "declined" => "failed",
         _ => "in_progress",
@@ -535,7 +558,21 @@ fn tool_call(item: &Value) -> Option<ToolActivity> {
         kind: None,
         status: Some(status.to_owned()),
         diffs,
+        images,
     })
+}
+
+/// The file Codex opened to look at, which it names without sending.
+fn viewed_image(path: &str) -> Option<PromptImage> {
+    let path = std::path::Path::new(path);
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "jpg" | "jpeg" => "image/jpeg".to_owned(),
+        other => format!("image/{other}"),
+    };
+    let small = std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= 5_000_000);
+    let data = STANDARD.encode(small.then(|| std::fs::read(path).ok()).flatten()?);
+    PromptImage::accepted(&mime, &data)
 }
 
 /// Codex gives a new or deleted file whole, and an edited one as a unified diff.

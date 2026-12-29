@@ -11,6 +11,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
+use super::chat_session::tool_images;
 use super::chat_session::{START_TIMEOUT, Sink, stop};
 use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
 use super::{Prompt, Question, QuestionOption};
@@ -410,6 +411,20 @@ fn events_of(message: &Value) -> Vec<ChatEvent> {
                     kind: None,
                     status: Some(status.to_owned()),
                     diffs: Vec::new(),
+                    images: tool_images(
+                        block["content"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|part| {
+                                let source = &part["source"];
+                                (part["type"] == "image")
+                                    .then(|| {
+                                        source["media_type"].as_str().zip(source["data"].as_str())
+                                    })
+                                    .flatten()
+                            }),
+                    ),
                 })
             })
             .collect(),
@@ -447,6 +462,7 @@ fn tool_call(id: &Value, name: &Value, input: &Value) -> ToolActivity {
             })
             .into_iter()
             .collect(),
+        images: Vec::new(),
     }
 }
 
@@ -480,6 +496,19 @@ mod tests {
         echo "{\"type\":\"result\",\"is_error\":$error,\"result\":\"denied\"}"
         read -r rest
     "#;
+
+    #[test]
+    fn an_image_a_tool_returns_is_kept() {
+        let events = events_of(&json!({ "type": "user", "message": { "content": [{
+            "type": "tool_result",
+            "tool_use_id": "t",
+            "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "aGk=" } },
+                { "type": "image", "source": { "type": "base64", "media_type": "image/svg+xml", "data": "aGk=" } },
+            ],
+        }] } }));
+        assert!(matches!(&events[..], [ChatEvent::Tool(tool)] if tool.images.len() == 1));
+    }
 
     #[test]
     fn streams_asks_and_ends_the_turn_with_the_answer() {
@@ -608,6 +637,9 @@ mod tests {
     #[test]
     #[ignore = "uses the user's Claude plan"]
     fn real_claude_full_access_still_asks_questions_and_reads_images() {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+
         let folder = tempfile::tempdir().unwrap();
         let (sent, events) = mpsc::channel();
         let mut command = Command::new("claude");
@@ -625,9 +657,10 @@ mod tests {
         })
         .unwrap();
         // A 8x8 red square.
+        let red = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC";
         let image = crate::chat::PromptImage {
             mime: "image/png".to_owned(),
-            data: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC".to_owned(),
+            data: red.to_owned(),
         };
         session
             .prompt(crate::chat::Prompt {
@@ -655,8 +688,27 @@ mod tests {
             }
         }
         assert!(asked, "no question: {said}");
+        // A file it opens comes back as a picture of the tool, not only as words.
+        std::fs::write(
+            folder.path().join("shot.png"),
+            STANDARD.decode(red).unwrap(),
+        )
+        .unwrap();
+        session
+            .prompt("Open shot.png with the Read tool.".to_owned())
+            .unwrap();
+        let mut seen = 0;
+        loop {
+            match events.recv_timeout(Duration::from_secs(90)).unwrap() {
+                ChatEvent::Tool(tool) => seen += tool.images.len(),
+                ChatEvent::TurnEnded { .. } => break,
+                ChatEvent::Failed { message } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, 1);
         assert!(
-            said.to_lowercase().contains("red") && said.contains("Yes"),
+            said.to_lowercase().contains("red") && said.contains("like"),
             "{said}"
         );
     }

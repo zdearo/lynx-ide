@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.1
+
+### pt
+
+Área de trabalho organizada na faixa do topo
+
+#### Melhorias
+
+- Files, Changes, Pull request e Notes viraram botões fixos na faixa do topo, e só o que você abre (terminal, arquivo, Browser, Emulator) vira aba. Changes mostra o número de arquivos alterados.
+- A área de trabalho não tem mais uma barra própria, e o botão **New session** saiu do topo: ele continua na barra lateral.
+- Os projetos ficaram separados na barra lateral, com uma linha ligando cada um às suas sessões.
+
+### en
+
+The work area, organised in the top strip
+
+#### Improved
+
+- Files, Changes, Pull request and Notes are now fixed buttons in the top strip, and only what you open (terminal, file, Browser, Emulator) takes a tab. Changes shows how many files changed.
+- The work area no longer has a bar of its own, and **New session** left the top strip: it stays in the sidebar.
+- Projects are spaced apart in the sidebar, with a line joining each one to its sessions.
+
 ## 0.11.0
 
 ### pt

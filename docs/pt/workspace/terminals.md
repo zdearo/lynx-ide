@@ -7,26 +7,24 @@ icon: terminal
 
 # Terminais
 
-Cada worktree tem os seus terminais, em abas. Um terminal sempre abre na pasta do worktree.
+Cada worktree tem os seus terminais, em abas da área de trabalho. Um terminal sempre abre na pasta do worktree.
 
 ## Abrir
 
-Use o menu **New terminal** ou `Ctrl+Shift+T` (macOS: `⌘T`), que abre um shell:
+Use o **+** das abas, o botão de terminal da faixa do topo ou `Ctrl+Shift+T` (macOS: `⌘T`), que abre um shell. No **+**:
 
 - **Shell**: um shell comum.
 - Um agente (Claude Code, Codex, OpenCode, OMP): só aparece se estiver ligado em **Settings → Agents & Team → Agents**.
-- **Custom command…**: digita o comando num shell novo do worktree, por exemplo `claude --resume`, e executa com **Run**.
 
-Feche a aba com `Ctrl+Shift+W` (macOS: `⌘W`) ou **Close terminal**. Se o processo ainda estiver vivo, o Lynx pede confirmação (configurável).
+Feche a aba com `Ctrl+Shift+W` (macOS: `⌘W`) ou o **×**. Se o processo ainda estiver vivo, o Lynx pede confirmação (configurável).
 
 ## Status dos agentes
 
-A sidebar mostra um badge por agente: `working`, `needs you`, `done`, `idle` ou `status unknown`. O status vem dos hooks do próprio agente; sem hook ele fica desconhecido. Shells comuns não têm badge. O Lynx pode notificar quando um agente precisa de você.
+A sessão na barra lateral mostra o status do agente: `working`, `needs you`, `done`, `idle` ou `status unknown`. O status vem dos hooks do próprio agente; sem hook ele fica desconhecido. Shells comuns não têm status. O Lynx pode notificar quando um agente precisa de você.
 
 ## Sessões e restauração
 
 - Ao reabrir o app, um terminal que estava aberto mostra **Restore**. Restaurar o inicia de novo no worktree, e um agente retoma a conversa.
-- **Sleep terminal** deixa o terminal dormindo (`sleeping`).
 - Ao fechar o Lynx com terminais rodando, ele pergunta se **Keep them running** ou **End them**.
 - Em terminais SSH, **Reconnect** volta à mesma sessão no host sem reiniciar o que rodava.
 

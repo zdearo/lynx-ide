@@ -1,6 +1,6 @@
 ---
 title: Browser
-description: Use Lynx's Browsers gallery, the Team canvas, profiles and history, and let agents browse with explicit tools, permissions, sharing and limits.
+description: Use Lynx's Browsers gallery, the worktree's Browser tab, profiles and history, and let agents browse with explicit tools, permissions, sharing and limits.
 order: 4
 icon: globe
 ---
@@ -26,7 +26,7 @@ If the engine was made for another version of Lynx you see **The browser engine 
 - Search finds browsers by title, tabs, addresses and owner. Filters are **All**, **Personal**, **Projects**, **Agents** and **Bots**.
 - Cards are grouped by owner: **Personal**, project/worktree and **Bot**. Each card shows the selected tab's thumbnail (not for personal or temporary-profile browsers), address, tab count, state (**Loading**, **Page error**, **Open**, **In another window**, **Saved**, agent working or **You have control**), the **Agent's tab**, **Worker's tab** and shared-member marks, and the profile when it is not the default one.
 - Opening a card shows the browser inside the **Browsers** view without changing the selected worktree. **Back to browsers** returns to the gallery.
-- The card menu offers **Open here**, **Open a tab** (to open a specific tab), **Reopen closed tab**, **History**, **Reveal in canvas**, **Rename…**, **Duplicate** and **Close…** (with confirmation). **Reveal in canvas** is available for worktree browsers and goes to the project and its node on the map.
+- The card menu offers **Open here**, **Open a tab** (to open a specific tab), **Reopen closed tab**, **History**, **Rename…**, **Duplicate** and **Close…** (with confirmation).
 
 ## Creating a browser, owners and profiles
 
@@ -49,7 +49,7 @@ In the gallery, a browser pane has its tab strip, navigation bar and page.
 - The address bar accepts a URL or search text; back, forward, reload (**Shift** reloads from the server), stop and close the tab. Close it with `Cmd/Ctrl+W`.
 - **Find in page** (`Cmd/Ctrl+F`) searches live; **Enter** goes to the next match and **Shift+Enter** to the previous one, **Aa** toggles match case and **Esc** closes it. The term goes only to the engine and is never stored or logged.
 - The actions menu has **Find in page**, **Zoom** with the current level (**Zoom in**, **Zoom out**, **Reset zoom**; shortcuts `Cmd/Ctrl++`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`, 25% to 500%), **Mute tab**/**Unmute tab** (with an audio-muted indicator) and **Reload**/**Hard reload**.
-- The viewport selector (the page viewing area size) cycles **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** and **Mobile · 390 × 844**. The viewport preset is independent from page zoom and from the Team canvas camera zoom. If an agent set a viewport for this tab, the bar shows an **Agent viewport** chip and the menu offers **Follow the canvas** to clear it.
+- The viewport selector (the page viewing area size) cycles **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** and **Mobile · 390 × 844**. The viewport preset is independent from page zoom. If an agent set a viewport for this tab, the bar shows an **Agent viewport** chip and the menu offers **Follow the canvas** to clear it.
 - **Open in a separate window** moves the tab to its own window; closing the window brings the tab back. Stopping the engine closes detached windows.
 
 ## History and reopening
@@ -60,16 +60,9 @@ History keeps only `http`/`https` addresses without user info, query or fragment
 
 **Reopen closed tab** reopens the most recently closed tab of that browser, up to 20 per instance, in last-in-first-out order. The tab returns selected, in its original profile and with a fresh live page; it is not assigned to an agent or linked to a bot conversation. With no closed tab you get **There is no closed tab to reopen.** Closing the browser discards its closed-tab stack; stopping the engine keeps it, and a failed reopen returns the tab to the stack and preserves the previous selection.
 
-## Team canvas and toolbox
+## The worktree's Browser tab
 
-Worktree browsers appear on their worktree's **Team** map. Personal and bot browsers stay in the gallery only.
-
-- In the gallery, tabs are grouped inside each browser's card. On the canvas, **each tab of a workspace browser has its own node**, with its pane pinned to that tab and no tab strip. Closing the tab removes the node; creating a new tab opens and reveals its node.
-- The node's title bar is its drag handle and shows the title, the **Agent's tab** mark, shared-member marks, **Minimize**/**Restore** and **Focus**/**Exit focus**. Double-clicking the bar toggles focus; inside the pane, **Shift+Esc** exits focus, and **Esc** outside the pane also exits. A minimized node keeps no live pane; a focused node fills the map area without remounting the page.
-- A browser node is tied to its owner and shared members with map edges: a solid edge to the worker whose session owns the tab, and a dashed edge to each member the tab is shared with. The links follow the live Team and disappear when the session or member leaves it.
-- The node is free: drag it around the map, resize it from the right, bottom or corner, and it keeps clear of neighboring nodes and terminals so they do not overlap. Position, size and minimized state are saved per worktree in `localStorage`; revealing a node from the gallery selects the worktree and the existing node without duplicating it.
-- At the top of the map, the toolbox (**Team actions**) holds **New terminal**, **New browser**, **New note** and **Add member** (plus the port-preview button on a remote worktree). **New browser** creates a browser owned by the current worktree, selects its node and reveals it.
-- The magnifier at the top left (**Find a node**) searches agents, shells, notes and browsers in the worktree and centers the chosen node. The bottom-left controls hold the camera zoom (**Zoom out**, percentage, **Zoom in**) and **Fit to screen**. Camera pan and zoom do not change the page viewport or page zoom.
+The work area's **Browser** tab shows the selected worktree's browsers, with a picker when there is more than one and **New browser** to create another. Its top strip button gets a dot while an agent is acting on a page. Personal and bot browsers stay in the gallery only.
 
 ## Let the agent use a tab
 
@@ -87,7 +80,7 @@ A worktree tab can be shared with another member of the **same worktree's Team**
 - The Team's orchestrator can do the same from its shell with `browser_tab_share` (`tabId`, `memberId`) and `browser_tab_revoke` (`tabId`, `memberId`). Only a live Team member marked as orchestrator may call them, and only on a tab its own session created. `memberId` must be a real member of the same worktree's Team, never the caller itself.
 - A shared member can list the tab (marked `granted`), select it with `browser_tab_select`, or pass its stable `tabId` to any page tool. It acts under the same browser permissions and limits as its own session. It cannot close the tab, duplicate it, close its browser, share it or revoke a share, and it does not own the tab.
 - The share is bound to the member's current session. Revoking takes effect on the next check, clears only that member's selection of the tab and leaves other shares intact. A tab's shares are also dropped when the tab or its browser is closed or deleted, and when the owning or shared session ends, is closed, reassigned or dismissed from the Team. Revocation is not restored by anything the agent sends later.
-- A tab shared with another member is still shown as that member's usable tab in the gallery and on the canvas, with **Shared with <roles>** and the count. Sharing is for worktree Team tabs only: bot-owned and personal tabs cannot be shared through these tools (a bot thread links its own tab instead).
+- A tab shared with another member is still shown as that member's usable tab in the gallery, with **Shared with <roles>** and the count. Sharing is for worktree Team tabs only: bot-owned and personal tabs cannot be shared through these tools (a bot thread links its own tab instead).
 
 ## Take over and page privacy
 
@@ -268,7 +261,7 @@ Bot notes: browser tools exist only in a direct bot chat thread (channels and tr
 
 ## Previews from SSH hosts
 
-**Open in Lynx**, on a remote host's port preview, opens a browser of the worktree with the page and reveals its tab on the map. See [SSH hosts](../remote/ssh.md).
+**Open in Lynx**, on a remote host's port preview, opens a worktree browser with the page; it shows in the work area's **Browser** tab. See [SSH hosts](../remote/ssh.md).
 
 ## Known limitations
 

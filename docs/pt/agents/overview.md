@@ -46,7 +46,7 @@ Ative **Launch arguments** de um agente para digitar argumentos que vão depois 
 
 ## Ler o status
 
-A sidebar mostra, sob cada worktree, um badge por agente (até 3, depois `+X`). O status vem **só dos hooks do próprio agente**, nunca da saída do terminal:
+A barra lateral mostra o status de cada sessão de agente. O status vem **só dos hooks do próprio agente**, nunca da saída do terminal:
 
 | Status           | Significado                                  |
 | ---------------- | -------------------------------------------- |
@@ -56,7 +56,7 @@ A sidebar mostra, sob cada worktree, um badge por agente (até 3, depois `+X`). 
 | Waiting (ocioso) | Sem tarefa em andamento                      |
 | Unknown          | Sem hook, o Lynx só sabe que o processo roda |
 
-Shells comuns não têm badge. Uma interrupção manual não envia evento de parada: o cartão pode continuar em **Working** até o próximo hook.
+Shells comuns não têm status. Uma interrupção manual não envia evento de parada: o cartão pode continuar em **Working** até o próximo hook.
 
 Pastas e repos recolhidos mostram um resumo com os agentes rodando e os que precisam de você. Se outro workspace tem um agente esperando, o seletor de workspace avisa.
 
@@ -66,7 +66,7 @@ Com a janela do Lynx fora de foco, o sistema notifica quando um agente termina (
 
 ## Retomar conversas
 
-Quando o agente informa o id da conversa, a sessão encerrada aparece na lista de sessões retomáveis da sidebar. O botão de retomar reinicia a conversa com o mesmo modo de lançamento. Claude Code, Codex e OpenCode retomam; o OMP não informa id e não é retomável.
+Ao reabrir o app, um terminal que estava aberto mostra **Restore**: ele inicia de novo no worktree com o mesmo modo de lançamento. Claude Code, Codex e OpenCode retomam a conversa; o OMP não informa id e começa do zero.
 
 ## Fix with AI
 

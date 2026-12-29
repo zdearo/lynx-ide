@@ -7,17 +7,15 @@ icon: bot
 
 # Chat
 
-O chat é uma segunda forma de ver um worktree: em vez do mapa com os terminais, uma conversa com o agente. Ele ainda está no começo.
+A conversa com o agente é a tela principal de um worktree. Ao lado dela fica a área de trabalho, com terminais, arquivos e o resto em abas.
 
-## Ligar
-
-Em **Settings → System → Layout**, escolha **Chat** em **Worktree view**. Escolher **Canvas** volta ao mapa. Trocar não encerra terminais nem conversas.
+## Começar
 
 Escolha o agente ao lado da caixa de mensagem: [OpenCode](https://opencode.ai), [Claude Code](https://code.claude.com) ou [Codex](https://developers.openai.com/codex). Ele precisa estar instalado e logado, e é iniciado na sua primeira mensagem, no worktree selecionado. A conversa fica com o mesmo agente até você começar uma nova.
 
 ## Sessões
 
-No layout Chat, a barra lateral mostra cada projeto com as suas **sessões**: conversas e terminais, com o branch ao lado quando rodam fora do worktree original. Várias podem trabalhar ao mesmo tempo.
+A barra lateral mostra cada projeto com as suas **sessões**: conversas e terminais, com o branch ao lado quando rodam fora do worktree original. Várias podem trabalhar ao mesmo tempo.
 
 - **New session**, no topo da Home, abre uma sessão no worktree atual. Embaixo da caixa você troca o projeto e o worktree, ou cria um novo, antes de enviar.
 - **Search sessions** procura em todas as sessões por título, projeto ou branch.
@@ -28,9 +26,11 @@ No layout Chat, a barra lateral mostra cada projeto com as suas **sessões**: co
 
 No ícone de filtro da lista você agrupa as sessões por **projeto**, **status** ou **nada**, ordena em **Manual** (arraste, ou use Alt+↑/↓) ou **Recent**, e mostra **só as ativas**.
 
-## Painel ao lado
+## Área de trabalho
 
-Na faixa do topo, **Browser** e **Emulator** abrem o que é do worktree atual ao lado da conversa. O botão de expandir de uma seção, ou um arquivo aberto, ocupa a metade da janela e a conversa fica na outra.
+À direita da conversa, em abas: terminais, arquivos e diffs abertos, **Files**, **Changes**, **Pull request**, **Notes**, **Browser** e **Emulator**. Abra pelos botões da faixa do topo ou pelo **+** das abas; `Ctrl+Shift+E` (macOS: `⌘⇧E`) abre Files e `Ctrl+Crase` (macOS: `⌘+Crase`) alterna o terminal. Esconder a área não encerra nada.
+
+A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisória (ou use ← e →) para mudar. Ao alargar a janela, quem cresce é a área de trabalho. Em janela estreita, a área cobre a conversa.
 
 ## Usar
 

@@ -40,7 +40,7 @@ export function ExpandedNotes({ worktree }: { worktree: string }) {
         if (event.key === "Escape" && !event.defaultPrevented) collapse();
       }}
     >
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline bg-sidebar px-3">
+      <header className="flex h-12 shrink-0 items-center gap-2 bg-background px-3">
         <NoteIcon aria-hidden className="size-4 text-muted-foreground" />
         <h2
           ref={title}

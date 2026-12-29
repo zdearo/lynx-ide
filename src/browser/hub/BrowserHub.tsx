@@ -437,7 +437,7 @@ function GalleryHeader({
   onCreate: () => void;
 }) {
   return (
-    <header className="flex h-[45px] shrink-0 items-center gap-3 border-b border-hairline bg-sidebar px-3 max-[580px]:gap-1.5 max-[580px]:px-1.5">
+    <header className="flex h-12 shrink-0 items-center gap-3 bg-sidebar px-3 max-[580px]:gap-1.5 max-[580px]:px-1.5">
       <TooltipIconButton
         label={appCopy.sidebar.toggle}
         shortcut={shortcutLabel("toggleSidebar")}
@@ -493,7 +493,7 @@ function OpenHeader({
 }) {
   const title = displayTitle(instance.title) || copy.card.untitled;
   return (
-    <header className="flex h-[45px] shrink-0 items-center gap-2 border-b border-hairline bg-sidebar px-3 max-[580px]:gap-1 max-[580px]:px-1.5">
+    <header className="flex h-12 shrink-0 items-center gap-2 bg-sidebar px-3 max-[580px]:gap-1 max-[580px]:px-1.5">
       <TooltipIconButton label={copy.open.back} onClick={onBack}>
         <ArrowLeftIcon />
       </TooltipIconButton>
@@ -572,7 +572,7 @@ function MissingOpen({
 }) {
   return (
     <>
-      <header className="flex h-[45px] shrink-0 items-center gap-2 border-b border-hairline bg-sidebar px-3 max-[580px]:px-1.5">
+      <header className="flex h-12 shrink-0 items-center gap-2 bg-sidebar px-3 max-[580px]:px-1.5">
         <TooltipIconButton label={copy.open.back} onClick={onBack}>
           <ArrowLeftIcon />
         </TooltipIconButton>

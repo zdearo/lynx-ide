@@ -1,10 +1,10 @@
-import { EyeIcon, GitBranchIcon } from "@phosphor-icons/react";
+import { EyeIcon } from "@phosphor-icons/react";
 import { useId, type ReactNode } from "react";
 
 import { relativeTime } from "@/changes/commits/commit-time";
 import { useChangesStore } from "@/changes/changes-store";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
-import { CaretRightIcon, XIcon } from "@/components/icons/line-icons";
+import { CaretRightIcon } from "@/components/icons/line-icons";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { useNow } from "@/hooks/use-now";
 import { useRefreshWhileVisible } from "@/lib/use-refresh-while-visible";
@@ -98,25 +98,13 @@ export function WorkspaceOverview() {
 
   return (
     <>
-      <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
-        <GitBranchIcon
-          aria-hidden
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <h2 className="min-w-0 flex-1 truncate text-ui font-semibold">
-          {selected
-            ? worktreeLabel(selected.worktree).text
-            : copy.rightPanel.label}
-        </h2>
-        <TooltipIconButton
-          label={copy.rightPanel.close}
-          onClick={() => useRightPanelStore.getState().toggle(true)}
-        >
-          <XIcon />
-        </TooltipIconButton>
-      </header>
+      <h2 className="sr-only">
+        {selected
+          ? worktreeLabel(selected.worktree).text
+          : copy.rightPanel.label}
+      </h2>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <ul className="grid grid-cols-1 gap-0.5 border-t border-hairline px-2.5 py-2">
+        <ul className="grid grid-cols-1 gap-0.5 px-2.5 py-2">
           {RIGHT_PANEL_TABS.filter((tab) => tab.id !== "notes" || path).map(
             (tab) => (
               <OverviewRow

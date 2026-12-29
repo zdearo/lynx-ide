@@ -269,7 +269,7 @@ function HostToolbar({
 
   return (
     <>
-      <header className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-hairline bg-sidebar px-3 py-1.5">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 bg-sidebar px-3 py-1.5">
         <div className="flex shrink-0 items-center gap-2">
           {onToggleSidebar && (
             <TooltipIconButton

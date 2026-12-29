@@ -244,7 +244,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full flex-col bg-sidebar text-sidebar-foreground">
-      <div className="mx-2 mb-2.5 flex h-[46px] shrink-0 items-center justify-between border-b border-hairline pr-1 pl-1.5">
+      <div className="mx-2 mb-1 flex h-12 shrink-0 items-center justify-between pr-1 pl-1.5">
         {loaded && active ? (
           <WorkspaceSwitcher
             scopes={options}

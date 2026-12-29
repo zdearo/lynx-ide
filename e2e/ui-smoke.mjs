@@ -282,9 +282,9 @@ const openSidePanelSection = async (p, name) => {
   const panel = p.getByRole("complementary", { name: "Side panel" });
   if (await panel.evaluate((el) => el.inert))
     await p.getByRole("button", { name: "Toggle context panel" }).click();
-  const back = panel.getByRole("button", { name: "Back to context" });
-  if (await back.count()) await back.click();
-  await panel.getByRole("button", { name, exact: true }).click();
+  const section = p.getByRole("button", { name: `Show ${name}` });
+  if ((await section.getAttribute("aria-pressed")) !== "true")
+    await section.click();
 };
 // The Pull request view of the side panel; expanded, it is the workspace view.
 const openPullRequest = async (p, expanded) => {

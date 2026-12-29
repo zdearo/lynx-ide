@@ -1,11 +1,7 @@
-import { ArrowLeftIcon, ArrowsOutIcon } from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
 
-import { useBrowserStore } from "@/browser/browser-store";
 import { ChangesPanel } from "@/changes/ChangesPanel";
-import { XIcon } from "@/components/icons/line-icons";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { FilesPanel, FilesPanelActions } from "@/files/FilesPanel";
+import { FilesPanel } from "@/files/FilesPanel";
 import { cn } from "@/lib/utils";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { RIGHT_PANEL_TABS } from "@/right-panel/right-panel-tabs";
@@ -23,7 +19,6 @@ export function WorkspaceContext() {
   const section = useRightPanelStore((state) => state.workspaceSection);
   const tab = RIGHT_PANEL_TABS.find((candidate) => candidate.id === section);
   const Panel = tab?.panel;
-  const state = useRightPanelStore.getState();
   useOpenOnPick();
 
   return (
@@ -36,51 +31,13 @@ export function WorkspaceContext() {
         id="workspace-context"
         aria-label={copy.rightPanel.label}
         inert={!open}
-        className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 flex-col overflow-hidden border-l border-hairline bg-sidebar text-sidebar-foreground"
+        className="flex min-h-0 w-(--workspace-context-width,282px) flex-1 surface-block flex-col bg-sidebar text-sidebar-foreground"
       >
         {open &&
           (section ? (
             <>
-              <header className="flex shrink-0 items-center gap-2 px-3 py-2.5">
-                <TooltipIconButton
-                  label={copy.rightPanel.back}
-                  onClick={() => state.selectSection(null)}
-                >
-                  <ArrowLeftIcon weight="regular" />
-                </TooltipIconButton>
-                <h2 className="min-w-0 flex-1 truncate text-ui font-semibold">
-                  {tab?.label ?? copy.rightPanel.label}
-                </h2>
-                {(section === "changes" ||
-                  section === "pull-request" ||
-                  section === "notes") && (
-                  <TooltipIconButton
-                    label={copy.rightPanel.expand(tab?.label ?? "")}
-                    data-expand-workspace-notes={
-                      section === "notes" ? "" : undefined
-                    }
-                    onClick={() => {
-                      useBrowserStore.getState().setOpen(false);
-                      state.expandSection(section);
-                      // Notes returns to this same open panel. Other expanded views keep their existing behavior.
-                      if (section !== "notes") state.toggle(true);
-                    }}
-                  >
-                    <ArrowsOutIcon weight="regular" />
-                  </TooltipIconButton>
-                )}
-                {section === "files" && (
-                  <div className="flex items-center">
-                    <FilesPanelActions />
-                  </div>
-                )}
-                <TooltipIconButton
-                  label={copy.rightPanel.close}
-                  onClick={() => state.toggle(true)}
-                >
-                  <XIcon />
-                </TooltipIconButton>
-              </header>
+              {/* The title is for screen readers; the pressed button in the top strip says it on screen. */}
+              <h2 className="sr-only">{tab?.label ?? copy.rightPanel.label}</h2>
               <div
                 className={cn(
                   "flex min-h-0 flex-1 flex-col",

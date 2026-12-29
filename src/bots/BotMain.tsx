@@ -147,11 +147,12 @@ export function BotTopBar({
   return (
     <header
       data-bot-top-bar
-      className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-2.5"
+      className="flex h-12 shrink-0 items-center gap-2 px-2.5"
     >
       <TooltipIconButton
         label={copy.sidebar.toggle}
         shortcut={shortcutLabel("toggleSidebar")}
+        className="min-[581px]:hidden"
         onClick={onToggleSidebar}
       >
         <SidebarSimpleIcon />

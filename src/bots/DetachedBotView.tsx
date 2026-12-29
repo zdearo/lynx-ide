@@ -221,7 +221,7 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header
           data-bot-top-bar
-          className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline px-2.5"
+          className="flex h-12 shrink-0 items-center gap-2 px-2.5"
         >
           <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
           <div className="min-w-0 flex-1">

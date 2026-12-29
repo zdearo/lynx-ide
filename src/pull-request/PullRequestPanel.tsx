@@ -35,6 +35,7 @@ import {
   sortChecks,
   type PullRequestBadge,
 } from "@/pull-request/pull-request-view";
+import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
 import { worktreeLabel } from "@/workspace/worktrees/worktree-label";
@@ -126,7 +127,7 @@ export function PullRequestPanel({
   const refresh = () => void usePullRequestStore.getState().refresh(path);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
       {!embedded && (
         <div className="flex h-8 shrink-0 items-center justify-between pr-1.5 pl-3">
           <h2 className="min-w-0 truncate text-xs font-medium text-muted-foreground">
@@ -139,6 +140,12 @@ export function PullRequestPanel({
           <TooltipIconButton label={copy.pullRequest.refresh} onClick={refresh}>
             <ArrowsClockwiseIcon />
           </TooltipIconButton>
+        </div>
+      )}
+
+      {embedded && !full && !(view?.status === "ready" && view.pullRequest) && (
+        <div className="absolute top-2 right-2 z-10">
+          <ExpandSectionButton section="pull-request" />
         </div>
       )}
 
@@ -388,7 +395,10 @@ function PullRequestDetails({
             <span className="font-mono text-meta text-muted-foreground">
               #{pullRequest.number}
             </span>
-            <StateChip badge={badge} />
+            <div className="flex items-center gap-1.5">
+              <StateChip badge={badge} />
+              <ExpandSectionButton section="pull-request" />
+            </div>
           </div>
           <h3 className="text-ui font-semibold break-words">
             {pullRequest.title}

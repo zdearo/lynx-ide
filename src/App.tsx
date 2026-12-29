@@ -57,6 +57,7 @@ import {
   NavigationRail,
   NavigationSidebar,
 } from "@/navigation/NavigationSidebar";
+import { TopStrip } from "@/navigation/TopStrip";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { closeSecondaryWindow, useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
@@ -488,35 +489,42 @@ function WorkspaceFrame({
 }) {
   return (
     <>
-      <div className="flex h-full bg-background text-foreground">
-        <div className="flex shrink-0 max-[580px]:hidden">
-          <NavigationRail
-            wide={wide}
-            panelVisible={wide ? panelVisible : drawerOpen}
-          />
-        </div>
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1">
-            {wide && panelVisible && <NavigationPanel />}
-            <TerminalWorkspace
-              onToggleSidebar={toggleSidebar}
-              suspended={remoteOpen || browsersOpen}
+      <div className="flex h-full flex-col bg-frame text-foreground">
+        <TopStrip />
+        <div className="flex min-h-0 flex-1">
+          <div className="flex shrink-0 max-[580px]:hidden">
+            <NavigationRail
+              wide={wide}
+              panelVisible={wide ? panelVisible : drawerOpen}
             />
-            {remoteOpen && (
-              <Suspense fallback={null}>
-                <RemoteHostWorkspace
-                  onToggleSidebar={toggleSidebar}
-                  hostsVisible={panelVisible || (!wide && drawerOpen)}
-                />
-              </Suspense>
-            )}
-            {browsersOpen && (
-              <Suspense fallback={null}>
-                <BrowserHub onToggleSidebar={toggleSidebar} />
-              </Suspense>
-            )}
           </div>
-          <StatusBar />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex min-h-0 flex-1 gap-1.5 pr-1.5 max-[580px]:pt-1.5 max-[580px]:pl-1.5">
+              {wide && panelVisible && <NavigationPanel />}
+              <TerminalWorkspace
+                onToggleSidebar={toggleSidebar}
+                suspended={remoteOpen || browsersOpen}
+              />
+              {remoteOpen && (
+                <div className="surface-block flex min-w-0 flex-1">
+                  <Suspense fallback={null}>
+                    <RemoteHostWorkspace
+                      onToggleSidebar={toggleSidebar}
+                      hostsVisible={panelVisible || (!wide && drawerOpen)}
+                    />
+                  </Suspense>
+                </div>
+              )}
+              {browsersOpen && (
+                <div className="surface-block flex min-w-0 flex-1">
+                  <Suspense fallback={null}>
+                    <BrowserHub onToggleSidebar={toggleSidebar} />
+                  </Suspense>
+                </div>
+              )}
+            </div>
+            <StatusBar />
+          </div>
         </div>
       </div>
 

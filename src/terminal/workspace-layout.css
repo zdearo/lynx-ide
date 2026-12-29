@@ -1,6 +1,6 @@
 /* In a narrow window the panel takes a row beneath the work, so neither blocks the other. */
 @media (max-width: 700px) {
-  [data-workspace-view] {
+  [data-workspace-frame] {
     flex-direction: column;
   }
 
@@ -10,7 +10,5 @@
 
   [data-context-panel] > aside {
     width: 100%;
-    border-left: 0;
-    border-top: 1px solid var(--hairline);
   }
 }

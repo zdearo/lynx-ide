@@ -35,7 +35,7 @@ export function TopStrip() {
         className="flex h-full min-w-0 flex-1 items-center gap-3 max-[1120px]:gap-1.5"
       />
       <div ref={attachPanel} className="flex shrink-0 items-center gap-1" />
-      <div ref={attachControls} className="flex shrink-0 items-center gap-1" />
+      <div ref={attachControls} className="flex min-w-0 items-center gap-1" />
     </div>
   );
 }

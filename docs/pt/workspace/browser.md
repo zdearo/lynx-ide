@@ -62,7 +62,7 @@ O histórico guarda só endereços `http`/`https` sem usuário/senha, consulta o
 
 ## Aba Browser do worktree
 
-A aba **Browser** da área de trabalho mostra os browsers do worktree selecionado, com um seletor quando há mais de um e **New browser** para criar outro. O botão dela na faixa do topo ganha um ponto quando um agente está agindo numa página. Browsers personal e de bot ficam só na galeria.
+A aba **Browser** da área de trabalho mostra os browsers do worktree selecionado, com um seletor quando há mais de um e **New browser** para criar outro. A aba ganha um ponto (ou o botão da área, se ela estiver fechada) quando um agente está agindo numa página. Browsers personal e de bot ficam só na galeria.
 
 ## Deixar o agente usar uma aba
 

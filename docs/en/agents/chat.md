@@ -28,7 +28,7 @@ The list's filter icon groups sessions by **project**, **status** or **nothing**
 
 ## Work area
 
-To the right of the conversation, in tabs: terminals, open files and diffs, **Files**, **Changes**, **Pull request**, **Notes**, **Browser** and **Emulator**. Open them from the top strip buttons or the tabs' **+**; `Ctrl+Shift+E` (macOS: `⌘⇧E`) opens Files and `Ctrl+Backquote` (macOS: `⌘+Backquote`) toggles the terminal. Hiding the area ends nothing.
+The work area sits to the right of the conversation and is driven from the top strip. First come the worktree's views, always available: **Files**, **Changes** (with the number of changed files), **Pull request** (with the state of its checks, once opened) and **Notes**. Then come the tabs of what you opened: terminals, files, **Browser** and **Emulator**. **+** opens a terminal, an agent, the browser or the emulator, and the button on the right shows or hides the area. `Ctrl+Shift+E` (macOS: `⌘⇧E`) opens Files and `Ctrl+Backquote` (macOS: `⌘+Backquote`) toggles the terminal. Hiding the area ends nothing.
 
 The conversation starts at 600 px and never goes below 450 px; drag the divider (or use ← and →) to change it. A wider window grows the work area. In a narrow window the area covers the conversation.
 

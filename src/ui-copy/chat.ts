@@ -38,7 +38,6 @@ export const chatCopy = {
     queueSend: "Send after this answer",
     unqueue: (text: string) => `Do not send "${text}"`,
     stop: "Stop",
-    newConversation: "New session",
     placeLabel: "Where to run",
     projectLabel: (name: string) => `Project: ${name}`,
     working: "Working…",

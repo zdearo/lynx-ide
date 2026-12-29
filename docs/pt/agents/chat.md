@@ -28,7 +28,7 @@ No ícone de filtro da lista você agrupa as sessões por **projeto**, **status*
 
 ## Área de trabalho
 
-À direita da conversa, em abas: terminais, arquivos e diffs abertos, **Files**, **Changes**, **Pull request**, **Notes**, **Browser** e **Emulator**. Abra pelos botões da faixa do topo ou pelo **+** das abas; `Ctrl+Shift+E` (macOS: `⌘⇧E`) abre Files e `Ctrl+Crase` (macOS: `⌘+Crase`) alterna o terminal. Esconder a área não encerra nada.
+À direita da conversa fica a área de trabalho, controlada pela faixa do topo. Primeiro vêm as views do worktree, sempre disponíveis: **Files**, **Changes** (com o número de arquivos alterados), **Pull request** (com o estado dos checks, depois de aberto uma vez) e **Notes**. Depois vêm as abas do que você abriu: terminais, arquivos, **Browser** e **Emulator**. O **+** abre um terminal, um agente, o browser ou o emulador, e o botão à direita mostra ou esconde a área. `Ctrl+Shift+E` (macOS: `⌘⇧E`) abre Files e `Ctrl+Crase` (macOS: `⌘+Crase`) alterna o terminal. Esconder a área não encerra nada.
 
 A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisória (ou use ← e →) para mudar. Ao alargar a janela, quem cresce é a área de trabalho. Em janela estreita, a área cobre a conversa.
 

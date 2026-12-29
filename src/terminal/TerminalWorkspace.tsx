@@ -14,15 +14,12 @@ import { TeamNoteDialog } from "@/team/TeamNoteDialog";
 import { useTeamStore } from "@/team/team-store";
 import { WorkspaceTopBar } from "@/navigation/WorkspaceTopBar";
 import { copy } from "@/ui-copy";
-import { PanelControls } from "@/work-area/PanelControls";
+import { WorkHeader } from "@/work-area/WorkHeader";
 import { WorkArea } from "@/work-area/WorkArea";
 import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import "@/terminal/workspace-layout.css";
 
-const NewConversation = lazy(() =>
-  import("@/chat/ChatView").then((m) => ({ default: m.NewConversation })),
-);
 const ChatView = lazy(() =>
   import("@/chat/ChatView").then((m) => ({ default: m.ChatView })),
 );
@@ -77,12 +74,7 @@ export function TerminalWorkspace({
           <WorkspaceTopBar
             path={path}
             onToggleSidebar={onToggleSidebar}
-            actions={
-              <>
-                {path && <NewConversation worktree={path} />}
-                <PanelControls />
-              </>
-            }
+            actions={path && <WorkHeader worktree={path} />}
           />
         )}
         {decision && <InboxDetail selected={decision} />}

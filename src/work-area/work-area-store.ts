@@ -24,6 +24,8 @@ interface WorkAreaState {
   /** The tab picked in each worktree. */
   active: Record<string, TabKey>;
   chatWidth: number;
+  /** The area's width on screen, so the top strip lines up with it. */
+  areaWidth: number | null;
   /** The file tree beside an open file. */
   tree: boolean;
 
@@ -42,6 +44,7 @@ export const useWorkAreaStore = create<WorkAreaState>((set, get) => ({
   sections: [],
   active: {},
   chatWidth: Math.max(CHAT_MIN_WIDTH, Number(read(WIDTH_KEY)) || CHAT_WIDTH),
+  areaWidth: null,
   tree: true,
 
   show(worktree, section) {
@@ -82,12 +85,21 @@ export const useWorkAreaStore = create<WorkAreaState>((set, get) => ({
   toggleTree: () => set(({ tree }) => ({ tree: !tree })),
 }));
 
-/** The tab on screen: the picked one while it exists, else the newest. */
+const VIEWS: readonly string[] = [
+  "section:files",
+  "section:changes",
+  "section:pull-request",
+  "section:notes",
+];
+
+/** What the area shows: a view just for being picked, else the picked tab, else the newest. */
 export function shownTab(
   tabs: readonly TabKey[],
   picked: TabKey | undefined,
 ): TabKey | null {
-  return picked && tabs.includes(picked) ? picked : (tabs.at(-1) ?? null);
+  if (picked && (VIEWS.includes(picked) || tabs.includes(picked)))
+    return picked;
+  return tabs.at(-1) ?? null;
 }
 
 // localStorage can be blocked; the layout is only a convenience.

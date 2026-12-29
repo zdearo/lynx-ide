@@ -33,8 +33,11 @@ export function WorkTabs({
       onKeyDown={move}
       className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]"
     >
-      {tabs.map((tab) => {
+      {tabs.map((tab, index) => {
         const active = tab.key === shown;
+        // With a view on screen no tab is selected; the first still takes the Tab key.
+        const reachable =
+          active || (index === 0 && !tabs.some((other) => other.key === shown));
         return (
           <button
             key={tab.key}
@@ -43,7 +46,7 @@ export function WorkTabs({
             id={`work-tab-${tab.key}`}
             aria-selected={active}
             aria-keyshortcuts="Delete"
-            tabIndex={active ? 0 : -1}
+            tabIndex={reachable ? 0 : -1}
             title={tab.title}
             onDoubleClick={tab.pin}
             onClick={(event) => {
@@ -67,6 +70,15 @@ export function WorkTabs({
             )}
           >
             {tab.icon}
+            {tab.inUse && (
+              <>
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-live"
+                />
+                <span className="sr-only">{copy.rightPanel.browser.inUse}</span>
+              </>
+            )}
             <span className={cn("truncate", tab.preview && "italic")}>
               {tab.label}
             </span>

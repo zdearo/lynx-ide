@@ -11,7 +11,7 @@ Each worktree has its own terminals, in tabs of the work area. A terminal always
 
 ## Open
 
-Use the tabs' **+**, the terminal button in the top strip or `Ctrl+Shift+T` (macOS: `⌘T`), which opens a shell. In **+**:
+Use the top strip's **+** or `Ctrl+Shift+T` (macOS: `⌘T`), which opens a shell. In **+**:
 
 - **Shell**: a plain shell.
 - An agent (Claude Code, Codex, OpenCode, OMP): only listed if it is turned on in **Settings → Agents & Team → Agents**.

@@ -122,7 +122,7 @@ function RepoSectionView({
 
   return (
     // Every repo sits one step in from the folder rows, inside a folder or not.
-    <li>
+    <li className="not-first:mt-3">
       <div className="group/repo relative">
         <button
           type="button"

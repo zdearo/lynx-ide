@@ -62,7 +62,7 @@ History keeps only `http`/`https` addresses without user info, query or fragment
 
 ## The worktree's Browser tab
 
-The work area's **Browser** tab shows the selected worktree's browsers, with a picker when there is more than one and **New browser** to create another. Its top strip button gets a dot while an agent is acting on a page. Personal and bot browsers stay in the gallery only.
+The work area's **Browser** tab shows the selected worktree's browsers, with a picker when there is more than one and **New browser** to create another. The tab gets a dot (or the area's button, while it is closed) while an agent is acting on a page. Personal and bot browsers stay in the gallery only.
 
 ## Let the agent use a tab
 

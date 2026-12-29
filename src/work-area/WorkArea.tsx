@@ -1,21 +1,18 @@
-import { lazy, Suspense, useEffect, useMemo, useRef } from "react";
-import { PlusIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
-import { currentPresets } from "@/agents/agent-catalog-store";
 import { BrowserSection } from "@/browser/BrowserSection";
 import { changeSections } from "@/changes/change-sections";
 import { ChangesPanel } from "@/changes/ChangesPanel";
 import { useChangesStore } from "@/changes/changes-store";
 import { useChangesViewStore } from "@/changes/changes-view-store";
-import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import {
   activeFileOf,
   useEditorStore,
@@ -27,10 +24,7 @@ import { FilesPanel } from "@/files/FilesPanel";
 import { cn } from "@/lib/utils";
 import { PullRequestPanel } from "@/pull-request/PullRequestPanel";
 import { TeamNotesPanel } from "@/team/TeamNotesPanel";
-import {
-  startPreset,
-  startShellInSelectedWorktree,
-} from "@/terminal/terminal-actions";
+import { startShellInSelectedWorktree } from "@/terminal/terminal-actions";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { TerminalView } from "@/terminal/TerminalView";
 import { copy } from "@/ui-copy";
@@ -42,9 +36,7 @@ import {
   useWorkAreaStore,
   type WorkSection,
 } from "./work-area-store";
-import { WORK_SECTIONS } from "./work-sections";
 import { useWorkTabs } from "./use-work-tabs";
-import { WorkTabs } from "./WorkTabs";
 
 // CodeMirror loads the first time a file opens, not at startup.
 const FileEditor = lazy(() =>
@@ -59,25 +51,30 @@ export function WorkArea({ worktree }: { worktree: string }) {
     tabs.map((tab) => tab.key),
     picked,
   );
+  const area = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = area.current;
+    if (!element) return;
+    const measure = () =>
+      useWorkAreaStore.setState({ areaWidth: element.offsetWidth });
+    measure();
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+    observer?.observe(element);
+    return () => {
+      observer?.disconnect();
+      useWorkAreaStore.setState({ areaWidth: null });
+    };
+  }, []);
 
   return (
     <section
+      ref={area}
       id="work-area"
       aria-label={copy.workArea.label}
       className="surface-block relative flex min-h-0 min-w-0 flex-1 flex-col bg-background @max-[936px]:absolute @max-[936px]:inset-0 @max-[936px]:z-30"
     >
       <Splitter />
-      <header className="flex h-10 shrink-0 items-center gap-1 px-1.5">
-        <WorkTabs tabs={tabs} shown={shown} />
-        <AddTab worktree={worktree} />
-        <TooltipIconButton
-          label={copy.workArea.hide}
-          className="ml-auto"
-          onClick={() => useWorkAreaStore.getState().setOpen(false)}
-        >
-          <SidebarSimpleIcon mirrored />
-        </TooltipIconButton>
-      </header>
       <div className="relative min-h-0 flex-1">
         {shown === null ? (
           <Empty worktree={worktree} />
@@ -248,40 +245,6 @@ function Terminal({ id }: { id: string }) {
     <div className="absolute inset-0 px-2 pb-1">
       <TerminalView terminalId={id} active />
     </div>
-  );
-}
-
-function AddTab({ worktree }: { worktree: string }) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <TooltipIconButton label={copy.workArea.add}>
-          <PlusIcon />
-        </TooltipIconButton>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        {currentPresets().map((preset) => (
-          <DropdownMenuItem
-            key={preset.label}
-            onSelect={() => void startPreset(worktree, preset)}
-          >
-            {preset.label}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        {WORK_SECTIONS.map((section) => (
-          <DropdownMenuItem
-            key={section.id}
-            onSelect={() =>
-              useWorkAreaStore.getState().show(worktree, section.id)
-            }
-          >
-            <section.icon aria-hidden />
-            {section.label}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 

@@ -45,6 +45,9 @@ impl ChatTools {
                 worktree_path: worktree.to_owned(),
             },
         );
+        // The hub runs tools only for sessions it knows. The hooks the user's agent fires from this
+        // process are accepted and dropped: the protocol already says what the agent does.
+        self.hub.register_sink(session, Arc::new(|_| true));
         self.hub.session_env(session)
     }
 
@@ -91,6 +94,7 @@ impl ChatTools {
     /// The conversation was deleted: its member goes, unless workers still answer to it.
     pub fn forget(&self, session: &str) {
         self.owners.remove(session);
+        self.hub.unregister(session);
         let members = self.team.members().unwrap_or_default();
         let Some(member) = members
             .iter()
@@ -107,5 +111,35 @@ impl ChatTools {
                 Err(error) => log::error!("could not dismiss a chat's member: {error}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::persistence::AppDatabase;
+
+    #[test]
+    fn the_hub_runs_tools_for_an_open_chat_and_not_for_a_deleted_one() {
+        let home = tempfile::tempdir().expect("temp dir");
+        let database = AppDatabase::open(&home.path().join("app.db")).expect("database");
+        let team = Arc::new(TeamService::new(Arc::new(database), Box::new(|_| true)));
+        let hub = HookHub::start(home.path());
+        let tools = ChatTools::new(
+            hub.clone(),
+            SessionOwners::default(),
+            team,
+            None,
+            Box::new(|| {}),
+        );
+        let call = || hub.call_registered_tool("c", "lynx_team_read", json!({}));
+
+        tools.open("c", "/w");
+        // Known: all that is missing here is the app's tool handler.
+        assert_eq!(call(), Err("503 Service Unavailable"));
+        tools.forget("c");
+        assert_eq!(call(), Err("404 Not Found"));
     }
 }

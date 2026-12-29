@@ -1,3 +1,15 @@
+import { commands, type PromptImage } from "@/bindings";
+import { unwrap } from "@/lib/ipc-result";
+import {
+  imageUrl,
+  isImage,
+  MAX_IMAGES,
+  toPromptImage,
+} from "@/chat/prompt-images";
+import { mention, mentionAt } from "@/chat/mentions";
+import { ModeSelect } from "@/chat/ModeSelect";
+import { QuestionCard } from "@/chat/QuestionCard";
+import { XIcon } from "@/components/icons/line-icons";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowUpIcon,
@@ -143,8 +155,20 @@ function Item({ item, chat }: { item: ChatRow; chat: string }) {
   switch (item.kind) {
     case "user":
       return (
-        <div className="justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
+        <div className="grid max-w-full gap-2 justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
           <span className="sr-only">{copy.chat.you}: </span>
+          {item.images && (
+            <span className="flex flex-wrap justify-end gap-2">
+              {item.images.map((image, index) => (
+                <img
+                  key={index}
+                  src={imageUrl(image)}
+                  alt={copy.chat.attached(index + 1)}
+                  className="max-h-40 max-w-full rounded-md"
+                />
+              ))}
+            </span>
+          )}
           {item.text}
         </div>
       );
@@ -159,6 +183,8 @@ function Item({ item, chat }: { item: ChatRow; chat: string }) {
       return <Turn {...item} />;
     case "permission":
       return <PermissionCard chat={chat} item={item} />;
+    case "question":
+      return <QuestionCard chat={chat} item={item} />;
     case "error":
       return (
         <p role="alert" className="text-destructive">
@@ -273,16 +299,132 @@ function Composer({
   const started = useChatStore(
     (state) => (state.transcripts[chat]?.items.length ?? 0) > 0,
   );
-  const submit = () => {
-    if (busy || !text.trim()) return;
-    void useChatStore.getState().send(worktree, text.trim());
-    setText("");
+  const waiting = useChatStore((state) => state.queue[chat]);
+  const [images, setImages] = useState<PromptImage[]>([]);
+  const [at, setAt] = useState<ReturnType<typeof mentionAt>>(null);
+  const [result, setResult] = useState<{ query: string; paths: string[] }>();
+  const [marked, setMarked] = useState(0);
+  const query = at?.query;
+  // What an earlier word found stays listed until this one answers.
+  const found = query === undefined ? [] : (result?.paths ?? []);
+  useEffect(() => {
+    if (query === undefined) return;
+    let latest = true;
+    void unwrap(commands.searchWorktreeFiles(worktree, "", query, false, true))
+      .then((files) => {
+        if (!latest) return;
+        const paths = files.slice(0, 8).map((file) => file.path);
+        setResult({ query, paths });
+        setMarked(0);
+      })
+      .catch(() => latest && setResult({ query, paths: [] }));
+    return () => {
+      latest = false;
+    };
+  }, [worktree, query]);
+
+  const choose = (path: string) => {
+    if (!at) return;
+    const next = mention(text, at, path);
+    setText(next.text);
+    setAt(null);
+    // After React has put the text in the field.
+    requestAnimationFrame(() => {
+      field.current?.focus();
+      field.current?.setSelectionRange(next.cursor, next.cursor);
+    });
   };
+  const paste = async (files: File[]) => {
+    const read = await Promise.all(files.filter(isImage).map(toPromptImage));
+    setImages((own) => [...own, ...read].slice(0, MAX_IMAGES));
+  };
+  const submit = () => {
+    if (!text.trim() && images.length === 0) return;
+    void useChatStore.getState().send(worktree, text.trim(), images);
+    setText("");
+    setImages([]);
+    setAt(null);
+  };
+  const open = at !== null && found.length > 0;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pt-1 pb-3">
+      {waiting && waiting.length > 0 && (
+        <ul
+          aria-label={copy.chat.queued}
+          className="grid grid-cols-1 gap-1 pb-1"
+        >
+          {waiting.map((message, index) => (
+            <li
+              key={index}
+              className="flex h-7 items-center gap-2 rounded-md bg-muted/40 pr-1 pl-3 text-nested text-muted-foreground"
+            >
+              <span className="min-w-0 flex-1 truncate">
+                {message.text || copy.chat.imageTitle}
+              </span>
+              <TooltipIconButton
+                size="icon-xs"
+                label={copy.chat.unqueue(message.text.split("\n")[0]!)}
+                onClick={() => useChatStore.getState().unqueue(chat, index)}
+              >
+                <XIcon />
+              </TooltipIconButton>
+            </li>
+          ))}
+        </ul>
+      )}
       {/* One box: the field draws nothing of its own, and the caret shows the focus. */}
+      {open && (
+        <ul
+          id="chat-mentions"
+          role="listbox"
+          aria-label={copy.chat.files}
+          className="mb-1 grid grid-cols-1 gap-0.5 rounded-lg bg-popover p-1 shadow-md"
+        >
+          {found.map((path, index) => (
+            <li
+              key={path}
+              id={`chat-mention-${index}`}
+              role="option"
+              aria-selected={index === marked}
+              // Before the field loses focus.
+              onPointerDown={(event) => {
+                event.preventDefault();
+                choose(path);
+              }}
+              className={cn(
+                "cursor-pointer truncate rounded-md px-2 py-1 font-mono text-nested",
+                index === marked && "bg-muted",
+              )}
+            >
+              {path}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="grid grid-cols-1 gap-1 rounded-lg bg-card p-2">
+        {images.length > 0 && (
+          <ul className="flex flex-wrap gap-2 px-1.5 pt-1">
+            {images.map((image, index) => (
+              <li key={index} className="flex items-start gap-0.5">
+                <img
+                  src={imageUrl(image)}
+                  alt={copy.chat.attached(index + 1)}
+                  className="h-14 rounded-md"
+                />
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={copy.chat.removeImage(index + 1)}
+                  onClick={() =>
+                    setImages((own) => own.filter((_, i) => i !== index))
+                  }
+                >
+                  <XIcon />
+                </TooltipIconButton>
+              </li>
+            ))}
+          </ul>
+        )}
         <Textarea
           ref={field}
           aria-label={copy.chat.composerLabel}
@@ -290,8 +432,44 @@ function Composer({
           value={text}
           rows={1}
           className="max-h-52 transition-[height] duration-150 motion-reduce:transition-none bg-transparent min-h-0 px-1.5 py-3 focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
-          onChange={(event) => setText(event.target.value)}
+          aria-controls={open ? "chat-mentions" : undefined}
+          aria-activedescendant={open ? `chat-mention-${marked}` : undefined}
+          onChange={(event) => {
+            const { value, selectionStart } = event.target;
+            setText(value);
+            setAt(mentionAt(value, selectionStart));
+          }}
+          onBlur={() => setAt(null)}
+          onPaste={(event) => {
+            const files = [...event.clipboardData.files];
+            if (!files.some(isImage)) return;
+            event.preventDefault();
+            void paste(files);
+          }}
           onKeyDown={(event) => {
+            if (open) {
+              const step =
+                event.key === "ArrowDown"
+                  ? 1
+                  : event.key === "ArrowUp"
+                    ? -1
+                    : 0;
+              if (step) {
+                event.preventDefault();
+                setMarked((marked + step + found.length) % found.length);
+                return;
+              }
+              if (event.key === "Enter" || event.key === "Tab") {
+                event.preventDefault();
+                choose(found[marked]!);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setAt(null);
+                return;
+              }
+            }
             if (event.key !== "Enter" || event.shiftKey) return;
             if (event.nativeEvent.isComposing) return;
             event.preventDefault();
@@ -322,9 +500,10 @@ function Composer({
             </SelectContent>
           </Select>
           <ModelPicker chat={chat} agent={agent} />
+          <ModeSelect chat={chat} className={QUIET_TRIGGER} />
           <span className="flex-1" />
           <Speed chat={chat} />
-          {busy ? (
+          {busy && (
             <TooltipIconButton
               label={copy.chat.stop}
               variant="default"
@@ -332,11 +511,13 @@ function Composer({
             >
               <StopIcon weight="fill" />
             </TooltipIconButton>
-          ) : (
+          )}
+          {/* While the agent works, what is typed waits its turn. */}
+          {(!busy || text.trim() || images.length > 0) && (
             <TooltipIconButton
-              label={copy.chat.send}
+              label={busy ? copy.chat.queueSend : copy.chat.send}
               variant="default"
-              disabled={!text.trim()}
+              disabled={!text.trim() && images.length === 0}
               onClick={submit}
             >
               <ArrowUpIcon />

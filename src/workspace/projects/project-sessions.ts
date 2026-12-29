@@ -1,6 +1,6 @@
 import type { HarnessId, TerminalInfo, WorktreeInfo } from "@/bindings";
 import type { Chat } from "@/chat/chat-store";
-import type { Transcript } from "@/chat/chat-transcript";
+import { isAsking, type Transcript } from "@/chat/chat-transcript";
 import { tabTitles } from "@/terminal/terminal-tab-title";
 
 export interface ProjectSession {
@@ -18,10 +18,10 @@ export interface ProjectSession {
   active: boolean;
 }
 
-function chatStatus(transcript: Transcript | undefined) {
-  if (transcript?.items.some((item) => item.kind === "permission"))
-    return "needsYou";
-  return transcript?.busy ? "working" : null;
+function chatStatus(transcript: Transcript | undefined, unseen?: boolean) {
+  if (transcript?.items.some(isAsking)) return "needsYou";
+  if (transcript?.busy) return "working";
+  return unseen ? "done" : null;
 }
 
 /** A project's conversations and terminals in the order they started, so rows do not jump. */
@@ -31,6 +31,7 @@ export function projectSessions(
   transcripts: Readonly<Record<string, Transcript | undefined>>,
   agents: Readonly<Record<string, HarnessId | undefined>>,
   terminals: readonly TerminalInfo[],
+  unseen: Readonly<Record<string, boolean | undefined>> = {},
 ): ProjectSession[] {
   return worktrees
     .flatMap((worktree) => {
@@ -45,14 +46,15 @@ export function projectSessions(
           .filter((chat) => chat.worktree === worktree.path)
           .map((chat): ProjectSession => {
             const transcript = transcripts[chat.id];
+            const status = chatStatus(transcript, unseen[chat.id]);
             return {
               ...place,
               kind: "chat",
               id: chat.id,
               title: chat.title,
               harness: agents[chat.id] ?? "opencode",
-              status: chatStatus(transcript),
-              active: chatStatus(transcript) !== null,
+              status,
+              active: status !== null,
               startedAt: chat.startedAt,
             };
           }),

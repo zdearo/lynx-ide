@@ -12,9 +12,9 @@ use std::thread;
 use serde_json::{Value, json};
 
 use super::chat_session::{START_TIMEOUT, Sink, stop};
-use super::{
-    ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity, opencode_environment,
-};
+use super::claude_session::questions_of;
+use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
+use super::{ChatMode, Prompt};
 use crate::process::app_image_environment::clean_command;
 
 const STDERR_LINES: usize = 5;
@@ -27,6 +27,8 @@ struct Ask {
     method: String,
     /// The permissions asked for, which allowing sends back.
     permissions: Value,
+    /// The ids of a question's parts, which its answers are keyed by.
+    questions: Vec<String>,
 }
 
 #[derive(Default)]
@@ -39,6 +41,7 @@ struct Shared {
     turn_id: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
     effort: Mutex<Option<String>>,
+    mode: Mutex<Option<ChatMode>>,
     requests: Mutex<u64>,
 }
 
@@ -61,6 +64,7 @@ impl CodexSession {
         mut command: Command,
         directory: PathBuf,
         resume: Option<String>,
+        context: String,
         sink: impl Fn(ChatEvent) + Send + Sync + 'static,
     ) -> Result<Self, ChatError> {
         clean_command(&mut command);
@@ -107,7 +111,7 @@ impl CodexSession {
         // shortcut: the Lynx context replaces `developer_instructions` of the user's config.
         let mut open = json!({
             "cwd": directory,
-            "developerInstructions": opencode_environment::LYNX_CONTEXT,
+            "developerInstructions": context,
             "config": { "features.multi_agent": false },
         });
         let open_method = match resume {
@@ -189,27 +193,49 @@ impl CodexSession {
         Some(lock(&self.shared.thread_id).clone()).filter(|id| !id.is_empty())
     }
 
-    /// Model and effort of the next turns; `None` keeps Codex's own.
-    pub fn configure(&self, model: Option<&str>, effort: Option<&str>) {
+    /// Model, effort and mode of the next turns; `None` keeps Codex's own.
+    pub fn configure(&self, model: Option<&str>, effort: Option<&str>, mode: Option<ChatMode>) {
+        *lock(&self.shared.mode) = mode;
         *lock(&self.shared.model) = model.map(str::to_owned);
         *lock(&self.shared.effort) = effort.map(str::to_owned);
     }
 
-    pub fn prompt(&self, text: String) -> Result<(), ChatError> {
+    pub fn prompt(&self, prompt: impl Into<Prompt>) -> Result<(), ChatError> {
+        let prompt = prompt.into();
         if self.shared.busy.swap(true, Ordering::SeqCst) {
             return Err(ChatError::Busy);
         }
         self.shared.cancelled.store(false, Ordering::SeqCst);
         lock(&self.shared.turn_id).take();
-        self.shared.request(
-            "turn/start",
-            json!({
-                "threadId": *lock(&self.shared.thread_id),
-                "input": [{ "type": "text", "text": text, "text_elements": [] }],
-                "model": *lock(&self.shared.model),
-                "effort": *lock(&self.shared.effort),
-            }),
+        let input: Vec<Value> = std::iter::once(
+            json!({ "type": "text", "text": prompt.text, "text_elements": [] }),
         )
+        .chain(prompt.images.into_iter().map(|image| {
+            json!({ "type": "image", "url": format!("data:{};base64,{}", image.mime, image.data) })
+        }))
+        .collect();
+        let mut turn = json!({
+            "threadId": *lock(&self.shared.thread_id),
+            "input": input,
+            "model": *lock(&self.shared.model),
+            "effort": *lock(&self.shared.effort),
+        });
+        if let Some(mode) = *lock(&self.shared.mode) {
+            let (approval, sandbox) = match mode {
+                ChatMode::All => ("never", json!({ "type": "dangerFullAccess" })),
+                ChatMode::Ask => (
+                    "untrusted",
+                    json!({ "type": "readOnly", "networkAccess": false }),
+                ),
+                ChatMode::Plan => (
+                    "never",
+                    json!({ "type": "readOnly", "networkAccess": false }),
+                ),
+            };
+            turn["approvalPolicy"] = approval.into();
+            turn["sandboxPolicy"] = sandbox;
+        }
+        self.shared.request("turn/start", turn)
     }
 
     pub fn cancel(&self) -> Result<(), ChatError> {
@@ -225,6 +251,21 @@ impl CodexSession {
             self.shared.decide(&ask, "cancel")?;
         }
         self.shared.interrupt()
+    }
+
+    /// Answers a question: the picks for each of its parts, in the order asked.
+    pub fn reply(&self, question: u32, answers: Vec<Vec<String>>) -> Result<(), ChatError> {
+        let ask = lock(&self.shared.pending)
+            .remove(&question)
+            .ok_or(ChatError::UnknownPermission)?;
+        let answers: serde_json::Map<String, Value> = ask
+            .questions
+            .into_iter()
+            .zip(answers)
+            .map(|(id, picks)| (id, json!({ "answers": picks })))
+            .collect();
+        self.shared
+            .write(&json!({ "id": ask.id, "result": { "answers": answers } }))
     }
 
     pub fn answer(&self, permission: u32, choice: String) -> Result<(), ChatError> {
@@ -330,6 +371,30 @@ impl Shared {
             status: Some("pending".to_owned()),
             ..ToolActivity::default()
         };
+        if method == "item/tool/requestUserInput" {
+            let asked = &params["questions"];
+            let questions = questions_of(asked);
+            reading.next_permission += 1;
+            lock(&self.pending).insert(
+                reading.next_permission,
+                Ask {
+                    id: id.clone(),
+                    method: method.to_owned(),
+                    permissions: Value::Null,
+                    questions: asked
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|q| q["id"].as_str().unwrap_or_default().to_owned())
+                        .collect(),
+                },
+            );
+            sink(ChatEvent::Question {
+                id: reading.next_permission,
+                questions,
+            });
+            return;
+        }
         let reason = params["reason"].as_str().unwrap_or_default();
         let tool = match method {
             "item/commandExecution/requestApproval" => known.unwrap_or_else(|| {
@@ -368,6 +433,7 @@ impl Shared {
                 id: id.clone(),
                 method: method.to_owned(),
                 permissions: params["permissions"].clone(),
+                questions: Vec::new(),
             },
         );
         sink(ChatEvent::Permission {
@@ -539,9 +605,15 @@ mod tests {
         let (sent, events) = mpsc::channel();
         let mut command = Command::new("sh");
         command.args(["-c", FAKE]);
-        let session = CodexSession::start(command, PathBuf::from("/"), None, move |event| {
-            let _ = sent.send(event);
-        })
+        let session = CodexSession::start(
+            command,
+            PathBuf::from("/"),
+            None,
+            String::new(),
+            move |event| {
+                let _ = sent.send(event);
+            },
+        )
         .unwrap();
         assert_eq!(session.session_id().as_deref(), Some("th"));
         let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -586,12 +658,17 @@ mod tests {
             let sent = sent.clone();
             let mut command = Command::new("codex");
             command.arg("app-server");
-            let session =
-                CodexSession::start(command, folder.path().to_owned(), resume, move |event| {
+            let session = CodexSession::start(
+                command,
+                folder.path().to_owned(),
+                resume,
+                String::new(),
+                move |event| {
                     let _ = sent.send(event);
-                })
-                .unwrap();
-            session.configure(None, Some("low"));
+                },
+            )
+            .unwrap();
+            session.configure(None, Some("low"), None);
             session
         };
         let turn = |session: &CodexSession, text: &str| {

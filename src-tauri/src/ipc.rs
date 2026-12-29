@@ -51,7 +51,7 @@ use crate::windows::window_commands as windows;
 use crate::workspace::workspace_commands as workspace;
 use crate::workspace::workspace_events::WorktreeCreated;
 
-use crate::chat::chat_commands::{self as chat, ChatSessionEvent};
+use crate::chat::chat_commands::{self as chat, ChatReport, ChatSessionEvent};
 
 pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
@@ -61,6 +61,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat::chat_send,
             chat::chat_models,
             chat::chat_answer,
+            chat::chat_reply,
             chat::chat_cancel,
             chat::chat_close,
             remote::remote_hosts,
@@ -386,6 +387,7 @@ pub fn builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             ChatSessionEvent,
+            ChatReport,
             TerminalCreated,
             TerminalClosed,
             TerminalExit,

@@ -1,5 +1,7 @@
 import type { ChatChoice, ModelOption } from "@/bindings";
 
+export type ModelChoice = Pick<ChatChoice, "model" | "effort">;
+
 /** OpenCode names a model `provider/model`; the other agents have no provider. */
 export const providerOf = (model: string) =>
   model.slice(0, Math.max(model.indexOf("/"), 0));
@@ -26,8 +28,8 @@ export function groupBy(
  */
 export function resolveChoice(
   models: readonly ModelOption[],
-  wanted: ChatChoice | undefined,
-): ChatChoice {
+  wanted: ModelChoice | undefined,
+): ModelChoice {
   const model =
     models.find((entry) => entry.id === wanted?.model) ?? models[0] ?? null;
   const efforts = model?.efforts ?? [];

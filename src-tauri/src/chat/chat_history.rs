@@ -40,7 +40,7 @@ impl ChatHistory {
                 self.database
                     .add_chat_part(chat, ChatPart::Tool { tool: tool.clone() })
             }
-            ChatEvent::Permission { .. } => self.flush(chat),
+            ChatEvent::Permission { .. } | ChatEvent::Question { .. } => self.flush(chat),
             ChatEvent::TurnEnded { .. } => self.end(chat, None),
             ChatEvent::Failed { message } => self.end(
                 chat,
@@ -64,6 +64,13 @@ impl ChatHistory {
             self.database.add_chat_part(&chat, part)?;
         }
         Ok(())
+    }
+
+    /// Whether `id` names a conversation of the chat.
+    pub fn contains(&self, id: &str) -> bool {
+        self.database
+            .list_chats()
+            .is_ok_and(|chats| chats.iter().any(|chat| chat.id == id))
     }
 
     pub fn agent_session(&self, chat: &str) -> Result<Option<String>, DatabaseError> {
@@ -144,7 +151,9 @@ mod tests {
                 agent: "claude",
                 model: None,
                 effort: None,
+                mode: None,
                 text: "Fix it\nplease",
+                images: &[],
                 at: 5_000,
             })
             .unwrap();

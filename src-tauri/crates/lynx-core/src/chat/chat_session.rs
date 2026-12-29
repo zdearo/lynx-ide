@@ -11,8 +11,8 @@ use std::time::Duration;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, NewSessionRequest,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOptionValue, SessionId,
     SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, TextContent,
     ToolCallContent,
@@ -46,6 +46,11 @@ pub enum ChatEvent {
         id: u32,
         tool: ToolActivity,
         choices: Vec<PermissionChoice>,
+    },
+    /// The agent asks the person to pick before it goes on.
+    Question {
+        id: u32,
+        questions: Vec<Question>,
     },
     TurnEnded {
         stop_reason: String,
@@ -85,6 +90,59 @@ pub struct PermissionChoice {
     pub kind: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    /// A word or two that name it.
+    pub header: String,
+    pub options: Vec<QuestionOption>,
+    /// Whether several options may be picked.
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+/// How much the agent may do without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatMode {
+    /// Reads and proposes; changes nothing.
+    Plan,
+    Ask,
+    /// Everything is allowed, the YOLO of the terminals.
+    All,
+}
+
+/// A message to the agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<PromptImage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptImage {
+    pub mime: String,
+    /// Base64, as every protocol takes it.
+    pub data: String,
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
     #[error("could not start the agent: {0}")]
@@ -95,12 +153,14 @@ pub enum ChatError {
     Busy,
     #[error("the chat session is closed")]
     Closed,
-    #[error("that permission request is no longer pending")]
+    #[error("that request is no longer pending")]
     UnknownPermission,
+    #[error("send up to 4 PNG, JPEG, WebP or GIF images of up to 5 MB each")]
+    Images,
 }
 
 enum Order {
-    Prompt(String),
+    Prompt(Prompt),
     Cancel,
     Configure(&'static str, String),
 }
@@ -211,11 +271,11 @@ impl ChatSession {
         Some(self.id.clone())
     }
 
-    pub fn prompt(&self, text: String) -> Result<(), ChatError> {
+    pub fn prompt(&self, prompt: impl Into<Prompt>) -> Result<(), ChatError> {
         if self.busy.swap(true, Ordering::SeqCst) {
             return Err(ChatError::Busy);
         }
-        self.send(Order::Prompt(text))
+        self.send(Order::Prompt(prompt.into()))
     }
 
     /// Picks an option of the agent's, such as its model. One it refuses is logged and left as it was.
@@ -365,13 +425,19 @@ async fn drive(
             let mut gone = std::pin::pin!(connection.incoming_closed());
             while let Either::Left((Some(order), _)) = select(orders.next(), &mut gone).await {
                 match order {
-                    Order::Prompt(text) => {
+                    Order::Prompt(prompt) => {
                         let (sink, busy) = (sink.clone(), busy.clone());
                         // Not awaited here: a cancel has to get through while the turn runs.
                         connection
                             .send_request(PromptRequest::new(
                                 session.clone(),
-                                vec![ContentBlock::Text(TextContent::new(text))],
+                                std::iter::once(ContentBlock::Text(TextContent::new(prompt.text)))
+                                    .chain(prompt.images.into_iter().map(|image| {
+                                        ContentBlock::Image(ImageContent::new(
+                                            image.data, image.mime,
+                                        ))
+                                    }))
+                                    .collect::<Vec<_>>(),
                             ))
                             .on_receiving_result(async move |result| {
                                 busy.store(false, Ordering::SeqCst);

@@ -1993,11 +1993,37 @@ export function installMockTauri(scenario: string): void {
               ...known,
               items: JSON.stringify([
                 ...(JSON.parse(known?.items ?? "[]") as object[]),
-                { kind: "user", text: args.text },
+                {
+                  kind: "user",
+                  text: args.text,
+                  ...((args.images as unknown[])?.length && {
+                    images: args.images,
+                  }),
+                },
                 { kind: "turn", startedAt: at, endedAt: at },
               ]),
             },
           ]);
+          if (String(args.text).startsWith("ask")) {
+            setTimeout(() =>
+              say({
+                type: "question",
+                id: 2,
+                questions: [
+                  {
+                    question: "Which greeting?",
+                    header: "Greeting",
+                    multiple: false,
+                    options: [
+                      { label: "Hello", description: "Plain" },
+                      { label: "Howdy", description: "Casual" },
+                    ],
+                  },
+                ],
+              }),
+            );
+            return null;
+          }
           setTimeout(() => {
             say({
               type: "thought",
@@ -2015,6 +2041,8 @@ export function installMockTauri(scenario: string): void {
               ],
             });
           }, 50);
+        } else if (command === "chat_reply") {
+          setTimeout(() => say({ type: "turnEnded", stopReason: "end_turn" }));
         } else if (command === "chat_answer" || command === "chat_cancel") {
           setTimeout(() => say({ type: "turnEnded", stopReason: "end_turn" }));
         }

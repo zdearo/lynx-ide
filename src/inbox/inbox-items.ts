@@ -2,6 +2,7 @@ import type { HarnessId, Repo, TerminalInfo, WorktreeInfo } from "@/bindings";
 import type { ChatItem, Transcript } from "@/chat/chat-transcript";
 
 export type InboxPermission = Extract<ChatItem, { kind: "permission" }>;
+export type InboxQuestion = Extract<ChatItem, { kind: "question" }>;
 
 /** `permission` and `needsYou` wait on a decision, `done` on a look; `working` waits on nobody. */
 export type InboxKind = "permission" | "needsYou" | "done" | "working";
@@ -18,6 +19,7 @@ export interface InboxItem {
   sessionId?: string;
   chatId?: string;
   permission?: InboxPermission;
+  question?: InboxQuestion;
 }
 
 const ORDER: InboxKind[] = ["permission", "needsYou", "done", "working"];
@@ -30,6 +32,8 @@ export function inboxItems(
     worktree: string;
     agent: HarnessId;
     transcript?: Transcript;
+    unseen?: boolean;
+    title?: string;
   }[],
   repos: readonly Repo[],
   worktrees: Readonly<Record<string, readonly WorktreeInfo[] | undefined>>,
@@ -42,9 +46,30 @@ export function inboxItems(
     places.get(path) ?? path.split(/[/\\]/).pop() ?? path;
 
   const items: InboxItem[] = [];
-  for (const { id, worktree, agent, transcript } of chats)
+  for (const { id, worktree, agent, transcript, unseen, title } of chats) {
+    if (unseen && !transcript?.busy)
+      items.push({
+        key: `chat:${id}:done`,
+        kind: "done",
+        worktree,
+        place: placeOf(worktree),
+        harness: agent,
+        title: title ?? null,
+        chatId: id,
+      });
     for (const item of transcript?.items ?? [])
-      if (item.kind === "permission")
+      if (item.kind === "question")
+        items.push({
+          key: `chat:${id}:q${item.id}`,
+          kind: "needsYou",
+          worktree,
+          place: placeOf(worktree),
+          harness: agent,
+          title: item.questions[0]?.question ?? null,
+          chatId: id,
+          question: item,
+        });
+      else if (item.kind === "permission")
         items.push({
           key: `chat:${id}:${item.id}`,
           kind: "permission",
@@ -55,6 +80,7 @@ export function inboxItems(
           chatId: id,
           permission: item,
         });
+  }
   for (const session of [...sessions].sort(
     (a, b) => a.startedAt - b.startedAt,
   )) {

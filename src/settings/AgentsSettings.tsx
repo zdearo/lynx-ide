@@ -270,7 +270,7 @@ export function AgentsSettings() {
             label={text.launchMode.label}
             hint={text.launchMode.hint}
             value={config.agents.launchMode}
-            defaultValue="manual"
+            defaultValue="yolo"
             options={[
               { value: "manual", label: text.launchMode.manual },
               { value: "yolo", label: text.launchMode.yolo },

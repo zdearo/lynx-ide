@@ -32,6 +32,6 @@ The sidebar shows one badge per agent: `working`, `needs you`, `done`, `idle` or
 
 ## Settings
 
-Under **Settings → Terminal**: shell, font, scrollback, **Copy selection on release**, **Close tab when the program exits** and **Confirm before closing a running tab**. A shell change applies to new terminals. Under **Settings → Agents & Team → Agents**, **Launch mode** switches between **Manual** (keeps permission prompts) and **YOLO** (skips them, after confirmation).
+Under **Settings → Terminal**: shell, font, scrollback, **Copy selection on release**, **Close tab when the program exits** and **Confirm before closing a running tab**. A shell change applies to new terminals. Under **Settings → Agents & Team → Agents**, **Launch mode** switches between **YOLO**, the default (skips permission prompts), and **Manual** (keeps them). It applies to terminals and conversations.
 
 Back: [Worktrees](./worktrees.md).

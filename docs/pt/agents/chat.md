@@ -1,6 +1,6 @@
 ---
 title: Chat
-description: Converse com o Claude Code, o Codex ou o OpenCode sobre um worktree, sem terminal, com aprovação de cada ação que pedir permissão.
+description: Converse com o Claude Code, o Codex ou o OpenCode sobre um worktree, sem terminal, com workers, browser e emulador do Lynx.
 order: 3
 icon: bot
 ---
@@ -38,18 +38,25 @@ Na faixa do topo, **Browser** e **Emulator** abrem o que é do worktree atual ao
 - À esquerda do botão de enviar aparece a velocidade da resposta (**tok/s**), estimada pelo texto que chega, sem contar as pausas de ferramentas e permissões.
 - A caixa de mensagem cresce com o que você digita, até um limite; depois disso, rola.
 - **Enter** envia e **Shift+Enter** quebra a linha.
+- O seletor ao lado do modelo diz o que o agente pode fazer: **Full access** (não pede nada), **Ask first** (pede antes de agir) ou **Plan** (lê e propõe, sem mudar). O padrão vem de **Launch mode** em Settings → Agents & Team → Agents: YOLO começa em Full access e Manual em Ask first.
 - Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
+- Quando ele pergunta algo (Claude Code e Codex), marque as opções ou escreva a sua resposta e clique em **Answer**.
+- Enquanto ele trabalha, o que você enviar fica numa fila, acima da caixa, e vai quando a resposta terminar.
+- **@** procura um arquivo do worktree e põe o caminho na mensagem. Cole até 4 imagens (PNG, JPEG, WebP ou GIF, até 5 MB cada).
+- Uma conversa que terminou ou precisa de você aparece marcada na barra lateral e no Inbox, e avisa pelo sistema com a janela em segundo plano.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
 - O botão de parar cancela a resposta em andamento.
 - **New session** abre outra conversa; a anterior continua na lista.
 
-Se as permissões aparecem ou não é decidido pela configuração do próprio agente.
+## Workers, browser e emulador
+
+O agente do chat usa as ferramentas do Lynx como um terminal usa. Quando ele delega, a conversa entra na Equipe do worktree como orquestrador, e o relatório de cada worker chega a ela como uma mensagem.
 
 ## O que o Lynx muda
 
-Só no processo do chat, o Lynx desliga os subagents nativos do agente (no Claude Code, também as perguntas de múltipla escolha) e acrescenta uma instrução para delegar por workers do Lynx. Seus arquivos de configuração não são alterados.
+Só no processo do chat, o Lynx desliga os subagents nativos do agente e acrescenta uma instrução para delegar por workers do Lynx. Seus arquivos de configuração não são alterados.
 
 ## Limitações atuais
 
-- O chat ainda não consegue iniciar workers do Lynx.
-- Não há hosts SSH nem Codex.
+- Não há hosts SSH.
+- O OpenCode não faz perguntas de múltipla escolha no chat.

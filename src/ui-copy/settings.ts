@@ -155,7 +155,7 @@ export const settingsCopy = {
       launchMode: {
         group: "New agent sessions",
         label: "Launch mode",
-        hint: "Manual keeps each agent's permission prompts. YOLO starts every agent with the flag that skips them, after you confirm.",
+        hint: "YOLO, the default, starts every agent without permission prompts, in terminals and conversations. Manual keeps them.",
         manual: "Manual",
         yolo: "YOLO",
         cancel: "Cancel",

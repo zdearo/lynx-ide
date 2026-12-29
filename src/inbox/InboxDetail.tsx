@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 
 import { PermissionCard } from "@/chat/PermissionCard";
+import { QuestionCard } from "@/chat/QuestionCard";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { Button } from "@/components/ui/button";
 import { waiting } from "@/inbox/inbox-items";
@@ -87,6 +88,8 @@ export function InboxDetail({ selected }: { selected: string }) {
           </header>
           {item.permission ? (
             <PermissionCard chat={item.chatId!} item={item.permission} />
+          ) : item.question ? (
+            <QuestionCard chat={item.chatId!} item={item.question} />
           ) : (
             <p className="text-ui text-muted-foreground">
               {copy.inbox.explain[item.kind]}

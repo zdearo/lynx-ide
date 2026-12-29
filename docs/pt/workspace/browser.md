@@ -49,7 +49,7 @@ Na galeria, a pane de um browser tem a faixa de abas, a barra de navegação e a
 - A barra de endereço aceita URL ou texto de busca; voltar, avançar, recarregar (com **Shift** para recarregar do servidor), parar e fechar a aba. Feche com `Cmd/Ctrl+W`.
 - **Find in page** (`Cmd/Ctrl+F`) busca ao vivo; **Enter** vai ao próximo resultado e **Shift+Enter** ao anterior, **Aa** liga a diferença de maiúsculas e **Esc** fecha. O termo vai só ao motor, não é guardado nem registrado em log.
 - O menu de ações traz **Find in page**, **Zoom** com nível atual (**Zoom in**, **Zoom out**, **Reset zoom**; atalhos `Cmd/Ctrl++`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`, de 25% a 500%), **Mute tab**/**Unmute tab** (com indicador de áudio silenciado) e **Reload**/**Hard reload**.
-- O seletor de viewport (o tamanho da área de visualização da página) alterna **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** e **Mobile · 390 × 844**. O preset de viewport é independente do zoom da página. Se um agente definiu um viewport para a aba, a barra mostra um chip **Agent viewport** e o menu oferece **Follow the canvas** para limpá-lo.
+- O seletor de viewport (o tamanho da área de visualização da página) alterna **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** e **Mobile · 390 × 844**. O preset de viewport é independente do zoom da página. Se um agente definiu um viewport para a aba, a barra mostra um chip **Agent viewport** e o menu oferece **Follow the panel** para limpá-lo.
 - **Open in a separate window** move a aba para uma janela própria; fechar a janela traz a aba de volta. Encerrar o motor fecha as janelas destacadas.
 
 ## Histórico e reabertura

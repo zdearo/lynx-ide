@@ -49,7 +49,7 @@ In the gallery, a browser pane has its tab strip, navigation bar and page.
 - The address bar accepts a URL or search text; back, forward, reload (**Shift** reloads from the server), stop and close the tab. Close it with `Cmd/Ctrl+W`.
 - **Find in page** (`Cmd/Ctrl+F`) searches live; **Enter** goes to the next match and **Shift+Enter** to the previous one, **Aa** toggles match case and **Esc** closes it. The term goes only to the engine and is never stored or logged.
 - The actions menu has **Find in page**, **Zoom** with the current level (**Zoom in**, **Zoom out**, **Reset zoom**; shortcuts `Cmd/Ctrl++`, `Cmd/Ctrl+-`, `Cmd/Ctrl+0`, 25% to 500%), **Mute tab**/**Unmute tab** (with an audio-muted indicator) and **Reload**/**Hard reload**.
-- The viewport selector (the page viewing area size) cycles **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** and **Mobile · 390 × 844**. The viewport preset is independent from page zoom. If an agent set a viewport for this tab, the bar shows an **Agent viewport** chip and the menu offers **Follow the canvas** to clear it.
+- The viewport selector (the page viewing area size) cycles **Responsive**, **Desktop · 1280 × 800**, **Tablet · 768 × 1024** and **Mobile · 390 × 844**. The viewport preset is independent from page zoom. If an agent set a viewport for this tab, the bar shows an **Agent viewport** chip and the menu offers **Follow the panel** to clear it.
 - **Open in a separate window** moves the tab to its own window; closing the window brings the tab back. Stopping the engine closes detached windows.
 
 ## History and reopening

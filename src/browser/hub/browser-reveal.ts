@@ -1,22 +1,20 @@
 import { create } from "zustand";
 
+import { commands } from "@/bindings";
+import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { WIDE_LAYOUT_QUERY } from "@/hooks/layout-queries";
+import { unwrap } from "@/lib/ipc-result";
 import { useNavigationStore } from "@/navigation/navigation-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-export interface BrowserRevealPending {
-  worktreePath: string;
-  instanceId: string;
-  tabId?: string;
-}
-
 interface BrowserRevealState {
-  /** Set by the gallery; the canvas consumes it when the worktree and its node are ready. */
-  pending: BrowserRevealPending | null;
+  /** The browser the work area shows in each worktree. */
+  picked: Record<string, string>;
+  pick: (worktreePath: string, instanceId: string) => void;
   reveal: (worktreePath: string, instanceId: string, tabId?: string) => void;
-  clear: (instanceId: string) => void;
 }
 
 function isWideLayout(): boolean {
@@ -27,33 +25,28 @@ function isWideLayout(): boolean {
   );
 }
 
-/**
- * Asks the canvas for one browser instance on a worktree. Revealing selects the
- * worktree and returns to Projects through the app's own navigation.
- */
+/** Opens one browser of a worktree in the work area, returning to Projects through the app's own navigation. */
 export const useBrowserReveal = create<BrowserRevealState>((set, get) => ({
-  pending: null,
+  picked: {},
+
+  pick(worktreePath, instanceId) {
+    set({ picked: { ...get().picked, [worktreePath]: instanceId } });
+  },
 
   reveal(worktreePath, instanceId, tabId) {
-    set({
-      pending:
-        tabId === undefined
-          ? { worktreePath, instanceId }
-          : { worktreePath, instanceId, tabId },
-    });
+    get().pick(worktreePath, instanceId);
     useWorkspaceStore.getState().selectWorktree(worktreePath);
     useEditorStore.getState().show(worktreePath, null);
     useBrowserStore.getState().setOpen(false);
+    useWorkAreaStore.getState().show(worktreePath, "browser");
     const navigation = useNavigationStore.getState();
     const wide = isWideLayout();
     navigation.showProjects(wide, true);
     if (!wide) navigation.setDrawerOpen(false);
-  },
-
-  clear(instanceId) {
-    const pending = get().pending;
-    if (pending !== null && pending.instanceId === instanceId) {
-      set({ pending: null });
-    }
+    if (tabId === undefined) return;
+    const registry = useBrowserRegistry.getState();
+    void unwrap(commands.browserTabOpen(tabId, false))
+      .then((state) => registry.applyTabState(state))
+      .catch((error: unknown) => registry.setFailure(error));
   },
 }));

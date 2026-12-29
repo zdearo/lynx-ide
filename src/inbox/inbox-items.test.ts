@@ -31,25 +31,30 @@ describe("inboxItems", () => {
         session("idle", {}),
         session("exited", { agentStatus: "needsYou", running: false }),
       ],
-      {
-        "/code/other": {
-          busy: true,
-          items: [
-            {
-              kind: "permission",
-              id: 3,
-              tool: {
-                id: "t",
-                title: "Run tests",
-                kind: null,
-                status: null,
-                diffs: [],
+      [
+        {
+          id: "c1",
+          worktree: "/code/other",
+          agent: "claude",
+          transcript: {
+            busy: true,
+            items: [
+              {
+                kind: "permission",
+                id: 3,
+                tool: {
+                  id: "t",
+                  title: "Run tests",
+                  kind: null,
+                  status: null,
+                  diffs: [],
+                },
+                choices: [],
               },
-              choices: [],
-            },
-          ],
+            ],
+          },
         },
-      },
+      ],
       repos,
       worktrees,
     );

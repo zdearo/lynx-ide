@@ -1,5 +1,6 @@
 export const inboxCopy = {
   inbox: {
+    back: "Back to projects",
     title: "Inbox",
     decision: "Inbox item",
     empty: "Nothing is waiting on you.",

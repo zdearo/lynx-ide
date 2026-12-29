@@ -12,7 +12,8 @@ export function CollapsedSummary({
   summary,
 }: {
   id: string;
-  kind: "folder" | "repo";
+  /** "sessions" is a project listing sessions, where worktrees are not counted. */
+  kind: "folder" | "repo" | "sessions";
   summary: GroupSummary;
 }) {
   const shown =
@@ -20,7 +21,9 @@ export function CollapsedSummary({
       ? summary.projects > 0
         ? copy.summary.projects(summary.projects)
         : null
-      : copy.summary.worktrees(summary.worktrees);
+      : kind === "repo"
+        ? copy.summary.worktrees(summary.worktrees)
+        : null;
 
   const spoken = [
     kind === "folder" && summary.projects > 0

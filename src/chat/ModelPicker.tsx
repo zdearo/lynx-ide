@@ -48,10 +48,10 @@ const providerName = (id: string) =>
  * provider; without them it is the model's line, and then its version.
  */
 export function ModelPicker({
-  worktree,
+  chat,
   agent,
 }: {
-  worktree: string;
+  chat: string;
   agent: ChatAgent;
 }) {
   const [open, setOpen] = useState(false);
@@ -59,7 +59,7 @@ export function ModelPicker({
   const [group, setGroup] = useState<string | null>(null);
   const models = useChatStore((state) => state.models[agent]);
   const wanted = useChatStore(
-    (state) => state.choices[worktree] ?? state.last[agent],
+    (state) => state.choices[chat] ?? state.last[agent],
   );
   useEffect(() => {
     void useChatStore.getState().loadModels(agent);
@@ -83,7 +83,7 @@ export function ModelPicker({
     useChatStore
       .getState()
       .pick(
-        worktree,
+        chat,
         resolveChoice([model], { model: model.id, effort: choice.effort }),
       );
     // With an effort to set, the picker stays for it.
@@ -191,7 +191,7 @@ export function ModelPicker({
               onChange={(id) => {
                 useChatStore
                   .getState()
-                  .pick(worktree, { model: choice.model, effort: id });
+                  .pick(chat, { model: choice.model, effort: id });
               }}
             />
           </div>

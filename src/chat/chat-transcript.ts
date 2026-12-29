@@ -33,6 +33,30 @@ const settled = (items: ChatItem[], now: number) =>
         : item,
     );
 
+/**
+ * A saved conversation on screen again. Its turn is over: whatever still ran died with the app, and
+ * no one is left to answer a permission.
+ */
+export function restored(json: string): Transcript {
+  let items: ChatItem[] = [];
+  try {
+    const saved: unknown = JSON.parse(json);
+    if (Array.isArray(saved)) items = saved as ChatItem[];
+  } catch {
+    // An unreadable record still lists the conversation, empty.
+  }
+  return {
+    busy: false,
+    items: items
+      .filter((item) => item.kind !== "permission")
+      .map((item) =>
+        item.kind === "turn" && item.endedAt === undefined
+          ? { ...item, endedAt: item.startedAt }
+          : item,
+      ),
+  };
+}
+
 export type StepItem = Extract<ChatItem, { kind: "thought" | "tool" }>;
 
 export type ChatRow =

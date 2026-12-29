@@ -204,9 +204,9 @@ pub fn run() {
             let chat_events = app.handle().clone();
             app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
                 lynx_home(app.path().home_dir()?),
-                move |worktree, event| {
+                move |session, event| {
                     let event = chat::chat_commands::ChatSessionEvent {
-                        worktree: worktree.to_owned(),
+                        session: session.to_owned(),
                         event,
                     };
                     if let Err(error) = tauri_specta::Event::emit(&event, &chat_events) {
@@ -310,6 +310,9 @@ pub fn run() {
             ));
 
             let browser_home = lynx_home(app.path().home_dir()?);
+            app.manage(Arc::new(chat::chat_commands::ChatHistory(
+                AppDatabase::open(&database_file)?,
+            )));
             let browser_database = Arc::new(AppDatabase::open(&database_file)?);
             let browser_service = Arc::new(
                 browser::BrowserService::new(

@@ -1,4 +1,5 @@
 import { inboxCopy } from "@/ui-copy/inbox";
+import { sessionsCopy } from "@/ui-copy/sessions";
 import { shellCopy } from "@/ui-copy/shell";
 import { settingsCopy } from "@/ui-copy/settings";
 import { browserCopy } from "@/ui-copy/browser";
@@ -17,6 +18,7 @@ import { windowsCopy } from "@/ui-copy/windows";
 export const copy = {
   appName: "Lynx",
   ...inboxCopy,
+  ...sessionsCopy,
   ...shellCopy,
   ...settingsCopy,
   ...browserCopy,

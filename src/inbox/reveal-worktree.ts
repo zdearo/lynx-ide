@@ -1,3 +1,5 @@
+import { useHomeBotsStore } from "@/bots/home-bots-store";
+import { useChatStore } from "@/chat/chat-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useInboxStore } from "@/inbox/inbox-store";
@@ -10,7 +12,10 @@ import { projectScopes } from "@/workspace/projects/project-scopes";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 /** Takes the user to where an inbox item happened: its workspace, worktree and terminal. */
-export function revealInProject(path: string, sessionId?: string) {
+export function revealInProject(
+  path: string,
+  { sessionId, chatId }: { sessionId?: string; chatId?: string } = {},
+) {
   const { repos, folders, worktrees } = useWorkspaceStore.getState();
   const windows = useWindowStore.getState();
   const owner = ownerOfWorktree(
@@ -35,5 +40,12 @@ export function revealInProject(path: string, sessionId?: string) {
     useWorkspaceStore.getState().switchWorkspace(scope);
   }
   useWorkspaceStore.getState().selectWorktree(path);
-  if (sessionId) useTeamStore.getState().showSession(sessionId);
+  useHomeBotsStore.getState().leave();
+  const chats = useChatStore.getState();
+  const chat = chats.chats.find((entry) => entry.id === chatId);
+  if (chat) chats.open(chat);
+  if (sessionId) {
+    chats.openTerminal(path, sessionId);
+    useTeamStore.getState().showSession(sessionId);
+  }
 }

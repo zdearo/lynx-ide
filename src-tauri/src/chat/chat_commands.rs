@@ -12,30 +12,64 @@ use super::chat_models;
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
 use crate::bots::model_catalog::ModelOption;
 use crate::error::{AppError, IpcError};
+use crate::persistence::{AppDatabase, ChatRecord};
 use crate::process::blocking_task::run_blocking;
 use crate::workspace::workspace_service::WorkspaceService;
 
-/// Something the agent of a worktree's conversation said or asked.
+/// The saved conversations, on their own connection to the app database.
+pub struct ChatHistory(pub AppDatabase);
+
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatRecord>, IpcError> {
+    let history = Arc::clone(&history);
+    run_blocking(move || Ok::<_, AppError>(history.0.list_chats()?)).await
+}
+
+/// Saves what the screen shows, with the id the running agent resumes it by.
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_save(
+    chat: ChatRecord,
+    history: State<'_, Arc<ChatHistory>>,
+    sessions: State<'_, Arc<ChatSessions>>,
+) -> Result<(), IpcError> {
+    let (history, sessions) = (Arc::clone(&history), Arc::clone(&sessions));
+    run_blocking(move || {
+        let agent_session = sessions.agent_session(&chat.id);
+        Ok::<_, AppError>(history.0.save_chat(&chat, agent_session.as_deref())?)
+    })
+    .await
+}
+
+/// Something the agent of a conversation said or asked.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSessionEvent {
-    pub worktree: String,
+    pub session: String,
     pub event: ChatEvent,
 }
 
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_send(
+    session: String,
     worktree: String,
     agent: ChatAgent,
     choice: ChatChoice,
     text: String,
     workspace: State<'_, WorkspaceService>,
     sessions: State<'_, Arc<ChatSessions>>,
+    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
     workspace.resolve_worktree(&worktree)?;
-    let sessions = Arc::clone(&sessions);
-    run_blocking(move || Ok(sessions.send(&worktree, agent, choice, text)?)).await
+    let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
+    run_blocking(move || {
+        let resume = history.0.chat_agent_session(&session)?;
+        Ok(sessions.send(&session, &worktree, agent, choice, resume.as_deref(), text)?)
+    })
+    .await
 }
 
 /// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
@@ -54,7 +88,7 @@ pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError>
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_answer(
-    worktree: String,
+    session: String,
     permission: u32,
     choice: String,
     sessions: State<'_, Arc<ChatSessions>>,
@@ -62,7 +96,7 @@ pub async fn chat_answer(
     let sessions = Arc::clone(&sessions);
     run_blocking(move || {
         sessions
-            .answer(&worktree, permission, choice)
+            .answer(&session, permission, choice)
             .map_err(|error| AppError::Chat(error.into()))
     })
     .await
@@ -71,29 +105,30 @@ pub async fn chat_answer(
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_cancel(
-    worktree: String,
+    session: String,
     sessions: State<'_, Arc<ChatSessions>>,
 ) -> Result<(), IpcError> {
     let sessions = Arc::clone(&sessions);
     run_blocking(move || {
         sessions
-            .cancel(&worktree)
+            .cancel(&session)
             .map_err(|error| AppError::Chat(error.into()))
     })
     .await
 }
 
-/// Ends the conversation; the next message starts a new one.
+/// Ends the conversation and forgets it.
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_close(
-    worktree: String,
+    session: String,
     sessions: State<'_, Arc<ChatSessions>>,
+    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
-    let sessions = Arc::clone(&sessions);
+    let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
     run_blocking(move || {
-        sessions.close(&worktree);
-        Ok(())
+        sessions.close(&session);
+        Ok::<_, AppError>(history.0.delete_chat(&session)?)
     })
     .await
 }

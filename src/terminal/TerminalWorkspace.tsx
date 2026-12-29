@@ -1,10 +1,13 @@
 import { InboxDetail } from "@/inbox/InboxDetail";
+import { useChatStore } from "@/chat/chat-store";
 import { useInboxStore } from "@/inbox/inbox-store";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { Button } from "@/components/ui/button";
 import { BotWorkspace } from "@/bots/BotMain";
+import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { useConfigStore } from "@/config/config-store";
 import { PanelControls } from "@/right-panel/PanelControls";
 import { changeSections } from "@/changes/change-sections";
@@ -70,7 +73,13 @@ export function TerminalWorkspace({
   const openFile = useEditorStore((state) => activeFileOf(state, path));
   const expanded = useRightPanelStore((state) => state.expandedSection);
   const creatingNote = useTeamStore((state) => state.creatingNote);
-  const botsView = useNavigationStore((state) => state.activeView === "bots");
+  // A bot pinned in Home takes the centre without leaving Home.
+  const homeBot = useHomeBotsStore((state) => state.open);
+  const botsView = useNavigationStore(
+    (state) =>
+      state.activeView === "bots" ||
+      (homeBot && state.activeView === "projects"),
+  );
   const inboxView = useNavigationStore((state) => state.activeView === "inbox");
   const inboxSelected = useInboxStore((state) => state.selected);
   const decision = inboxView && !suspended ? inboxSelected : null;
@@ -91,6 +100,27 @@ export function TerminalWorkspace({
   const chatLayout = useConfigStore(
     (state) => state.snapshot?.config.layout.mode === "chat",
   );
+  // A terminal session picked in the chat layout is shown focused on the map, which holds it.
+  const picked = useChatStore((state) =>
+    path ? state.terminal[path] : undefined,
+  );
+  const shownTerminal = useTerminalStore((state) =>
+    chatLayout && state.sessions.some((session) => session.id === picked)
+      ? picked
+      : undefined,
+  );
+  const member = useTeamStore(
+    (state) =>
+      state.members.find(
+        (entry) => entry.kind === "agent" && entry.sessionId === shownTerminal,
+      )?.id,
+  );
+  useEffect(() => {
+    if (!shownTerminal || !member) return;
+    useTeamStore.getState().showSession(shownTerminal);
+    useTeamStore.getState().focusTerminal(member);
+  }, [shownTerminal, member]);
+  const chatVisible = chatLayout && !shownTerminal;
   const editorVisible = Boolean(openFile && !expanded);
   const mapVisible = !botsView && !expanded && !editorVisible;
 
@@ -161,7 +191,7 @@ export function TerminalWorkspace({
             {paths.map((teamPath) => {
               // The chat layout keeps the map mounted underneath: switching ends nothing.
               const shown =
-                !suspended && mapVisible && !chatLayout && teamPath === path;
+                !suspended && mapVisible && !chatVisible && teamPath === path;
               return (
                 <div
                   key={teamPath}
@@ -176,7 +206,7 @@ export function TerminalWorkspace({
               );
             })}
             {mapVisible && loaded && repoCount === 0 && <Welcome />}
-            {chatLayout && mapVisible && path && (
+            {chatVisible && mapVisible && path && (
               <div className={cn("absolute inset-0")}>
                 <Suspense fallback={null}>
                   <ChatView worktree={path} />

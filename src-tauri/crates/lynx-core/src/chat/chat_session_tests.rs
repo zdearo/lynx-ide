@@ -78,7 +78,7 @@ fn start() -> (ChatSession, Receiver<ChatEvent>) {
         );
     });
     let (sent, events) = channel();
-    let session = ChatSession::connect(client, PathBuf::from("/"), move |event| {
+    let session = ChatSession::connect(client, PathBuf::from("/"), None, move |event| {
         let _ = sent.send(event);
     })
     .unwrap();
@@ -159,7 +159,7 @@ fn dropping_the_session_closes_it() {
 fn an_agent_that_exits_before_answering_fails_the_start() {
     let command = std::process::Command::new("true");
     let started = std::time::Instant::now();
-    assert!(ChatSession::start(command, PathBuf::from("/"), |_| {}).is_err());
+    assert!(ChatSession::start(command, PathBuf::from("/"), None, |_| {}).is_err());
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
@@ -179,9 +179,14 @@ fn real_opencode_cancels_a_running_command() {
         .arg("acp")
         .env(VARIABLE, config_content(None, &context).unwrap());
     let (sent, events) = channel();
-    let session = ChatSession::start(command, directory.path().to_path_buf(), move |event| {
-        let _ = sent.send(event);
-    })
+    let session = ChatSession::start(
+        command,
+        directory.path().to_path_buf(),
+        None,
+        move |event| {
+            let _ = sent.send(event);
+        },
+    )
     .unwrap();
 
     session
@@ -227,7 +232,7 @@ fn an_agent_that_dies_mid_session_is_reported() {
     let mut command = std::process::Command::new("sh");
     command.args(["-c", script]);
     let (sent, events) = channel();
-    let session = ChatSession::start(command, PathBuf::from("/"), move |event| {
+    let session = ChatSession::start(command, PathBuf::from("/"), None, move |event| {
         let _ = sent.send(event);
     })
     .unwrap();

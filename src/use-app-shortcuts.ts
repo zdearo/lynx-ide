@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { useInboxStore } from "@/inbox/inbox-store";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { matchShortcut } from "@/platform-shortcuts";
@@ -71,8 +72,10 @@ export function useAppShortcuts(
         return;
       }
       if (
-        navigation.activeView === "inbox" &&
-        useInboxStore.getState().selected
+        (navigation.activeView === "inbox" &&
+          useInboxStore.getState().selected) ||
+        (navigation.activeView === "projects" &&
+          useHomeBotsStore.getState().open)
       ) {
         // A decision covers the workspace: its terminals and files are not on screen.
         if (action === "openSettings" || action === "toggleSidebar") {

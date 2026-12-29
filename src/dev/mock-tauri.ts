@@ -1954,10 +1954,25 @@ export function installMockTauri(scenario: string): void {
           };
         });
 
+      // Saved conversations live in localStorage, so a reload shows them as a restart would.
+      const savedChats = () =>
+        JSON.parse(localStorage.getItem("lynx.mock.chats") ?? "[]") as {
+          id: string;
+        }[];
+      const keepChats = (chats: unknown) =>
+        localStorage.setItem("lynx.mock.chats", JSON.stringify(chats));
+      if (command === "chat_list") return savedChats();
+      if (command === "chat_save") {
+        const chat = args.chat as { id: string };
+        keepChats([...savedChats().filter((c) => c.id !== chat.id), chat]);
+        return null;
+      }
+      if (command === "chat_close")
+        keepChats(savedChats().filter((c) => c.id !== args.session));
       if (command.startsWith("chat_")) {
-        const worktree = String(args.worktree);
+        const session = String(args.session);
         const say = (event: Record<string, unknown>) =>
-          void emit("chat-session-event", { worktree, event });
+          void emit("chat-session-event", { session, event });
         const tool = {
           id: "edit-1",
           title: "hello.txt",

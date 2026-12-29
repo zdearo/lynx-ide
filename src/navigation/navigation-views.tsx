@@ -19,6 +19,8 @@ export interface NavigationView {
   id: NavigationViewId;
   label: string;
   icon: IconComponent;
+  /** A view opened from inside another one's panel, so it has no button on the bar. */
+  inside?: NavigationViewId;
   /** What the side panel shows while this view is active. Absent for full-screen views. */
   panel?: ComponentType<{ onNavigate?: () => void }>;
 }
@@ -30,6 +32,7 @@ export const NAVIGATION_VIEWS: readonly NavigationView[] = [
     label: copy.inbox.title,
     icon: TrayIcon,
     panel: InboxPanel,
+    inside: "projects",
   },
   {
     id: "projects",

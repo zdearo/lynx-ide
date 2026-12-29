@@ -1,4 +1,4 @@
-//! The live conversations, one per worktree. An agent starts on the first message.
+//! The live conversations, several per worktree. An agent starts on the first message.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,13 @@ impl Session {
         match self {
             Self::Acp(session) => session.prompt(text),
             Self::Claude(session) => session.prompt(text),
+        }
+    }
+
+    fn id(&self) -> Option<String> {
+        match self {
+            Self::Acp(session) => session.session_id(),
+            Self::Claude(session) => session.session_id(),
         }
     }
 
@@ -100,12 +107,15 @@ impl ChatSessions {
         }
     }
 
-    /// Sends `text` to the worktree's agent, starting it first if it is not running.
+    /// Sends `text` to the session's agent, starting it in `worktree` first if it is not running.
+    #[allow(clippy::too_many_arguments)]
     pub fn send(
         &self,
+        session: &str,
         worktree: &str,
         agent: ChatAgent,
         choice: ChatChoice,
+        resume: Option<&str>,
         text: String,
     ) -> Result<(), ChatStartError> {
         match agent {
@@ -118,7 +128,7 @@ impl ChatSessions {
                 command
                     .arg("acp")
                     .env(opencode_environment::VARIABLE, &config);
-                self.send_with(worktree, agent, choice, text, command)
+                self.send_with(session, worktree, agent, choice, resume, text, command)
             }
             ChatAgent::Claude => {
                 let mut command = program("claude");
@@ -134,24 +144,29 @@ impl ChatSessions {
                 if let Some(effort) = &choice.effort {
                     command.arg(format!("--effort={effort}"));
                 }
-                self.send_with(worktree, agent, choice, text, command)
+                self.send_with(session, worktree, agent, choice, resume, text, command)
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send_with(
         &self,
+        id: &str,
         worktree: &str,
         agent: ChatAgent,
         choice: ChatChoice,
+        resume: Option<&str>,
         text: String,
         mut command: Command,
     ) -> Result<(), ChatStartError> {
-        let slot = self.slot(worktree);
+        let slot = self.slot(id);
         let mut conversation = lock(&slot);
         if conversation.as_ref().is_some_and(|c| c.agent != agent) {
             retire(conversation.take());
         }
+        // The agent's own id of the conversation, for when a new process has to take it up.
+        let mut resume = resume.map(str::to_owned);
         // Claude takes model and effort only at start: a new pick resumes the same conversation.
         if let Some(Conversation {
             session: Session::Claude(session),
@@ -160,9 +175,7 @@ impl ChatSessions {
         }) = conversation.as_ref()
             && *current != choice
         {
-            if let Some(id) = session.session_id() {
-                command.args(["--resume", &id]);
-            }
+            resume = session.session_id().or(resume);
             retire(conversation.take());
         }
         if let Some(current) = conversation.as_ref() {
@@ -172,20 +185,30 @@ impl ChatSessions {
             }
             match current.session.prompt(text.clone()) {
                 // The agent died since the last message: start another one below.
-                Err(ChatError::Closed) => retire(conversation.take()),
+                Err(ChatError::Closed) => {
+                    resume = current.session.id().or(resume);
+                    retire(conversation.take());
+                }
                 result => return Ok(result?),
             }
         }
         let retired = Arc::new(AtomicBool::new(false));
-        let (silent, sink, name) = (retired.clone(), self.sink.clone(), worktree.to_owned());
+        let (silent, sink, name) = (retired.clone(), self.sink.clone(), id.to_owned());
         let directory = PathBuf::from(worktree);
         let emit = move |event| {
             if !silent.load(Ordering::SeqCst) {
                 sink(&name, event);
             }
         };
+        if agent == ChatAgent::Claude
+            && let Some(id) = &resume
+        {
+            command.args(["--resume", id]);
+        }
         let session = match agent {
-            ChatAgent::Opencode => Session::Acp(ChatSession::start(command, directory, emit)?),
+            ChatAgent::Opencode => {
+                Session::Acp(ChatSession::start(command, directory, resume, emit)?)
+            }
             ChatAgent::Claude => Session::Claude(ClaudeSession::start(command, directory, emit)?),
         };
         if let Session::Acp(session) = &session {
@@ -202,22 +225,32 @@ impl ChatSessions {
         Ok(())
     }
 
-    pub fn answer(&self, worktree: &str, permission: u32, choice: String) -> Result<(), ChatError> {
-        match lock(&self.slot(worktree)).as_ref() {
+    /// The running agent's own id of the conversation, once it has one.
+    pub fn agent_session(&self, id: &str) -> Option<String> {
+        let slot = lock(&self.slots).get(id).cloned()?;
+        lock(&slot)
+            .as_ref()
+            .and_then(|current| current.session.id())
+    }
+
+    pub fn answer(&self, id: &str, permission: u32, choice: String) -> Result<(), ChatError> {
+        match lock(&self.slot(id)).as_ref() {
             Some(current) => current.session.answer(permission, choice),
             None => Err(ChatError::Closed),
         }
     }
 
-    pub fn cancel(&self, worktree: &str) -> Result<(), ChatError> {
-        match lock(&self.slot(worktree)).as_ref() {
+    pub fn cancel(&self, id: &str) -> Result<(), ChatError> {
+        match lock(&self.slot(id)).as_ref() {
             Some(current) => current.session.cancel(),
             None => Ok(()),
         }
     }
 
-    pub fn close(&self, worktree: &str) {
-        retire(lock(&self.slot(worktree)).take());
+    pub fn close(&self, id: &str) {
+        if let Some(slot) = lock(&self.slots).remove(id) {
+            retire(lock(&slot).take());
+        }
     }
 
     /// Ends every agent, so none outlives the app.
@@ -228,11 +261,8 @@ impl ChatSessions {
         }
     }
 
-    fn slot(&self, worktree: &str) -> Slot {
-        lock(&self.slots)
-            .entry(worktree.to_owned())
-            .or_default()
-            .clone()
+    fn slot(&self, id: &str) -> Slot {
+        lock(&self.slots).entry(id.to_owned()).or_default().clone()
     }
 
     fn context_file(&self) -> std::io::Result<PathBuf> {
@@ -300,9 +330,11 @@ mod tests {
         for _ in 0..2 {
             sessions
                 .send_with(
+                    "session",
                     "/",
                     ChatAgent::Opencode,
                     ChatChoice::default(),
+                    None,
                     "go".to_owned(),
                     short_lived_agent(),
                 )
@@ -344,15 +376,29 @@ mod tests {
                 "opencode-go/deepseek-v4.1-flash",
             ),
         ] {
-            let ask = |choice, text: &str| {
+            let ask = |choice, resume: Option<&str>, text: &str| {
                 sessions
-                    .send(worktree, agent, choice, text.to_owned())
+                    .send("s", worktree, agent, choice, resume, text.to_owned())
                     .unwrap();
                 answer()
             };
-            ask(pick(first), "The code word is PINEAPPLE. Reply only: ok");
-            let said = ask(pick(second), "What is the code word? No tools.");
+            ask(
+                pick(first),
+                None,
+                "The code word is PINEAPPLE. Reply only: ok",
+            );
+            let said = ask(pick(second), None, "What is the code word? No tools.");
             println!("{agent:?}: {said}");
+            assert!(said.contains("PINEAPPLE"));
+            // As after closing the app: no process left, only the saved id.
+            let id = sessions.agent_session("s").unwrap();
+            sessions.shutdown();
+            let said = ask(
+                pick(second),
+                Some(&id),
+                "Say the code word again. No tools.",
+            );
+            println!("{agent:?} resumed: {said}");
             assert!(said.contains("PINEAPPLE"));
         }
         sessions.shutdown();

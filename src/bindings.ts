@@ -6,13 +6,16 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
-	chatSend: (worktree: string, agent: ChatAgent, choice: ChatChoice, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { worktree, agent, choice, text })),
+	chatList: () => typedError<ChatRecord[], IpcError>(__TAURI_INVOKE("chat_list")),
+	/**  Saves what the screen shows, with the id the running agent resumes it by. */
+	chatSave: (chat: ChatRecord) => typedError<null, IpcError>(__TAURI_INVOKE("chat_save", { chat })),
+	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text })),
 	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
 	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
-	chatAnswer: (worktree: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { worktree, permission, choice })),
-	chatCancel: (worktree: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { worktree })),
-	/**  Ends the conversation; the next message starts a new one. */
-	chatClose: (worktree: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { worktree })),
+	chatAnswer: (session: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { session, permission, choice })),
+	chatCancel: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { session })),
+	/**  Ends the conversation and forgets it. */
+	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
 	remoteHostSave: (id: string | null, label: string, alias: string, serverDirectory: string | null) => typedError<RemoteHost, string>(__TAURI_INVOKE("remote_host_save", { id, label, alias, serverDirectory })),
 	remoteHostRemove: (id: string) => typedError<boolean, string>(__TAURI_INVOKE("remote_host_remove", { id })),
@@ -1490,9 +1493,21 @@ export type ChatMessage_Serialize = {
 	stopped?: boolean,
 };
 
-/**  Something the agent of a worktree's conversation said or asked. */
-export type ChatSessionEvent = {
+/**  A chat conversation as the screen saves it; `items` is its transcript, as the screen wrote it. */
+export type ChatRecord = {
+	id: string,
 	worktree: string,
+	agent: string,
+	title: string,
+	startedAt: number,
+	model: string | null,
+	effort: string | null,
+	items: string,
+};
+
+/**  Something the agent of a conversation said or asked. */
+export type ChatSessionEvent = {
+	session: string,
 	event: ChatEvent,
 };
 

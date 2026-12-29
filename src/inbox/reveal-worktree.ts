@@ -3,9 +3,8 @@ import { useChatStore } from "@/chat/chat-store";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useInboxStore } from "@/inbox/inbox-store";
+import { useTerminalStore } from "@/terminal/terminal-store";
 import { useNavigationStore } from "@/navigation/navigation-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
-import { useTeamStore } from "@/team/team-store";
 import { useWindowStore } from "@/windows/window-store";
 import { ownerOfWorktree } from "@/windows/window-ownership";
 import { projectScopes } from "@/workspace/projects/project-scopes";
@@ -30,7 +29,6 @@ export function revealInProject(
   useInboxStore.getState().select(null);
   useNavigationStore.getState().showProjects(true, true);
   useBrowserStore.getState().setOpen(false);
-  useRightPanelStore.getState().expandSection(null);
   useEditorStore.getState().show(path, null);
   const repo = repos.find((entry) =>
     worktrees[entry.id]?.some((worktree) => worktree.path === path),
@@ -45,7 +43,6 @@ export function revealInProject(
   const chat = chats.chats.find((entry) => entry.id === chatId);
   if (chat) chats.open(chat);
   if (sessionId) {
-    chats.openTerminal(path, sessionId);
-    useTeamStore.getState().showSession(sessionId);
+    useTerminalStore.getState().setActive(path, sessionId);
   }
 }

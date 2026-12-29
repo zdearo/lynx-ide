@@ -26,12 +26,7 @@ export function TeamNoteDialog({ worktree }: { worktree: string }) {
           <DialogTitle>{text.create}</DialogTitle>
           <DialogDescription>{text.createDescription}</DialogDescription>
         </DialogHeader>
-        <TeamNoteCreate
-          worktree={worktree}
-          fromMap
-          onClose={stop}
-          onCreated={stop}
-        />
+        <TeamNoteCreate worktree={worktree} onClose={stop} onCreated={stop} />
       </DialogContent>
     </Dialog>
   );

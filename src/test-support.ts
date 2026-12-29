@@ -74,7 +74,6 @@ export const TEST_CONFIG: AppConfig = {
   },
   worktrees: { directory: null },
   agents: { launchMode: "manual", launchArguments: {} },
-  layout: { mode: "canvas" },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
   performance: { enabled: false },

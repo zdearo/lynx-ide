@@ -11,7 +11,6 @@ import { teamNoteKey, useTeamNoteDrafts } from "@/team/team-note-drafts";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { useTeamStore } from "@/team/team-store";
 import { copy } from "@/ui-copy";
-import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 
 const text = copy.team.note;
 
@@ -30,7 +29,7 @@ export function TeamNotesPanel({
   );
   const hasCreationDraft = useTeamNoteCreations((state) => {
     const draft = state.drafts[worktree];
-    return Boolean(draft?.name || draft?.body || draft?.pinToMap);
+    return Boolean(draft?.name || draft?.body);
   });
   const drafts = useTeamNoteDrafts((state) => state.drafts);
   const [query, setQuery] = useState("");
@@ -103,7 +102,6 @@ export function TeamNotesPanel({
                 <PlusIcon />{" "}
                 {hasCreationDraft && !creating ? text.resumeDraft : text.create}
               </Button>
-              {!expanded && <ExpandSectionButton section="notes" />}
             </div>
           </header>
           {notes.length > 0 && (
@@ -148,10 +146,7 @@ export function TeamNotesPanel({
                           useTeamNoteCreations
                             .getState()
                             .update(worktree, { open: false });
-                        selectNote(
-                          { worktree, name: note.name },
-                          { revealContext: false },
-                        );
+                        selectNote({ worktree, name: note.name });
                       }}
                       className={cn(
                         "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 rounded-md px-2 py-2 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring",
@@ -213,7 +208,7 @@ export function TeamNotesPanel({
                   )
                     return;
                   requestFocus("detail");
-                  selectNote({ worktree, name }, { revealContext: false });
+                  selectNote({ worktree, name });
                 }}
               />
             </div>
@@ -227,7 +222,6 @@ export function TeamNotesPanel({
               requestFocus({ noteKey: teamNoteKey(selected) });
               selectNote(null);
             }}
-            showClose={false}
           />
         ) : (
           expanded && (

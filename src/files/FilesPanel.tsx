@@ -41,7 +41,6 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { changeMarks } from "@/changes/change-marks";
 import { useChangesStore } from "@/changes/changes-store";
 import { useBrowserStore } from "@/browser/browser-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import {
   editorFilePath,
   openWorkingDiff,
@@ -435,7 +434,6 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
   const openFile = (row: EntryRow, preview = false) => {
     if (row.isDirectory) return;
     useBrowserStore.getState().setOpen(false);
-    useRightPanelStore.getState().expandSection(null);
     void useEditorStore
       .getState()
       .open(path, row.path, { view: "edit", preview });
@@ -763,7 +761,6 @@ function WorktreeFilesPanel({ embedded }: { embedded: boolean }) {
             void store.reveal(path, created);
             if (!folder) {
               useBrowserStore.getState().setOpen(false);
-              useRightPanelStore.getState().expandSection(null);
               void useEditorStore
                 .getState()
                 .open(path, created, { view: "edit" });

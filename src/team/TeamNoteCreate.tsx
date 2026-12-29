@@ -1,7 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { TeamNoteRichEditor } from "@/team/TeamNoteRichEditor";
@@ -17,17 +16,14 @@ const text = copy.team.note;
 /** The same composer lives inline in Notes and can be opened directly from the map. */
 export function TeamNoteCreate({
   worktree,
-  fromMap = false,
   onClose,
   onCreated,
 }: {
   worktree: string;
-  fromMap?: boolean;
   onClose: () => void;
   onCreated: (name: string) => void;
 }) {
   const nameId = useId();
-  const pinId = useId();
   const draft =
     useTeamNoteCreations((state) => state.drafts[worktree]) ??
     emptyNoteCreation;
@@ -35,8 +31,7 @@ export function TeamNoteCreate({
   const busy = useRef(false);
   const [duplicate, setDuplicate] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
-  const pin = fromMap || draft.pinToMap;
-  const dirty = Boolean(draft.name || draft.body || draft.pinToMap);
+  const dirty = Boolean(draft.name || draft.body);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -47,7 +42,7 @@ export function TeamNoteCreate({
     try {
       const result = await useTeamStore
         .getState()
-        .saveNote(worktree, name, null, draft.body, { pinToMap: pin });
+        .saveNote(worktree, name, null, draft.body);
       if (result === "saved") {
         useTeamNoteCreations.getState().clear(worktree);
         onCreated(name);
@@ -115,22 +110,6 @@ export function TeamNoteCreate({
           onSave={() => nameInput.current?.form?.requestSubmit()}
         />
       </div>
-      {!fromMap && (
-        <div className="flex items-center gap-2">
-          <Switch
-            id={pinId}
-            checked={pin}
-            disabled={saving}
-            size="sm"
-            onCheckedChange={(checked) =>
-              useTeamNoteCreations
-                .getState()
-                .update(worktree, { pinToMap: checked })
-            }
-          />
-          <Label htmlFor={pinId}>{text.showOnMap}</Label>
-        </div>
-      )}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {dirty && (
           <Button

@@ -4,14 +4,12 @@ type NoteCreation = {
   open: boolean;
   name: string;
   body: string;
-  pinToMap: boolean;
 };
 
 export const emptyNoteCreation: NoteCreation = {
   open: false,
   name: "",
   body: "",
-  pinToMap: false,
 };
 
 // The panel can unmount during expand, close, or worktree switches without losing the draft.

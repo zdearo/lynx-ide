@@ -4,11 +4,12 @@ import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { useInboxStore } from "@/inbox/inbox-store";
 import { useNavigationStore } from "@/navigation/navigation-store";
 import { matchShortcut } from "@/platform-shortcuts";
-import { useTeamStore } from "@/team/team-store";
 import {
   requestCloseTerminal,
   startShellInSelectedWorktree,
 } from "@/terminal/terminal-actions";
+import { toggleTerminal } from "@/work-area/toggle-terminal";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 function focusInsideBrowserPane(event: KeyboardEvent): boolean {
@@ -100,41 +101,18 @@ export function useAppShortcuts(
       if (
         (action === "newTerminal" ||
           action === "closeTerminal" ||
-          action === "toggleTerminalFocus") &&
+          action === "toggleTerminal") &&
         focusInsideBrowserPane(event)
       ) {
-        // Browser pane shortcuts own this focus; never open, close or focus a hidden terminal.
+        // Browser pane shortcuts own this focus; never open or close a hidden terminal.
         return;
       }
-      const team = useTeamStore.getState();
-      if (action === "toggleTerminalFocus") {
-        const target = event.target;
-        if (
-          event.isComposing ||
-          event.repeat ||
-          event.defaultPrevented ||
-          (target instanceof Element &&
-            (target.closest(
-              '[role="dialog"], [role="alertdialog"], [role="menu"]',
-            ) ||
-              (target.closest("input, textarea, [contenteditable='true']") &&
-                !target.closest(".xterm")))) ||
-          !team.toggleTerminalFocus?.()
-        ) {
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      const selected = team.members.find(
-        (member) =>
-          member.kind === "agent" &&
-          member.id === team.selectedId &&
-          team.openIds.includes(member.id) &&
-          member.worktree === useWorkspaceStore.getState().selectedWorktreePath,
-      );
-      const sessionId = selected?.kind === "agent" ? selected.sessionId : null;
+      const worktree = useWorkspaceStore.getState().selectedWorktreePath;
+      const area = useWorkAreaStore.getState();
+      const tab = worktree && area.open ? area.active[worktree] : undefined;
+      const sessionId = tab?.startsWith("terminal:")
+        ? tab.slice("terminal:".length)
+        : null;
       if (action === "closeTerminal" && !sessionId) return;
       event.preventDefault();
       event.stopPropagation();
@@ -148,6 +126,9 @@ export function useAppShortcuts(
           break;
         case "newWorktree":
           openNewWorktreeForSelection();
+          break;
+        case "toggleTerminal":
+          void toggleTerminal();
           break;
         case "toggleSidebar":
           toggleSidebar();

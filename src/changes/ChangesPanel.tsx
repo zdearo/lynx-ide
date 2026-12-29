@@ -24,7 +24,6 @@ import { useDialogStore } from "@/dialog-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { FilterStrip } from "@/components/SegmentedControl";
 import { cn } from "@/lib/utils";
-import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { useSelectedWorktree } from "@/workspace/worktrees/use-selected-worktree";
@@ -240,11 +239,7 @@ export function ChangesPanel({
             onChange={setView}
           />
         </div>
-        {compact && (
-          <div className="flex h-9 shrink-0 items-center pr-2">
-            <ExpandSectionButton section="changes" />
-          </div>
-        )}
+        {compact && <div className="flex h-9 shrink-0 items-center pr-2"></div>}
       </div>
 
       <div className={cn("flex min-h-0 flex-col", !compact && "flex-1")}>

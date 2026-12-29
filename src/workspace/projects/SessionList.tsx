@@ -9,6 +9,7 @@ import {
 import type { WorktreeInfo } from "@/bindings";
 import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { useChatStore } from "@/chat/chat-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +24,6 @@ import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { useEditorStore } from "@/editor/editor-store";
 import { cn } from "@/lib/utils";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { requestCloseTerminal } from "@/terminal/terminal-actions";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
@@ -54,7 +54,9 @@ export function SessionRows({
   limit?: number;
 }) {
   const current = useChatStore((state) => state.current);
-  const terminal = useChatStore((state) => state.terminal);
+  // The terminal tab on screen beside the conversation, in each worktree.
+  const tabs = useWorkAreaStore((state) => state.active);
+  const beside = useWorkAreaStore((state) => state.open);
   const selected = useWorkspaceStore((state) => state.selectedWorktreePath);
   const [all, setAll] = useState(false);
   const [deleting, setDeleting] = useState<ProjectSession | null>(null);
@@ -72,9 +74,9 @@ export function SessionRows({
   const onScreen = (row: ProjectSession) =>
     !homeBot &&
     row.worktree === selected &&
-    row.id ===
-      (terminal[row.worktree] ??
-        (row.kind === "chat" ? current[row.worktree] : undefined));
+    (row.kind === "chat"
+      ? current[row.worktree] === row.id
+      : beside && tabs[row.worktree] === `terminal:${row.id}`);
 
   // The one on screen stays listed whatever hides the others.
   const rows = sorted.filter(
@@ -101,9 +103,8 @@ export function SessionRows({
     useHomeBotsStore.getState().leave();
     useWorkspaceStore.getState().selectWorktree(row.worktree);
     useEditorStore.getState().show(row.worktree, null);
-    useRightPanelStore.getState().expandSection(null);
     if (row.kind === "terminal")
-      useChatStore.getState().openTerminal(row.worktree, row.id);
+      useTerminalStore.getState().setActive(row.worktree, row.id);
     else useChatStore.getState().open(row);
   };
 

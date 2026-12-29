@@ -14,7 +14,6 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
 import { parsePatch, type PatchRow } from "@/pull-request/pull-request-patch";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { copy } from "@/ui-copy";
 
 interface FileList {
@@ -105,7 +104,6 @@ export function PullRequestFiles({
 
   // The editor is on screen only when the pull request view is closed.
   function openInEditor(name: string) {
-    useRightPanelStore.getState().expandSection(null);
     void useEditorStore.getState().open(worktreePath, name, { view: "edit" });
   }
 

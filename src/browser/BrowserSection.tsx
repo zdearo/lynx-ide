@@ -10,14 +10,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ExpandSectionButton } from "@/right-panel/ExpandSectionButton";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import { useWorktreeBrowsers } from "./use-worktree-browsers";
 
 /** The browsers of the selected worktree, beside the conversation. */
-export function BrowserSection({ expanded = false }: { expanded?: boolean }) {
+export function BrowserSection() {
   const path = useWorkspaceStore((state) => state.selectedWorktreePath);
   const instances = useWorktreeBrowsers(path);
   const [picked, setPicked] = useState<string>();
@@ -68,7 +67,6 @@ export function BrowserSection({ expanded = false }: { expanded?: boolean }) {
             {copy.rightPanel.browser.create}
           </Button>
         )}
-        {!expanded && <ExpandSectionButton section="browser" />}
       </div>
       {instance ? (
         <ConnectedBrowserPane

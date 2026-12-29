@@ -77,7 +77,6 @@ export function ProjectTree({
               selectedPath={context.selectedPath}
               onSelectWorktree={context.onSelectWorktree}
               windowOwner={context.windowOwners?.repos[node.repo.id]}
-              worktreeOwners={context.windowOwners?.worktrees}
             />
           </Fragment>
         ),

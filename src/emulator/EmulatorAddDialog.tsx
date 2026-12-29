@@ -24,7 +24,6 @@ import {
   useEmulatorStore,
   useWorktreeEmulatorSessions,
 } from "@/emulator/emulator-store";
-import { addEmulatorForWorktree } from "@/emulator/team-emulator";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { emulatorCopy } from "@/ui-copy/emulator";
@@ -195,7 +194,7 @@ function EmulatorAddDialogForWorktree({ worktree }: { worktree: string }) {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     try {
-      await addEmulatorForWorktree(worktree, device.id);
+      await useEmulatorStore.getState().startSession(worktree, device.id);
       setDevicePending(worktree, device.id, false);
       if (!aliveRef.current || requestId !== requestIdRef.current) return;
       setStarting(false);

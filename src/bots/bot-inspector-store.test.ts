@@ -5,7 +5,7 @@ import {
   useBotInspector,
 } from "@/bots/bot-inspector-store";
 import { parseLastThreads, shownThreadOf } from "@/bots/bots-store";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 
 const initial = useBotInspector.getState();
 
@@ -43,14 +43,14 @@ describe("Bots work inspector", () => {
     expect(useBotInspector.getState().drawer).toBe(false);
   });
 
-  it("does not change the Projects panel when opening and resizing", () => {
-    const projects = useRightPanelStore.getState();
+  it("does not change the work area when opening and resizing", () => {
+    const projects = useWorkAreaStore.getState();
     const api = useBotInspector.getState();
     api.measure(1200);
     api.toggle();
     api.resize(391, true);
     expect(useBotInspector.getState().preferredWidth).toBe(391);
-    expect(useRightPanelStore.getState()).toBe(projects);
+    expect(useWorkAreaStore.getState()).toBe(projects);
   });
 
   it("restores a saved conversation only if it actually exists for the selected bot", () => {

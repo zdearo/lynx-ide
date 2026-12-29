@@ -41,7 +41,6 @@ const config: AppConfig = {
   terminal: TEST_CONFIG.terminal,
   worktrees: { directory: null },
   agents: { launchMode: "manual", launchArguments: {} },
-  layout: { mode: "canvas" },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
   performance: { enabled: false },

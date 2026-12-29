@@ -17,7 +17,6 @@ import { BotsSettings } from "@/settings/BotsSettings";
 import { BrowserSettings, EngineSetting } from "@/settings/BrowserSettings";
 import { ConnectionsSettings } from "@/settings/ConnectionsSettings";
 import { GitSettings } from "@/settings/GitSettings";
-import { LayoutSettings } from "@/settings/LayoutSettings";
 import { NotificationsSettings } from "@/settings/NotificationsSettings";
 import { OrchestrationSettings } from "@/settings/OrchestrationSettings";
 import { PerformanceSettings } from "@/settings/PerformanceSettings";
@@ -94,12 +93,6 @@ export function SettingsPanel({
     case "system":
       return (
         <section className="grid gap-2">
-          <h3 className="text-ui font-semibold">
-            {copy.settings.layout.title}
-          </h3>
-          <Card>
-            <LayoutSettings />
-          </Card>
           <h3 className="text-ui font-semibold">{text.notificationGroup}</h3>
           <Card>
             <NotificationsSettings />

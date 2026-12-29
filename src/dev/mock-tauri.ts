@@ -65,7 +65,6 @@ import { createMockBrowserRegistry } from "@/dev/mock-browser-registry";
 import { allowsPrFilters, eventOptions } from "@/bots/triggers/trigger-model";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
-import { useTeamStore } from "@/team/team-store";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
 
 type Args = Record<string, unknown>;
@@ -539,7 +538,6 @@ const DEFAULT_CONFIG: AppConfig = {
   },
   worktrees: { directory: null },
   agents: { launchMode: "manual", launchArguments: {} },
-  layout: { mode: "canvas" },
   notifications: { onDone: true, onNeedsYou: true, onUpdate: true },
   updates: { checkAutomatically: true },
   performance: { enabled: false },
@@ -5128,14 +5126,6 @@ export function installMockTauri(scenario: string): void {
       setBotWorkers: (bot: string, rows: WorkerRow[]) => {
         mockBotWorkers.set(bot, structuredClone(rows));
         teamChanged();
-      },
-      /** The team's pairs and each member's orchestrator, as the e2e checks a line it drew or removed. */
-      teamLines: () => {
-        const { members, pairs } = useTeamStore.getState();
-        return {
-          pairs: pairs.map(({ from, to }) => [from, to]),
-          parents: Object.fromEntries(members.map((m) => [m.id, m.parentId])),
-        };
       },
       /** The prompt file the last agent was given, and the command typed to start it. */
       lastAgentRun: () => ({

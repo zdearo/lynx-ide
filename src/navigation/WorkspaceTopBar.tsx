@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { GitBranchIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 
 import type { WorktreeInfo } from "@/bindings";
@@ -8,23 +8,15 @@ import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
-/** What the workspace puts in the window's top strip: the worktree's branch, the open files and the actions. */
-export const TeamTopBar = memo(TeamTopBarBase);
-
-function TeamTopBarBase({
+/** What the workspace puts in the window's top strip: the worktree's branch and the actions. */
+export function WorkspaceTopBar({
   path,
   onToggleSidebar,
-  onReturn,
-  current,
   actions,
-  children,
 }: {
   path: string | null;
   onToggleSidebar: () => void;
-  onReturn: () => void;
-  current: boolean;
   actions?: ReactNode;
-  children: ReactNode;
 }) {
   const branch = useWorkspaceStore((state) => branchOf(state.worktrees, path));
   return (
@@ -40,22 +32,14 @@ function TeamTopBarBase({
           <SidebarSimpleIcon />
         </TooltipIconButton>
         {branch && (
-          <button
-            type="button"
-            className="flex h-7 min-w-0 max-w-[min(42%,14rem)] shrink-0 items-center gap-1.5 rounded-md px-2 text-ui font-medium hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring group-has-[[role=tablist]]/strip:aria-[current=page]:bg-muted"
-            title={copy.team.switchToTeam}
-            aria-label={copy.team.switchToTeamFor(branch)}
-            aria-current={current ? "page" : undefined}
-            onClick={onReturn}
-          >
+          <span className="flex h-7 min-w-0 items-center gap-1.5 px-2 text-ui font-medium">
             <GitBranchIcon
               aria-hidden
               className="size-3.5 shrink-0 text-muted-foreground"
             />
             <span className="truncate">{branch}</span>
-          </button>
+          </span>
         )}
-        {children}
       </TopStripContent>
       <TopStripContent slot="controls">{actions}</TopStripContent>
     </>

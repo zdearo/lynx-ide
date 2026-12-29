@@ -846,7 +846,6 @@ export type AgentsConfig = {
 
 /**  The effective settings: what `~/.lynx/config.json` says, with defaults for the rest. */
 export type AppConfig = {
-	layout: LayoutConfig,
 	terminal: TerminalConfig,
 	worktrees: WorktreesConfig,
 	agents: AgentsConfig,
@@ -2121,13 +2120,6 @@ export type LastCommitMessage = {
  *  prompts, and `Yolo` adds each agent's own flag that skips them.
  */
 export type LaunchMode = "manual" | "yolo";
-
-export type LayoutConfig = {
-	mode: LayoutMode,
-};
-
-/**  How the worktree's main area is drawn. Switching never ends anything that is running. */
-export type LayoutMode = "canvas" | "chat";
 
 export type LineCounts = {
 	added: number,

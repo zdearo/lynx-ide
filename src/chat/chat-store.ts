@@ -61,14 +61,11 @@ interface ChatState {
   chats: Chat[];
   /** The conversation on screen in each worktree; none while a new one is being written. */
   current: Record<string, string | undefined>;
-  /** A terminal session on screen in the worktree, in place of its conversation. */
-  terminal: Record<string, string | undefined>;
   transcripts: Record<string, Transcript | undefined>;
   /** Brings the saved conversations back, once the app is up. */
   load: () => Promise<void>;
   /** Puts a conversation on screen. */
   open: (chat: Chat) => void;
-  openTerminal: (worktree: string, sessionId: string) => void;
   /** Puts a new, empty conversation on screen. */
   fresh: (worktree: string) => void;
   close: (id: string) => void;
@@ -188,9 +185,9 @@ export const useChatStore = create<ChatState>((set, get) => {
   const attention = (id: string, next: Attention) => {
     const chat = get().chats.find((entry) => entry.id === id);
     if (!chat) return;
-    const { current, terminal, agents } = get();
+    const { current, agents } = get();
     const shown = announce(chat, agents[id] ?? "opencode", next, {
-      current: current[chat.worktree] === id && !terminal[chat.worktree],
+      current: current[chat.worktree] === id,
     });
     if (next === "done" && !shown)
       set(({ unseen }) => ({ unseen: { ...unseen, [id]: true } }));
@@ -222,7 +219,6 @@ export const useChatStore = create<ChatState>((set, get) => {
   return {
     chats: [],
     current: {},
-    terminal: {},
     transcripts: {},
     agents: {},
 
@@ -266,23 +262,15 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     open({ id, worktree }) {
-      set(({ current, terminal, unseen }) => ({
+      set(({ current, unseen }) => ({
         unseen: { ...unseen, [id]: false },
         current: { ...current, [worktree]: id },
-        terminal: { ...terminal, [worktree]: undefined },
-      }));
-    },
-
-    openTerminal(worktree, sessionId) {
-      set(({ terminal }) => ({
-        terminal: { ...terminal, [worktree]: sessionId },
       }));
     },
 
     fresh(worktree) {
-      set(({ current, terminal }) => ({
+      set(({ current }) => ({
         current: { ...current, [worktree]: undefined },
-        terminal: { ...terminal, [worktree]: undefined },
       }));
     },
 

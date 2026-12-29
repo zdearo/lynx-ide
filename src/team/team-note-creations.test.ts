@@ -11,7 +11,6 @@ describe("new note drafts", () => {
       open: true,
       name: "Acceptance",
       body: "- [x] Validate",
-      pinToMap: true,
     });
     state().update("/worktrees/alpha", { open: false });
     state().update("/worktrees/beta", { open: true, body: "Unrelated" });
@@ -19,7 +18,6 @@ describe("new note drafts", () => {
       open: false,
       name: "Acceptance",
       body: "- [x] Validate",
-      pinToMap: true,
     });
     state().update("/worktrees/alpha", { open: true });
     expect(state().drafts["/worktrees/alpha"]?.body).toBe("- [x] Validate");

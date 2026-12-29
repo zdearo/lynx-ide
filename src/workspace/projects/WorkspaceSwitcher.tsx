@@ -32,7 +32,6 @@ import {
   shortcutLabel,
   workspaceNumber,
 } from "@/platform-shortcuts";
-import { useRightPanelStore } from "@/right-panel/right-panel-store";
 import { useProjectFilterStore } from "@/workspace/projects/project-filter-store";
 import { useWorkspaceScopes } from "@/workspace/projects/use-workspace-scopes";
 import { errorMessage } from "@/lib/error-message";
@@ -290,7 +289,6 @@ function switchTo(id: ScopeId) {
   state.switchWorkspace(id);
   if (previous !== useWorkspaceStore.getState().selectedWorktreePath) {
     useBrowserStore.getState().setOpen(false);
-    useRightPanelStore.getState().expandSection(null);
   }
 }
 

@@ -89,6 +89,7 @@ fn parse_models(payload: &Value) -> Result<Vec<ModelOption>, String> {
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .map(str::to_owned),
+                efforts: Vec::new(),
             })
         })
         .collect())

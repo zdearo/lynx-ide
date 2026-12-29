@@ -61,6 +61,8 @@ struct ClaudeModel {
     display_name: Option<String>,
     description: Option<String>,
     resolved_model: Option<String>,
+    #[serde(default)]
+    supported_effort_levels: Vec<String>,
 }
 
 pub fn list() -> Result<Vec<ModelOption>, ClaudeModelsError> {
@@ -214,6 +216,7 @@ impl ClaudeModel {
                 .and_then(display_text)
                 .unwrap_or_else(|| id.to_owned()),
             description,
+            efforts: self.supported_effort_levels,
         })
     }
 }

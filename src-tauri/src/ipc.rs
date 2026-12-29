@@ -58,6 +58,7 @@ pub fn builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             app_info::app_info,
             chat::chat_send,
+            chat::chat_models,
             chat::chat_answer,
             chat::chat_cancel,
             chat::chat_close,

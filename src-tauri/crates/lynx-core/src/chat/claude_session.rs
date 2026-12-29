@@ -1,0 +1,489 @@
+//! A conversation with Claude Code over its own `stream-json` protocol, with no adapter in between.
+//! One thread reads the process; prompts, cancels and permission answers are written to its input.
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+
+use serde_json::{Value, json};
+
+use super::chat_session::{START_TIMEOUT, Sink, stop};
+use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
+use crate::process::app_image_environment::clean_command;
+
+/// The flags that turn the CLI into the protocol; a caller adds its own around them.
+pub const PROTOCOL_ARGUMENTS: [&str; 9] = [
+    "-p",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--permission-prompt-tool",
+    "stdio",
+];
+
+const STDERR_LINES: usize = 5;
+
+struct Ask {
+    request_id: String,
+    input: Value,
+    suggestions: Value,
+}
+
+#[derive(Default)]
+struct Shared {
+    stdin: Mutex<Option<ChildStdin>>,
+    pending: Mutex<HashMap<u32, Ask>>,
+    busy: AtomicBool,
+    cancelled: AtomicBool,
+    session_id: Mutex<Option<String>>,
+}
+
+pub struct ClaudeSession {
+    shared: Arc<Shared>,
+    child: Child,
+}
+
+impl ClaudeSession {
+    /// Starts `command` (the `claude` program with `PROTOCOL_ARGUMENTS`) in `directory`.
+    pub fn start(
+        mut command: Command,
+        directory: PathBuf,
+        sink: impl Fn(ChatEvent) + Send + Sync + 'static,
+    ) -> Result<Self, ChatError> {
+        clean_command(&mut command);
+        command
+            .current_dir(directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            stop(&mut child);
+            return Err(ChatError::Start("no standard streams".to_owned()));
+        };
+        let shared = Arc::new(Shared {
+            stdin: Mutex::new(Some(stdin)),
+            ..Shared::default()
+        });
+        // From here on, dropping the session stops the process.
+        let session = Self {
+            shared: shared.clone(),
+            child,
+        };
+
+        let errors = Arc::new(Mutex::new(VecDeque::new()));
+        let tail = errors.clone();
+        thread::Builder::new()
+            .name("claude-chat-errors".to_owned())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let mut tail = lock(&tail);
+                    tail.push_back(line);
+                    if tail.len() > STDERR_LINES {
+                        tail.pop_front();
+                    }
+                }
+            })?;
+
+        let (ready, started) = mpsc::channel();
+        let sink: Sink = Arc::new(sink);
+        thread::Builder::new()
+            .name("claude-chat".to_owned())
+            .spawn(move || {
+                let mut next_permission = 0;
+                let mut running = false;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if message["type"] == "control_response" && !running {
+                        running = true;
+                        let _ = ready.send(Ok(()));
+                        continue;
+                    }
+                    shared.receive(&message, &mut next_permission, &sink);
+                }
+                if !running {
+                    let said = lock(&errors).iter().cloned().collect::<Vec<_>>();
+                    let _ = ready.send(Err(said.join("\n")));
+                } else if shared.busy.swap(false, Ordering::SeqCst) {
+                    let said = lock(&errors).iter().cloned().collect::<Vec<_>>();
+                    sink(ChatEvent::Failed {
+                        message: said.join("\n"),
+                    });
+                }
+                sink(ChatEvent::Closed);
+            })?;
+
+        session.shared.write(&json!({
+            "type": "control_request",
+            "request_id": "initialize",
+            "request": { "subtype": "initialize", "hooks": null },
+        }))?;
+        match started.recv_timeout(START_TIMEOUT) {
+            Ok(Ok(())) => Ok(session),
+            Ok(Err(message)) => Err(ChatError::Start(message)),
+            Err(error) => Err(ChatError::Start(error.to_string())),
+        }
+    }
+
+    /// The conversation's id, which `--resume` takes; none before the first turn starts.
+    pub fn session_id(&self) -> Option<String> {
+        lock(&self.shared.session_id).clone()
+    }
+
+    pub fn prompt(&self, text: String) -> Result<(), ChatError> {
+        if self.shared.busy.swap(true, Ordering::SeqCst) {
+            return Err(ChatError::Busy);
+        }
+        self.shared.cancelled.store(false, Ordering::SeqCst);
+        self.shared.write(&json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+            "parent_tool_use_id": null,
+            "session_id": "",
+        }))
+    }
+
+    pub fn cancel(&self) -> Result<(), ChatError> {
+        if !self.shared.busy.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.shared.cancelled.store(true, Ordering::SeqCst);
+        let open: Vec<Ask> = lock(&self.shared.pending)
+            .drain()
+            .map(|(_, ask)| ask)
+            .collect();
+        for ask in open {
+            self.shared.respond(
+                &ask.request_id,
+                &json!({ "behavior": "deny", "message": "The user stopped the turn." }),
+            )?;
+        }
+        self.shared.write(&json!({
+            "type": "control_request",
+            "request_id": "interrupt",
+            "request": { "subtype": "interrupt" },
+        }))
+    }
+
+    pub fn answer(&self, permission: u32, choice: String) -> Result<(), ChatError> {
+        let ask = lock(&self.shared.pending)
+            .remove(&permission)
+            .ok_or(ChatError::UnknownPermission)?;
+        let response = match choice.as_str() {
+            "allow" => json!({ "behavior": "allow", "updatedInput": ask.input }),
+            "always" => json!({
+                "behavior": "allow",
+                "updatedInput": ask.input,
+                "updatedPermissions": ask.suggestions,
+            }),
+            _ => json!({ "behavior": "deny", "message": "The user denied this." }),
+        };
+        self.shared.respond(&ask.request_id, &response)
+    }
+}
+
+impl Drop for ClaudeSession {
+    fn drop(&mut self) {
+        lock(&self.shared.stdin).take();
+        stop(&mut self.child);
+    }
+}
+
+impl Shared {
+    fn write(&self, message: &Value) -> Result<(), ChatError> {
+        let mut stdin = lock(&self.stdin);
+        let stdin = stdin.as_mut().ok_or(ChatError::Closed)?;
+        writeln!(stdin, "{message}")
+            .and_then(|()| stdin.flush())
+            .map_err(|_| ChatError::Closed)
+    }
+
+    fn respond(&self, request_id: &str, response: &Value) -> Result<(), ChatError> {
+        self.write(&json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": request_id, "response": response },
+        }))
+    }
+
+    fn receive(&self, message: &Value, next_permission: &mut u32, sink: &Sink) {
+        if let Some(id) = message["session_id"].as_str().filter(|id| !id.is_empty()) {
+            *lock(&self.session_id) = Some(id.to_owned());
+        }
+        match message["type"].as_str() {
+            Some("control_request") => {
+                let request = &message["request"];
+                let request_id = message["request_id"].as_str().unwrap_or_default();
+                if request["subtype"] != "can_use_tool" {
+                    // Anything unanswered would hang the turn.
+                    let _ = self.write(&json!({
+                        "type": "control_response",
+                        "response": { "subtype": "error", "request_id": request_id, "error": "not supported" },
+                    }));
+                    return;
+                }
+                *next_permission += 1;
+                let suggestions = request["permission_suggestions"].clone();
+                let mut choices = vec![choice("allow", "Allow", "allow_once")];
+                if suggestions.as_array().is_some_and(|all| !all.is_empty()) {
+                    choices.push(choice("always", "Always allow", "allow_always"));
+                }
+                choices.push(choice("deny", "Deny", "reject_once"));
+                lock(&self.pending).insert(
+                    *next_permission,
+                    Ask {
+                        request_id: request_id.to_owned(),
+                        input: request["input"].clone(),
+                        suggestions,
+                    },
+                );
+                sink(ChatEvent::Permission {
+                    id: *next_permission,
+                    tool: tool_call(
+                        &request["tool_use_id"],
+                        &request["tool_name"],
+                        &request["input"],
+                    ),
+                    choices,
+                });
+            }
+            Some("result") => {
+                self.busy.store(false, Ordering::SeqCst);
+                lock(&self.pending).clear();
+                sink(if self.cancelled.swap(false, Ordering::SeqCst) {
+                    ChatEvent::TurnEnded {
+                        stop_reason: "cancelled".to_owned(),
+                    }
+                } else if message["is_error"] == true {
+                    ChatEvent::Failed {
+                        message: message["result"]
+                            .as_str()
+                            .or(message["subtype"].as_str())
+                            .unwrap_or_default()
+                            .to_owned(),
+                    }
+                } else {
+                    ChatEvent::TurnEnded {
+                        stop_reason: "end_turn".to_owned(),
+                    }
+                });
+            }
+            _ => events_of(message).into_iter().for_each(|event| sink(event)),
+        }
+    }
+}
+
+/// What the screen shows of one line: streamed text, tool calls and their results.
+fn events_of(message: &Value) -> Vec<ChatEvent> {
+    // A subagent's own traffic stays out of the conversation.
+    if !message["parent_tool_use_id"].is_null() {
+        return Vec::new();
+    }
+    let blocks = || {
+        message["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+    };
+    match message["type"].as_str() {
+        Some("stream_event") => {
+            let delta = &message["event"]["delta"];
+            let text = |key: &str| delta[key].as_str().filter(|t| !t.is_empty());
+            match delta["type"].as_str() {
+                Some("text_delta") => text("text")
+                    .map(|t| ChatEvent::Message { text: t.to_owned() })
+                    .into_iter()
+                    .collect(),
+                Some("thinking_delta") => text("thinking")
+                    .map(|t| ChatEvent::Thought { text: t.to_owned() })
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+        Some("assistant") => blocks()
+            .filter(|block| block["type"] == "tool_use")
+            .map(|block| ChatEvent::Tool(tool_call(&block["id"], &block["name"], &block["input"])))
+            .collect(),
+        Some("user") => blocks()
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| {
+                let status = if block["is_error"] == true {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                ChatEvent::Tool(ToolActivity {
+                    id: block["tool_use_id"].as_str().unwrap_or_default().to_owned(),
+                    title: None,
+                    kind: None,
+                    status: Some(status.to_owned()),
+                    diffs: Vec::new(),
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn tool_call(id: &Value, name: &Value, input: &Value) -> ToolActivity {
+    let text = |key: &str| input[key].as_str().map(str::to_owned);
+    let name = name.as_str().unwrap_or_default();
+    let detail = text("command")
+        .or_else(|| text("file_path"))
+        .or_else(|| text("pattern"))
+        .or_else(|| text("url"))
+        .or_else(|| text("description"));
+    let change = match name {
+        "Edit" => text("new_string").map(|new| (text("old_string"), new)),
+        "Write" => text("content").map(|new| (None, new)),
+        _ => None,
+    };
+    ToolActivity {
+        id: id.as_str().unwrap_or_default().to_owned(),
+        title: Some(match detail {
+            Some(detail) => format!("{name}: {detail}"),
+            None => name.to_owned(),
+        }),
+        kind: None,
+        status: Some("in_progress".to_owned()),
+        diffs: change
+            .zip(text("file_path"))
+            .map(|((old_text, new_text), path)| FileChange {
+                path,
+                old_text,
+                new_text,
+            })
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn choice(id: &str, name: &str, kind: &str) -> PermissionChoice {
+    PermissionChoice {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Asks one permission per prompt and ends the turn with what it was answered.
+    const FAKE: &str = r#"
+        read -r init
+        echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+        read -r prompt
+        echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"hi"}}}'
+        echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","tool_use_id":"t1","input":{"file_path":"a.rs","old_string":"a","new_string":"b"}}}'
+        read -r answer
+        case "$answer" in *'"behavior":"allow"'*) error=false ;; *) error=true ;; esac
+        echo "{\"type\":\"result\",\"is_error\":$error,\"result\":\"denied\"}"
+        read -r rest
+    "#;
+
+    #[test]
+    fn streams_asks_and_ends_the_turn_with_the_answer() {
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("sh");
+        command.args(["-c", FAKE]);
+        let session = ClaudeSession::start(command, PathBuf::from("/"), move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        session.prompt("go".to_owned()).unwrap();
+        assert!(matches!(
+            session.prompt("again".to_owned()),
+            Err(ChatError::Busy)
+        ));
+        assert_eq!(
+            next(),
+            ChatEvent::Message {
+                text: "hi".to_owned()
+            }
+        );
+        let ChatEvent::Permission { id, tool, choices } = next() else {
+            panic!("no permission");
+        };
+        assert_eq!(tool.title.as_deref(), Some("Edit: a.rs"));
+        assert_eq!(tool.diffs[0].new_text, "b");
+        assert_eq!(choices.len(), 2);
+        session.answer(id, "allow".to_owned()).unwrap();
+        assert_eq!(
+            next(),
+            ChatEvent::TurnEnded {
+                stop_reason: "end_turn".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn a_program_that_fails_to_start_says_why() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read -r init; echo 'not logged in' >&2"]);
+        let error = ClaudeSession::start(command, PathBuf::from("/"), |_| {})
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("not logged in"), "{error}");
+    }
+
+    /// Needs a logged-in `claude`: `cargo test -p lynx-core real_claude -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "uses the user's Claude plan"]
+    fn real_claude_asks_before_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("claude");
+        command.args(PROTOCOL_ARGUMENTS).args([
+            "--model",
+            "haiku",
+            "--setting-sources",
+            "project",
+            "--permission-mode",
+            "default",
+            "--no-session-persistence",
+        ]);
+        let session = ClaudeSession::start(command, folder.path().to_owned(), move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        session
+            .prompt("Create a file named ok.txt containing ok, with the Write tool.".to_owned())
+            .unwrap();
+        loop {
+            let event = events.recv_timeout(Duration::from_secs(90)).unwrap();
+            println!("{event:?}");
+            match event {
+                ChatEvent::Permission { id, .. } => {
+                    session.answer(id, "allow".to_owned()).unwrap();
+                }
+                ChatEvent::TurnEnded { .. } => break,
+                ChatEvent::Failed { message } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        assert!(folder.path().join("ok.txt").exists());
+    }
+}

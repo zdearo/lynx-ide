@@ -6,7 +6,9 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
-	chatSend: (worktree: string, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { worktree, text })),
+	chatSend: (worktree: string, agent: ChatAgent, choice: ChatChoice, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { worktree, agent, choice, text })),
+	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
+	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
 	chatAnswer: (worktree: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { worktree, permission, choice })),
 	chatCancel: (worktree: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { worktree })),
 	/**  Ends the conversation; the next message starts a new one. */
@@ -1388,6 +1390,15 @@ export type ChannelSummary = {
 	members: string[],
 };
 
+/**  Who answers in a conversation. */
+export type ChatAgent = "opencode" | "claude";
+
+/**  What the person picked for the conversation; `None` keeps the agent's own. */
+export type ChatChoice = {
+	model: string | null,
+	effort: string | null,
+};
+
 export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; stopReason?: never; tool?: never } | {
 	type: "tool",
 } & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; stopReason?: never; text?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; stopReason?: never; text?: never; tool?: never } | 
@@ -2151,6 +2162,8 @@ export type ModelOption = {
 	id: string,
 	name: string,
 	description: string | null,
+	/**  Reasoning effort levels the model takes; empty when it takes none. */
+	efforts: string[],
 };
 
 /**  What the form asks for when a bot is created. */

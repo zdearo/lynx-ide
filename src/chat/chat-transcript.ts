@@ -17,6 +17,8 @@ export type ChatItem =
 export interface Transcript {
   items: ChatItem[];
   busy: boolean;
+  /** Text streamed in the answer and the time it took; pauses for tools and permissions do not count. */
+  stream?: { at: number; chars: number; ms: number };
 }
 
 export const emptyTranscript: Transcript = { items: [], busy: false };
@@ -70,6 +72,29 @@ function merged(last: ToolActivity, next: ToolActivity): ToolActivity {
   };
 }
 
+/** A longer silence than this is the agent doing something else than writing. */
+const PAUSE_MS = 2000;
+
+function streamed(state: Transcript, text: string, now: number) {
+  const last = state.stream ?? { at: 0, chars: 0, ms: 0 };
+  // The first piece after a pause only starts the clock: how long it took is unknown.
+  const writing = now - last.at < PAUSE_MS;
+  return {
+    at: now,
+    chars: last.chars + (writing ? text.length : 0),
+    ms: last.ms + (writing ? now - last.at : 0),
+  };
+}
+
+/**
+ * Tokens per second of the answer. An estimate, four characters to a token, as neither protocol
+ * counts them while writing; nothing until there is enough to measure.
+ */
+export function tokensPerSecond(stream: Transcript["stream"]) {
+  if (!stream || stream.ms < 500) return null;
+  return Math.round(stream.chars / 4 / (stream.ms / 1000));
+}
+
 function withText(
   items: ChatItem[],
   kind: "assistant" | "thought",
@@ -89,9 +114,16 @@ export function applyEvent(
   const { items } = state;
   switch (event.type) {
     case "message":
-      return { ...state, items: withText(items, "assistant", event.text) };
     case "thought":
-      return { ...state, items: withText(items, "thought", event.text) };
+      return {
+        ...state,
+        items: withText(
+          items,
+          event.type === "message" ? "assistant" : "thought",
+          event.text,
+        ),
+        stream: streamed(state, event.text, now),
+      };
     case "tool": {
       const at = items.findIndex(
         (item) => item.kind === "tool" && item.tool.id === event.id,
@@ -112,7 +144,7 @@ export function applyEvent(
       };
     }
     case "turnEnded":
-      return { items: settled(items, now), busy: false };
+      return { ...state, items: settled(items, now), busy: false };
     case "failed":
       return {
         items: [...settled(items, now), { kind: "error", text: event.message }],

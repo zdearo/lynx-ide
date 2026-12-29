@@ -1012,12 +1012,23 @@ export function installMockTauri(scenario: string): void {
         id: "sonnet",
         name: "Claude Sonnet",
         description: "Balanced assistant",
+        efforts: [],
       },
-      { id: "haiku", name: "Claude Haiku", description: null },
+      { id: "haiku", name: "Claude Haiku", description: null, efforts: [] },
     ],
     chatgpt: [
-      { id: "demo-codex", name: "Codex (test catalog)", description: null },
-      { id: "demo-chatgpt", name: "ChatGPT (test catalog)", description: null },
+      {
+        id: "demo-codex",
+        name: "Codex (test catalog)",
+        description: null,
+        efforts: [],
+      },
+      {
+        id: "demo-chatgpt",
+        name: "ChatGPT (test catalog)",
+        description: null,
+        efforts: [],
+      },
     ],
   };
   async function finishMockSignIn() {
@@ -1923,6 +1934,25 @@ export function installMockTauri(scenario: string): void {
       const args = (payload ?? {}) as Args;
       const delay = (ms: number) =>
         new Promise((resolve) => setTimeout(resolve, ms));
+
+      if (command === "chat_models")
+        return (
+          args.agent === "claude"
+            ? ["Opus 5.6", "Sonnet 5.6", "Sonnet 4.6", "Haiku 5.5"]
+            : [
+                "opencode/Big Pickle",
+                "opencode-go/GLM 5.3",
+                "opencode-go/Sonnet 5.6",
+              ]
+        ).map((entry) => {
+          const name = entry.slice(entry.indexOf("/") + 1);
+          return {
+            id: entry.toLowerCase().replaceAll(" ", "-"),
+            name,
+            description: null,
+            efforts: ["low", "medium", "high"],
+          };
+        });
 
       if (command.startsWith("chat_")) {
         const worktree = String(args.worktree);

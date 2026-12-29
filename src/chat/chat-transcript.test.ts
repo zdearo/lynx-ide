@@ -6,6 +6,7 @@ import {
   applyEvent,
   chatRows,
   emptyTranscript,
+  tokensPerSecond,
   workedFor,
 } from "./chat-transcript";
 
@@ -96,5 +97,22 @@ describe("chatRows", () => {
   it("formats the time worked", () => {
     expect(workedFor(0)).toBe("0m 0s");
     expect(workedFor(125_400)).toBe("2m 5s");
+  });
+});
+
+describe("tokensPerSecond", () => {
+  it("measures the writing and leaves the pauses out", () => {
+    let state = emptyTranscript;
+    const write = (at: number) => {
+      state = applyEvent(state, { type: "message", text: "x".repeat(40) }, at);
+    };
+    write(10_000);
+    write(10_400);
+    expect(tokensPerSecond(state.stream)).toBeNull();
+    write(11_000);
+    write(20_000);
+    write(20_200);
+    // 120 characters after the first piece of each run, over 1.2 s.
+    expect(tokensPerSecond(state.stream)).toBe(25);
   });
 });

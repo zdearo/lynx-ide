@@ -1,6 +1,6 @@
 ---
 title: Chat
-description: Converse com o OpenCode sobre um worktree, sem terminal, com aprovação de cada ação que pedir permissão.
+description: Converse com o Claude Code ou o OpenCode sobre um worktree, sem terminal, com aprovação de cada ação que pedir permissão.
 order: 3
 icon: bot
 ---
@@ -13,24 +13,27 @@ O chat é uma segunda forma de ver um worktree: em vez do mapa com os terminais,
 
 Em **Settings → System → Layout**, escolha **Chat** em **Worktree view**. Escolher **Canvas** volta ao mapa. Trocar não encerra terminais nem conversas.
 
-É preciso ter o [OpenCode](https://opencode.ai) instalado e logado. Ele é iniciado na sua primeira mensagem, no worktree selecionado.
+Escolha o agente ao lado da caixa de mensagem: [OpenCode](https://opencode.ai) ou [Claude Code](https://code.claude.com). Ele precisa estar instalado e logado, e é iniciado na sua primeira mensagem, no worktree selecionado. A conversa fica com o mesmo agente até você começar uma nova.
 
 ## Usar
 
+- Ao lado do agente fica o seletor de **modelo** e **effort** (quanto ele pensa): o botão sempre mostra o que está em uso. A lista é a que a própria CLI informa, com busca: no OpenCode, escolha o provedor e depois o modelo; no Claude, o modelo e depois a versão. O effort fica embaixo dela. Uma conversa nova começa com a sua última escolha para aquele agente. Dá para trocar entre uma mensagem e outra; a conversa continua.
+- À esquerda do botão de enviar aparece a velocidade da resposta (**tok/s**), estimada pelo texto que chega, sem contar as pausas de ferramentas e permissões.
+- A caixa de mensagem cresce com o que você digita, até um limite; depois disso, rola.
 - **Enter** envia e **Shift+Enter** quebra a linha.
-- Quando o OpenCode pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
+- Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
 - O botão de parar cancela a resposta em andamento.
 - O botão de nova conversa encerra o agente e limpa a tela.
 
-Se as permissões aparecem ou não é decidido pela sua configuração do OpenCode.
+Se as permissões aparecem ou não é decidido pela configuração do próprio agente.
 
 ## O que o Lynx muda
 
-Só no processo do chat, o Lynx desliga os subagents nativos do OpenCode e acrescenta uma instrução para delegar por workers do Lynx. Seus arquivos de configuração não são alterados.
+Só no processo do chat, o Lynx desliga os subagents nativos do agente (no Claude Code, também as perguntas de múltipla escolha) e acrescenta uma instrução para delegar por workers do Lynx. Seus arquivos de configuração não são alterados.
 
 ## Limitações atuais
 
 - A conversa não é salva: fechar o Lynx a apaga.
 - O chat ainda não consegue iniciar workers do Lynx.
-- Não há escolha de modelo na tela, nem hosts SSH, nem outros agentes.
+- Não há hosts SSH nem Codex.

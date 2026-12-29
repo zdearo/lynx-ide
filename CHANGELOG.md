@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.11.0
+
+### pt
+
+Converse com os agentes no centro do workspace
+
+#### Novidades
+
+- Chat com Claude Code, Codex e OpenCode, com conversas salvas, escolha de modelo e effort, modos Plan, Ask e Full, pedidos de permissão, fila de mensagens, menção de arquivos com `@` e anexo de imagens e arquivos.
+- Área de trabalho em abas ao lado da conversa: terminais, arquivos, Changes, Pull request, Notes, Browser e Emulator. ``Ctrl+` `` (``Cmd+` `` no macOS), a tecla de crase, abre o terminal.
+- Home com as sessões de cada projeto, Inbox, busca de sessões e bots fixados.
+
+#### Melhorias
+
+- Janela reorganizada em blocos, com uma faixa no topo e o seletor de workspace nela.
+- O mapa do Team e o antigo painel da direita saíram. Por enquanto não há tela para montar a equipe: quem delega são o chat e os bots.
+- **Atenção:** os agentes agora começam sem pedir permissão (modo YOLO) por padrão. Para voltar a confirmar cada ação, escolha o modo manual nas configurações de agentes.
+
+### en
+
+Talk to your agents at the center of the workspace
+
+#### Added
+
+- Chat with Claude Code, Codex and OpenCode, with saved conversations, model and effort selection, Plan, Ask and Full modes, permission requests, queued messages, `@` file mentions, and image and file attachments.
+- A tabbed work area beside the conversation: terminals, files, Changes, Pull request, Notes, Browser and Emulator. ``Ctrl+` `` (``Cmd+` `` on macOS), the backquote key, opens the terminal.
+- Home with each project's sessions, an Inbox, session search and pinned bots.
+
+#### Improved
+
+- The window is laid out in blocks, with a top strip that holds the workspace switcher.
+- The Team map and the old right panel are gone. For now there is no screen to assemble a team: the chat and bots delegate.
+- **Note:** agents now start without asking for permission (YOLO mode) by default. To confirm each action again, pick manual mode in the agent settings.
+
 ## 0.10.3
 
 ### pt

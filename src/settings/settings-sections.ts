@@ -329,13 +329,6 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   ),
   target(
     "agents",
-    "team",
-    "orchestration-release",
-    text.orchestration.release.label,
-    "close worker terminal",
-  ),
-  target(
-    "agents",
     "limits",
     "usage-visible",
     u.title,
@@ -579,8 +572,6 @@ export function settingValue(
       return a.launchMode[agents.launchMode];
     case "orchestration-enabled":
       return toggle(orchestration.enabled);
-    case "orchestration-release":
-      return toggle(orchestration.releaseFinishedWorkers);
     case "usage-visible":
       return toggle(usage.visible);
     case "usage-show-names":

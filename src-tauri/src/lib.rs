@@ -201,6 +201,7 @@ pub fn run() {
             Arc::clone(&updates).start_schedule(Arc::clone(&config));
             app.manage(updates);
 
+            app.manage(Arc::new(chat::worker_runs::WorkerRuns::default()));
             let chat_events = app.handle().clone();
             app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
                 lynx_home(app.path().home_dir()?),

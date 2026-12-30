@@ -8,7 +8,6 @@ import {
 } from "@/chat/prompt-images";
 import { ChatImage, WorktreeImage } from "@/chat/ChatImage";
 import { mention, mentionAt } from "@/chat/mentions";
-import { ModeSelect } from "@/chat/ModeSelect";
 import { QuestionCard } from "@/chat/QuestionCard";
 import { XIcon } from "@/components/icons/line-icons";
 import {
@@ -20,7 +19,7 @@ import {
 } from "react";
 import {
   ArrowUpIcon,
-  CaretRightIcon,
+  CircleNotchIcon,
   PlusIcon,
   StopIcon,
 } from "@phosphor-icons/react";
@@ -42,16 +41,19 @@ import { copy } from "@/ui-copy";
 import lynxLogo from "../../assets/logo.svg";
 
 import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
-import { PermissionCard, ToolLine } from "./PermissionCard";
+import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { SessionPlace } from "./SessionPlace";
+import { useNow } from "./use-now";
+import { ENTER } from "./Reveal";
+import { Steps } from "./Steps";
+import { WorkersBlock, WorkersRunning } from "./WorkersBlock";
 import {
   chatRows,
   emptyTranscript,
   tokensPerSecond,
   workedFor,
   type ChatRow,
-  type StepItem,
 } from "./chat-transcript";
 
 export function ChatView({ worktree }: { worktree: string }) {
@@ -61,6 +63,10 @@ export function ChatView({ worktree }: { worktree: string }) {
     (state) => state.transcripts[chat] ?? emptyTranscript,
   );
   const empty = items.length === 0;
+  // The workers' block already shows what the report sent to the agent says.
+  const rows = chatRows(items).filter(
+    (row) => !(row.kind === "user" && row.text.startsWith(REPORT_PREFIX)),
+  );
   const log = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
 
@@ -101,9 +107,18 @@ export function ChatView({ worktree }: { worktree: string }) {
         }}
         className={cn("min-h-0 flex-1 overflow-y-auto px-4", empty && "hidden")}
       >
-        <div className="mx-auto grid max-w-3xl grid-cols-1 gap-3 py-3 text-ui">
-          {chatRows(items).map((item, index) => (
-            <Item key={index} item={item} chat={chat} worktree={worktree} />
+        <div className="mx-auto grid max-w-4xl grid-cols-1 gap-3 py-3 text-ui">
+          {rows.map((item, index) => (
+            <div key={index} className={cn("min-w-0 grid grid-cols-1", ENTER)}>
+              {item.kind === "steps" ? (
+                <Steps
+                  steps={item.steps}
+                  live={busy && index === rows.length - 1}
+                />
+              ) : (
+                <Item item={item} chat={chat} worktree={worktree} />
+              )}
+            </div>
           ))}
           {/* The turn line ticks every second, so only this is announced. */}
           <p role="status" className="sr-only">
@@ -111,6 +126,7 @@ export function ChatView({ worktree }: { worktree: string }) {
           </p>
         </div>
       </div>
+      <WorkersRunning chat={chat} />
       {/* One draft field, so what is typed survives picking where to run it. */}
       <Composer
         key={draft ? "draft" : chat}
@@ -152,15 +168,22 @@ function Reply({ text, worktree }: { text: string; worktree: string }) {
     ),
     [worktree],
   );
-  return <ChatMarkdown image={image}>{text}</ChatMarkdown>;
+  return (
+    <ChatMarkdown wideReplies image={image}>
+      {text}
+    </ChatMarkdown>
+  );
 }
+
+/** How `reports.rs` heads what it hands a coordinator. */
+const REPORT_PREFIX = "Relatório do worker ";
 
 function Item({
   item,
   chat,
   worktree,
 }: {
-  item: ChatRow;
+  item: Exclude<ChatRow, { kind: "steps" }>;
   chat: string;
   worktree: string;
 }) {
@@ -196,6 +219,8 @@ function Item({
       return <PermissionCard chat={chat} item={item} />;
     case "question":
       return <QuestionCard chat={chat} item={item} />;
+    case "workers":
+      return <WorkersBlock sessions={item.sessions} />;
     case "error":
       return (
         <p role="alert" className="text-destructive">
@@ -207,6 +232,7 @@ function Item({
   }
 }
 
+/** How long the answer has been at it, and in how many steps. */
 function Turn({
   startedAt,
   endedAt,
@@ -214,86 +240,24 @@ function Turn({
 }: {
   startedAt: number;
   endedAt?: number;
-  steps: StepItem[];
+  steps: number;
 }) {
-  const [open, setOpen] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (endedAt !== undefined) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [endedAt]);
-
+  const now = useNow(endedAt === undefined);
   return (
-    <div className="grid grid-cols-1 gap-2">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 rounded-md text-nested text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <CaretRightIcon
+    <p className="flex items-center gap-1.5 text-nested text-muted-foreground">
+      {endedAt === undefined && (
+        <CircleNotchIcon
           aria-hidden
-          className={cn("size-3 shrink-0", open && "rotate-90")}
+          className="size-3.5 animate-spin text-agent motion-reduce:animate-none"
         />
-        <span>
-          {copy.chat.workedFor(workedFor((endedAt ?? now) - startedAt))}
-        </span>
-        <span aria-hidden>·</span>
-        <span>{copy.chat.steps(steps.length)}</span>
-        <span aria-hidden className="h-px flex-1 bg-hairline" />
-      </button>
-      <ToolImages steps={steps} />
-      {!open && endedAt === undefined && <Live step={steps.at(-1)} />}
-      {open &&
-        steps.map((step, index) =>
-          step.kind === "tool" ? (
-            <ToolLine key={index} tool={step.tool} />
-          ) : (
-            <p
-              key={index}
-              className="text-nested whitespace-pre-wrap text-muted-foreground"
-            >
-              <span className="sr-only">{copy.chat.thought}: </span>
-              {step.text}
-            </p>
-          ),
-        )}
-    </div>
-  );
-}
-
-/** What the tools gave back to look at, in sight with the turn closed. */
-function ToolImages({ steps }: { steps: StepItem[] }) {
-  const shown = steps.flatMap((step) =>
-    step.kind === "tool"
-      ? (step.tool.images ?? []).map((image) => ({ image, tool: step.tool }))
-      : [],
-  );
-  if (shown.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-2">
-      {shown.map(({ image, tool }, index) => (
-        <ChatImage
-          key={index}
-          src={imageUrl(image)}
-          alt={tool.title ?? copy.chat.imageTitle}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** What the agent is doing right now, without opening the turn. */
-function Live({ step }: { step?: StepItem }) {
-  if (step?.kind === "tool") return <ToolLine tool={step.tool} />;
-  const latest = step?.text.trim().split("\n").at(-1);
-  return (
-    <p className="truncate text-nested text-muted-foreground">
-      <span className="animate-pulse motion-reduce:animate-none">
-        {copy.chat.thought}…
-      </span>{" "}
-      {latest}
+      )}
+      {copy.chat.workedFor(workedFor((endedAt ?? now) - startedAt))}
+      {steps > 0 && (
+        <>
+          <span aria-hidden>·</span>
+          {copy.chat.steps(steps)}
+        </>
+      )}
     </p>
   );
 }
@@ -384,6 +348,8 @@ function Composer({
   };
   const submit = () => {
     if (!text.trim() && images.length === 0) return;
+    // Nothing to plan yet.
+    if (text.trim() === "/plan" && images.length === 0) return;
     void useChatStore.getState().send(worktree, text.trim(), images);
     setText("");
     setImages([]);
@@ -392,7 +358,7 @@ function Composer({
   const open = at !== null && found.length > 0;
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pt-1 pb-3">
+    <div className="mx-auto w-full max-w-4xl px-4 pt-1 pb-3">
       {waiting && waiting.length > 0 && (
         <ul
           aria-label={copy.chat.queued}
@@ -526,7 +492,8 @@ function Composer({
             submit();
           }}
         />
-        <div className="flex items-center gap-1">
+        {/* In a narrow column the picks take a second line instead of running out. */}
+        <div className="flex flex-wrap items-center gap-1">
           <TooltipIconButton
             label={copy.chat.attach}
             onClick={() => void attach()}
@@ -556,7 +523,6 @@ function Composer({
             </SelectContent>
           </Select>
           <ModelPicker chat={chat} agent={agent} />
-          <ModeSelect chat={chat} className={QUIET_TRIGGER} />
           <span className="flex-1" />
           <Speed chat={chat} />
           {busy && (

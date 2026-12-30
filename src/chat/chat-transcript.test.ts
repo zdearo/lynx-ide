@@ -5,6 +5,7 @@ import type { ChatEvent } from "@/bindings";
 import {
   applyEvent,
   chatRows,
+  plainLine,
   emptyTranscript,
   restored,
   tokensPerSecond,
@@ -72,27 +73,26 @@ describe("applyEvent", () => {
 });
 
 describe("chatRows", () => {
-  it("puts thoughts and tools under their turn", () => {
+  it("groups the steps taken in a row, where they happened", () => {
     const rows = chatRows([
       { kind: "user", text: "a" },
       { kind: "turn", startedAt: 0 },
       { kind: "thought", text: "hm" },
+      { kind: "tool", tool },
       { kind: "assistant", text: "done" },
       { kind: "tool", tool },
-      { kind: "user", text: "b" },
-      { kind: "turn", startedAt: 1 },
     ]);
     expect(rows.map((row) => row.kind)).toEqual([
       "user",
       "turn",
+      "steps",
       "assistant",
-      "user",
-      "turn",
+      "steps",
     ]);
-    expect(rows[1]).toMatchObject({
+    expect(rows[1]).toMatchObject({ steps: 3 });
+    expect(rows[2]).toMatchObject({
       steps: [{ kind: "thought" }, { kind: "tool" }],
     });
-    expect(rows[4]).toMatchObject({ steps: [] });
   });
 
   it("formats the time worked", () => {
@@ -135,4 +135,25 @@ describe("restored", () => {
     });
     expect(restored("not json").items).toEqual([]);
   });
+});
+
+it("workers started in one answer share a block", () => {
+  const rows = chatRows([
+    { kind: "user", text: "go" },
+    { kind: "turn", startedAt: 0 },
+    { kind: "worker", session: "a" },
+    { kind: "assistant", text: "one more" },
+    { kind: "worker", session: "b" },
+    { kind: "user", text: "again" },
+    { kind: "worker", session: "a" },
+  ]);
+  expect(rows.filter((row) => row.kind === "workers")).toEqual([
+    { kind: "workers", sessions: ["a", "b"] },
+    { kind: "workers", sessions: ["a"] },
+  ]);
+});
+
+it("previews a reply without its markdown", () => {
+  expect(plainLine("\n**Resumo** do `README`\nmais")).toBe("Resumo do README");
+  expect(plainLine("## [Guia](a.md)")).toBe("Guia");
 });

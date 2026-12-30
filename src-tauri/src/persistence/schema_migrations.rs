@@ -507,6 +507,10 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (message_id, ordinal)
      ) WITHOUT ROWID;",
     "ALTER TABLE chats ADD COLUMN mode TEXT;",
+    // A worker's conversation belongs to the chat that started it, and to the team member it was for.
+    "ALTER TABLE chats ADD COLUMN parent TEXT;
+     ALTER TABLE chats ADD COLUMN member TEXT;
+     ALTER TABLE chats ADD COLUMN role TEXT;",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

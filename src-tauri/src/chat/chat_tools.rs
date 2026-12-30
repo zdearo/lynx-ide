@@ -97,6 +97,12 @@ impl ChatTools {
         }
     }
 
+    /// The process of a worker ended: it owns nothing more. Its member stays.
+    pub fn release(&self, session: &str) {
+        self.owners.remove(session);
+        self.hub.unregister(session);
+    }
+
     /// The conversation was deleted: its member goes, unless workers still answer to it.
     pub fn forget(&self, session: &str) {
         self.owners.remove(session);

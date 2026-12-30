@@ -151,8 +151,6 @@ pub struct GitConfig {
 #[serde(rename_all = "camelCase")]
 pub struct OrchestrationConfig {
     pub enabled: bool,
-    /// Close a worker's terminal once it has reported, so the sidebar keeps only live work.
-    pub release_finished_workers: bool,
 }
 
 /// When Lynx sends a system notification, while the window is not in front.
@@ -480,7 +478,6 @@ pub(super) const SETTINGS: &[Setting] = &[
     ),
     text("git.commitMessageInstructions", Some(instructions_rule)),
     flag("orchestration.enabled"),
-    flag("orchestration.releaseFinishedWorkers"),
 ];
 
 const COLOUR_SCHEME_WORDS: &str = "must be one of the colour schemes the settings offer";
@@ -882,7 +879,6 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
         r#""bell\u0007here""#,
     ),
     ("orchestration.enabled", "true", r#""yes""#),
-    ("orchestration.releaseFinishedWorkers", "true", "2"),
 ];
 
 #[cfg(test)]
@@ -1524,17 +1520,15 @@ mod tests {
         assert!(issues.is_empty());
         assert_eq!(config.orchestration, OrchestrationConfig::default());
         assert!(!config.orchestration.enabled);
-        assert!(!config.orchestration.release_finished_workers);
     }
 
     #[test]
     fn reads_the_orchestration_settings() {
         let (config, issues) = parse(json!({
-            "orchestration": { "enabled": true, "releaseFinishedWorkers": true }
+            "orchestration": { "enabled": true }
         }));
         assert!(issues.is_empty());
         assert!(config.orchestration.enabled);
-        assert!(config.orchestration.release_finished_workers);
     }
 
     #[test]

@@ -52,6 +52,7 @@ use crate::workspace::workspace_commands as workspace;
 use crate::workspace::workspace_events::WorktreeCreated;
 
 use crate::chat::chat_commands::{self as chat, ChatReport, ChatSessionEvent};
+use crate::chat::worker_runs::ChatWorkerStarted;
 
 pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
@@ -65,6 +66,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat::chat_pick_attachments,
             chat::chat_clipboard_image,
             chat::chat_cancel,
+            chat::chat_worker_stop,
             chat::chat_close,
             remote::remote_hosts,
             remote::remote_host_save,
@@ -390,6 +392,7 @@ pub fn builder() -> Builder<tauri::Wry> {
         .events(collect_events![
             ChatSessionEvent,
             ChatReport,
+            ChatWorkerStarted,
             TerminalCreated,
             TerminalClosed,
             TerminalExit,

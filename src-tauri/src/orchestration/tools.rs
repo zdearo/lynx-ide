@@ -419,6 +419,7 @@ fn setup(arguments: &Value) -> Result<LaunchSetup, String> {
     Ok(LaunchSetup {
         model: model(arguments)?,
         effort: effort(arguments)?,
+        restore: arguments.get("restore").and_then(Value::as_bool) == Some(true),
     })
 }
 

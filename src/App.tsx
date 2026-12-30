@@ -557,7 +557,7 @@ function WorkspaceFrame({
             }}
             className={`gap-0 p-0 ${
               browsersOpen
-                ? "data-[side=left]:w-[46px] data-[side=left]:sm:max-w-[46px]"
+                ? "data-[side=left]:w-[2.875rem] data-[side=left]:sm:max-w-[2.875rem]"
                 : "data-[side=left]:w-75 data-[side=left]:sm:max-w-75"
             }`}
             showCloseButton={false}

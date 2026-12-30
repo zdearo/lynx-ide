@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 
 /** Every row of the tree is this tall (`h-6`), which is what lets the list draw only a window of them. */
-export const ROW_HEIGHT = 28;
+/** h-7 at the interface scale. */
+export const ROW_HEIGHT = 30;
 /** Rows kept above and below what is visible, so a fast scroll does not show blanks. */
 const OVERSCAN = 10;
 /** Used until the scroll box is measured. */

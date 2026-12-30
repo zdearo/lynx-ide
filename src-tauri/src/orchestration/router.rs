@@ -115,10 +115,7 @@ mod tests {
 
     impl WorkerHost for Nothing {
         fn settings(&self) -> OrchestrationConfig {
-            OrchestrationConfig {
-                enabled: true,
-                ..OrchestrationConfig::default()
-            }
+            OrchestrationConfig { enabled: true }
         }
         fn new_worktree(&self, _from: &str, _name: &str) -> Result<String, String> {
             Err("no worktrees".to_owned())

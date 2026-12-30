@@ -199,6 +199,13 @@ pub trait WorkerHost: Send + Sync + 'static {
     ) -> Result<String, String> {
         Err("One-task worker sessions are unavailable on this host.".into())
     }
+    /// Whether this worker runs inside the caller's conversation instead of a terminal.
+    fn runs_chat_worker(&self, _caller: &str, _worktree: &str, _harness: HarnessId) -> bool {
+        false
+    }
+    fn start_chat_worker(&self, _worker: ChatWorker<'_>) -> Result<String, String> {
+        Err("this host has no chat workers".to_owned())
+    }
     /// Whether the session still runs.
     fn running(&self, session: &str) -> bool;
     /// The agent status of the session, when it reports one.
@@ -440,6 +447,19 @@ pub struct AddedMember {
 pub struct LaunchSetup {
     pub model: Option<String>,
     pub effort: Option<AgentEffort>,
+    /// Takes up the member's earlier worker, with what it already knew.
+    pub restore: bool,
+}
+
+/// A worker that runs as a conversation of the chat that started it, not in a terminal.
+pub struct ChatWorker<'a> {
+    pub caller: &'a str,
+    pub member_id: &'a str,
+    pub role: &'a str,
+    pub worktree: &'a str,
+    pub harness: HarnessId,
+    pub setup: &'a LaunchSetup,
+    pub text: &'a str,
 }
 
 /// Where the reminder of a worker's task stands: typed, the worker started a turn after it, or the task's questions have
@@ -967,32 +987,56 @@ impl Orchestration {
             .host
             .worker_access(caller, &member.id, &execution, false)
             .map_err(OrchestrationError::Host)?;
-        let text = worker_prompt(harness, role.as_deref(), &task);
-        let first = self
-            .host
-            .prepare_prompt(&execution, &text)
-            .map_err(OrchestrationError::Host)?;
-        // A bot does not watch its workers' terminals, so they never stop to ask for permissions.
-        let line = self
-            .host
-            .launch_line(&execution, harness, unattended, setup.effort);
-        // Nobody answers an unattended worker's first-run prompts, so its settings turn them off.
-        let line = match unattended_settings(harness) {
-            Some(settings) if unattended => format!(
-                "{line} --settings {}",
-                quote_for_shell(settings, first.windows)
-            ),
-            _ => line,
-        };
-        let command = agent_command(harness, &line, &first.argument, setup.model.as_deref());
-        let turn = self.capture_turn(member, &execution);
-        let session = if one_task {
-            self.host
-                .start_one_task(caller, &member.id, &execution, &command)
-        } else {
-            self.host.start(&member.id, &execution, &command)
+        let in_chat = !one_task && self.host.runs_chat_worker(caller, &execution, harness);
+        if setup.restore && !in_chat {
+            return Err(OrchestrationError::InvalidText(
+                "only the workers of a chat can be restored; start a new one".into(),
+            ));
         }
-        .map_err(OrchestrationError::Host)?;
+        let (session, turn, first) = if in_chat {
+            let turn = self.capture_turn(member, &execution);
+            let session = self
+                .host
+                .start_chat_worker(ChatWorker {
+                    caller,
+                    member_id: &member.id,
+                    role: &member.role,
+                    worktree: &execution,
+                    harness,
+                    setup: &setup,
+                    text: &chat_worker_prompt(role.as_deref(), &task),
+                })
+                .map_err(OrchestrationError::Host)?;
+            (session, turn, None)
+        } else {
+            let text = worker_prompt(harness, role.as_deref(), &task);
+            let first = self
+                .host
+                .prepare_prompt(&execution, &text)
+                .map_err(OrchestrationError::Host)?;
+            // A bot does not watch its workers' terminals, so they never stop to ask for permissions.
+            let line = self
+                .host
+                .launch_line(&execution, harness, unattended, setup.effort);
+            // Nobody answers an unattended worker's first-run prompts, so its settings turn them off.
+            let line = match unattended_settings(harness) {
+                Some(settings) if unattended => format!(
+                    "{line} --settings {}",
+                    quote_for_shell(settings, first.windows)
+                ),
+                _ => line,
+            };
+            let command = agent_command(harness, &line, &first.argument, setup.model.as_deref());
+            let turn = self.capture_turn(member, &execution);
+            let session = if one_task {
+                self.host
+                    .start_one_task(caller, &member.id, &execution, &command)
+            } else {
+                self.host.start(&member.id, &execution, &command)
+            }
+            .map_err(OrchestrationError::Host)?;
+            (session, turn, Some(first))
+        };
         if let Err(error) = self
             .team
             .start_worker(&member.id, harness, &session, &execution, caller)
@@ -1004,7 +1048,9 @@ impl Orchestration {
         if one_task {
             self.consume_one_task(caller, member, &execution, &session)?;
         }
-        if harness == HarnessId::Opencode {
+        if harness == HarnessId::Opencode
+            && let Some(first) = &first
+        {
             // OpenCode's --prompt only fills its input; Enter is sent once the prompt shows there.
             self.host
                 .submit_when_shown(&session, &first.shown, first.echoed);
@@ -2617,12 +2663,8 @@ impl Orchestration {
             .contains(worker_id)
     }
 
-    /// Closes the workers whose reports the orchestrator has just heard, when Settings say so. The report stays with
-    /// the orchestrator; what the worker printed goes with its terminal.
+    /// Closes the workers whose reports the orchestrator has just heard: a worker lives for one task.
     fn release_reported(&self, messages: &[TeamMessage]) -> Result<(), OrchestrationError> {
-        if !self.host.settings().release_finished_workers {
-            return Ok(());
-        }
         let members = self.team.members()?;
         for message in messages {
             if !matches!(message.kind, MessageKind::Done | MessageKind::Failed)
@@ -2830,6 +2872,14 @@ fn worker_task(member: &TeamMember, continuing: bool) -> String {
     } else {
         member.task.clone()
     }
+}
+
+/// What a chat's worker reads: it needs no tool to report, its last message is the report.
+fn chat_worker_prompt(role: Option<&str>, task: &str) -> String {
+    let role = role.map_or_else(String::new, |prompt| format!("Your role:\n{prompt}\n\n"));
+    sanitize(&format!(
+        "{task}\n\n{role}You are a worker: do only this task, then stop. Your last message is your report to whoever gave it to you: what you did and what you found, in a few lines. If you could not finish, start it with FAILED. Do not call lynx_report."
+    ))
 }
 
 /// What a worker reads: its role's prompt when the role is a preset, its task, and for an agent that reports through

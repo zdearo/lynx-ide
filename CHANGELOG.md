@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.13.1
+
+### pt
+
+Conversas mais rápidas e janelas próprias
+
+#### Melhorias
+
+- Conversas longas abrem rápido e continuam fluidas: a tela mostra os turnos mais recentes e carrega os anteriores conforme você sobe.
+- Cada janela separada tem um layout próprio para o que foi movido para ela.
+- A sessão continua marcada como trabalhando enquanto um worker dela ou um comando em segundo plano do Claude Code ainda roda, e o comando aparece acima da caixa de mensagem.
+
+#### Correções
+
+- Um worker que ganha uma ação ou termina não move mais o que você está lendo.
+
+### en
+
+Faster conversations and windows of their own
+
+#### Improved
+
+- Long conversations open quickly and stay smooth: the latest turns are shown and earlier ones load as you scroll up.
+- Each separate window has a layout of its own for what was moved into it.
+- A session stays marked as working while one of its workers or a Claude Code background command is still running, and the command is listed above the message box.
+
+#### Fixed
+
+- A worker taking a step or finishing no longer moves what you are reading.
+
 ## 0.13.0
 
 ### pt

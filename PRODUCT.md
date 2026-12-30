@@ -20,7 +20,7 @@ Lynx is an Agentic Development Environment: a desktop app that runs many coding 
 
 ## Positioning
 
-Lynx is a terminal-first environment for running and reviewing parallel coding tasks. Each task gets a Git worktree, with agent terminals, status and code review kept together. A native Rust/Tauri backend owns processes and state, and React renders the interface. Fast interactions and low resource use are design goals; performance claims require measurements.
+Lynx is a conversation-first environment for running and reviewing parallel coding tasks with any coding agent. The chat is the main surface, the agent can delegate to Lynx workers, and terminals, files, diff, pull request, browser and emulator sit in the work area beside it. Each task can have its own Git worktree. A native Rust/Tauri backend owns processes and state, and React renders the interface. Fast interactions and low resource use are design goals; performance claims require measurements.
 
 ## Operating Context
 
@@ -31,24 +31,19 @@ Lynx is a terminal-first environment for running and reviewing parallel coding t
 
 ## Capabilities and Constraints
 
-Built so far (backend): register repos, list/create/remove worktrees, PTY terminals with scrollback and typed events, SQLite persistence.
-
-First interface scope: open a repo, list worktrees, create and remove a worktree, open terminals (shell or agent command) per worktree, see basic agent state (working or idle).
-
-Later phases, not part of the minimal interface: diff review and commit/push, quick open and jump palette, GitHub/GitLab/Linear/Jira, embedded browser, orchestration, remote/SSH, mobile.
+Built: chat with Claude Code, Codex and OpenCode over their protocols, with one-task workers; worktrees and terminals; files, diff, commit and pull requests; embedded browser and emulator; bots; remote SSH hosts. Linux and Windows are released; macOS is not.
 
 Constraints:
 
-- Terminals die when the app closes in this phase; a separate PTY daemon is planned for a later phase.
 - Must work on Linux, macOS and Windows; shortcuts use Cmd on macOS and Ctrl elsewhere.
 - Frontend is React with shadcn/ui and Tailwind; the design uses the existing token system in `src/index.css`.
-- The UI language, product name and visual identity are undecided.
+- UI copy is English, kept in `src/ui-copy/`; the guides are Portuguese and English.
 
 ## Brand Commitments
 
-- **Visual direction: a compact, terminal-first workspace.** Keep the chrome dark and neutral, with three distinct zones: the project and worktree tree, terminal tabs and the source-control panel. Use compact type, rounded blocks set apart by the window frame (borders barely visible), status dots and agent glyphs so users can scan many worktrees without distracting from the terminal.
+- **Visual direction: a calm, conversation-first workspace**, taking OpenCode desktop as the reference in layout and proportion. Dark and neutral, rounded blocks set apart by the window frame, no outlines: sessions on the left, the conversation in the centre, the work area on the right. Little text, smooth motion, and agent activity always visible.
 - **Craft bar: fast lists and keyboard-first actions.** Keep lists dense, consistent and responsive. Make frequent actions easy to find and use from the keyboard.
-- **Get the core workflow right first.** Make it quick to find worktrees, switch terminals and see which agents need attention. Defer refinements to default panel visibility, sidebar density and status-bar emphasis until those basics work well.
+- **Get the core workflow right first.** Starting a conversation, following what the agent and its workers are doing and reviewing the result come before new surfaces.
 - **Product name: Lynx**, as the initial name (owner's decision). User data lives in `~/.lynx/`; `LYNX_HOME` overrides it. The technical name of the project (repository, crate, package and bundle identifier) is `lynx-ide`.
 
 ## Evidence on Hand
@@ -58,7 +53,7 @@ Back performance claims with reproducible benchmarks. Do not invent comparisons,
 ## Product Principles
 
 - **Status over chrome.** The central question is "which agent needs me?", so agent state is the most legible thing on screen.
-- **Terminal first.** Terminals are where the work happens; the interface frames them and never competes with them.
+- **Conversation first.** The conversation is where the work is steered; terminals and review tools are one step away, beside it.
 - **Instant and light.** Speed and low weight are the reason to exist. Nothing blocks the interface, and every interaction responds immediately.
 - **Git is the truth.** The app reflects real repository state and never invents its own.
 - **Keyboard-driven.** Frequent actions have shortcuts and a command surface; the mouse is optional.

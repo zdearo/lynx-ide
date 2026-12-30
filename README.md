@@ -1,13 +1,14 @@
 # Lynx
 
-**Lynx** (`lynx-ide`) é um ADE (Agentic Development Environment) desktop: roda vários agentes de código em paralelo (Claude Code, Codex, OpenCode, OMP), cada um isolado no seu próprio `git worktree`, com terminais, estado, diff, PR e browser reunidos num lugar só.
+**Lynx** (`lynx-ide`) é um ADE (Agentic Development Environment) desktop: você conversa com agentes de código (Claude Code, Codex, OpenCode) e roda vários em paralelo, cada um no seu `git worktree` quando precisar, com terminais, estado, diff, PR e browser reunidos num lugar só.
 
-Versão atual: **0.4.0**.
+Versão atual: ver o [CHANGELOG](CHANGELOG.md).
 
 ## O que faz
 
 - **Worktrees como unidade de trabalho**: cada tarefa ganha um worktree com terminais, abas, diff e browser próprios. Projetos organizados em pastas, inclusive pastas vinculadas a um diretório do disco.
-- **Agentes com status**: trabalhando, precisa de você, concluído ou ocioso, detectados por hooks do agente e pela saída do terminal. Notificações do sistema e retomada de sessões encerradas.
+- **Conversa com o agente**: pelo protocolo de cada um, com os passos ao vivo, permissões no chat e `/plan` para só planejar. Workers de uma tarefa aparecem dentro da conversa.
+- **Agentes com status**: trabalhando, precisa de você, concluído ou ocioso, detectados pelos hooks do próprio agente. Notificações do sistema e retomada de sessões encerradas.
 - **Editor e Git**: explorador de arquivos, editor (CodeMirror), diff unificado/lado a lado, stage, commit (com mensagem gerada pelo CLI do agente), push, pull e amend.
 - **Pull requests** via `gh`: criar, ver checks e logs, discussão, merge e limpeza do worktree depois do merge.
 - **Browser embutido** (Chromium/CEF) que os agentes podem controlar por ferramentas `browser_*`.

@@ -39,6 +39,7 @@ export const chatCopy = {
     placeLabel: "Where to run",
     projectLabel: (name: string) => `Project: ${name}`,
     working: "Working…",
+    background: (count: number) => `${count} running in the background`,
     you: "You",
     agent: "Agent",
     thought: "Thinking",

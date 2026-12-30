@@ -1421,13 +1421,17 @@ export type ChatChoice = {
 	mode: ChatMode | null,
 };
 
-export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tool?: never } | {
+export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; tool?: never } | {
 	type: "tool",
-} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; questions?: never; stopReason?: never; text?: never } | 
+} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never } | 
 /**  The agent asks the person to pick before it goes on. */
-({ type: "question"; id: number; questions: Question[] }) & { choices?: never; message?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; questions?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; questions?: never; stopReason?: never; text?: never; tool?: never } | 
+({ type: "question"; id: number; questions: Question[] }) & { choices?: never; message?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+/**  The agent began a turn nobody asked for, as when a background task it left ends. */
+({ type: "turnStarted" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+/**  What the agent has running in the background now, by description; empty when nothing. */
+({ type: "background"; tasks: string[] }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; questions?: never; tasks?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  The agent is gone; the session takes no more commands. */
-({ type: "closed" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; text?: never; tool?: never };
+({ type: "closed" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never };
 
 /**  The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished. */
 export type ChatGptAuthChanged = {

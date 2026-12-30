@@ -101,6 +101,7 @@ function Results({ onPick }: { onPick: () => void }) {
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   const chats = useChatStore((state) => state.chats);
   const transcripts = useChatStore((state) => state.transcripts);
+  const workers = useChatStore((state) => state.workers);
   const agents = useChatStore((state) => state.agents);
   const terminals = useTerminalStore((state) => state.sessions);
   // Read once on opening: ages do not need to tick under the cursor.
@@ -113,6 +114,8 @@ function Results({ onPick }: { onPick: () => void }) {
         transcripts,
         agents,
         terminals,
+        {},
+        workers,
       ).map((row) => ({ ...row, project: repo.name })),
     )
     .sort((a, b) => b.startedAt - a.startedAt);

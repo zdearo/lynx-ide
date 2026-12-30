@@ -52,6 +52,12 @@ pub enum ChatEvent {
         id: u32,
         questions: Vec<Question>,
     },
+    /// The agent began a turn nobody asked for, as when a background task it left ends.
+    TurnStarted,
+    /// What the agent has running in the background now, by description; empty when nothing.
+    Background {
+        tasks: Vec<String>,
+    },
     TurnEnded {
         stop_reason: String,
     },

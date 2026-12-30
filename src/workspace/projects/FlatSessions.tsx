@@ -20,6 +20,7 @@ export function FlatSessions({
 }) {
   const chats = useChatStore((state) => state.chats);
   const transcripts = useChatStore((state) => state.transcripts);
+  const workers = useChatStore((state) => state.workers);
   const agents = useChatStore((state) => state.agents);
   const terminals = useTerminalStore((state) => state.sessions);
   const rows = repos
@@ -30,6 +31,8 @@ export function FlatSessions({
         transcripts,
         agents,
         terminals,
+        {},
+        workers,
       ).map((row) => ({ ...row, project: repo.name })),
     )
     .sort((a, b) => a.startedAt - b.startedAt);

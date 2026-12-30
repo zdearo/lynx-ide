@@ -46,6 +46,7 @@ The conversation starts at 600 px and never goes below 450 px; drag the divider 
 - **+** attaches images and files: an image goes to the agent, and any other file goes into the message as a path. You can also paste an image into the box. Up to 4 images per message (PNG, JPEG, WebP or GIF, up to 5 MB each).
 - A reply shows the images the agent opens or a tool returns, and those it names by a path of the worktree. Click to enlarge. Images from the internet are not loaded.
 - A conversation that finished or needs you is marked in the sidebar and the Inbox, and notifies you when the window is in the background.
+- A session stays marked as working while one of its workers or, with Claude Code, a background command is still running. Background commands are listed above the message box, and the agent answers by itself when they end.
 - When the agent asks for permission, the request shows in the conversation, with what an edit removes and adds.
 - Each answer starts with a **Worked for** line, with the time and the number of steps. Thoughts and tools taken in a row share a one-line block, between the agent's replies, showing the step in course; click it to see them all.
 - The stop button cancels the answer in progress.

@@ -11,6 +11,7 @@ export function useSessions(worktrees: WorktreeInfo[]) {
   const agents = useChatStore((state) => state.agents);
   const terminals = useTerminalStore((state) => state.sessions);
   const unseen = useChatStore((state) => state.unseen);
+  const workers = useChatStore((state) => state.workers);
   return projectSessions(
     worktrees,
     chats,
@@ -18,5 +19,6 @@ export function useSessions(worktrees: WorktreeInfo[]) {
     agents,
     terminals,
     unseen,
+    workers,
   );
 }

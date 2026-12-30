@@ -324,6 +324,21 @@ impl Shared {
                     }
                 });
             }
+            Some("system") => match message["subtype"].as_str() {
+                Some("background_tasks_changed") => sink(ChatEvent::Background {
+                    tasks: message["tasks"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|task| task["description"].as_str().unwrap_or_default().to_owned())
+                        .collect(),
+                }),
+                // A turn of its own: no prompt had marked the session busy.
+                Some("init") if !self.busy.swap(true, Ordering::SeqCst) => {
+                    sink(ChatEvent::TurnStarted);
+                }
+                _ => {}
+            },
             _ => events_of(message).into_iter().for_each(|event| sink(event)),
         }
     }
@@ -547,6 +562,37 @@ mod tests {
                 stop_reason: "end_turn".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn says_what_runs_in_the_background_and_when_it_wakes_by_itself() {
+        let fake = r#"
+            read -r init
+            echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+            read -r prompt
+            echo '{"type":"system","subtype":"init"}'
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"bun dev"}]}'
+            echo '{"type":"result"}'
+            echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
+            echo '{"type":"system","subtype":"init"}'
+            read -r rest
+        "#;
+        let (sent, events) = mpsc::channel();
+        let mut command = Command::new("sh");
+        command.args(["-c", fake]);
+        let session = ClaudeSession::start(command, PathBuf::from("/"), move |event| {
+            let _ = sent.send(event);
+        })
+        .unwrap();
+        session.prompt("go".to_owned()).unwrap();
+        let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+        let tasks = |names: &[&str]| ChatEvent::Background {
+            tasks: names.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        assert_eq!(next(), tasks(&["bun dev"]));
+        assert!(matches!(next(), ChatEvent::TurnEnded { .. }));
+        assert_eq!(next(), tasks(&[]));
+        assert_eq!(next(), ChatEvent::TurnStarted);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import type { ChatEvent } from "@/bindings";
 
 import {
   applyEvent,
+  chatActivity,
   chatRows,
   plainLine,
   emptyTranscript,
@@ -191,5 +192,31 @@ describe("changed files", () => {
     expect(first?.kind === "changes" && first.files).toMatchObject([
       { path: "a.ts", edits: [{}, {}] },
     ]);
+  });
+});
+
+describe("background work", () => {
+  it("counts workers and background tasks as the conversation working", () => {
+    const busy = { items: [], busy: true };
+    const idle = applyEvent(
+      { items: [], busy: false },
+      { type: "background", tasks: ["bun dev"] },
+    );
+    const workers = { w: { parent: "c" } };
+    expect(chatActivity("c", { c: idle }, {})).toBe("working");
+    expect(chatActivity("c", { w: busy }, workers)).toBe("working");
+    expect(chatActivity("other", { w: busy }, workers)).toBeNull();
+  });
+
+  it("opens a turn the agent began by itself", () => {
+    const state = applyEvent(
+      { items: [], busy: false },
+      { type: "turnStarted" },
+      5,
+    );
+    expect(state).toEqual({
+      items: [{ kind: "turn", startedAt: 5 }],
+      busy: true,
+    });
   });
 });

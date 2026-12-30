@@ -30,6 +30,7 @@ import {
   sortRepos,
 } from "@/workspace/projects/project-filter";
 import { useChatStore } from "@/chat/chat-store";
+import { chatActivity } from "@/chat/chat-transcript";
 import { FlatSessions } from "@/workspace/projects/FlatSessions";
 import {
   NewSessionAction,
@@ -109,6 +110,7 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
   const sessions = useTerminalStore((state) => state.sessions);
   const chats = useChatStore((state) => state.chats);
   const transcripts = useChatStore((state) => state.transcripts);
+  const workers = useChatStore((state) => state.workers);
   const filter = useProjectFilterStore((state) => state.filter);
   const shown = useMemo(
     () =>
@@ -123,18 +125,12 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
                 sessions,
                 // A conversation at work counts as much as a running terminal.
                 chats
-                  .filter(
-                    (chat) =>
-                      transcripts[chat.id]?.busy ||
-                      transcripts[chat.id]?.items.some(
-                        (item) => item.kind === "permission",
-                      ),
-                  )
+                  .filter((chat) => chatActivity(chat.id, transcripts, workers))
                   .map((chat) => chat.worktree),
               ),
             )
           : active.nodes,
-    [active, visibleWorktrees, sessions, filter, chats, transcripts],
+    [active, visibleWorktrees, sessions, filter, chats, transcripts, workers],
   );
   const group = useSidebarViewStore((state) => state.group);
   const sort = useSidebarViewStore((state) => state.sort);

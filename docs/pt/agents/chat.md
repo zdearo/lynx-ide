@@ -47,6 +47,7 @@ A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisóri
 - O **+** anexa imagens e arquivos: a imagem vai para o agente, e um outro arquivo entra como caminho na mensagem. Também dá para colar uma imagem na caixa. São até 4 imagens por mensagem (PNG, JPEG, WebP ou GIF, até 5 MB cada).
 - A resposta mostra as imagens que o agente abre ou que uma ferramenta devolve, e as que ele cita por um caminho do worktree. Clique para ampliar. Imagens da internet não são carregadas.
 - Uma conversa que terminou ou precisa de você aparece marcada na barra lateral e no Inbox, e avisa pelo sistema com a janela em segundo plano.
+- A sessão continua marcada como trabalhando enquanto um worker dela ou, no Claude Code, um comando em segundo plano ainda roda. Os comandos em segundo plano aparecem acima da caixa de mensagem, e o agente responde sozinho quando eles terminam.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Pensamentos e ferramentas em sequência ficam num bloco de uma linha, entre as falas do agente, que mostra o passo do momento; clique nele para ver todos.
 - O botão de parar cancela a resposta em andamento.
 - **New session** abre outra conversa; a anterior continua na lista.

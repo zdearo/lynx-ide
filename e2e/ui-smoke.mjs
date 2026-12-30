@@ -199,8 +199,10 @@ async function runSession(query, width, height, run, contextOptions = {}) {
   await context.close();
 }
 const queuedSessions = [];
+// E2E_ONLY=<regex> runs only the sessions whose query or body matches it.
+const ONLY = process.env.E2E_ONLY ? new RegExp(process.env.E2E_ONLY) : null;
 const session = (...args) => {
-  queuedSessions.push(args);
+  if (!ONLY || ONLY.test(`${args[0]}\n${args[3]}`)) queuedSessions.push(args);
 };
 const runQueuedSessions = async () => {
   const outcomes = queuedSessions.map(() => []);
@@ -238,33 +240,22 @@ const switchWorkspace = async (p, name) => {
     .getByRole("button", { name: `Switch workspace: ${name}`, exact: true })
     .waitFor();
 };
-const tabs = (page) => page.getByRole("tab").count();
-// The Claude terminal is the team card of the loose agent, named "Claude Code" (its provider is on other cards too).
-const claudeCard = (p) =>
-  p
-    .locator("[data-team-id]")
-    .filter({ hasText: /^\s*Claude Code/ })
-    .first();
+// The Claude session of feat/auth: its terminal opens in the work area, beside the conversation.
+const claudeCard = (p) => p.locator("#work-area");
 const openClaudeTerminal = async (p) => {
-  const card = claudeCard(p);
-  // A node the camera has moved past can sit under the side panel: fit the map first, so the card is on the screen.
-  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-  await settle(p, 300);
-  if ((await card.locator(".xterm").count()) === 0)
-    await card
-      .getByRole("button", { name: "Open terminal", exact: true })
-      .click();
-  await card.locator(".xterm").waitFor({ timeout: 8000 });
+  await p
+    .locator("[data-nav-item]")
+    .filter({ hasText: /claude.*feat\/auth/ })
+    .click();
+  await claudeCard(p)
+    .locator(".xterm:visible")
+    .first()
+    .waitFor({ timeout: 8000 });
 };
-const claudeTerminals = (p) =>
-  p
-    .locator("[data-team-id]")
-    .filter({ hasText: /^\s*Claude Code/ })
-    .locator(".xterm")
-    .count();
-// Ctrl+Shift+W is the close that asks first when confirmation is on, so the card closes through it.
+const claudeTerminals = (p) => p.getByRole("tab", { name: /^claude/ }).count();
+// Ctrl+Shift+W is the close that asks first when confirmation is on, so the tab closes through it.
 const closeClaudeTerminal = async (p) => {
-  await claudeCard(p).click();
+  await p.getByRole("tab", { name: /^claude/ }).click();
   await p.keyboard.press("Control+Shift+W");
 };
 // A section of the side panel, opened from its list. The panel opens first, and a section already shown is left.
@@ -339,35 +330,20 @@ const selectTerminalScreen = async (p) => {
   await p.mouse.up();
   await settle(p, 200);
 };
-const readTerminal = async (p) => {
-  await p.evaluate(() => {
-    window.__copied = [];
-    navigator.clipboard.writeText = async (text) => {
-      window.__copied.push(text);
-    };
-  });
-  await setTerminalSwitch(p, "terminal-copy-on-select", true);
-  await selectTerminalScreen(p);
-  const text = await p.evaluate(() => window.__copied.at(-1) ?? "");
-  await setTerminalSwitch(p, "terminal-copy-on-select", false);
-  // Later checks read the real clipboard, so the stub must not outlive this read.
-  await p.evaluate(() => delete navigator.clipboard.writeText);
-  return text;
-};
 
 await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await openClaudeTerminal(p);
   check(
-    "selecting a worktree shows its team",
-    (await p.locator("[data-team-id]").count()) >= 1,
+    "selecting a session shows its terminal in the work area",
+    (await p.locator("#work-area .xterm").count()) >= 1,
   );
 
-  const nodeCount = () => p.locator("[data-team-id]").count();
+  const nodeCount = () => p.locator("[data-nav-item]").count();
   const beforeShell = await nodeCount();
   await p.keyboard.press("Control+Shift+T");
   await settle(p, 300);
   check(
-    "Ctrl+Shift+T adds a shell node to the team",
+    "Ctrl+Shift+T adds a shell session",
     (await nodeCount()) === beforeShell + 1,
     `${beforeShell} -> ${await nodeCount()}`,
   );
@@ -409,31 +385,36 @@ await session("?mock=full", 1200, 760, async (p) => {
     (await p.getByText("Creating feature/payments…").count()) === 1,
   );
   // The worktree appears once Git has made it, which takes a moment under load.
-  const created = p.getByRole("button", { name: /^feature\/payments/ });
-  await created.waitFor({ timeout: 5000 });
+  await p.waitForFunction(async () => {
+    const { useWorkspaceStore } =
+      await import("/src/workspace/workspace-store.ts");
+    return useWorkspaceStore
+      .getState()
+      .selectedWorktreePath?.endsWith("payments");
+  });
+  const openWorktrees = async () => {
+    await p.getByRole("button", { name: "Actions for lynx-ide" }).click();
+    await p.getByRole("menuitem", { name: "Worktrees", exact: true }).click();
+  };
+  const listed = (name) => p.getByRole("menuitem", { name });
+  await openWorktrees();
   check(
     "created worktree appears and becomes selected",
-    (await created.count()) === 1 &&
-      (await created.getAttribute("aria-current")) === "true",
+    (await listed(/^feature\/payments/).count()) === 1,
   );
 
-  await p.getByRole("button", { name: /^fix\/pty/ }).hover();
-  await p.getByRole("button", { name: /^fix\/pty/ }).click({ button: "right" });
-  await settle(p, 300);
-  check(
-    "right-clicking a worktree opens its actions menu",
-    (await p.getByRole("menuitem", { name: /Remove worktree/ }).count()) === 1,
-  );
-  await p.keyboard.press("Escape");
-  await settle(p, 200);
-  await p.getByRole("button", { name: "Actions for fix/pty" }).click();
+  await listed(/^fix\/pty/).click();
   await p.getByRole("menuitem", { name: /Remove worktree/ }).click();
   await p.getByRole("button", { name: "Remove", exact: true }).click();
   await settle(p, 400);
+  await openWorktrees();
   check(
-    "removed worktree disappears from the sidebar",
-    (await p.getByRole("button", { name: /^fix\/pty/ }).count()) === 0,
+    "removed worktree disappears from the project's worktrees",
+    (await listed(/^fix\/pty/).count()) === 0,
   );
+  await p.keyboard.press("Escape");
+  await p.keyboard.press("Escape");
+  await settle(p, 200);
 
   await p.keyboard.press("Control+Shift+N");
   await p.locator("#worktree-name").fill("bad name");
@@ -461,7 +442,6 @@ await session("?mock=full", 1200, 760, async (p) => {
 });
 
 await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await openClaudeTerminal(p);
   await settle(p, 800);
 
@@ -547,16 +527,10 @@ await session("?mock=full", 1200, 760, async (p) => {
     JSON.stringify(fonts),
   );
 
-  // The shell is a node of the team now: fit the map, and open the shell node's terminal.
-  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-  const shellNode = p
-    .locator("[data-team-id]")
-    .filter({ hasText: /^\s*Shell/ })
-    .first();
-  if ((await shellNode.locator(".xterm").count()) === 0)
-    await shellNode
-      .getByRole("button", { name: "Open terminal", exact: true })
-      .click();
+  await p
+    .locator("[data-nav-item]")
+    .filter({ hasText: /zsh.*feat\/auth/ })
+    .click();
   await p.waitForTimeout(1200);
   const symbols = await p.evaluate(() =>
     [...document.fonts].some(
@@ -721,7 +695,7 @@ const termFont = (p) =>
 
 // Launch arguments are offered once an agent is on, and the launch mode applies to every agent.
 await session("?mock=full", 1200, 900, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
+  await openClaudeTerminal(p);
   await settle(p, 600);
   await p.keyboard.press("Control+,");
   await settle(p, 300);
@@ -778,36 +752,31 @@ await session("?mock=full", 1200, 900, async (p) => {
 
   await p.keyboard.press("Escape");
   await settle(p, 300);
-  // New terminal starts a shell node with the app's terminal text size.
-  // The settings dialog can still be open after the agent check: the team bar is behind it until it closes.
+  // A new terminal starts with the app's terminal text size.
+  // The settings dialog can still be open after the agent check: the top bar is behind it until it closes.
   if (
     (await p.getByRole("button", { name: "Back to workspace" }).count()) === 1
   )
     await p.getByRole("button", { name: "Back to workspace" }).click();
   await settle(p, 300);
-  await p.getByRole("button", { name: "New terminal", exact: true }).click();
+  await p.keyboard.press("Control+Shift+T");
   await settle(p, 600);
-  // The new shell node is the one with its terminal open. Older shell nodes may still be closed.
-  const shellCard = p
-    .locator("[data-team-id]")
-    .filter({ hasText: /^\s*Shell/ })
-    .filter({ has: p.locator(".xterm") })
-    .first();
+  const shellCard = p.locator("#work-area");
   check(
-    "New terminal opens a shell node with its terminal on the card",
-    (await shellCard.locator(".xterm").count()) === 1,
+    "a new terminal opens in the work area",
+    (await shellCard.locator(".xterm:visible").count()) === 1,
   );
   const shellFontSize = await shellCard
-    .locator(".xterm")
-    .evaluate((el) => getComputedStyle(el).fontSize);
+    .locator("[data-terminal-font-size]:visible")
+    .getAttribute("data-terminal-font-size");
   check(
     "the new shell terminal uses the app's text size",
-    shellFontSize === "13px",
+    shellFontSize === "13",
     shellFontSize,
   );
   await openClaudeTerminal(p);
   check(
-    "the Claude node opens its terminal on its card",
+    "the Claude session opens its terminal",
     (await claudeTerminals(p)) >= 1,
   );
 });
@@ -891,9 +860,6 @@ await session("?mock=full", 1200, 760, async (p) => {
 });
 
 await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 600);
-  // The terminal settings are read from an open terminal: open the Claude node's first.
   await openClaudeTerminal(p);
   await p.keyboard.press("Control+,");
   await settle(p, 400);
@@ -1278,7 +1244,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   );
   check("Capture detects short composer and frame delays", true);
   await composer.fill("");
-  await nav.getByRole("button", { name: "Home", exact: true }).click();
+  await nav.getByRole("button", { name: /^Home/ }).click();
   const captureBox = await footerCapture.boundingBox();
   check(
     "Performance capture stays at the right end of the app footer",
@@ -1358,7 +1324,6 @@ await session("?mock=full", 1200, 760, async (p) => {
       window.__copied.push(text);
     };
   });
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await openClaudeTerminal(p);
   await settle(p, 500);
 
@@ -1433,7 +1398,7 @@ await session("?mock=full", 1200, 760, async (p) => {
   await settle(p, 500);
   check(
     "with close on exit, the tabs of programs that ended are closed",
-    (await p.locator("[data-team-id] .xterm").count()) === 0,
+    (await p.locator("#work-area .xterm").count()) === 0,
   );
 });
 
@@ -1464,59 +1429,32 @@ await session(
   1400,
   800,
   async (p) => {
-    await p.getByRole("button", { name: /^feat\/auth/ }).click();
+    await openClaudeTerminal(p);
     await settle(p, 500);
-    const panel = p.getByRole("complementary", { name: "Side panel" });
+    const panel = p.getByRole("complementary", { name: "Files" });
     const tree = p.getByRole("tree", {
       name: "Files in the selected worktree",
     });
     const item = (name) => p.getByRole("treeitem", { name });
 
-    check(
-      "the side panel starts closed",
-      await panel.evaluate((el) => el.inert),
-    );
-    // The terminal opens its own details. The Files shortcut still selects Files from that state.
-    await openClaudeTerminal(p);
     await p.keyboard.press("Control+Shift+E");
     await settle(p, 500);
     check(
-      "the shortcut docks the side panel with the Files tab selected",
-      (await panel.evaluate((el) => !el.inert)) &&
-        (await panel
-          .getByRole("heading", { name: "Files", exact: true })
-          .count()) === 1,
+      "the shortcut shows Files in the work area",
+      (await panel.count()) === 1,
     );
     check(
-      "the toggle button reports the panel as open",
+      "the toggle button reports the work area as open",
       (await p
-        .getByRole("button", { name: "Toggle context panel" })
+        .getByRole("button", { name: "Work area", exact: true })
         .getAttribute("aria-expanded")) === "true",
     );
+    const panelAction = async (name) => {
+      await panel.getByRole("button", { name: "More actions" }).click();
+      await p.getByRole("menuitem", { name }).click();
+    };
     await item(/^README\.md(,|$)/).waitFor();
-    const header = panel.locator("header");
-    const refresh = header.getByRole("button", {
-      name: "Refresh",
-      exact: true,
-    });
-    const collapseAll = header.getByRole("button", { name: "Collapse all" });
-    const close = header.getByRole("button", { name: "Close context panel" });
-    const [refreshBox, collapseBox, closeBox] = await Promise.all([
-      refresh.boundingBox(),
-      collapseAll.boundingBox(),
-      close.boundingBox(),
-    ]);
-    check(
-      "Files keeps Refresh and Collapse all next to Close in its header",
-      refreshBox &&
-        collapseBox &&
-        closeBox &&
-        refreshBox.x < collapseBox.x &&
-        collapseBox.x < closeBox.x &&
-        Math.abs(refreshBox.y - closeBox.y) < 1 &&
-        Math.abs(collapseBox.y - closeBox.y) < 1,
-    );
-    await refresh.click();
+    await panelAction("Refresh");
     await settle(p, 300);
     check(
       "the tree lists the worktree's files",
@@ -1566,10 +1504,10 @@ await session(
           .last()
           .innerText()) === "M",
     );
-    await collapseAll.click();
+    await panelAction("Collapse all");
     await settle(p, 200);
     check(
-      "Collapse all in the header closes the folder",
+      "Collapse all closes the folder",
       (await item(/^App\.tsx(,|$)/).count()) === 0,
     );
 
@@ -1578,24 +1516,7 @@ await session(
       (await item(/^node_modules/).count()) === 0,
     );
     const visibility = panel.getByRole("button", { name: "File visibility" });
-    const projectsSearch = p.locator("[data-project-search]");
     const filesSearch = panel.getByRole("searchbox");
-    const styleOf = (locator) =>
-      locator.evaluate((el) => {
-        const css = getComputedStyle(el);
-        return [
-          css.backgroundColor,
-          css.height,
-          css.borderColor,
-          css.borderRadius,
-          css.paddingLeft,
-        ];
-      });
-    check(
-      "Files shares Projects' single search input surface",
-      JSON.stringify(await styleOf(filesSearch)) ===
-        JSON.stringify(await styleOf(projectsSearch)),
-    );
     await visibility.click();
     const showIgnored = p.getByRole("menuitemcheckbox", {
       name: "Show Git-ignored",
@@ -1735,10 +1656,7 @@ await session(
         target,
       ),
     );
-    check(
-      "using the terminal keeps the Files panel open",
-      await tree.isVisible(),
-    );
+    check("sending a path keeps the Files tree open", await tree.isVisible());
 
     await item(/^README\.md(,|$)/).focus();
     await p.keyboard.press("End");
@@ -1815,7 +1733,7 @@ await session(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
     check(
-      "no horizontal overflow with the panel docked",
+      "no horizontal overflow with Files open",
       overflow <= 0,
       String(overflow),
     );
@@ -1835,14 +1753,6 @@ await session(
       "axe: no WCAG A/AA violations in the files panel",
       axeFiles.length === 0,
       axeFiles.join(" || "),
-    );
-
-    await p.keyboard.press("Control+Shift+E");
-    await settle(p, 300);
-    // The panel stays mounted and goes inert when it closes; the shortcut is what closes it.
-    check(
-      "the shortcut closes the panel again",
-      (await panel.evaluate((el) => el.inert)) === true,
     );
   },
   { permissions: ["clipboard-read", "clipboard-write"] },
@@ -2371,7 +2281,6 @@ await session("?mock=full", 1000, 700, async (p) => {
 });
 
 await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await openClaudeTerminal(p);
   await settle(p, 500);
   // Other sessions stay mounted under the visible one: a click must still reach the visible terminal.
@@ -2442,19 +2351,22 @@ const fillsBox = (gaps) =>
   gaps.every(
     ([width, height]) => width >= 0 && width < 24 && height >= 0 && height < 24,
   );
+// A terminal is fitted only once its snapshot lands, which takes a moment under load.
+const waitForFill = async (p) => {
+  for (let i = 0; i < 50 && !fillsBox(await shownGaps(p)); i++)
+    await settle(p, 100);
+};
 await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 500);
   await openClaudeTerminal(p);
-  // The card grows to its size by a scale; its layout, and so the terminal's screen, is final from the start.
-  await settle(p, 900);
+  await waitForFill(p);
   check(
     "a shown tab's screen fills its box, width and height",
     fillsBox(await shownGaps(p)),
     JSON.stringify(await shownGaps(p)),
   );
-  await p.getByRole("button", { name: "New terminal", exact: true }).click();
+  await p.keyboard.press("Control+Shift+T");
   await settle(p, 1500);
+  await waitForFill(p);
   check(
     "a new tab's screen fills its box",
     fillsBox(await shownGaps(p)),
@@ -2462,6 +2374,7 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
   await openClaudeTerminal(p);
   await settle(p, 700);
+  await waitForFill(p);
   check(
     "going back to a terminal, its screen still fills its box",
     fillsBox(await shownGaps(p)),
@@ -2568,79 +2481,25 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
 });
 
-// Coming back to a worktree puts its open terminals in place before the first frame, each the element it was: none is
-// built again, and none waits its turn in a frame of its own.
-await session("?mock=full&perf=team5", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 800);
-  await openClaudeTerminal(p);
-  await p
-    .locator('[data-team-id="builder"]')
-    .getByRole("button", { name: "Open terminal", exact: true })
-    .click();
-  await settle(p, 4000);
-  await p.evaluate(() => {
-    window.__returnIds = new WeakMap();
-    let count = 0;
-    for (const x of document.querySelectorAll(".xterm"))
-      window.__returnIds.set(x, ++count);
-    window.__openCount = count;
-    // The cards of the map: a map built again would bring new ones.
-    window.__cardIds = new WeakSet(document.querySelectorAll("[data-team-id]"));
-    window.__cardCount = window.__cardIds
-      ? document.querySelectorAll("[data-team-id]").length
-      : 0;
-  });
-  await p.getByRole("button", { name: /^fix\/pty/ }).click();
-  await settle(p, 1500);
-  const first = await p.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const button = [...document.querySelectorAll("div.group\\/row")]
-          .find((row) => row.textContent.includes("feat/auth"))
-          ?.querySelector("button");
-        button?.click();
-        requestAnimationFrame(() => {
-          const terminals = [...document.querySelectorAll(".xterm")];
-          const cards = [...document.querySelectorAll("[data-team-id]")];
-          resolve({
-            open: window.__openCount,
-            inDom: terminals.length,
-            same: terminals.filter((x) => window.__returnIds.has(x)).length,
-            cards: cards.length,
-            sameCards: cards.filter((x) => window.__cardIds.has(x)).length,
-            before: window.__cardCount,
-          });
-        });
-      }),
-  );
-  check(
-    "coming back, every open terminal is in place at the first frame, as the same element",
-    first.open > 0 && first.inDom === first.open && first.same === first.open,
-    JSON.stringify(first),
-  );
-  check(
-    "coming back keeps the map: its cards are the same elements, none is built again",
-    // A node the team got after the snapshot is new, not rebuilt: the cards read before must all be the same.
-    first.cards > 0 && first.before > 0 && first.sameCards === first.before,
-    JSON.stringify(first),
-  );
-});
-
 // A window resize sends the size of the terminal on the screen; the others keep theirs until they are shown again.
 await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
   await openClaudeTerminal(p);
   await settle(p, 500);
-  const before = await p.evaluate(() => window.__lynxMock.resizes());
+  await p.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__resized = new Set();
+    window.__TAURI_INTERNALS__.invoke = (command, args, ...rest) => {
+      if (command === "resize_terminal") window.__resized.add(args.id);
+      return invoke(command, args, ...rest);
+    };
+  });
   await p.setViewportSize({ width: 1100, height: 700 });
   await settle(p, 700);
-  const sent = (await p.evaluate(() => window.__lynxMock.resizes())) - before;
+  const resized = await p.evaluate(() => [...window.__resized]);
   check(
     "a window resize sends a size for the shown terminal only, not for the others",
-    sent <= 1,
-    String(sent),
+    resized.length === 1,
+    JSON.stringify(resized),
   );
 });
 
@@ -2649,7 +2508,6 @@ await session(
   1200,
   760,
   async (p) => {
-    await p.getByRole("button", { name: /^feat\/auth/ }).click();
     await openClaudeTerminal(p);
     await settle(p, 600);
     const renderer = () =>
@@ -2716,38 +2574,6 @@ await session("?mock=empty", 1400, 700, async (p) => {
   check(
     "without a worktree the panel says what to do",
     (await p.getByText("Select a worktree to browse its files.").count()) === 1,
-  );
-});
-
-await session("?mock=full", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 500);
-  // Team is the only surface: each terminal is its node's, and Ctrl+Shift+W closes the selected node's.
-  await openClaudeTerminal(p);
-  check(
-    "opening the Claude node shows its terminal on the card",
-    (await claudeTerminals(p)) === 1,
-  );
-  await claudeCard(p).click();
-  await settle(p, 200);
-  await p.keyboard.press("Control+Shift+W");
-  await settle(p, 300);
-  if ((await p.getByRole("alertdialog").count()) === 1)
-    await p
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .click();
-  await settle(p, 400);
-  // A loose agent has no task to keep, so its session's end takes its node away, as closing its tab used to.
-  check(
-    "Ctrl+Shift+W closes the selected node's terminal, and its loose node with it",
-    (await claudeTerminals(p)) === 0 && (await claudeCard(p).count()) === 0,
-  );
-  const nodesAfter = await p.locator("[data-team-id]").count();
-  await p.keyboard.press("Control+Shift+W");
-  await settle(p, 200);
-  check(
-    "Ctrl+Shift+W with no open terminal selected changes nothing",
-    (await p.locator("[data-team-id]").count()) === nodesAfter,
   );
 });
 
@@ -7737,1791 +7563,9 @@ await session("?mock=full", 1360, 600, async (p) => {
   check("a completed item opens its own worker report", true);
 });
 
-// The team is a prototype of a coordinator's run, so only the mock offers it. The map draws the team's cards on a
-// canvas, a member's panel opens over it, and a member's terminal opens in its own card in terminal mode.
-const teamNodes = (p) =>
-  p.locator('[aria-label="Team map"]:not([inert]) [data-team-id]').count();
-// The canvas draws its lines itself, so their count is kept on the canvas for the tests.
-const teamEdges = async (p) =>
-  Number(
-    await p
-      .locator("[data-terminal-worktree]:not([inert]) [data-team-lines]")
-      .getAttribute("data-team-lines"),
-  );
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
 const worktreeRow = (p, worktree) =>
   p.getByRole("button", { name: worktree }).first();
-
-// A Team member is picked by identity first. Role and task are not prerequisites.
-await session("?mock=github-accounts", 1210, 750, async (p) => {
-  const picker = p.getByRole("dialog", { name: "Add a member" });
-  const add = p
-    .getByRole("group", { name: "Team actions" })
-    .getByRole("button", { name: "Add member", exact: true });
-  const confirm = picker.getByRole("button", { name: "Add to Team" });
-  const openCode = picker.getByRole("button", { name: /^OpenCode/ });
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor();
-  await settle(p, 600);
-  const count = await teamNodes(p);
-  await add.click();
-  await picker.getByRole("button", { name: /^Codex/ }).waitFor();
-  check(
-    "Agents comes first, with the local host's availability and no role form",
-    (await picker
-      .getByRole("tab", { name: "Agents", selected: true })
-      .isVisible()) &&
-      (await openCode.isDisabled()) &&
-      (await confirm.isDisabled()) &&
-      (await picker.getByRole("textbox").count()) === 0,
-  );
-  await picker.getByRole("button", { name: /^Claude/ }).click();
-  await picker
-    .getByRole("switch", { name: "Configure a role before starting" })
-    .click();
-  await confirm.click();
-  const settings = p.getByRole("dialog", { name: "Agent settings" });
-  await settings.getByLabel("Name", { exact: true }).fill("Code review");
-  await settings.getByRole("radio", { name: "Create a role" }).click();
-  await settings.getByLabel("Role name", { exact: true }).fill("Review");
-  check(
-    "roles create under a readable name and scope, with no ID or trailing hints",
-    (await settings.getByLabel("Role ID").count()) === 0 &&
-      (await settings
-        .getByRole("radio", { name: "This project", checked: true })
-        .isVisible()) &&
-      (await settings
-        .getByText("Link notes on the canvas", { exact: false })
-        .count()) === 0 &&
-      (await settings
-        .getByText("Optional, reusable", { exact: false })
-        .count()) === 0,
-  );
-  await settings.getByLabel("Role instructions").fill("Only review the diff.");
-  await settings.getByRole("button", { name: "Save and start" }).click();
-  const renamed = p
-    .locator("[data-team-id]")
-    .filter({ hasText: "Code review" });
-  await renamed.waitFor();
-  await settle(p, 500);
-  await renamed.click({ button: "right" });
-  await p.getByRole("menuitem", { name: "Agent settings" }).click();
-  check(
-    "the named agent keeps its approved project role profile",
-    (await settings.getByLabel("Role instructions").inputValue()) ===
-      "Only review the diff.",
-  );
-  await settings.getByRole("button", { name: "Cancel" }).click();
-  await add.click();
-  await picker.getByRole("button", { name: /^Claude/ }).click();
-  await picker
-    .getByRole("switch", { name: "Configure a role before starting" })
-    .click();
-  await confirm.click();
-  const roleChoices = settings.getByRole("radiogroup", {
-    name: "Startup role",
-  });
-  await roleChoices.getByRole("radio", { name: "No role" }).click();
-  await p.keyboard.press("ArrowDown", { delay: 100 });
-  await roleChoices
-    .getByRole("radio", { name: "Review", checked: true })
-    .waitFor();
-  check(
-    "a second node in the same worktree can reuse the role with keyboard navigation",
-    (await settings.getByLabel("Role instructions").inputValue()) ===
-      "Only review the diff.",
-  );
-  await settings.getByRole("button", { name: "Save and start" }).click();
-  await settings.waitFor({ state: "hidden" });
-  await add.click();
-  await picker.getByRole("tab", { name: "Bots" }).click();
-  await picker.getByRole("button", { name: /^Scout/ }).click();
-  await confirm.click();
-  const chat = p.getByRole("textbox", { name: "Message Scout" });
-  await chat.waitFor();
-  await add.click();
-  await picker.getByRole("tab", { name: "Bots" }).click();
-  await picker.getByRole("button", { name: /Scout.*Go to node/ }).click();
-  await picker.waitFor({ state: "hidden" });
-  check(
-    "adding a bot opens its chat and revisiting it creates no extra node",
-    (await chat.isVisible()) && (await teamNodes(p)) === count + 3,
-  );
-  async function configureClaude() {
-    await add.click();
-    await picker.getByRole("button", { name: /^Claude/ }).click();
-    await picker
-      .getByRole("switch", { name: "Configure a role before starting" })
-      .click();
-    await confirm.click();
-    await settings.getByRole("radio", { name: "Create a role" }).waitFor();
-  }
-  async function createRole(name, instructions, scope) {
-    await settings.getByRole("radio", { name: "Create a role" }).click();
-    if (scope)
-      await settings
-        .getByRole("radiogroup", { name: "Role scope" })
-        .getByRole("radio", { name: scope })
-        .click();
-    await settings.getByLabel("Role name", { exact: true }).fill(name);
-    await settings.getByLabel("Role instructions").fill(instructions);
-    await settings.getByRole("button", { name: "Save and start" }).click();
-  }
-
-  await configureClaude();
-  await createRole("REVIEW", "Duplicate", "This project");
-  await p
-    .getByText("A role with that name in this scope already exists.")
-    .waitFor();
-  check(
-    "duplicate names in one scope leave the settings open",
-    await settings.isVisible(),
-  );
-  await settings
-    .getByRole("radiogroup", { name: "Role scope" })
-    .getByRole("radio", { name: "Global" })
-    .click();
-  await settings.getByLabel("Role name", { exact: true }).fill("Review");
-  await settings.getByLabel("Role instructions").fill("Global checklist.");
-  await settings.getByRole("button", { name: "Save and start" }).click();
-  await settings.waitFor({ state: "hidden" });
-
-  await configureClaude();
-  const portable = roleChoices.getByRole("group", { name: "This worktree" });
-  await portable.getByRole("radio", { name: "legacy-tester" }).click();
-  await settings.getByRole("button", { name: "Approve and start" }).waitFor();
-  check(
-    "portable role text is reviewed explicitly before approval",
-    (await settings.getByLabel("Role instructions").inputValue()).includes(
-      "test conventions",
-    ),
-  );
-  await settings.getByRole("button", { name: "Approve and start" }).click();
-  await settings.waitFor({ state: "hidden" });
-
-  await worktreeRow(p, /^fix\/pty/).click();
-  await configureClaude();
-  const projectRoles = roleChoices.getByRole("group", { name: "This project" });
-  const globalRoles = roleChoices.getByRole("group", { name: "Global" });
-  check(
-    "same-name global and project roles remain separate in a sibling worktree",
-    (await projectRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
-      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
-      (await portable.count()) === 0,
-  );
-  await projectRoles.getByRole("radio", { name: "Review" }).click();
-  await settings
-    .getByLabel("Role name", { exact: true })
-    .fill("Project reviewer");
-  await settings.getByRole("button", { name: "Save and start" }).click();
-  await settings.waitFor({ state: "hidden" });
-
-  await worktreeRow(p, /^feat\/auth/).click();
-  await configureClaude();
-  check(
-    "renaming a project role is reflected beside its global namesake",
-    (await projectRoles
-      .getByRole("radio", { name: "Project reviewer" })
-      .isVisible()) &&
-      (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()),
-  );
-  await settings.getByRole("button", { name: "Cancel" }).click();
-
-  await switchWorkspace(p, "Work");
-  const otherWorktree = worktreeRow(p, /^refactor-db/);
-  if (!(await otherWorktree.isVisible())) {
-    const otherProject = worktreeRow(p, /^api-server/);
-    if (!(await otherProject.isVisible()))
-      await worktreeRow(p, /^Client/).click();
-    if (!(await otherWorktree.isVisible())) await otherProject.click();
-  }
-  await otherWorktree.click();
-  await configureClaude();
-  check(
-    "a different project can pick the global role, never the private project role",
-    (await globalRoles.getByRole("radio", { name: "Review" }).isVisible()) &&
-      (await projectRoles.count()) === 0 &&
-      (await portable.count()) === 0,
-  );
-  await settings.getByRole("button", { name: "Cancel" }).click();
-
-  await switchWorkspace(p, "No workspace");
-  await worktreeRow(p, /^feat\/preview/).click();
-  await add.click();
-  await picker.getByRole("button", { name: /OpenCode Available/ }).waitFor();
-  check(
-    "the Build PC offers OpenCode but not the local Claude CLI",
-    (await picker.getByRole("button", { name: /^Claude Code/ }).isDisabled()) &&
-      (await openCode.isEnabled()),
-  );
-  await openCode.click();
-  await confirm.click();
-  await picker.waitFor({ state: "hidden" });
-  await p
-    .locator('[data-team-id][data-selected="true"]')
-    .filter({ hasText: "OpenCode" })
-    .waitFor();
-});
-
-// Settings and a Team node operate on the same catalog, without granting a role to a node from Settings.
-await session("?mock=github-accounts", 1210, 750, async (p) => {
-  const primary = p.getByRole("navigation", { name: "Primary navigation" });
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor();
-  await primary.getByRole("button", { name: "Settings", exact: true }).click();
-  await settingsSection(p, "Agents & Team").click();
-  await settingsTab(p, "Roles").click();
-  const global = p.getByRole("region", { name: "Global roles" });
-  const projectRoles = p.getByRole("region", { name: "Project roles" });
-  const projectSelector = p.getByRole("combobox", {
-    name: "Project",
-    exact: true,
-  });
-  async function selectProject(name) {
-    await projectSelector.click();
-    await p.getByRole("option", { name, exact: true }).click();
-  }
-  async function formDialog(region, name, body) {
-    await region.getByRole("button", { name: "New role" }).click();
-    const editor = p.getByRole("dialog", { name: "New role" });
-    await editor.getByLabel("Role name", { exact: true }).fill(name);
-    await editor.getByLabel("Role instructions").fill(body);
-    await editor.getByRole("button", { name: "Save", exact: true }).click();
-    await editor.waitFor({ state: "hidden" });
-  }
-
-  await global.getByText("No global roles yet.").waitFor();
-  await projectRoles.getByText("No roles in this project yet.").waitFor();
-  check(
-    "Settings opens the role library with the current project selected and no branch files",
-    (await projectSelector.textContent()).includes("lynx-ide") &&
-      (await p.getByText("legacy-tester", { exact: true }).count()) === 0,
-  );
-  await formDialog(
-    global,
-    "Review checklist",
-    "Review code and check project rules.",
-  );
-  await formDialog(
-    projectRoles,
-    "Architecture review",
-    "Check boundaries and migrations.",
-  );
-  await projectRoles
-    .getByRole("button", { name: "Edit Architecture review" })
-    .click();
-  const edit = p.getByRole("dialog", { name: "Edit role" });
-  await edit
-    .getByLabel("Role name", { exact: true })
-    .fill("Architecture reviewer");
-  await edit.getByRole("button", { name: "Save", exact: true }).click();
-  await edit.waitFor({ state: "hidden" });
-  const projectButton = projectRoles.getByRole("button", {
-    name: "Edit Architecture reviewer",
-  });
-  await projectButton.waitFor();
-
-  await selectProject("api-server");
-  await projectRoles.getByText("No roles in this project yet.").waitFor();
-  check(
-    "switching projects hides another project's role while keeping the global list",
-    (await projectButton.count()) === 0 &&
-      (await global
-        .getByRole("button", { name: "Edit Review checklist" })
-        .isVisible()),
-  );
-
-  await selectProject("web-app · Remote");
-  await formDialog(
-    projectRoles,
-    "Remote test runner",
-    "Run the test plan for this project.",
-  );
-  await projectRoles
-    .getByRole("button", { name: "Edit Remote test runner" })
-    .waitFor();
-  check("the project selector includes registered SSH projects", true);
-  await selectProject("lynx-ide");
-  await projectButton.waitFor();
-
-  await p.getByRole("button", { name: "Back to workspace" }).click();
-  const add = p
-    .getByRole("group", { name: "Team actions" })
-    .getByRole("button", { name: "Add member", exact: true });
-  await add.click();
-  const picker = p.getByRole("dialog", { name: "Add a member" });
-  await picker.getByRole("button", { name: /^Claude/ }).click();
-  await picker
-    .getByRole("switch", { name: "Configure a role before starting" })
-    .click();
-  await picker.getByRole("button", { name: "Add to Team" }).click();
-  const agent = p.getByRole("dialog", { name: "Agent settings" });
-  const roles = agent.getByRole("radiogroup", { name: "Startup role" });
-  await roles
-    .getByRole("group", { name: "This project" })
-    .getByRole("radio", { name: "Architecture reviewer" })
-    .click();
-  check(
-    "roles created and edited in Settings are immediately reusable in an unassigned Team node",
-    (await agent.getByLabel("Role instructions").inputValue()) ===
-      "Check boundaries and migrations." &&
-      (await roles
-        .getByRole("group", { name: "Global" })
-        .getByRole("radio", { name: "Review checklist" })
-        .isVisible()) &&
-      (await roles
-        .getByRole("radio", { name: "Remote test runner" })
-        .count()) === 0,
-  );
-  await agent.getByRole("button", { name: "Cancel", exact: true }).click();
-});
-
-// A team node uses the same attachment workflow, without dropping or routing the
-// draft to the direct chat's currently selected thread.
-await session("?mock=full", 1480, 860, async (p) => {
-  await switchWorkspace(p, "Work");
-  await worktreeRow(p, /^docs\/readme/).click();
-  const bot = p.locator('[data-team-id="docs-lead"]');
-  await bot.press("Enter");
-  const composer = bot.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
-  await composer.waitFor();
-  await composer.fill("Review this screenshot");
-  const chooser = await Promise.all([
-    p.waitForEvent("filechooser"),
-    bot.getByRole("button", { name: "Attach image", exact: true }).click(),
-  ]);
-  const png = await p.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 64;
-    canvas.height = 48;
-    return canvas.toDataURL("image/png").split(",")[1];
-  });
-  await chooser[0].setFiles({
-    name: "team.png",
-    mimeType: "image/png",
-    buffer: Buffer.from(png, "base64"),
-  });
-  await bot
-    .getByRole("button", { name: "Remove image", exact: true })
-    .waitFor();
-  await composer.press("Enter");
-  const log = bot.getByRole("log");
-  await log
-    .getByRole("button", { name: "Open image: bot-preview.png", exact: true })
-    .waitFor();
-  const caption = log.getByText("Review this screenshot", { exact: true });
-  await caption.waitFor();
-  await caption.scrollIntoViewIfNeeded();
-  const sent = log.getByRole("button", {
-    name: "Open image: team.png",
-    exact: true,
-  });
-  await sent.waitFor();
-  check(
-    "the expanded Team bot keeps the caption and both attachments inside its node",
-    await sent.isVisible(),
-  );
-});
-
-// The same bot chat, when embedded in Team, must grow and shrink with the card rather than stop at the prose cap.
-await session("?mock=full", 1480, 860, async (p) => {
-  await switchWorkspace(p, "Work");
-  await worktreeRow(p, /^docs\/readme/).click();
-  const bot = p.locator('[data-team-id="docs-lead"]');
-  await bot.press("Enter");
-  const composer = bot.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
-  await composer.fill("Como o time está organizando a revisão do guia?");
-  await composer.press("Enter");
-  const log = bot.getByRole("log");
-  const streaming = log.locator('article[aria-busy="true"] .leading-relaxed');
-  await streaming.waitFor({ timeout: 12000 });
-  const markdownBox = (markdown) =>
-    markdown.evaluate((el) => ({
-      width: el.clientWidth,
-      available: el.parentElement.clientWidth,
-      maxWidth: getComputedStyle(el).maxWidth,
-    }));
-  const fillsColumn = (box) =>
-    box.maxWidth === "none" && Math.abs(box.width - box.available) < 2;
-  const whileWriting = await markdownBox(streaming);
-  check(
-    "streaming bot Markdown fills the Team card's message column",
-    fillsColumn(whileWriting),
-    JSON.stringify(whileWriting),
-  );
-  const reply = log
-    .locator("article:not([aria-busy]) .leading-relaxed")
-    .filter({ hasText: "Revisar o PR" });
-  await reply.waitFor({ timeout: 12000 });
-  await settle(p, 400);
-  await untilAnimationsEnd(p);
-  const normal = await markdownBox(reply);
-  const dragEdge = async (dx) => {
-    // Resizing can move this edge beyond the canvas. Fit again before the
-    // next drag, which keeps the pointer on the actual right resize handle.
-    await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-    await settle(p, 400);
-    await untilAnimationsEnd(p);
-    const edge = p.locator('[data-owner="docs-lead"] [data-resize="right"]');
-    const box = await edge.boundingBox();
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 4;
-    await p.mouse.move(x, y);
-    await p.mouse.down();
-    await p.mouse.move(x + dx, y, { steps: 8 });
-    await p.mouse.up();
-    await settle(p, 400);
-    await untilAnimationsEnd(p);
-    return markdownBox(reply);
-  };
-  const wide = await dragEdge(160);
-  const narrow = await dragEdge(-130);
-  check(
-    "saved bot Markdown follows the Team card through real resize drags",
-    [normal, wide, narrow].every(fillsColumn) &&
-      wide.width > normal.width + 100 &&
-      narrow.width < wide.width - 80,
-    JSON.stringify({ normal, wide, narrow }),
-  );
-
-  await composer.fill("This draft has not been sent.");
-  await composer.press("Shift+Escape");
-  await composer.waitFor({ state: "detached" });
-  await bot.press("Enter");
-  await composer.waitFor();
-  await reply.waitFor();
-  check(
-    "a Team bot keeps the unsent draft and the saved reply after reopening",
-    (await composer.inputValue()) === "This draft has not been sent.",
-  );
-});
-
-// A card's corner, from its transform, in model units: the zoom is taken out, so differences are card widths and rows.
-const cardAt = (p, id) =>
-  p.evaluate((id) => {
-    const wrapper = document.querySelector(
-      `[data-team-id="${id}"]`,
-    )?.parentElement;
-    const m = /translate\(([-\d.]+)px,\s*([-\d.]+)px\)/.exec(
-      wrapper?.style.transform ?? "",
-    );
-    if (!m || !wrapper) return null;
-    const zoom =
-      wrapper.getBoundingClientRect().width / parseFloat(wrapper.style.width);
-    return { x: Number(m[1]) / zoom, y: Number(m[2]) / zoom };
-  }, id);
-// How much the map is zoomed: a drag of one row on screen is ROW * zoom pixels.
-const mapZoom = (p) =>
-  p.evaluate(() => {
-    const wrapper = document.querySelector("[data-team-id]")?.parentElement;
-    return (
-      wrapper.getBoundingClientRect().width / parseFloat(wrapper.style.width)
-    );
-  });
-// Every card's box in model units, relative to the map: the zoom is taken out, so boxes compare across camera moves.
-const cardRects = (p) =>
-  p.evaluate(() => {
-    const map = document
-      .querySelector('[aria-label="Team map"]:not([inert])')
-      .getBoundingClientRect();
-    const out = {};
-    for (const el of document.querySelectorAll("[data-team-id]")) {
-      const wrapper = el.parentElement;
-      const r = wrapper.getBoundingClientRect();
-      const zoom = r.width / parseFloat(wrapper.style.width);
-      out[el.getAttribute("data-team-id")] = {
-        x: (r.left - map.left) / zoom,
-        y: (r.top - map.top) / zoom,
-        w: parseFloat(wrapper.style.width),
-        h: parseFloat(wrapper.style.height),
-      };
-    }
-    return out;
-  });
-// Whether two of the boxes overlap, with no gap between them.
-const anyOverlap = (rects) => {
-  const ids = Object.keys(rects);
-  return ids.some((a, i) =>
-    ids.slice(0, i).some((b) => {
-      const p = rects[a];
-      const q = rects[b];
-      return (
-        p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h
-      );
-    }),
-  );
-};
-// Where each card sits relative to one card: a card moves when its place relative to that one changes.
-const relativeTo = (rects, id) =>
-  Object.fromEntries(
-    Object.entries(rects).map(([key, box]) => [
-      key,
-      { x: box.x - rects[id].x, y: box.y - rects[id].y },
-    ]),
-  );
-const pickMode = async (p, label) => {
-  await p.getByRole("combobox", { name: "Map mode", exact: true }).click();
-  await p.getByRole("option", { name: label, exact: true }).click();
-  await settle(p, 900);
-  await untilStill(p);
-};
-// Waits until the cards stop gliding to their places: every card's transform reads the same twice, 100 ms apart.
-const untilStill = async (p) => {
-  // A glide can wait a frame or more under load, so two equal reads only count after a short wait.
-  await p.waitForTimeout(500);
-  let last = null;
-  for (let i = 0; i < 40; i++) {
-    const now = await p.evaluate(() =>
-      [...document.querySelectorAll("[data-team-id]")].map(
-        (el) => el.parentElement.style.transform,
-      ),
-    );
-    if (JSON.stringify(now) === last) return;
-    last = JSON.stringify(now);
-    await p.waitForTimeout(100);
-  }
-};
-const cardBox = (p, id) => p.locator(`[data-team-id="${id}"]`).boundingBox();
-// Clicks the first point that is on the canvas itself: a card or a handle over a line takes the click instead.
-const clickOnLine = async (p, points) => {
-  for (const [x, y] of points) {
-    const onCanvas = await p.evaluate(
-      ([x, y]) => document.elementFromPoint(x, y)?.tagName === "CANVAS",
-      [x, y],
-    );
-    if (onCanvas) return p.mouse.click(x, y);
-  }
-  return p.mouse.click(points[0][0], points[0][1]);
-};
-// Picks a pair line: it runs between the two cards' centres, so the points along that segment are on it.
-const pickPair = async (p, a, b) => {
-  const A = await cardBox(p, a);
-  const B = await cardBox(p, b);
-  const [ax, ay] = [A.x + A.width / 2, A.y + A.height / 2];
-  const [bx, by] = [B.x + B.width / 2, B.y + B.height / 2];
-  const at = (t) => [ax + (bx - ax) * t, ay + (by - ay) * t];
-  // A card can cover the middle of the line, so every part of it is tried, from one end to the other.
-  await clickOnLine(
-    p,
-    Array.from({ length: 49 }, (_, i) => at((i + 1) / 50)),
-  );
-};
-// Picks a tree line: it drops from the parent's bottom, so the points down the gap are on its stem.
-const pickTree = async (p, parent, child) => {
-  const P = await cardBox(p, parent);
-  const C = await cardBox(p, child);
-  const bottom = P.y + P.height;
-  // Every line of the parent leaves the same stem, so the part that drops onto the child's own top is picked.
-  const x = C.x + C.width / 2;
-  await clickOnLine(
-    p,
-    Array.from({ length: 8 }, (_, i) => [
-      x,
-      bottom + (C.y - bottom) * (0.6 + i * 0.05),
-    ]),
-  );
-};
-
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  check(
-    "the sidebar header has only the All | Active filter; each row has its mode button, and main worktrees a primary mark",
-    (await p
-      .getByRole("group", { name: "Central view", exact: true })
-      .count()) === 0 &&
-      (await p
-        .getByRole("group", { name: "Which projects", exact: true })
-        .count()) === 1 &&
-      (await worktreeRow(p, /^feat\/auth/).count()) === 1 &&
-      (await p.getByLabel("primary", { exact: true }).count()) >= 2,
-  );
-  await worktreeRow(p, /^feat\/auth/).click();
-  await settle(p, 200);
-  check(
-    "clicking feat/auth opens its team, and the other worktree stays listed",
-    (await worktreeRow(p, /^fix\/pty/).count()) === 1,
-  );
-  // The team view loads on demand: wait for the map, not a fixed time.
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  check(
-    "Team puts the team bar in place of the terminal tabs",
-    (await p.getByRole("tablist", { name: "Terminals" }).count()) === 0 &&
-      (await p
-        .getByRole("button", { name: "Add member", exact: true })
-        .count()) === 1,
-  );
-  check(
-    // Five members of the mock team, plus the seeded Claude session and the shell session, both members of their own:
-    // every terminal of the worktree is a node of its team.
-    "the org chart draws the team of the worktree, joined by four lines (three tree lines and the Builder-Reviewer pair)",
-    (await teamNodes(p)) === 7 && (await teamEdges(p)) === 4,
-    `${await teamNodes(p)} nodes, ${await teamEdges(p)} edges`,
-  );
-  check(
-    "the centered tool box offers the five creation actions and the map has its own fit control",
-    (await p
-      .getByRole("group", { name: "Team actions" })
-      .getByRole("button")
-      .count()) === 5 &&
-      (await p
-        .getByRole("button", { name: /^(Open|Close) all terminals$/ })
-        .count()) === 0 &&
-      (await p
-        .getByRole("button", { name: "Fit to screen", exact: true })
-        .count()) === 1 &&
-      (await p
-        .getByRole("combobox", { name: "Map mode", exact: true })
-        .count()) === 0,
-  );
-  // Selecting a member opens its details over the map without moving the camera.
-  const researcher = p.locator('[data-team-id="researcher"]');
-  const beforePick = await researcher.boundingBox();
-  await researcher.click();
-  await settle(p, 300);
-  const memberContext = p.getByRole("complementary", { name: "Side panel" });
-  check(
-    "a click picks the member and opens its details without a modal",
-    (await p
-      .locator('[data-team-id="researcher"][data-selected="true"]')
-      .count()) === 1 &&
-      (await memberContext
-        .getByRole("heading", { name: "Researcher" })
-        .count()) === 1 &&
-      (await p.getByRole("dialog").count()) === 0,
-  );
-  check(
-    "opening the context keeps the camera in place",
-    JSON.stringify(beforePick) ===
-      JSON.stringify(await researcher.boundingBox()),
-  );
-  await p.keyboard.press("Escape");
-  await settle(p, 200);
-  check(
-    "Escape clears the pick, and the focus stays on the member's card",
-    (await p.locator('[data-selected="true"]').count()) === 0 &&
-      (await p.evaluate(() =>
-        document.activeElement?.getAttribute("data-team-id"),
-      )) === "researcher",
-  );
-
-  const beforeOpen = await cardRects(p);
-  await p.locator('[data-team-id="builder"]').click({ button: "right" });
-  await settle(p, 200);
-  check(
-    "right-click on a card offers its terminal, Orchestrator and Dismiss, and no role or answer options",
-    (await p
-      .getByRole("menuitem", { name: "Open terminal", exact: true })
-      .count()) === 1 &&
-      (await p
-        .getByRole("menuitemcheckbox", { name: "Orchestrator", exact: true })
-        .count()) === 1 &&
-      (await p.getByRole("menuitem", { name: "Reassign role" }).count()) ===
-        0 &&
-      (await p
-        .getByRole("menuitem", { name: "Connect to…", exact: true })
-        .count()) === 0 &&
-      (await p
-        .getByRole("menuitem", { name: "Dismiss", exact: true })
-        .count()) === 1,
-  );
-  await p.getByRole("menuitem", { name: "Open terminal", exact: true }).click();
-  await settle(p, 400);
-  const builder = p.locator('[data-team-id="builder"]');
-  // The terminal mounts a few frames after the menu click, and under load that can pass the settle above.
-  await builder
-    .locator(".xterm")
-    .waitFor({ timeout: 8000 })
-    .catch(() => {});
-  check(
-    "Open terminal opens the member's terminal on the map, with its close button",
-    (await builder
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .count()) === 1,
-  );
-  check(
-    "the open card says the output is simulated",
-    (await builder.getByText(/^Simulated output:/).count()) === 1,
-  );
-  // Centre the opened terminal in the map, which the docked context panel has narrowed.
-  await untilAnimationsEnd(p);
-  const placed = await p.evaluate(() => {
-    const map = document
-      .querySelector('[aria-label="Team map"]:not([inert])')
-      .getBoundingClientRect();
-    const root = document.querySelector('[data-team-id="builder"]');
-    const box = root.getBoundingClientRect();
-    return {
-      width: root.parentElement.style.width,
-      height: root.parentElement.style.height,
-      centreX: box.left + box.width / 2 - (map.left + map.right) / 2,
-      centreY: box.top + box.height / 2 - (map.top + map.height / 2),
-      header: root.firstElementChild.getBoundingClientRect().height,
-    };
-  });
-  check(
-    "the open terminal is 480 by 300, centred on the map, under a 36 px title bar",
-    placed.width === "480px" &&
-      placed.height === "300px" &&
-      Math.abs(placed.centreX) <= 3 &&
-      Math.abs(placed.centreY) <= 3 &&
-      placed.header === 36,
-    JSON.stringify(placed),
-  );
-  // Its neighbours make way for it: no two cards overlap, and some of them moved.
-  const opened = await cardRects(p);
-  const beforeRelative = relativeTo(beforeOpen, "builder");
-  const openedRelative = relativeTo(opened, "builder");
-  check(
-    "the open terminal pushes its neighbours aside: no two cards overlap, and some moved",
-    !anyOverlap(opened) &&
-      Object.keys(opened).some(
-        (id) =>
-          id !== "builder" &&
-          Math.abs(beforeRelative[id].x - openedRelative[id].x) +
-            Math.abs(beforeRelative[id].y - openedRelative[id].y) >
-            2,
-      ),
-    JSON.stringify(opened),
-  );
-  await settle(p, 300);
-  await p.evaluate(axeSource);
-  const axeCard = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations with the card and its terminal open",
-    axeCard.length === 0,
-    axeCard.join(" || "),
-  );
-
-  await p.keyboard.press("Escape");
-  await settle(p, 300);
-  // The card closes, and the focus stays on it.
-  await p
-    .waitForFunction(
-      () => document.activeElement?.getAttribute("data-team-id") === "builder",
-      null,
-      { timeout: 3000 },
-    )
-    .catch(() => {});
-  await untilStill(p);
-  const closedRects = await cardRects(p);
-  const closedRelative = relativeTo(closedRects, "builder");
-  check(
-    "closing the terminal brings the neighbours back to their places",
-    Object.keys(beforeOpen).every(
-      (id) =>
-        Math.abs(beforeRelative[id].x - closedRelative[id].x) <= 3 &&
-        Math.abs(beforeRelative[id].y - closedRelative[id].y) <= 3,
-    ),
-    JSON.stringify({ beforeRelative, closedRelative }),
-  );
-  check(
-    "Escape closes the open card, and the focus goes back to it",
-    (await builder
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .count()) === 0 &&
-      (await p.evaluate(() =>
-        document.activeElement?.getAttribute("data-team-id"),
-      )) === "builder",
-  );
-
-  await p.locator('[data-team-id="tester"]').focus();
-  await p.keyboard.press("Enter");
-  await settle(p, 300);
-  check(
-    "Enter on a focused card opens its terminal",
-    (await p
-      .locator('[data-team-id="tester"]')
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .count()) === 1,
-  );
-  await p.keyboard.press("Escape");
-  await settle(p, 300);
-
-  await p.locator('[data-team-id="lead"]').focus();
-  await p.keyboard.press("Shift+F10");
-  await settle(p, 200);
-  check(
-    "Shift+F10 on a focused card opens its actions",
-    (await p
-      .getByRole("menuitem", { name: "Open terminal", exact: true })
-      .count()) === 1,
-  );
-  await p.keyboard.press("Escape");
-  await settle(p, 200);
-
-  // Expanding Builder shows its tester; Alt+Up/Down then moves the card, and its tester with it.
-  await p.getByRole("button", { name: "Expand Builder", exact: true }).click();
-  await settle(p, 300);
-  check(
-    // Seven before, and the tester Builder keeps under it shows once it is expanded.
-    "expanding Builder shows its tester under it",
-    (await teamNodes(p)) === 8,
-  );
-  const before = {
-    builder: await cardAt(p, "builder"),
-    test: await cardAt(p, "login-tests"),
-  };
-  await p.locator('[data-team-id="builder"]').focus();
-  await p.keyboard.press("Alt+ArrowDown");
-  await untilStill(p);
-  const down = {
-    builder: await cardAt(p, "builder"),
-    test: await cardAt(p, "login-tests"),
-  };
-  const step = down.builder.y - before.builder.y;
-  check(
-    "Alt+Down moves a card one row down, and the card under it moves too",
-    step > 0 &&
-      Math.abs(down.test.y - before.test.y - step) < 1 &&
-      // Its own member stays right under it, wherever the row packing puts the pair.
-      Math.abs(down.test.x - down.builder.x) < 1,
-    JSON.stringify({ before, down }),
-  );
-  await p.keyboard.press("Alt+ArrowUp");
-  await untilStill(p);
-  const back = await cardAt(p, "builder");
-  check(
-    "Alt+Up moves the card back to its row",
-    Math.abs(back.y - before.builder.y) < 1,
-    JSON.stringify({ back, before: before.builder }),
-  );
-
-  // A mouse drag: only the height follows the pointer, and the card lands on the row it is over.
-  const zoom = await mapZoom(p);
-  const reviewerBefore = await cardAt(p, "researcher");
-  const card = await cardBox(p, "researcher");
-  const cx = card.x + card.width / 2;
-  const cy = card.y + card.height / 2;
-  await p.mouse.move(cx, cy);
-  await p.mouse.down();
-  await p.mouse.move(cx + 10, cy + 40 * zoom, { steps: 4 });
-  await p.mouse.move(cx, cy + step * zoom, { steps: 10 });
-  await p.mouse.up();
-  await untilStill(p);
-  const reviewerAfter = await cardAt(p, "researcher");
-  check(
-    "dragging a card down snaps it one row lower",
-    Math.abs(reviewerAfter.y - reviewerBefore.y - step) < 2,
-    JSON.stringify({ reviewerBefore, reviewerAfter, zoom }),
-  );
-  // The cards it left on the row sit side by side again: 222 px wide and 34 apart.
-  const stayed = [];
-  for (const id of ["builder", "reviewer", "tester"]) {
-    stayed.push(await cardAt(p, id));
-  }
-  stayed.sort((a, b) => a.x - b.x);
-  check(
-    "the cards it left behind close up around the gap",
-    stayed.every(
-      (card, i) => i === 0 || Math.abs(card.x - stayed[i - 1].x - 256) < 2,
-    ),
-    JSON.stringify(stayed),
-  );
-
-  // A handle drag draws a pair too: any handle can join any handle.
-  const builderHandle = await p
-    .locator('[data-owner="builder"] [data-handle="right"]')
-    .boundingBox();
-  const testerHandle = await p
-    .locator('[data-owner="tester"] [data-handle="left"]')
-    .boundingBox();
-  await p.locator('[data-team-id="builder"]').hover();
-  await p.mouse.move(
-    builderHandle.x + builderHandle.width / 2,
-    builderHandle.y + builderHandle.height / 2,
-  );
-  await p.mouse.down();
-  await p.mouse.move(
-    testerHandle.x + testerHandle.width / 2,
-    testerHandle.y + testerHandle.height / 2,
-    { steps: 10 },
-  );
-  await p.mouse.up();
-  await untilStill(p);
-  check(
-    "dragging from a side handle to another card draws a pair",
-    (await teamEdges(p)) === 6,
-    `${await teamEdges(p)} edges`,
-  );
-
-  // The Delete key removes a picked line.
-  await pickPair(p, "builder", "tester");
-  await settle(p, 200);
-  await p.keyboard.press("Delete");
-  await settle(p, 300);
-  check(
-    "Delete removes the picked pair line",
-    (await teamEdges(p)) === 5,
-    `${await teamEdges(p)} edges`,
-  );
-  // A line of the tree can be picked too: taking it away leaves the member answering to no one, on the top row.
-  await pickTree(p, "lead", "builder");
-  await settle(p, 200);
-  await p.keyboard.press("Delete");
-  await settle(p, 300);
-  const leadCard = await cardAt(p, "lead");
-  const loose = await cardAt(p, "builder");
-  check(
-    "Delete removes a line of the tree and the member goes to the top row",
-    (await teamEdges(p)) === 4 && Math.abs(loose.y - leadCard.y) < 2,
-    JSON.stringify({ edges: await teamEdges(p), leadCard, loose }),
-  );
-  // From the orchestrator's bottom handle to the member's top handle, it answers to it again.
-  const drag = async (fromId, fromHandle, toId, toHandle) => {
-    await p.locator(`[data-team-id="${fromId}"]`).hover();
-    const from = await p
-      .locator(`[data-owner="${fromId}"] [data-handle="${fromHandle}"]`)
-      .boundingBox();
-    const to = await p
-      .locator(`[data-owner="${toId}"] [data-handle="${toHandle}"]`)
-      .boundingBox();
-    await p.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await p.mouse.down();
-    await p.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {
-      steps: 10,
-    });
-    await p.mouse.up();
-    await settle(p, 400);
-  };
-  await drag("lead", "bottom", "builder", "top");
-  const reattached = await cardAt(p, "builder");
-  check(
-    "dragging from a bottom handle to a top handle puts the member under the orchestrator",
-    (await teamEdges(p)) === 5 && reattached.y > leadCard.y + 100,
-    JSON.stringify({ edges: await teamEdges(p), reattached }),
-  );
-  check(
-    "only an orchestrator has a bottom handle",
-    (await p
-      .locator('[data-owner="tester"] [data-handle="bottom"]')
-      .count()) === 0 &&
-      (await p
-        .locator('[data-owner="lead"] [data-handle="bottom"]')
-        .count()) === 1,
-  );
-
-  await p.locator('[data-team-id="builder"]').click();
-  await settle(p, 200);
-
-  await settle(p, 300);
-  await p.evaluate(axeSource);
-  const axe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations with the map open",
-    axe.length === 0,
-    axe.join(" || "),
-  );
-
-  const projects = p.getByRole("group", {
-    name: "Which projects",
-    exact: true,
-  });
-  await projects.getByRole("button", { name: "Active projects only" }).click();
-  await settle(p, 300);
-  check(
-    "Active lists only the projects with a running terminal",
-    (await p.getByText("api-server", { exact: true }).count()) === 0 &&
-      (await p.getByText("lynx-ide", { exact: true }).count()) >= 1,
-  );
-  await projects.getByRole("button", { name: "Active projects only" }).click();
-  await settle(p, 300);
-  check(
-    "All still lists only projects in the current workspace",
-    (await p.getByText("api-server", { exact: true }).count()) === 0,
-  );
-
-  await p.keyboard.press("Control+Shift+B");
-  await settle(p, 300);
-  check(
-    "the team bar has no terminal mode button to switch to",
-    (await p.getByRole("button", { name: "Terminal", exact: true }).count()) ===
-      0,
-  );
-});
-
-// A move and release in one task cannot wait for a React preview to commit.
-await session("?mock=full", 1400, 860, async (p) => {
-  await worktreeRow(p, /^feat\/auth/).click();
-  const card = p.locator('[data-team-id="researcher"]');
-  await card.waitFor();
-  await untilStill(p);
-  const box = await card.boundingBox();
-  const x = box.x + box.width / 2;
-  const y = box.y + box.height / 2;
-  await p.mouse.move(x, y);
-  await p.mouse.down();
-  await p.mouse.move(x + 12, y);
-  await p.waitForFunction((left) => {
-    const el = document.querySelector('[data-team-id="researcher"]');
-    return Math.abs(el.getBoundingClientRect().left - left) < 1;
-  }, box.x + 12);
-  const delta = await p.evaluate(
-    ({ x, y }) => {
-      const surface = document.querySelector(
-        '[aria-label="Team map"]:not([inert]) [data-team-lines]',
-      );
-      const cy = surface._cyreg.cy;
-      const node = cy.getElementById("researcher");
-      const before = node.renderedPosition("x");
-      const send = (type, clientX) =>
-        window.dispatchEvent(
-          new PointerEvent(type, {
-            clientX,
-            clientY: y,
-            pointerId: 1,
-            pointerType: "mouse",
-          }),
-        );
-      send("pointermove", x + 32);
-      const moved = node.renderedPosition("x") - before;
-      const pastTester =
-        surface.getBoundingClientRect().left +
-        cy.getElementById("tester").renderedPosition("x") +
-        30;
-      send("pointermove", pastTester);
-      send("pointerup", pastTester);
-      return moved;
-    },
-    { x, y },
-  );
-  await p.mouse.up();
-  check(
-    "dragging within a slot moves the node synchronously",
-    Math.abs(delta - 20) < 1,
-    String(delta),
-  );
-  await untilStill(p);
-  const reordered = await cardRects(p);
-  check(
-    "a quick release uses the last sibling slot",
-    reordered.researcher.x > reordered.tester.x,
-    JSON.stringify(reordered),
-  );
-  await card.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    const x = box.x + box.width / 2;
-    const y = box.y + box.height / 2;
-    const send = (type, clientY) =>
-      el.dispatchEvent(
-        new PointerEvent(type, {
-          bubbles: true,
-          clientX: x,
-          clientY,
-          pointerId: 1,
-          pointerType: "mouse",
-        }),
-      );
-    send("pointerdown", y);
-    send("pointermove", y + box.height * 1.5);
-    send("pointerup", y + box.height * 1.5);
-  });
-  await untilStill(p);
-  const dropped = await cardRects(p);
-  check(
-    "a quick release commits a row before its preview renders",
-    dropped.researcher.y > dropped.tester.y + dropped.tester.h,
-    JSON.stringify(dropped),
-  );
-});
-
-// A cold card seen only in passing must not start xterm or a replay during a map move.
-await session("?mock=full&perf=team12", 1400, 860, async (p) => {
-  await worktreeRow(p, /^feat\/auth/).click();
-  const card = p.locator('[data-team-id="builder"]');
-  await card.waitFor();
-  await settle(p, 600);
-  await p.evaluate(async () => {
-    const { useTeamStore } = await import("/src/team/team-store.ts");
-    // Drive Cytoscape's real viewport without depending on the mock team's layout or mouse coordinates.
-    const map = document
-      .querySelector('[data-team-id="builder"]')
-      .closest('[aria-label="Team map"]:not([inert])');
-    const surface = [...map.querySelectorAll("div")].find(
-      (node) => node._cyreg,
-    );
-    const cy = surface._cyreg.cy;
-    const id = "builder";
-    const place = (fraction) => {
-      const node = cy.getElementById(id);
-      cy.pan({
-        x: cy.width() * fraction - node.position("x") * cy.zoom(),
-        y: cy.height() * 0.52 - node.position("y") * cy.zoom(),
-      });
-    };
-    useTeamStore.getState().select(null);
-    place(1.5);
-    useTeamStore.getState().openTerminal(id, { keepCamera: true });
-    window.__teamPanFixture = { place };
-  });
-  await card
-    .locator('button[aria-label="Close terminal"]')
-    .waitFor({ state: "attached" });
-  await settle(p, 400);
-
-  const move = (continuePast) =>
-    p.evaluate(
-      (goBack) =>
-        new Promise((resolve) => {
-          const { place } = window.__teamPanFixture;
-          const card = document.querySelector('[data-team-id="builder"]');
-          const checks = [];
-          const start = performance.now();
-          const step = (now) => {
-            const progress = Math.min(1, Math.max(0, (now - start) / 460));
-            const leg = goBack
-              ? Math.min(progress * 2, (1 - progress) * 2)
-              : progress;
-            place(1.5 - leg * 0.94);
-            checks.push(card.querySelector(".xterm") === null);
-            if (progress < 1) requestAnimationFrame(step);
-            else resolve(checks.every(Boolean));
-          };
-          requestAnimationFrame(step);
-        }),
-      continuePast,
-    );
-  const passedBy = await move(true);
-  await p.waitForTimeout(220);
-  check(
-    "panning across and past a cold terminal does not mount it",
-    passedBy && (await card.locator(".xterm").count()) === 0,
-  );
-  const keptInView = await move(false);
-  await card.locator(".xterm").waitFor({ state: "attached" });
-  const original = await card.locator(".xterm").elementHandle();
-  check("a visible cold terminal mounts after the camera stops", keptInView);
-  await card.locator("[data-terminal-font-family]").click();
-  const input = card.locator(".xterm-helper-textarea");
-  await p.waitForFunction(() =>
-    document.activeElement?.matches(
-      '[data-team-id="builder"] .xterm-helper-textarea',
-    ),
-  );
-  await p.keyboard.type("p4n-ok");
-  await card
-    .locator(".xterm-rows")
-    .getByText(/p4n-ok/)
-    .waitFor();
-  check(
-    "a revealed terminal takes keyboard input without replacing its host",
-    await input.evaluate(
-      (el, original) => el.closest(".xterm") === original,
-      original,
-    ),
-  );
-});
-
-// A member's terminal lives in its card, in terminal mode: it stays mounted once it is open, on the screen or not, and its
-// process gets the card's size once it opens. A bot's chat and an agent with no session are drawn in the card.
-await session("?mock=full", 1400, 860, async (p) => {
-  const card = (id) => p.locator(`[data-team-id="${id}"]`);
-  const resizes = () => p.evaluate(() => window.__lynxMock.resizes());
-  // The card can still be moving when it is opened again, so the double click is sent to the card itself.
-  const openCard = (id) =>
-    card(id)
-      .first()
-      .evaluate((el) =>
-        el.dispatchEvent(
-          new MouseEvent("dblclick", {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-          }),
-        ),
-      );
-  const map = p.locator('[aria-label="Team map"]:not([inert])');
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  const beforeTeam = await resizes();
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  check(
-    "entering the team draws no terminal, so it sends no resize",
-    (await resizes()) === beforeTeam,
-    `${(await resizes()) - beforeTeam} resizes`,
-  );
-
-  // The first member whose card holds a live terminal: the seeded session, or one the mock starts.
-  const ids = [
-    ...new Set(
-      await p
-        .locator("[data-team-id]")
-        .evaluateAll((els) => els.map((el) => el.getAttribute("data-team-id"))),
-    ),
-  ];
-  let member = null;
-  for (const id of ids) {
-    await openCard(id);
-    await settle(p, 300);
-    if ((await card(id).locator(".xterm").count()) === 1) {
-      member = id;
-      break;
-    }
-    const close = card(id).getByRole("button", {
-      name: /^Close (terminal|chat)$/,
-    });
-    if ((await close.count()) === 1) await close.click();
-    await settle(p, 200);
-  }
-  check("a team member's terminal opens in its own card", member !== null);
-  if (member === null) return;
-
-  await p
-    .waitForFunction(
-      (id) =>
-        document.activeElement?.closest(`[data-team-id="${id}"] .xterm`) !=
-        null,
-      member,
-      { timeout: 3000 },
-    )
-    .catch(() => {});
-  check(
-    "opening the card focuses the member's terminal",
-    await p.evaluate(() => document.activeElement?.closest(".xterm") != null),
-  );
-
-  await p.keyboard.press("Escape");
-  await settle(p, 300);
-  check(
-    "Escape inside the terminal belongs to the agent: the card stays open",
-    (await card(member).locator(".xterm").count()) === 1,
-  );
-  check(
-    "Escape inside the terminal leaves the team's pick alone",
-    (await card(member).getAttribute("data-selected")) === "true",
-  );
-  // Full-screen CLIs keep this buffer until another key or a real resize makes them repaint.
-  await p.evaluate(async (id) => {
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    const { members } = await invoke("team_snapshot");
-    const sessionId = members.find((member) => member.id === id).sessionId;
-    const rows = document.querySelectorAll(
-      `[data-team-id="${id}"] .xterm-rows > div`,
-    ).length;
-    await invoke("write_terminal", {
-      id: sessionId,
-      data: `\x1b[?1049h\x1b[1;1HAgent screen header\x1b[${rows};1HAgent screen prompt`,
-    });
-  }, member);
-  const terminalScreen = card(member).locator(".xterm-rows");
-  await terminalScreen
-    .getByText("Agent screen header", { exact: true })
-    .waitFor();
-
-  await p.keyboard.press("Shift+Escape");
-  await settle(p, 300);
-  check(
-    "Shift+Escape closes the terminal from inside it",
-    (await card(member).locator(".xterm").count()) === 0 &&
-      (await card(member)
-        .getByRole("button", { name: "Close terminal", exact: true })
-        .count()) === 0,
-  );
-  await p
-    .waitForFunction(
-      (id) => document.activeElement?.getAttribute("data-team-id") === id,
-      member,
-      { timeout: 3000 },
-    )
-    .catch(() => {});
-  check(
-    "closing the terminal gives the focus back to the member's card",
-    (await p.evaluate(() =>
-      document.activeElement?.getAttribute("data-team-id"),
-    )) === member,
-  );
-
-  // The card grows by a scale over its box: its layout is final from the first frame, so the process is sent its size
-  // once (at the attach) and nothing while the card grows. The double click and the first frame are in one call.
-  const [growing, growingKeyframes] = await p.evaluate(
-    (id) =>
-      new Promise((resolve) => {
-        const root = document.querySelector(`[data-team-id="${id}"]`);
-        const wrapper = root.parentElement;
-        // The card's transform is the map's zoom, times the grow scale: a matrix whose first value is the x scale.
-        const scaleX = () => {
-          const transform = getComputedStyle(wrapper).transform;
-          return transform === "none" ? 1 : parseFloat(transform.slice(7));
-        };
-        root.dispatchEvent(
-          new MouseEvent("dblclick", {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-          }),
-        );
-        const rows = [];
-        let keyframes = null;
-        const start = performance.now();
-        const tick = () => {
-          // The grow is the card's own animation: its keyframes are read once, when the first sample is taken.
-          keyframes ??= wrapper
-            .getAnimations()
-            .map((animation) =>
-              animation.effect.getKeyframes().map((frame) => frame.transform),
-            );
-          rows.push([
-            parseFloat(getComputedStyle(wrapper).width),
-            scaleX(),
-            window.__lynxMock.resizes(),
-          ]);
-          // A timer, not a frame: the animation runs in time, and a loaded machine can starve the frames.
-          if (performance.now() - start < 500) setTimeout(tick, 16);
-          else resolve([rows, keyframes]);
-        };
-        // The first sample is after React has drawn the new size: the dispatch alone does not commit it yet.
-        setTimeout(tick, 0);
-      }),
-    member,
-  );
-  const [finalWidth] = growing[growing.length - 1];
-  check(
-    "the card's layout takes its final size at once, and grows by a scale over it",
-    growing.every(([width]) => width === finalWidth) &&
-      growingKeyframes.some(
-        (frames) =>
-          frames.length === 2 &&
-          frames[0] !== "scale(1, 1)" &&
-          frames[1] === "scale(1, 1)",
-      ),
-    JSON.stringify({
-      widths: growing.slice(0, 2),
-      keyframes: growingKeyframes,
-    }),
-  );
-  check(
-    "the process is sent the card's size once while the card grows, not on every frame",
-    growing[growing.length - 1][2] - growing[0][2] <= 1,
-    JSON.stringify(growing.map(([, , sent]) => sent)),
-  );
-  await settle(p, 300);
-  check(
-    "reopened, the terminal shows its screen and sits on the card",
-    (await card(member).locator(".xterm").count()) === 1,
-  );
-  check(
-    "reopening preserves the whole alternate screen without a repaint from the agent",
-    (await terminalScreen.textContent()).includes("Agent screen header") &&
-      (await terminalScreen.textContent()).includes("Agent screen prompt"),
-    (await terminalScreen.textContent()).trim(),
-  );
-  const geometry = await p.evaluate((id) => {
-    const root = document.querySelector(`[data-team-id="${id}"]`);
-    return {
-      width: root.parentElement.style.width,
-      height: root.parentElement.style.height,
-      header: root.firstElementChild.getBoundingClientRect().height,
-    };
-  }, member);
-  check(
-    "the open terminal is 480 by 300, under a 36 px title bar",
-    geometry.width === "480px" &&
-      geometry.height === "300px" &&
-      geometry.header === 36,
-    JSON.stringify(geometry),
-  );
-
-  // Panned away, the card's terminal stays mounted and keeps its session; brought back, it is still the same terminal. The map is
-  // dragged along its bottom edge, where no card is.
-  const mapBox = await map.boundingBox();
-  const bottom = mapBox.y + mapBox.height - 4;
-  await p.mouse.move(mapBox.x + mapBox.width - 20, bottom);
-  await p.mouse.down();
-  await p.mouse.move(mapBox.x + 20, bottom, { steps: 12 });
-  await p.mouse.up();
-  await settle(p, 400);
-  const awayCount = await p.locator(".xterm").count();
-  await p.mouse.move(mapBox.x + 20, bottom);
-  await p.mouse.down();
-  await p.mouse.move(mapBox.x + mapBox.width - 20, bottom, { steps: 12 });
-  await p.mouse.up();
-  await settle(p, 400);
-  check(
-    "a terminal whose card is off the screen stays mounted, and is the same one when it comes back",
-    awayCount === 1 && (await p.locator(".xterm").count()) === 1,
-    `${awayCount} off screen`,
-  );
-
-  await p.evaluate(axeSource);
-  const violations = await p.evaluate(async () => {
-    // Terminal text is drawn in the colours the agent printed, so it is left out of the check (as above).
-    const result = await axe.run(
-      { exclude: [".xterm"] },
-      { runOnly: ["wcag2a", "wcag2aa"] },
-    );
-    return result.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 160)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations with the terminal open",
-    violations.length === 0,
-    violations.join(" || "),
-  );
-
-  await card(member)
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .focus();
-  await p.keyboard.press("Escape");
-  await settle(p, 300);
-  check(
-    "Escape from the title bar closes the terminal",
-    (await card(member).locator(".xterm").count()) === 0,
-  );
-
-  await openCard(member);
-  await settle(p, 300);
-  const beforeClose = await resizes();
-  await card(member)
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .click();
-  await settle(p, 300);
-  check(
-    "closing with its X sends no resize",
-    (await resizes()) === beforeClose &&
-      (await card(member).locator(".xterm").count()) === 0,
-  );
-
-  // A bot's chat, and an agent with no session, are drawn in the card: no terminal is mounted for either.
-  await switchWorkspace(p, "Work");
-  await worktreeRow(p, /^docs\/readme/).click();
-  // The team of the other worktree stays mounted, hidden, so the first card may be that one: wait for a shown card.
-  await p.locator("[data-team-id]:visible").first().waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  await openCard("docs-lead");
-  await settle(p, 400);
-  check(
-    "a bot's chat opens in its card, with no terminal",
-    (await card("docs-lead")
-      .getByRole("button", { name: "Close chat", exact: true })
-      .count()) === 1 &&
-      (await card("docs-lead").locator(".xterm").count()) === 0,
-  );
-  await card("docs-lead")
-    .getByRole("button", { name: "Close chat", exact: true })
-    .click();
-  await settle(p, 300);
-
-  const docsIds = [
-    ...new Set(
-      await p
-        .locator("[data-team-id]:visible")
-        .evaluateAll((els) => els.map((el) => el.getAttribute("data-team-id"))),
-    ),
-  ].filter((id) => id !== "docs-lead");
-  let sessionless = null;
-  for (const id of docsIds) {
-    await openCard(id);
-    await settle(p, 300);
-    if (
-      (await card(id)
-        .getByText(/^Simulated output:/)
-        .count()) === 1
-    ) {
-      sessionless = id;
-      break;
-    }
-    const close = card(id).getByRole("button", {
-      name: /^Close (terminal|chat)$/,
-    });
-    if ((await close.count()) === 1) await close.click();
-    await settle(p, 200);
-  }
-  check(
-    "an agent with no session shows its simulated output in its card, with no terminal",
-    sessionless !== null &&
-      (await card(sessionless).locator(".xterm").count()) === 0,
-  );
-});
-
-// Working on a terminal must not depend on keeping every card in the viewport.
-await session("?mock=full", 1280, 800, async (p) => {
-  await worktreeRow(p, /^feat\/auth/).click();
-  await settle(p, 400);
-  await openClaudeTerminal(p);
-  const terminalCard = claudeCard(p);
-  const zoomGroup = p.getByRole("group", { name: "Canvas zoom", exact: true });
-  const mapState = () =>
-    p.evaluate(() => ({
-      zoom: document.querySelector('[aria-label="Canvas zoom"] output')
-        ?.textContent,
-      transform: document.querySelector('[data-owner="lead"]')?.style.transform,
-    }));
-  const initialZoom = await mapZoom(p);
-  await zoomGroup
-    .getByRole("button", { name: "Zoom out", exact: true })
-    .click();
-  await settle(p, 350);
-  const before = await mapState();
-  const zoom = await mapZoom(p);
-  check(
-    "the zoom readout follows the actual scale of the cards",
-    zoom < initialZoom && before.zoom === `${Math.round(zoom * 100)}%`,
-    JSON.stringify({ initialZoom, zoom, readout: before.zoom }),
-  );
-  await p
-    .getByRole("group", { name: "Team map", exact: true })
-    .getByRole("button", { name: "New note", exact: true })
-    .click();
-  await p.getByLabel("Note name").fill("Keep the current zoom");
-  await p
-    .getByLabel("Note text")
-    .fill("This note must not shrink the terminal.");
-  await p.getByRole("button", { name: "Create note", exact: true }).click();
-  await p.getByRole("heading", { name: "Keep the current zoom" }).waitFor();
-  await settle(p, 400);
-  const afterAdd = await mapState();
-  check(
-    "adding a note keeps the exact team viewport",
-    !!before.zoom &&
-      !!before.transform &&
-      JSON.stringify(before) === JSON.stringify(afterAdd),
-    JSON.stringify({ before, afterAdd }),
-  );
-
-  const terminal = terminalCard.locator(".xterm");
-  await terminal.evaluate((node) => {
-    window.__lynxTerminalBeforeFocus = node;
-  });
-  check(
-    "only an open node can be resized: a closed card has no resize edges",
-    await p.evaluate(() =>
-      [...document.querySelectorAll("[data-team-id]")]
-        .filter((card) => !card.querySelector(".xterm"))
-        .every((card) => !card.parentElement.querySelector("[data-resize]")),
-    ),
-  );
-  await terminalCard
-    .getByRole("button", { name: "Focus terminal", exact: true })
-    .click();
-  const focused = p.locator("[data-terminal-focus]");
-  await focused.waitFor();
-  check(
-    "in focus mode the corner has no zoom bar nor a way back: the card's own button leaves focus",
-    (await zoomGroup.count()) === 0 &&
-      (await p.getByRole("button", { name: "Back to team map" }).count()) ===
-        0 &&
-      (await focused
-        .getByRole("button", { name: "Exit focus", exact: true })
-        .count()) === 1,
-  );
-  check(
-    "focus mode makes the same terminal readable without remounting it",
-    await focused
-      .locator(".xterm")
-      .evaluate(
-        (node) =>
-          node === window.__lynxTerminalBeforeFocus &&
-          node.closest("[data-terminal-focus]").getBoundingClientRect().width >=
-            480,
-      ),
-  );
-  await focused
-    .getByRole("button", { name: "Exit focus", exact: true })
-    .click();
-  await focused.waitFor({ state: "detached" });
-  await settle(p, 400);
-  const afterFocus = await mapState();
-  check(
-    "leaving terminal focus restores exactly the previous map zoom and position",
-    JSON.stringify(afterAdd) === JSON.stringify(afterFocus),
-    JSON.stringify({ afterAdd, afterFocus }),
-  );
-  await p.keyboard.press("Control+Shift+F");
-  await focused.waitFor();
-  check(
-    "the terminal can be focused from the keyboard",
-    await focused
-      .locator(".xterm")
-      .evaluate((node) => node === window.__lynxTerminalBeforeFocus),
-  );
-  await p.keyboard.press("Control+Shift+F");
-  await focused.waitFor({ state: "detached" });
-
-  const beforeTerminal = await mapState();
-  const nodeCount = await p.locator("[data-team-id]").count();
-  await p
-    .getByRole("group", { name: "Team actions", exact: true })
-    .getByRole("button", { name: "New terminal", exact: true })
-    .click();
-  await p.waitForFunction(
-    (count) => document.querySelectorAll("[data-team-id]").length > count,
-    nodeCount,
-  );
-  await settle(p, 400);
-  const afterTerminal = await mapState();
-  check(
-    "creating a terminal also preserves the team viewport",
-    JSON.stringify(beforeTerminal) === JSON.stringify(afterTerminal),
-    JSON.stringify({ beforeTerminal, afterTerminal }),
-  );
-
-  await p.keyboard.press("Control+Shift+F");
-  await focused.waitFor();
-  await focused
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .click();
-  await focused.waitFor({ state: "detached" });
-  await settle(p, 400);
-  const afterClose = await mapState();
-  check(
-    "closing the focused terminal leaves the map in its previous position",
-    JSON.stringify(afterClose) === JSON.stringify(afterTerminal),
-    JSON.stringify({ afterClose, afterTerminal }),
-  );
-});
-
-// Notes have a shelf inside the existing context panel, and an expanded view with the same draft.
-await session("?mock=full", 1330, 830, async (p) => {
-  await worktreeRow(p, /^feat\/auth/).click();
-  const map = p.getByRole("group", { name: "Team map", exact: true });
-  const panel = p.getByRole("complementary", { name: "Side panel" });
-  const toggle = p.getByRole("button", {
-    name: "Toggle context panel",
-    exact: true,
-  });
-  await map.waitFor();
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-    await toggle.click();
-  }
-  await panel.getByRole("button", { name: "Notes", exact: true }).click();
-  await panel.getByRole("button", { name: "New note", exact: true }).click();
-  const name = p.getByLabel("Note name", { exact: true });
-  const text = p.getByLabel("Note text", { exact: true });
-  await name.fill("Login acceptance");
-  await panel.getByRole("button", { name: "Markdown", exact: true }).click();
-  await text.fill("## Checklist\n\n- Keep sessions from leaking.");
-  await panel.getByRole("button", { name: "Close draft", exact: true }).click();
-  await name.waitFor({ state: "hidden" });
-  await panel
-    .getByRole("button", { name: "Resume draft", exact: true })
-    .click();
-  check(
-    "reopening New note restores the worktree's unsaved text",
-    (await name.inputValue()) === "Login acceptance" &&
-      (await text.textContent()).includes("Keep sessions"),
-  );
-  await p.getByRole("button", { name: "Create note", exact: true }).click();
-  await panel
-    .getByText("Keep sessions from leaking.", { exact: true })
-    .waitFor();
-  check(
-    "the floating notes panel renders Markdown and a new sidebar note stays off the map",
-    (await panel
-      .getByText("Checklist", { exact: true })
-      .filter({ visible: true })
-      .count()) === 1 &&
-      (await p.locator('[data-owner="note:Login acceptance"]').count()) === 0,
-  );
-  await panel.getByRole("combobox", { name: "Agent", exact: true }).click();
-  await p.getByRole("option", { name: "Builder", exact: true }).click();
-  await panel.getByRole("button", { name: "Link", exact: true }).click();
-  const unlink = panel.getByRole("button", {
-    name: "Unlink from Builder",
-    exact: true,
-  });
-  await unlink.waitFor();
-  const storedLink = await p.evaluate(async () => {
-    const { notes, noteLinks } =
-      await window.__TAURI_INTERNALS__.invoke("team_snapshot");
-    const note = notes.find(
-      (candidate) => candidate.name === "Login acceptance",
-    );
-    return noteLinks.some(
-      (link) =>
-        link.worktree === note?.worktree &&
-        link.note === note?.name &&
-        link.memberId === "builder",
-    );
-  });
-  check(
-    "linking a note from the sidebar targets the chosen team member",
-    storedLink,
-  );
-  await unlink.click();
-  await unlink.waitFor({ state: "hidden" });
-
-  const mapCard = p.locator('[data-owner="note:Login acceptance"]');
-  await panel
-    .getByRole("button", { name: "Show on Team map", exact: true })
-    .click();
-  await mapCard.waitFor({ state: "attached" });
-  await panel
-    .getByRole("button", { name: "Remove from Team map", exact: true })
-    .click();
-  await mapCard.waitFor({ state: "detached" });
-  check(
-    "a note can leave the map without being deleted",
-    await panel
-      .getByText("Keep sessions from leaking.", { exact: true })
-      .isVisible(),
-  );
-  const readMap = () =>
-    p.locator('[data-owner="lead"]').evaluate((el) => el.style.transform);
-  const before = await readMap();
-  await panel.getByRole("button", { name: "Edit note", exact: true }).click();
-  const draft = p.getByRole("textbox", {
-    name: "Note Login acceptance",
-    exact: true,
-  });
-  await draft.fill("Do not lose this draft.");
-  await panel
-    .getByRole("button", { name: "Expand Notes", exact: true })
-    .click();
-  const expanded = p.locator('[aria-labelledby="expanded-team-notes-heading"]');
-  await expanded.waitFor();
-  check(
-    "expanding notes keeps the edit and unsaved draft",
-    (await draft.textContent()) === "Do not lose this draft.",
-  );
-  await expanded
-    .getByRole("button", { name: "Return Notes to context panel", exact: true })
-    .click();
-  await panel
-    .getByRole("textbox", { name: "Note Login acceptance", exact: true })
-    .waitFor();
-  check(
-    "collapsing notes restores the same draft and team camera",
-    (await draft.textContent()) === "Do not lose this draft." &&
-      (await readMap()) === before,
-  );
-  await panel.getByRole("button", { name: "Save", exact: true }).click();
-  await panel
-    .getByRole("region", { name: "Note text", exact: true })
-    .getByText("Do not lose this draft.", { exact: true })
-    .waitFor();
-  await panel
-    .getByRole("button", { name: "Back to context", exact: true })
-    .click();
-  check(
-    "notes belong to the same overview as existing workspace sections",
-    (await panel
-      .getByRole("button", { name: "Files", exact: true })
-      .isVisible()) &&
-      (await panel
-        .getByRole("button", { name: "Notes", exact: true })
-        .isVisible()),
-  );
-});
 
 // Rich Notes author Markdown and fall back to lossless source for existing constructs.
 await session("?mock=full", 1440, 900, async (p) => {
@@ -9593,550 +7637,6 @@ await session("?mock=full", 1440, 900, async (p) => {
   await button("Cancel").click();
 });
 
-// Notes can be picked and moved, and their links start at the visible handle.
-await session("?mock=full", 1600, 900, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await p
-    .getByRole("group", { name: "Team map" })
-    .getByRole("button", { name: "New note", exact: true })
-    .click();
-  await p.getByLabel("Note name").fill("Review notes");
-  await p.getByRole("button", { name: "Markdown", exact: true }).click();
-  await p
-    .getByLabel("Note text")
-    .fill(
-      Array.from(
-        { length: 12 },
-        (_, index) => `Check loading state ${index + 1}.`,
-      ).join("\n"),
-    );
-  await p.getByRole("button", { name: "Create note", exact: true }).click();
-  const card = p.locator('[data-owner="note:Review notes"]');
-  const title = card.getByRole("heading", {
-    name: "Review notes",
-    exact: true,
-  });
-  await title.waitFor();
-  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-  await settle(p, 300);
-
-  const more = card.getByRole("button", { name: "Show more" });
-  const less = card.getByRole("button", { name: "Show less" });
-  const cardBox = await card.boundingBox();
-  const moreBox = await more.boundingBox();
-  const arrow = await more.locator("svg").boundingBox();
-  check(
-    "the expand button spans the note with a centered arrow",
-    Math.abs(cardBox.width - moreBox.width) < 3 &&
-      Math.abs(arrow.x + arrow.width / 2 - (moreBox.x + moreBox.width / 2)) < 1,
-  );
-  const lead = p.locator('[data-owner="lead"]');
-  const builder = p.locator('[data-owner="builder"]');
-  const leadBox = await lead.boundingBox();
-  check(
-    "the note starts on the orchestrator row",
-    Math.abs(cardBox.y - leadBox.y) < 2,
-  );
-  const initialRow = (await builder.boundingBox()).y;
-  await more.click();
-  const expanded = await less.getAttribute("aria-expanded");
-  await settle(p, 500);
-  const loweredRow = (await builder.boundingBox()).y;
-  await less.click();
-  await settle(p, 500);
-  check(
-    "the note can expand and collapse from its footer",
-    expanded === "true" &&
-      (await more.getAttribute("aria-expanded")) === "false",
-  );
-  check(
-    "expanding the note moves the row below, and collapsing restores it",
-    loweredRow > initialRow + 2 &&
-      Math.abs((await builder.boundingBox()).y - initialRow) < 2,
-  );
-
-  const dragNoteBy = async (x, y) => {
-    const titleBox = await title.boundingBox();
-    const startX = titleBox.x + titleBox.width / 2;
-    const startY = titleBox.y + titleBox.height / 2;
-    await p.mouse.move(startX, startY);
-    await p.mouse.down();
-    await p.mouse.move(startX + x, startY + y, { steps: 8 });
-    const preview = await p
-      .getByRole("group", { name: "Team map" })
-      .locator("div.border-dashed")
-      .boundingBox();
-    await p.mouse.up();
-    await settle(p, 350);
-    return preview;
-  };
-  const preview = await dragNoteBy(
-    leadBox.x - cardBox.width - 30 - cardBox.x,
-    65,
-  );
-  const left = await card.boundingBox();
-  check(
-    "dragging a note previews its snapped position at the size of the note",
-    preview &&
-      Math.abs(preview.x - left.x) < 2 &&
-      Math.abs(preview.y - left.y) < 2 &&
-      Math.abs(preview.width - left.width) < 2 &&
-      Math.abs(preview.height - left.height) < 2,
-    JSON.stringify({ preview, left }),
-  );
-  const leadAfterLeft = await lead.boundingBox();
-  await dragNoteBy(cardBox.x - left.x, 65);
-  const right = await card.boundingBox();
-  const leadAfterRight = await lead.boundingBox();
-  check(
-    "dragging moves the note to either side of the orchestrator without leaving its row",
-    left.x + left.width < leadAfterLeft.x &&
-      right.x > leadAfterRight.x + leadAfterRight.width &&
-      Math.abs(left.y - leadAfterLeft.y) < 2 &&
-      Math.abs(right.y - leadAfterRight.y) < 2,
-    JSON.stringify({ left, leadAfterLeft, right, leadAfterRight }),
-  );
-  check(
-    "releasing a dragged note does not pick it",
-    !(await p
-      .getByRole("heading", { name: "Note Review notes", exact: true })
-      .isVisible()),
-  );
-
-  await title.click();
-  const details = p.getByRole("heading", {
-    name: "Note Review notes",
-    exact: true,
-  });
-  await details.waitFor();
-  check("clicking the note opens its details", await details.isVisible());
-  await p
-    .getByRole("complementary", { name: "Side panel" })
-    .getByRole("button", { name: "Close context panel", exact: true })
-    .click();
-
-  const handle = card.getByRole("button", { name: "Link note to a member" });
-  await handle.dragTo(lead);
-  await p.waitForFunction(() => {
-    const surface = document.querySelector(
-      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-    );
-    const edge = surface?._cyreg?.cy.getElementById("note:Review notes->lead");
-    return edge?.nonempty();
-  });
-  check(
-    "the note link starts at the centre of its handle",
-    await handle.evaluate((element) => {
-      const surface = document.querySelector(
-        "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-      );
-      const cy = surface._cyreg.cy;
-      const start = cy
-        .getElementById("note:Review notes->lead")
-        .renderedSourceEndpoint();
-      const dot = element.getBoundingClientRect();
-      const origin = surface.getBoundingClientRect();
-      return (
-        Math.abs(start.x + origin.left - (dot.left + dot.width / 2)) < 2 &&
-        Math.abs(start.y + origin.top - (dot.top + dot.height / 2)) < 2
-      );
-    }),
-  );
-
-  await lead
-    .getByRole("button", { name: "Open terminal", exact: true })
-    .click();
-  await settle(p, 500);
-  await p.evaluate(async () => {
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    const { notes } = await invoke("team_snapshot");
-    const note = notes.find(({ name }) => name === "Review notes");
-    await invoke("team_note_link", {
-      worktree: note.worktree,
-      name: note.name,
-      memberId: "reviewer",
-    });
-  });
-  await p.waitForFunction(() => {
-    const surface = document.querySelector(
-      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-    );
-    return surface?._cyreg?.cy
-      .getElementById("note:Review notes->reviewer")
-      .nonempty();
-  });
-  await settle(p, 300);
-  const detour = await p.evaluate(() => {
-    const surface = document.querySelector(
-      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-    );
-    const cy = surface._cyreg.cy;
-    const edge = cy.getElementById("note:Review notes->reviewer");
-    const terminal = cy.getElementById("lead").boundingBox({
-      includeLabels: false,
-      includeOverlays: false,
-    });
-    const bends = edge.segmentPoints() ?? [];
-    const path = [edge.sourceEndpoint(), ...bends, edge.targetEndpoint()];
-    const clear = path.slice(1).every((point, index) => {
-      const prev = path[index];
-      return (
-        Math.max(prev.x, point.x) <= terminal.x1 ||
-        Math.min(prev.x, point.x) >= terminal.x2 ||
-        Math.max(prev.y, point.y) <= terminal.y1 ||
-        Math.min(prev.y, point.y) >= terminal.y2
-      );
-    });
-    return { bends: bends.length, clear, path, terminal };
-  });
-  check(
-    "the note link bends around the open terminal between it and another member",
-    detour.bends >= 2 && detour.clear,
-    JSON.stringify(detour),
-  );
-  await lead
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .click();
-  await settle(p, 500);
-  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-  await settle(p, 300);
-
-  // Moved to the left of the orchestrator, the same line leaves the note's right side and reaches the orchestrator's left.
-  const nowNote = await card.boundingBox();
-  const nowLead = await lead.boundingBox();
-  await dragNoteBy(nowLead.x - nowNote.width - 30 - nowNote.x, 0);
-  const movedNote = await card.boundingBox();
-  const movedLead = await lead.boundingBox();
-  const ends = await p.evaluate(() => {
-    const surface = document.querySelector(
-      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-    );
-    const origin = surface.getBoundingClientRect();
-    const edge = surface._cyreg.cy.getElementById("note:Review notes->lead");
-    const start = edge.renderedSourceEndpoint();
-    const end = edge.renderedTargetEndpoint();
-    return {
-      start: { x: start.x + origin.left, y: start.y + origin.top },
-      end: { x: end.x + origin.left, y: end.y + origin.top },
-    };
-  });
-  check(
-    "a link leaves the note on the side that faces its member, and reaches the member on that side",
-    movedNote.x + movedNote.width < movedLead.x &&
-      Math.abs(ends.start.x - (movedNote.x + movedNote.width)) < 2 &&
-      Math.abs(ends.end.x - movedLead.x) < 2,
-    JSON.stringify({ movedNote, movedLead, ends }),
-  );
-
-  await title.click();
-  const sidebar = p.getByRole("complementary", { name: "Side panel" });
-  await sidebar.getByRole("button", { name: "Edit note" }).click();
-  const draft = sidebar.getByRole("textbox", { name: "Note Review notes" });
-  await draft.press("Control+a");
-  await draft.pressSequentially("Review the empty state too.");
-  await sidebar.getByRole("button", { name: "Save", exact: true }).click();
-  const updated = "Review the empty state too.";
-  await card.getByText(updated, { exact: true }).waitFor();
-  check(
-    "the note sidebar edits the same note the map shows",
-    await sidebar
-      .getByRole("region", { name: "Note text" })
-      .getByText(updated, { exact: true })
-      .isVisible(),
-  );
-
-  await sidebar.getByRole("button", { name: "Edit note" }).click();
-  await draft.press("Control+a");
-  await draft.pressSequentially("Keep my draft.");
-  await p.evaluate(async () => {
-    const invoke = window.__TAURI_INTERNALS__.invoke;
-    const { notes } = await invoke("team_snapshot");
-    const note = notes.find(({ name }) => name === "Review notes");
-    await invoke("team_note_save", {
-      worktree: note.worktree,
-      name: note.name,
-      expected: note.body,
-      content: "Changed by someone else.",
-    });
-  });
-  await sidebar.getByRole("button", { name: "Save", exact: true }).click();
-  const overwrite = sidebar.getByRole("button", { name: "Save anyway" });
-  await overwrite.waitFor();
-  check(
-    "a conflicting sidebar edit keeps the draft and shows the current note",
-    (await draft.textContent()) === "Keep my draft." &&
-      (await sidebar.getByRole("alert").textContent()).includes(
-        "Changed by someone else.",
-      ),
-  );
-  await overwrite.click();
-  await card.getByText("Keep my draft.", { exact: true }).waitFor();
-});
-
-// A double click on an open node's header focuses its terminal, and neither opens nor closes the node. Its body is the
-// terminal, so a double click there does nothing to the node.
-await session("?mock=full&perf=team5", 1400, 860, async (p) => {
-  const card = (id) => p.locator(`[data-team-id="${id}"]`);
-  const focusedIn = (id) =>
-    p.evaluate((team) => {
-      const holder = document.querySelector(`[data-team-id="${team}"]`);
-      return (
-        !!holder &&
-        holder.contains(document.activeElement) &&
-        document.activeElement.classList.contains("xterm-helper-textarea")
-      );
-    }, id);
-  const header = (id) => card(id).locator(":scope > div").first();
-
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 800);
-
-  const beforeOpen = await p.evaluate(() => window.__lynxMock.resizes());
-  await card("builder").evaluate((el) =>
-    el.dispatchEvent(
-      new MouseEvent("dblclick", {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-      }),
-    ),
-  );
-  // The replay is written a piece at a time, so the attach's size comes once it is parsed: wait for it.
-  await p
-    .waitForFunction(
-      (count) => window.__lynxMock.resizes() > count,
-      beforeOpen,
-      { timeout: 8000 },
-    )
-    .catch(() => {});
-  await settle(p, 600);
-  check(
-    "opening a terminal sends the process its size once, at its attach: the card's layout is final from the start",
-    (await p.evaluate(() => window.__lynxMock.resizes())) - beforeOpen === 1,
-    String((await p.evaluate(() => window.__lynxMock.resizes())) - beforeOpen),
-  );
-  check(
-    "a double click on a closed node still opens its terminal, and focuses it",
-    (await card("builder").locator(".xterm").count()) === 1 &&
-      (await focusedIn("builder")),
-  );
-
-  await card("reviewer").click();
-  await settle(p, 200);
-  await header("builder").dblclick({ position: { x: 4, y: 4 } });
-  await settle(p, 400);
-  check(
-    "a double click on an open node's header focuses its terminal, and keeps it open",
-    (await card("builder").locator(".xterm").count()) === 1 &&
-      (await focusedIn("builder")),
-  );
-  check(
-    "the header's double click takes the focus from another node's terminal",
-    !(await focusedIn("reviewer")),
-  );
-
-  await card("builder").locator(".xterm-screen").dblclick();
-  await settle(p, 400);
-  check(
-    "a double click on an open node's terminal does not close the node",
-    (await card("builder").locator(".xterm").count()) === 1,
-  );
-
-  // Closed and opened again, a terminal keeps its process's size: showing it again sends nothing.
-  await card("builder")
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .click();
-  await card("builder").locator(".xterm").waitFor({ state: "detached" });
-  await settle(p, 400);
-  const beforeReopen = await p.evaluate(() => window.__lynxMock.resizes());
-  await card("builder").evaluate((el) =>
-    el.dispatchEvent(
-      new MouseEvent("dblclick", {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-      }),
-    ),
-  );
-  await card("builder").locator(".xterm").waitFor();
-  await settle(p, 800);
-  const afterReopen = await p.evaluate(() => window.__lynxMock.resizes());
-  const instances = await card("builder").locator(".xterm").count();
-  check(
-    "a terminal opened again, with its size unchanged, sends the process no size",
-    afterReopen === beforeReopen && instances === 1,
-    JSON.stringify({ beforeReopen, afterReopen, instances }),
-  );
-});
-
-// A member made an orchestrator from its menu, after its card is drawn, gets a bottom handle that starts a line.
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  await p.locator('[data-team-id="reviewer"]').click({ button: "right" });
-  await settle(p, 200);
-  await p
-    .getByRole("menuitemcheckbox", { name: "Orchestrator", exact: true })
-    .click();
-  await settle(p, 400);
-  const bottom = p.locator('[data-owner="reviewer"] [data-handle="bottom"]');
-  check(
-    "the member turned orchestrator shows its bottom handle",
-    (await bottom.count()) === 1,
-  );
-  await p.locator('[data-team-id="reviewer"]').hover();
-  const from = await bottom.boundingBox();
-  const to = await p
-    .locator('[data-owner="tester"] [data-handle="top"]')
-    .boundingBox();
-  await p.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-  await p.mouse.down();
-  await p.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
-  await p.mouse.up();
-  await settle(p, 400);
-  const reviewer = await cardAt(p, "reviewer");
-  const tester = await cardAt(p, "tester");
-  check(
-    "a line from that bottom handle to a top handle puts the member under it",
-    tester.y > reviewer.y + 100,
-    JSON.stringify({ reviewer, tester }),
-  );
-});
-
-// Node search can find members inside collapsed branches.
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await p
-    .getByRole("button", { name: "Find a node", exact: true })
-    .filter({ visible: true })
-    .click();
-  const dialog = p.getByRole("dialog", { name: "Find a node" });
-  const search = dialog.getByRole("textbox", { name: "Search team nodes" });
-  await search.fill("no matching node fixture");
-  await dialog.getByText("No matching nodes.").waitFor();
-  await search.fill("login tests");
-  await search.press("Enter");
-  await p
-    .locator('[data-team-id="login-tests"][data-selected="true"]')
-    .waitFor();
-  await dialog.waitFor({ state: "hidden" });
-  check(
-    "node search reveals and picks a collapsed member",
-    !(await dialog.isVisible()),
-  );
-});
-
-// A node's open terminal is kept per member: it is open again after the map reloads.
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator('[data-team-id="builder"]').waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  await p
-    .locator('[data-team-id="builder"]')
-    .getByRole("button", { name: "Open terminal", exact: true })
-    .click();
-  await settle(p, 500);
-  await p.reload();
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator('[data-team-id="builder"]').waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  const restored = await p.evaluate(
-    () =>
-      document.querySelector('[data-team-id="builder"]').parentElement.style
-        .width,
-  );
-  check(
-    "the open terminal comes back after a reload at its own size, and the other cards stay closed",
-    (await p
-      .locator('[data-team-id="builder"]')
-      .getByRole("button", { name: "Close terminal", exact: true })
-      .count()) === 1 &&
-      (await p
-        .getByRole("button", { name: "Close terminal", exact: true })
-        .count()) === 1 &&
-      restored === "480px",
-    restored,
-  );
-});
-
-// The map fits again when the window is resized with a card off the screen; an open card's link point is on its edge,
-// and the resize strip answers on both sides of it.
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator('[data-team-id="reviewer"]').waitFor({ timeout: 15000 });
-  await settle(p, 600);
-  // Only an open node has resize edges: open the reviewer's terminal first.
-  await p
-    .locator('[data-team-id="reviewer"]')
-    .getByRole("button", { name: "Open terminal", exact: true })
-    .click();
-  await p
-    .locator('[data-team-id="reviewer"]')
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .waitFor();
-  await settle(p, 900);
-  const box = await p.locator('[data-team-id="reviewer"]').boundingBox();
-  const at = (x, y) =>
-    p.evaluate(
-      ([x, y]) => {
-        const el = document.elementFromPoint(x, y);
-        if (el?.getAttribute("data-resize")) return "resize";
-        if (el?.getAttribute("data-handle")) return "link";
-        return "other";
-      },
-      [x, y],
-    );
-  const centre = box.y + box.height / 2;
-  const right = box.x + box.width;
-  const picked = {
-    up: await at(right, centre - 6),
-    mid: await at(right, centre),
-    down: await at(right, centre + 6),
-  };
-  check(
-    "the link point sits at the centre of the edge, and the resize strip answers beside it on both sides",
-    picked.up === "resize" && picked.mid === "link" && picked.down === "resize",
-    JSON.stringify(picked),
-  );
-  // The team that must fit the narrower window is the closed one.
-  await p
-    .locator('[data-team-id="reviewer"]')
-    .getByRole("button", { name: "Close terminal", exact: true })
-    .click();
-  await settle(p, 600);
-  await p.setViewportSize({ width: 1000, height: 700 });
-  await settle(p, 900);
-  const outside = await p.evaluate(() => {
-    const map = document
-      .querySelector('[aria-label="Team map"]:not([inert])')
-      .getBoundingClientRect();
-    return [...document.querySelectorAll("[data-team-id]")].filter((el) => {
-      const r = el.parentElement.getBoundingClientRect();
-      return (
-        r.left < map.left - 1 ||
-        r.right > map.right + 1 ||
-        r.top < map.top - 1 ||
-        r.bottom > map.bottom + 1
-      );
-    }).length;
-  });
-  check(
-    "a narrower window fits the team again: no card is left off the map",
-    outside === 0,
-    `${outside} off the map`,
-  );
-});
-
 // The sidebar search narrows the projects and their worktrees by name and branch; Escape clears it.
 await session("?mock=full", 1400, 860, async (p) => {
   const search = p.getByRole("searchbox", {
@@ -10166,136 +7666,6 @@ await session("?mock=full", 1400, 860, async (p) => {
     "Escape clears the search, and every worktree is back",
     (await search.inputValue()) === "" &&
       (await p.getByRole("button", { name: /^fix\/pty/ }).count()) === 1,
-  );
-});
-
-// A narrow window keeps the map: the picked member's panel still opens over it.
-await session("?mock=full", 1000, 860, async (p) => {
-  const projects = p.getByRole("complementary", { name: "Home" });
-  check(
-    "the project tree starts closed on a compact workspace",
-    (await projects.count()) === 0,
-  );
-  await p.getByRole("button", { name: "Home", exact: true }).click();
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 400);
-  await p.locator('[data-team-id="researcher"]').click();
-  await settle(p, 300);
-  check(
-    "a narrow window shows the team as the map, with no panel over it",
-    // Seven nodes: the five members, and the loose Claude and shell sessions of this worktree.
-    (await p
-      .locator('[aria-label="Team map"]:not([inert]) [data-team-id]')
-      .count()) === 7 && (await p.getByRole("dialog").count()) === 0,
-  );
-  check(
-    "no horizontal scroll with the team in a narrow window",
-    (await overflow(p)) <= 0,
-  );
-});
-
-// An open card's terminal does not take the close shortcut away: Ctrl+Shift+W still closes the active tab.
-await session("?mock=full", 1400, 860, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 300);
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.locator("[data-team-id]").first().waitFor({ timeout: 15000 });
-  await settle(p, 400);
-  const ids = [
-    ...new Set(
-      await p
-        .locator("[data-team-id]")
-        .evaluateAll((els) => els.map((el) => el.getAttribute("data-team-id"))),
-    ),
-  ];
-  for (const id of ids) {
-    // The team can read again while the loop runs: a card that has gone is skipped, not waited for.
-    const root = p.locator(`[data-team-id="${id}"]`).first();
-    if ((await root.count()) === 0) continue;
-    await root.evaluate((el) =>
-      el.dispatchEvent(
-        new MouseEvent("dblclick", {
-          bubbles: true,
-          cancelable: true,
-          view: window,
-        }),
-      ),
-    );
-    await settle(p, 300);
-    if ((await p.locator(`[data-team-id="${id}"] .xterm`).count()) === 1) break;
-    const close = p
-      .locator(`[data-team-id="${id}"]`)
-      .first()
-      .getByRole("button", { name: /^Close (terminal|chat)$/ });
-    if ((await close.count()) === 1) await close.click();
-    await settle(p, 200);
-  }
-  check(
-    "a team card's terminal is open",
-    (await p.locator(".xterm").count()) === 1,
-  );
-
-  // Team is the only surface: Ctrl+Shift+T adds a shell node with its terminal open, Ctrl+Shift+W closes it.
-  const nodes = () => p.locator("[data-team-id]").count();
-  const beforeNodes = await nodes();
-  await p.keyboard.press("Control+Shift+T");
-  await settle(p, 300);
-  check(
-    "Ctrl+Shift+T adds a shell node to the team and opens its terminal",
-    (await nodes()) === beforeNodes + 1 &&
-      (await p.locator(".xterm").count()) >= 2,
-    `${beforeNodes} -> ${await nodes()}`,
-  );
-});
-
-await session("?mock=restore", 1200, 760, async (p) => {
-  await p.getByRole("button", { name: /^feat\/auth/ }).click();
-  await settle(p, 500);
-  // The ended session belongs to the Tester under Builder, which is folded until it is expanded.
-  await p.getByRole("button", { name: "Expand Builder", exact: true }).click();
-  await settle(p, 300);
-  const testerCard = p
-    .locator("[data-team-id]")
-    .filter({ hasText: /^\s*Tester/ })
-    .filter({ hasText: "Claude Code" })
-    .first();
-  const sessionIds = () =>
-    p.evaluate(() =>
-      window.__lynxMock.sessionIds().filter((id) => id.includes("login")),
-    );
-  // Nothing starts by itself: the ended session waits for Restore.
-  const nodesBefore = await p.locator("[data-team-id]").count();
-  check(
-    "an ended session is a node of its own, under Builder, and does not start by itself",
-    (await testerCard.count()) === 1 &&
-      (await testerCard.locator(".xterm").count()) === 0,
-  );
-  await testerCard
-    .getByRole("button", { name: "Open terminal", exact: true })
-    .click();
-  await settle(p, 400);
-  check(
-    "a terminal that was open when the app quit shows Restore",
-    (await p
-      .getByText("This terminal was open when the app closed.")
-      .count()) === 1 &&
-      (await p
-        .getByRole("button", { name: "Restore", exact: true })
-        .count()) === 1,
-  );
-  await p.getByRole("button", { name: "Restore", exact: true }).click();
-  await settle(p, 600);
-  check(
-    "Restore brings the same terminal back in the same node, without a second node or session",
-    (await p
-      .getByText("This terminal was open when the app closed.")
-      .count()) === 0 &&
-      (await testerCard.locator(".xterm").count()) === 1 &&
-      (await p.locator("[data-team-id]").count()) === nodesBefore &&
-      JSON.stringify(await sessionIds()) ===
-        JSON.stringify(["ended-login-tests"]),
-    JSON.stringify(await sessionIds()),
   );
 });
 
@@ -10578,106 +7948,6 @@ await session("?mock=full", 1400, 860, async (p) => {
   );
   await p.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden", timeout: 2000 });
-});
-
-await session("?mock=full", 1500, 900, async (p) => {
-  await worktreeRow(p, /^feat\/auth/).click();
-  await p.getByRole("button", { name: "Add emulator", exact: true }).click();
-  const dialog = p.getByRole("dialog", { name: "Add Android emulator" });
-  await dialog
-    .getByRole("button", { name: /Pixel 8/ })
-    .dblclick({ timeout: 5000 });
-  const device = p.locator("[data-emulator-node-shell]");
-  await device.locator("canvas").waitFor({ timeout: 5000 });
-  await p.evaluate(async () => {
-    const { useTeamStore } = await import("/src/team/team-store.ts");
-    const { useTerminalStore } =
-      await import("/src/terminal/terminal-store.ts");
-    const agent = useTeamStore.getState().members.find((m) => m.id === "lead");
-    const id = "android-live-lead";
-    useTerminalStore.setState((state) => ({
-      sessions: [
-        ...state.sessions,
-        {
-          id,
-          worktreePath: agent.worktree,
-          command: "claude",
-          shell: "sh",
-          running: true,
-          hibernated: false,
-          exitCode: null,
-          startedAt: 1,
-          harness: "claude",
-          agentStatus: "idle",
-          restorable: false,
-          title: null,
-        },
-      ],
-    }));
-    useTeamStore.setState((state) => ({
-      members: state.members.map((m) =>
-        m === agent ? { ...m, sessionId: id } : m,
-      ),
-    }));
-  });
-  await p.getByRole("button", { name: "Fit to screen", exact: true }).click();
-  await untilStill(p);
-  const from = device.locator('[data-emulator-handle="left"]');
-  const to = p.locator('[data-owner="lead"] [data-handle="right"]');
-  const badge = device.locator('[data-emulator-linked-member="lead"]');
-  const drag = async (source, target) => {
-    const a = await source.boundingBox();
-    const b = await target.boundingBox();
-    await p.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
-    await p.mouse.down();
-    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 15 });
-    await p.mouse.up();
-  };
-  await device.hover();
-  await drag(from, to);
-  await badge.waitFor({ timeout: 4000 });
-  check("Android canvas link connects the live agent", await badge.isVisible());
-  await device.getByRole("button", { name: "Disconnect emulator" }).click();
-  await badge.waitFor({ state: "detached", timeout: 4000 });
-  await device.getByRole("button", { name: "Reconnect" }).click();
-  await device.locator("canvas").waitFor({ timeout: 4000 });
-  check(
-    "Android reconnect does not restore access",
-    (await badge.count()) === 0,
-  );
-  await untilStill(p);
-  await p.locator('[data-owner="lead"]').hover();
-  await drag(to, from);
-  await badge.waitFor({ timeout: 4000 });
-  check(
-    "Android canvas link works from the agent too",
-    await badge.isVisible(),
-  );
-  await untilStill(p);
-  const edgePoint = await p.evaluate(() => {
-    const surface = document.querySelector(
-      "[data-terminal-worktree]:not([inert]) [data-team-lines]",
-    );
-    const cy = surface._cyreg.cy;
-    const edge = cy.edges('[kind = "emulator"]');
-    if (edge.length !== 1) throw new Error("Expected one Android link");
-    const start = edge.renderedSourceEndpoint();
-    const end = edge.renderedTargetEndpoint();
-    const box = surface.getBoundingClientRect();
-    for (const t of [0.5, 0.25, 0.75, 0.1, 0.9]) {
-      const x = box.left + start.x + (end.x - start.x) * t;
-      const y = box.top + start.y + (end.y - start.y) * t;
-      if (surface.contains(document.elementFromPoint(x, y))) return { x, y };
-    }
-    throw new Error("No visible point on Android link");
-  });
-  await p.mouse.click(edgePoint.x, edgePoint.y);
-  await p.keyboard.press("Delete");
-  await badge.waitFor({ state: "detached", timeout: 4000 });
-  check(
-    "Delete revokes the selected Android canvas link and keeps the device open",
-    await device.isVisible(),
-  );
 });
 
 await runQueuedSessions();

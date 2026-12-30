@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.2
+
+### pt
+
+Workers do chat voltam a iniciar
+
+#### Correções
+
+- Um worker aberto por uma conversa do chat não fica mais travado ao iniciar.
+
+### en
+
+Chat workers start again
+
+#### Fixed
+
+- A worker started by a chat conversation no longer hangs on start.
+
 ## 0.13.1
 
 ### pt

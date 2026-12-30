@@ -90,6 +90,8 @@ export function StepLine({
  */
 export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
   const [open, setOpen] = useState(false);
+  // The list is only built once asked for, and then kept so closing has something to fold.
+  const [listed, setListed] = useState(false);
   const current = steps.at(-1);
   if (!current) return null;
   const images = steps.flatMap((step) =>
@@ -102,7 +104,10 @@ export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          setListed(true);
+          setOpen(!open);
+        }}
         className="flex min-h-7 min-w-0 items-center gap-2 rounded-md bg-muted/40 px-2 text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
       >
         {/* Keyed, so each new step comes in. */}
@@ -129,7 +134,7 @@ export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
       </button>
       <Reveal open={open}>
         <ul className="grid grid-cols-1 gap-1 py-1 pl-2">
-          {steps.map((step, index) => (
+          {(listed ? steps : []).map((step, index) => (
             <li key={index} className="min-w-0">
               {step.kind === "tool" ? (
                 <StepLine step={step} />

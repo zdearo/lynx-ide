@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { FolderSimpleIcon } from "@phosphor-icons/react";
 
 import { BotWorkspace } from "@/bots/BotMain";
@@ -47,11 +47,21 @@ export function TerminalWorkspace({
   const open = useWorkAreaStore((state) => state.open);
   const chatWidth = useWorkAreaStore((state) => state.chatWidth);
   const creatingNote = useTeamStore((state) => state.creatingNote);
-  const beside = open && !botsView && !decision && path !== null;
+  const fits = !botsView && !decision && path !== null;
+  const beside = open && fits;
+  // Only the toggle animates; dragging, resizing and changing view follow at once.
+  const [toggle, setToggle] = useState({ open, moving: false });
+  if (toggle.open !== open) setToggle({ open, moving: true });
+  useEffect(() => {
+    if (!toggle.moving) return;
+    const timer = setTimeout(() => setToggle({ open, moving: false }), 234);
+    return () => clearTimeout(timer);
+  }, [toggle, open]);
 
   return (
     <main
       data-workspace-frame
+      style={{ "--chat-width": `${chatWidth}px` } as React.CSSProperties}
       className={cn(
         "@container relative flex min-w-0 flex-1 gap-1.5",
         suspended && "hidden",
@@ -59,13 +69,14 @@ export function TerminalWorkspace({
     >
       <div
         data-workspace-center
-        style={{ "--chat-width": `${chatWidth}px` } as React.CSSProperties}
         className={cn(
           "surface-block relative flex min-h-0 min-w-0 flex-col bg-background",
           // The conversation keeps its width; what grows or shrinks is the work area beside it.
           beside
             ? "w-[clamp(450px,var(--chat-width),max(450px,100%-486px))] shrink-0 @max-[936px]:w-full @max-[936px]:shrink"
-            : "flex-1",
+            : "w-full",
+          toggle.moving &&
+            "transition-[width] duration-200 ease-out motion-reduce:transition-none",
         )}
       >
         {botsView ? (
@@ -91,7 +102,9 @@ export function TerminalWorkspace({
           </div>
         )}
       </div>
-      {beside && !suspended && <WorkArea worktree={path} />}
+      {fits && (open || toggle.moving) && !suspended && (
+        <WorkArea worktree={path} closing={!open} />
+      )}
       {creatingNote && path && <TeamNoteDialog key={path} worktree={path} />}
       <EmulatorAddDialog />
     </main>

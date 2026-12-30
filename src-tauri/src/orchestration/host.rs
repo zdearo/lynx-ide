@@ -43,9 +43,11 @@ use crate::workspace::worktree_target::WorktreeTarget;
 use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::reports::ReportSource;
 use super::service::Orchestration;
-use super::service::{FirstPrompt, WorkerHost, quote_for_shell};
+use super::service::{ChatWorker, FirstPrompt, WorkerHost, quote_for_shell};
 use crate::chat::chat_commands::ChatReport;
 use crate::chat::chat_history::ChatHistory;
+use crate::chat::chat_sessions::ChatAgent;
+use crate::chat::worker_runs::{self, WorkerRuns, WorkerSpec};
 
 /// How often, and how many times, a worker's screen is looked at for its prompt before giving up (30 s).
 const SUBMIT_POLL: Duration = Duration::from_millis(500);
@@ -73,8 +75,21 @@ impl AppWorkers {
         }
     }
 
+    fn runs(&self) -> tauri::State<'_, Arc<WorkerRuns>> {
+        self.app.state::<Arc<WorkerRuns>>()
+    }
+
     fn terminals(&self) -> tauri::State<'_, TerminalManager> {
         self.app.state::<TerminalManager>()
+    }
+}
+
+fn chat_agent(harness: HarnessId) -> Option<ChatAgent> {
+    match harness {
+        HarnessId::Claude => Some(ChatAgent::Claude),
+        HarnessId::Codex => Some(ChatAgent::Codex),
+        HarnessId::Opencode => Some(ChatAgent::Opencode),
+        HarnessId::Omp => None,
     }
 }
 
@@ -401,10 +416,16 @@ impl WorkerHost for AppWorkers {
     }
 
     fn send(&self, session: &str, text: &str) -> Result<(), String> {
+        if session.starts_with(worker_runs::PREFIX) {
+            return worker_runs::send(&self.app, session, text);
+        }
         type_and_submit(&self.terminals(), session, text).map_err(|error| error.to_string())
     }
 
     fn ready_for_input(&self, session: &str) -> bool {
+        if session.starts_with(worker_runs::PREFIX) {
+            return self.runs().status(session) == Some(AgentStatus::Done);
+        }
         if !self
             .terminals()
             .info(session)
@@ -420,6 +441,9 @@ impl WorkerHost for AppWorkers {
     }
 
     fn send_pasted(&self, session: &str, text: &str) -> Result<(), String> {
+        if session.starts_with(worker_runs::PREFIX) {
+            return worker_runs::send(&self.app, session, text);
+        }
         type_and_submit(&self.terminals(), session, &as_paste(text))
             .map_err(|error| error.to_string())
     }
@@ -501,7 +525,40 @@ impl WorkerHost for AppWorkers {
         }
     }
 
+    fn runs_chat_worker(&self, caller: &str, worktree: &str, harness: HarnessId) -> bool {
+        chat_agent(harness).is_some()
+            && !WorktreeTarget::is_ssh_key(worktree)
+            && self
+                .app
+                .try_state::<Arc<ChatHistory>>()
+                .is_some_and(|history| history.contains(caller))
+    }
+    fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
+        let agent = chat_agent(worker.harness).ok_or("this agent has no chat protocol")?;
+        let effort = worker
+            .setup
+            .effort
+            .and_then(|effort| serde_json::to_value(effort).ok())
+            .and_then(|value| value.as_str().map(str::to_owned));
+        worker_runs::start(
+            &self.app,
+            WorkerSpec {
+                parent: worker.caller,
+                member: worker.member_id,
+                role: worker.role,
+                worktree: worker.worktree,
+                agent,
+                model: worker.setup.model.clone(),
+                effort,
+                text: worker.text,
+                restore: worker.setup.restore,
+            },
+        )
+    }
     fn running(&self, session: &str) -> bool {
+        if session.starts_with(worker_runs::PREFIX) {
+            return self.runs().running(session);
+        }
         self.terminals().info(session).is_ok_and(|info| {
             info.running || (info.restorable && WorktreeTarget::is_ssh_key(&info.worktree_path))
         })
@@ -522,6 +579,13 @@ impl WorkerHost for AppWorkers {
 
     fn work_session(&self, session: &str, worktree: &str) -> super::bot_work::WorkSessionState {
         use super::bot_work::WorkSessionState;
+        if session.starts_with(worker_runs::PREFIX) {
+            return if self.runs().running(session) {
+                WorkSessionState::Connected(self.runs().status(session))
+            } else {
+                WorkSessionState::Ended
+            };
+        }
         let Ok(info) = self.terminals().info(session) else {
             return WorkSessionState::Unknown;
         };
@@ -538,6 +602,9 @@ impl WorkerHost for AppWorkers {
     }
 
     fn status(&self, session: &str) -> Option<AgentStatus> {
+        if session.starts_with(worker_runs::PREFIX) {
+            return self.runs().status(session);
+        }
         self.terminals()
             .info(session)
             .ok()
@@ -545,6 +612,9 @@ impl WorkerHost for AppWorkers {
     }
 
     fn output(&self, session: &str) -> Result<String, String> {
+        if session.starts_with(worker_runs::PREFIX) {
+            return Ok(self.runs().said(session).unwrap_or_default());
+        }
         self.terminals()
             .snapshot(session)
             .map(|snapshot| visible_text(&snapshot.data))
@@ -559,6 +629,10 @@ impl WorkerHost for AppWorkers {
 
     fn stop_checked(&self, session: &str) -> Result<(), String> {
         forget_browser_session(&self.app, session);
+        if session.starts_with(worker_runs::PREFIX) {
+            worker_runs::stop(&self.app, session);
+            return Ok(());
+        }
         self.one_task_workers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

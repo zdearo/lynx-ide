@@ -7,7 +7,7 @@ icon: users
 
 # Team
 
-A worktree's Team is who works in it and who orchestrates whom. A coordinator (a [Chat](chat.md) conversation or a bot) splits work into tasks and starts a worker for each one. Each worker is a terminal: it shows as a session in the sidebar and opens in a tab of the work area.
+A worktree's Team is who works in it and who orchestrates whom. A coordinator (a [Chat](chat.md) conversation or a bot) splits work into tasks and starts a worker for each one. A worker lives for one task: once it has reported, its process ends. A Chat conversation's workers show inside it; those of a bot, of OMP or of an SSH host are terminals, with a session in the sidebar.
 
 ## Startup context and roles
 
@@ -20,7 +20,6 @@ In **Settings → Agents & Team → Roles**, you can create or edit global roles
 Under **Settings > Agents & Team > Team**:
 
 - **Coordinate agents**: off by default. While off, every call to the orchestration tools is refused.
-- **Close finished workers**: closes a worker's terminal once the coordinator has its report. The report stays; the terminal output does not.
 
 ## Coordinate with an agent
 

@@ -22,6 +22,8 @@ export const commands = {
 	data: string,
 } | null, IpcError>(__TAURI_INVOKE("chat_clipboard_image")),
 	chatCancel: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { session })),
+	/**  The person stops a worker of a conversation. */
+	chatWorkerStop: (session: string, member: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_worker_stop", { session, member })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
@@ -719,6 +721,7 @@ export const events = {
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	chatReport: makeEvent<ChatReport>("chat-report"),
 	chatSessionEvent: makeEvent<ChatSessionEvent>("chat-session-event"),
+	chatWorkerStarted: makeEvent<ChatWorkerStarted>("chat-worker-started"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
 	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
 	emulatorLinksChanged: makeEvent<EmulatorLinksChanged>("emulator-links-changed"),
@@ -1529,6 +1532,10 @@ export type ChatRecord = {
 	effort: string | null,
 	mode: ChatMode | null,
 	items: string,
+	/**  The chat that started it, when it is a worker. */
+	parent: string | null,
+	member: string | null,
+	role: string | null,
 };
 
 /**  What the workers of a conversation reported. The screen sends it on as the next message. */
@@ -1541,6 +1548,20 @@ export type ChatReport = {
 export type ChatSessionEvent = {
 	session: string,
 	event: ChatEvent,
+};
+
+/**  A worker began: the screen puts it in the conversation that started it. */
+export type ChatWorkerStarted = {
+	parent: string,
+	session: string,
+	member: string,
+	role: string,
+	agent: string,
+	worktree: string,
+	model: string | null,
+	/**  What it was told, as its first message. */
+	text: string,
+	at: number | null,
 };
 
 export type CheckLog = {
@@ -2253,8 +2274,6 @@ export type NotificationsConfig = {
 /**  Orchestration: a coordinator agent starts workers for its tasks. Off until the user turns it on. */
 export type OrchestrationConfig = {
 	enabled: boolean,
-	/**  Close a worker's terminal once it has reported, so the sidebar keeps only live work. */
-	releaseFinishedWorkers: boolean,
 };
 
 /**

@@ -44,14 +44,20 @@ const FileEditor = lazy(() =>
 );
 
 /** The second place of work, beside the conversation: terminals, files and the sections, as tabs. */
-export function WorkArea({ worktree }: { worktree: string }) {
+export function WorkArea({
+  worktree,
+  closing = false,
+}: {
+  worktree: string;
+  closing?: boolean;
+}) {
   const tabs = useWorkTabs(worktree);
   const picked = useWorkAreaStore((state) => state.active[worktree]);
   const shown = shownTab(
     tabs.map((tab) => tab.key),
     picked,
   );
-  const area = useRef<HTMLElement>(null);
+  const area = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = area.current;
     if (!element) return;
@@ -69,13 +75,23 @@ export function WorkArea({ worktree }: { worktree: string }) {
 
   return (
     <section
-      ref={area}
       id="work-area"
       aria-label={copy.workArea.label}
-      className="surface-block relative flex min-h-0 min-w-0 flex-1 flex-col bg-background @max-[936px]:absolute @max-[936px]:inset-0 @max-[936px]:z-30"
+      className={cn(
+        "surface-block relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background @max-[936px]:absolute @max-[936px]:inset-0 @max-[936px]:z-30",
+        // Over the conversation there is no width to give back, so it slides.
+        "duration-200 motion-reduce:animate-none",
+        closing
+          ? "@max-[936px]:animate-out @max-[936px]:fill-mode-forwards @max-[936px]:slide-out-to-right"
+          : "@max-[936px]:animate-in @max-[936px]:slide-in-from-right",
+      )}
     >
       <Splitter />
-      <div className="relative min-h-0 flex-1">
+      {/* Its final width from the first frame: the track reveals it, and terminals fit once. */}
+      <div
+        ref={area}
+        className="relative min-h-0 w-[calc(100cqw-clamp(450px,var(--chat-width),max(450px,100cqw-486px))-0.375rem)] flex-1 @max-[936px]:w-full"
+      >
         {shown === null ? (
           <Empty worktree={worktree} />
         ) : shown.startsWith("terminal:") ? (

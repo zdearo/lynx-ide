@@ -22,6 +22,10 @@ pub struct ChatRecord {
     pub effort: Option<String>,
     pub mode: Option<ChatMode>,
     pub items: String,
+    /// The chat that started it, when it is a worker.
+    pub parent: Option<String>,
+    pub member: Option<String>,
+    pub role: Option<String>,
 }
 
 /// What the person sent, and the conversation it belongs to (created by the first one).
@@ -43,11 +47,25 @@ pub struct NewChatMessage<'a> {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ChatPart {
-    Assistant { text: String },
-    Thought { text: String },
-    Tool { tool: ToolActivity },
-    Error { text: String },
-    Notice { text: String },
+    Assistant {
+        text: String,
+    },
+    Thought {
+        text: String,
+    },
+    Tool {
+        tool: ToolActivity,
+    },
+    Error {
+        text: String,
+    },
+    Notice {
+        text: String,
+    },
+    /// A worker the answer started; its own conversation holds what it did.
+    Worker {
+        session: String,
+    },
 }
 
 impl ChatPart {
@@ -58,6 +76,7 @@ impl ChatPart {
             Self::Tool { .. } => "tool",
             Self::Error { .. } => "error",
             Self::Notice { .. } => "notice",
+            Self::Worker { .. } => "worker",
         }
     }
 }
@@ -181,7 +200,7 @@ impl AppDatabase {
             }
         }
         let mut statement = connection.prepare(
-            "SELECT id, worktree, agent, title, started_at, model, effort, mode
+            "SELECT id, worktree, agent, title, started_at, model, effort, mode, parent, member, role
              FROM chats ORDER BY started_at, rowid",
         )?;
         let chats = statement.query_map([], |row| {
@@ -199,6 +218,9 @@ impl AppDatabase {
                     .get::<_, Option<String>>(7)?
                     .and_then(|name| serde_json::from_value(Value::from(name)).ok()),
                 items,
+                parent: row.get(8)?,
+                member: row.get(9)?,
+                role: row.get(10)?,
             })
         })?;
         Ok(chats.collect::<Result<_, _>>()?)
@@ -224,10 +246,60 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Deletes a conversation and those of its workers.
     pub fn delete_chat(&self, chat: &str) -> Result<(), DatabaseError> {
         self.lock()
-            .execute("DELETE FROM chats WHERE id = ?1", [chat])?;
+            .execute("DELETE FROM chats WHERE id = ?1 OR parent = ?1", [chat])?;
         Ok(())
+    }
+
+    pub fn set_chat_worker(
+        &self,
+        chat: &str,
+        parent: &str,
+        member: &str,
+        role: &str,
+    ) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE chats SET parent = ?2, member = ?3, role = ?4 WHERE id = ?1",
+            params![chat, parent, member, role],
+        )?;
+        Ok(())
+    }
+
+    /// The member's latest worker in `parent`, with the id its agent resumes it by.
+    pub fn chat_worker(
+        &self,
+        parent: &str,
+        member: &str,
+    ) -> Result<Option<(String, Option<String>)>, DatabaseError> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT id, agent_session FROM chats WHERE parent = ?1 AND member = ?2
+                 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+                params![parent, member],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn chat_workers(&self, parent: &str) -> Result<Vec<String>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection.prepare("SELECT id FROM chats WHERE parent = ?1")?;
+        let found = statement.query_map([parent], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    pub fn chat_mode(&self, chat: &str) -> Result<Option<ChatMode>, DatabaseError> {
+        let name = self
+            .lock()
+            .query_row("SELECT mode FROM chats WHERE id = ?1", [chat], |row| {
+                row.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten();
+        Ok(name.and_then(|name| serde_json::from_value(Value::from(name)).ok()))
     }
 }
 

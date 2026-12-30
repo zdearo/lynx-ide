@@ -38,7 +38,7 @@ A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisóri
 - À esquerda do botão de enviar aparece a velocidade da resposta (**tok/s**), estimada pelo texto que chega, sem contar as pausas de ferramentas e permissões.
 - A caixa de mensagem cresce com o que você digita, até um limite; depois disso, rola.
 - **Enter** envia e **Shift+Enter** quebra a linha.
-- O seletor ao lado do modelo diz o que o agente pode fazer: **Full access** (não pede nada), **Ask first** (pede antes de agir) ou **Plan** (lê e propõe, sem mudar). O padrão vem de **Launch mode** em Settings → Agents & Team → Agents: YOLO começa em Full access e Manual em Ask first.
+- O que o agente pode fazer vem de **Launch mode** em Settings → Agents & Team → Agents: em YOLO ele não pede nada, em Manual pede antes de agir. Uma mensagem que começa com `/plan` só planeja: o agente lê e propõe, sem mudar nada. A mensagem seguinte, sem `/plan`, volta ao modo das configurações.
 - Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
 - Quando ele pergunta algo (Claude Code e Codex), marque as opções ou escreva a sua resposta e clique em **Answer**.
 - Enquanto ele trabalha, o que você enviar fica numa fila, acima da caixa, e vai quando a resposta terminar.
@@ -46,13 +46,15 @@ A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisóri
 - O **+** anexa imagens e arquivos: a imagem vai para o agente, e um outro arquivo entra como caminho na mensagem. Também dá para colar uma imagem na caixa. São até 4 imagens por mensagem (PNG, JPEG, WebP ou GIF, até 5 MB cada).
 - A resposta mostra as imagens que o agente abre ou que uma ferramenta devolve, e as que ele cita por um caminho do worktree. Clique para ampliar. Imagens da internet não são carregadas.
 - Uma conversa que terminou ou precisa de você aparece marcada na barra lateral e no Inbox, e avisa pelo sistema com a janela em segundo plano.
-- Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Enquanto o agente trabalha, ela mostra o pensamento ou a ferramenta do momento. Clique na seta para ver todos os passos e pensamentos.
+- Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Pensamentos e ferramentas em sequência ficam num bloco de uma linha, entre as falas do agente, que mostra o passo do momento; clique nele para ver todos.
 - O botão de parar cancela a resposta em andamento.
 - **New session** abre outra conversa; a anterior continua na lista.
 
 ## Workers, browser e emulador
 
 O agente do chat usa as ferramentas do Lynx como um terminal usa. Quando ele delega, a conversa entra na Equipe do worktree como orquestrador, e o relatório de cada worker chega a ela como uma mensagem.
+
+Os workers de Claude Code, Codex e OpenCode aparecem num bloco no meio da conversa, com os passos ao vivo, o tempo, os pedidos de permissão e um botão de parar; ao terminar, ficam numa linha de resultado que se expande. A última mensagem do worker é o relatório. Cada um morre ao terminar, e o coordenador só retoma um deles quando a nova tarefa precisa do que ele aprendeu.
 
 ## O que o Lynx muda
 

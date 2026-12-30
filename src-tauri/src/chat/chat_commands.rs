@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use lynx_core::chat::{ChatError, ChatEvent, Prompt, PromptImage};
+use lynx_core::chat::{ChatError, ChatEvent, ChatMode, Prompt, PromptImage};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, State};
@@ -18,8 +18,10 @@ use tauri_specta::Event;
 use super::chat_history::{self, ChatHistory};
 use super::chat_models;
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
+use super::worker_runs::{self, WorkerRuns};
 use crate::bots::model_catalog::ModelOption;
 use crate::error::{AppError, IpcError};
+use crate::orchestration::service::Orchestration;
 use crate::persistence::{ChatRecord, NewChatMessage};
 use crate::process::blocking_task::run_blocking;
 use crate::workspace::workspace_service::WorkspaceService;
@@ -57,12 +59,16 @@ pub fn relay(app: &AppHandle, session: &str, event: ChatEvent) {
     if matches!(event, ChatEvent::TurnEnded { .. }) {
         keep_agent_session(&history, &app.state::<Arc<ChatSessions>>(), session);
     }
-    let event = ChatSessionEvent {
+    let sent = ChatSessionEvent {
         session: session.to_owned(),
         event,
     };
-    if let Err(error) = event.emit(app) {
+    if let Err(error) = sent.emit(app) {
         log::error!("could not send a chat event: {error}");
+    }
+    if session.starts_with(worker_runs::PREFIX) {
+        keep_agent_session(&history, &app.state::<Arc<ChatSessions>>(), session);
+        worker_runs::observe(app, session, &sent.event);
     }
 }
 
@@ -106,7 +112,10 @@ pub async fn chat_send(
             at: chat_history::now(),
         })?;
         let resume = history.agent_session(&session)?;
-        let prompt = Prompt { text, images };
+        let prompt = Prompt {
+            text: without_plan_command(text, choice.mode),
+            images,
+        };
         if let Err(error) = sessions.send(
             &session,
             &worktree,
@@ -127,6 +136,14 @@ pub async fn chat_send(
         Ok::<_, AppError>(())
     })
     .await
+}
+
+/// `/plan` picks the mode; the agent gets only what follows, not a command of its own.
+fn without_plan_command(text: String, mode: Option<ChatMode>) -> String {
+    match text.strip_prefix("/plan") {
+        Some(rest) if mode == Some(ChatMode::Plan) => rest.trim_start().to_owned(),
+        _ => text,
+    }
 }
 
 const MAX_IMAGES: usize = 4;
@@ -245,9 +262,11 @@ pub async fn chat_answer(
     session: String,
     permission: u32,
     choice: String,
+    workers: State<'_, Arc<WorkerRuns>>,
     sessions: State<'_, Arc<ChatSessions>>,
 ) -> Result<(), IpcError> {
     let sessions = Arc::clone(&sessions);
+    workers.resumed(&session);
     run_blocking(move || {
         sessions
             .answer(&session, permission, choice)
@@ -263,9 +282,11 @@ pub async fn chat_reply(
     session: String,
     question: u32,
     answers: Vec<Vec<String>>,
+    workers: State<'_, Arc<WorkerRuns>>,
     sessions: State<'_, Arc<ChatSessions>>,
 ) -> Result<(), IpcError> {
     let sessions = Arc::clone(&sessions);
+    workers.resumed(&session);
     run_blocking(move || {
         sessions
             .reply(&session, question, answers)
@@ -289,16 +310,38 @@ pub async fn chat_cancel(
     .await
 }
 
+/// The person stops a worker of a conversation.
+#[tauri::command]
+#[specta::specta]
+pub async fn chat_worker_stop(
+    session: String,
+    member: String,
+    orchestration: State<'_, Arc<Orchestration>>,
+) -> Result<(), IpcError> {
+    let orchestration = Arc::clone(&orchestration);
+    run_blocking(move || {
+        orchestration
+            .stop_worker(&session, &member)
+            .map_err(AppError::from)
+    })
+    .await
+}
+
 /// Ends the conversation and forgets it.
 #[tauri::command]
 #[specta::specta]
 pub async fn chat_close(
+    app: AppHandle,
     session: String,
     sessions: State<'_, Arc<ChatSessions>>,
     history: State<'_, Arc<ChatHistory>>,
 ) -> Result<(), IpcError> {
     let (sessions, history) = (Arc::clone(&sessions), Arc::clone(&history));
+    let app = app.clone();
     run_blocking(move || {
+        for worker in history.workers(&session)? {
+            worker_runs::stop(&app, &worker);
+        }
         sessions.close(&session);
         Ok::<_, AppError>(history.delete(&session)?)
     })
@@ -325,5 +368,12 @@ mod tests {
         );
         assert_eq!(found.images.len(), 1);
         assert_eq!(found.files, ["src/a.rs", "/etc/hosts"]);
+    }
+
+    #[test]
+    fn plan_command_is_not_sent_to_the_agent() {
+        let plan = Some(ChatMode::Plan);
+        assert_eq!(without_plan_command("/plan fix it".into(), plan), "fix it");
+        assert_eq!(without_plan_command("/plan x".into(), None), "/plan x");
     }
 }

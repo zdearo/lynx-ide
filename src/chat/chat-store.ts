@@ -33,6 +33,17 @@ export interface Chat {
   startedAt: number;
 }
 
+/** A worker of a conversation. Its transcript is kept under its id, like a chat's. */
+export interface Worker {
+  parent: string;
+  member: string;
+  role: string;
+  /** What it was told to do, in a line. */
+  task: string;
+  agent: ChatAgent;
+  model: string | null;
+}
+
 export const CHAT_AGENTS = ["opencode", "claude", "codex"] as const;
 
 export const toChatAgent = (name: string): ChatAgent =>
@@ -43,11 +54,13 @@ export interface Message {
   images: PromptImage[];
 }
 
-/** The mode a conversation starts with: the YOLO setting of the terminals. */
-export const defaultMode = (): ChatMode =>
-  useConfigStore.getState().snapshot?.config.agents.launchMode === "manual"
-    ? "ask"
-    : "all";
+/** A message that starts with `/plan` only plans; any other follows the launch mode setting. */
+const modeFor = (text: string): ChatMode =>
+  /^\/plan(\s|$)/.test(text)
+    ? "plan"
+    : useConfigStore.getState().snapshot?.config.agents.launchMode === "manual"
+      ? "ask"
+      : "all";
 
 /** What the composer's picks hang on before the first message makes the conversation. */
 const draftKey = (worktree: string) => `draft:${worktree}`;
@@ -62,6 +75,8 @@ interface ChatState {
   /** The conversation on screen in each worktree; none while a new one is being written. */
   current: Record<string, string | undefined>;
   transcripts: Record<string, Transcript | undefined>;
+  workers: Record<string, Worker | undefined>;
+  stopWorker: (session: string) => void;
   /** Brings the saved conversations back, once the app is up. */
   load: () => Promise<void>;
   /** Puts a conversation on screen. */
@@ -79,9 +94,6 @@ interface ChatState {
   loadModels: (agent: ChatAgent) => Promise<ModelOption[]>;
   /** The last pick of each agent, which a new conversation starts with. */
   last: Partial<Record<ChatAgent, ModelChoice>>;
-  /** How much each conversation may do without asking, when not the default. */
-  modes: Record<string, ChatMode | undefined>;
-  setMode: (key: string, mode: ChatMode) => void;
   /** Conversations that finished while not on screen. */
   unseen: Record<string, boolean | undefined>;
   send: (
@@ -163,12 +175,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         await get().loadModels(agent),
         get().choices[session] ?? get().last[agent],
       );
-      const mode = get().modes[session] ?? defaultMode();
-      const choice = { ...picked, mode };
+      const choice = { ...picked, mode: modeFor(text) };
       // Kept, so a pick made elsewhere does not change this conversation.
-      set(({ choices, modes }) => ({
+      set(({ choices }) => ({
         choices: { ...choices, [session]: choice },
-        modes: { ...modes, [session]: mode },
       }));
       await unwrap(
         commands.chatSend(session, chat.worktree, agent, choice, text, images),
@@ -195,9 +205,46 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   const listen = () =>
     (listening ??= Promise.all([
+      events.chatWorkerStarted.listen(({ payload }) => {
+        const { session, parent, member, role, text, at, model } = payload;
+        const agent = toChatAgent(payload.agent);
+        set(({ workers }) => ({
+          workers: {
+            ...workers,
+            [session]: {
+              parent,
+              member,
+              role,
+              task: text.split("\n")[0] ?? "",
+              agent,
+              model,
+            },
+          },
+        }));
+        update(session, ({ items }) => ({
+          items: [
+            ...items,
+            { kind: "user", text },
+            { kind: "turn", startedAt: at ?? Date.now() },
+          ],
+          busy: true,
+        }));
+        update(parent, (state) => ({
+          ...state,
+          items: [...state.items, { kind: "worker", session }],
+        }));
+      }),
       events.chatSessionEvent.listen(({ payload }) => {
         const { session, event } = payload;
         update(session, (state) => applyEvent(state, event));
+        const worker = get().workers[session];
+        if (worker) {
+          // shortcut: a worker's question shows in its block, not in the Inbox.
+          if (event.type === "permission" || event.type === "question") {
+            attention(worker.parent, "needsYou");
+          }
+          return;
+        }
         const [next, ...rest] = get().queue[session] ?? [];
         if (event.type === "turnEnded" && next !== undefined) {
           setQueue(session, () => rest);
@@ -220,25 +267,56 @@ export const useChatStore = create<ChatState>((set, get) => {
     chats: [],
     current: {},
     transcripts: {},
+    workers: {},
     agents: {},
+
+    stopWorker(session) {
+      const worker = get().workers[session];
+      if (!worker) return;
+      unwrap(commands.chatWorkerStop(worker.parent, worker.member)).catch(
+        report(copy.chat.stopFailed),
+      );
+    },
 
     async load() {
       await listen();
       const records = await unwrap(commands.chatList());
-      set(({ chats, agents, choices, modes, transcripts }) => {
+      set(({ chats, agents, choices, transcripts }) => {
         const saved = records.filter(
           (record) => !chats.some((chat) => chat.id === record.id),
         );
         const byId = <T>(read: (record: (typeof saved)[number]) => T) =>
           Object.fromEntries(saved.map((record) => [record.id, read(record)]));
+        const workers = Object.fromEntries(
+          saved.flatMap((record) =>
+            record.parent
+              ? [
+                  [
+                    record.id,
+                    {
+                      parent: record.parent,
+                      member: record.member ?? "",
+                      role: record.role ?? "",
+                      task: record.title,
+                      agent: toChatAgent(record.agent),
+                      model: record.model,
+                    },
+                  ],
+                ]
+              : [],
+          ),
+        );
         return {
+          workers: { ...workers, ...get().workers },
           chats: [
-            ...saved.map(({ id, worktree, title, startedAt }) => ({
-              id,
-              worktree,
-              title,
-              startedAt,
-            })),
+            ...saved
+              .filter((record) => !record.parent)
+              .map(({ id, worktree, title, startedAt }) => ({
+                id,
+                worktree,
+                title,
+                startedAt,
+              })),
             ...chats,
           ],
           agents: {
@@ -248,10 +326,6 @@ export const useChatStore = create<ChatState>((set, get) => {
           choices: {
             ...byId(({ model, effort, mode }) => ({ model, effort, mode })),
             ...choices,
-          },
-          modes: {
-            ...byId(({ mode }) => mode ?? undefined),
-            ...modes,
           },
           transcripts: {
             ...byId((record) => restored(record.items)),
@@ -277,7 +351,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     close(id) {
       unwrap(commands.chatClose(id))
         .then(() =>
-          set(({ chats, current }) => ({
+          set(({ chats, current, workers }) => ({
+            workers: Object.fromEntries(
+              Object.entries(workers).filter(
+                ([, worker]) => worker?.parent !== id,
+              ),
+            ),
             chats: chats.filter((chat) => chat.id !== id),
             current: Object.fromEntries(
               Object.entries(current).filter(([, open]) => open !== id),
@@ -332,11 +411,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     queue: {},
-    modes: {},
     unseen: {},
-    setMode(key, mode) {
-      set(({ modes }) => ({ modes: { ...modes, [key]: mode } }));
-    },
     unqueue(id, index) {
       setQueue(id, (waiting) => waiting.filter((_, at) => at !== index));
     },
@@ -354,12 +429,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           title: text.split("\n")[0] || copy.chat.imageTitle,
           startedAt: Math.floor(Date.now() / 1000),
         };
-        set(({ chats, current, agents, choices, modes }) => ({
+        set(({ chats, current, agents, choices }) => ({
           chats: [...chats, chat],
           current: { ...current, [worktree]: chat.id },
           agents: { ...agents, [chat.id]: agents[draft] },
           choices: { ...choices, [chat.id]: choices[draft] },
-          modes: { ...modes, [chat.id]: modes[draft] },
         }));
       }
       await deliver(id, { text, images });

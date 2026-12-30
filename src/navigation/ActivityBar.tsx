@@ -30,7 +30,7 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
   return (
     <nav
       aria-label={copy.navigation.label}
-      className="flex w-[46px] shrink-0 flex-col items-center bg-frame pt-1 pb-1.5 max-[1120px]:w-[42px] max-[1000px]:w-[39px]"
+      className="flex w-[2.875rem] shrink-0 flex-col items-center bg-frame pt-1 pb-1.5 max-[1120px]:w-[2.625rem] max-[1000px]:w-[2.4375rem]"
     >
       <ul className="flex flex-col gap-2">
         {NAVIGATION_VIEWS.filter((view) => !view.inside).map((view) => {

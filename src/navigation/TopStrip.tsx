@@ -26,7 +26,7 @@ function attachControls(element: HTMLElement | null) {
 export function TopStrip() {
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 pr-1.5 max-[580px]:px-1.5 max-[580px]:[&:not(:has(button))]:hidden">
-      <div className="-mr-2 grid w-[46px] shrink-0 place-items-center max-[1120px]:w-[42px] max-[1000px]:w-[39px] max-[580px]:hidden">
+      <div className="-mr-2 grid w-[2.875rem] shrink-0 place-items-center max-[1120px]:w-[2.625rem] max-[1000px]:w-[2.4375rem] max-[580px]:hidden">
         <img src={lynxLogo} alt="Lynx" className="size-6" />
       </div>
       <WorkspaceSwitcher />

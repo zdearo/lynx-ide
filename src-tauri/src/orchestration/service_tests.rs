@@ -30,7 +30,6 @@ use super::service::{
 #[derive(Default)]
 pub struct FakeHost {
     /// Whether orchestration asks for a worker's reports to close the worker, as the setting says.
-    pub release: bool,
     /// Whether orchestration is off in Lynx's settings.
     pub off: bool,
     remote_available: bool,
@@ -60,13 +59,6 @@ pub struct FakeHost {
 impl FakeHost {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn releasing() -> Self {
-        Self {
-            release: true,
-            ..Self::default()
-        }
     }
 
     pub fn disabled() -> Self {
@@ -247,10 +239,7 @@ impl WorkerHost for FakeHost {
     }
 
     fn settings(&self) -> OrchestrationConfig {
-        OrchestrationConfig {
-            enabled: !self.off,
-            release_finished_workers: self.release,
-        }
+        OrchestrationConfig { enabled: !self.off }
     }
 
     fn bot_target(
@@ -950,8 +939,8 @@ fn a_turn_that_ends_without_a_report_is_said_once_and_the_worker_keeps_running()
 }
 
 #[test]
-fn a_finished_worker_closes_when_the_setting_says_so() {
-    let fixture = fixture_with(FakeHost::releasing());
+fn a_finished_worker_closes_once_its_report_is_heard() {
+    let fixture = fixture();
     let writer = fixture.add("Writer", "Escreva", Vec::new());
     let started = fixture
         .orchestration
@@ -1203,10 +1192,7 @@ fn nothing_works_while_orchestration_is_off() {
     struct Off;
     impl WorkerHost for Off {
         fn settings(&self) -> OrchestrationConfig {
-            OrchestrationConfig {
-                enabled: false,
-                ..OrchestrationConfig::default()
-            }
+            OrchestrationConfig { enabled: false }
         }
         fn new_worktree(&self, _from: &str, _name: &str) -> Result<String, String> {
             Err("off".to_owned())
@@ -1328,20 +1314,11 @@ fn finished_worker(fixture: &Fixture, member: &TeamMember) -> String {
 }
 
 #[test]
-fn a_finished_worker_takes_its_next_task_in_the_same_session() {
+fn a_worker_given_a_task_before_its_report_is_heard_takes_it_in_the_same_session() {
     let fixture = fixture();
     let writer = fixture.add("Writer", "Escreva o guia", Vec::new());
     let session = finished_worker(&fixture, &writer);
     fixture.host.set_status(&session, AgentStatus::Done);
-    let reports = fixture
-        .orchestration
-        .take(LEAD_SESSION)
-        .expect("the report arrived");
-    fixture.orchestration.sent(&reports);
-    assert!(
-        fixture.host.running(&session),
-        "reading the report keeps the terminal"
-    );
 
     let given = fixture
         .orchestration
@@ -1546,6 +1523,7 @@ fn a_replacement_that_is_refused_leaves_the_old_worker_running() {
             &writer.id,
             HarnessId::Opencode,
             LaunchSetup {
+                restore: false,
                 model: Some("gpt-5".to_owned()),
                 effort: None,
             }
@@ -3098,6 +3076,7 @@ fn the_effort_a_start_names_reaches_the_agent_it_launches() {
             HarnessId::Claude,
             WorkerWorktree::Current,
             LaunchSetup {
+                restore: false,
                 model: None,
                 effort: Some(AgentEffort::High),
             },
@@ -3129,6 +3108,7 @@ fn the_effort_a_replacement_names_reaches_the_agent_it_launches() {
             "writer",
             HarnessId::Codex,
             LaunchSetup {
+                restore: false,
                 model: None,
                 effort: Some(AgentEffort::Max),
             },
@@ -3271,7 +3251,7 @@ fn control_characters_in_a_task_are_taken_out_before_the_worker_reads_it() {
 
 #[test]
 fn a_report_is_handed_to_the_coordinator_once_with_its_worker_and_role_and_releases_the_worker() {
-    let fixture = fixture_with(FakeHost::releasing());
+    let fixture = fixture();
     let (writer, session) = started_worker(&fixture, "Writer", "Escreva o guia");
     fixture
         .orchestration

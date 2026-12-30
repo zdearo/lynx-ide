@@ -365,6 +365,25 @@ impl ChatSessions {
         }
     }
 
+    /// Ends the process and keeps everything else.
+    pub fn end(&self, id: &str) {
+        let slot = lock(&self.slots).remove(id);
+        if let Some(slot) = slot {
+            retire(lock(&slot).take());
+        }
+        if let Some(tools) = self.tools.get() {
+            tools.release(id);
+        }
+    }
+
+    /// Another message to a running agent.
+    pub fn follow_up(&self, id: &str, text: &str) -> Result<(), ChatError> {
+        match lock(&self.slot(id)).as_ref() {
+            Some(current) => current.session.prompt(text.to_owned().into()),
+            None => Err(ChatError::Closed),
+        }
+    }
+
     /// Ends every agent, so none outlives the app.
     pub fn shutdown(&self) {
         let slots: Vec<Slot> = lock(&self.slots).drain().map(|(_, slot)| slot).collect();

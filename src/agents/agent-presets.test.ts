@@ -72,7 +72,6 @@ const config: AppConfig = {
   },
   orchestration: {
     enabled: false,
-    releaseFinishedWorkers: true,
   },
 };
 

@@ -26,6 +26,8 @@ Add a plan in one `lynx_member_add` call with `members`, a list. Each member tak
 
 `lynx_worker_start` (`memberId`, `agent`, `worktree`: `new` or `current`, optional `model` and `effort`) and `lynx_worker_replace` (`memberId`, `agent`, optional `model` and `effort`) take `effort` (`low`, `medium`, `high`, `xhigh` or `max`) when the person asked for a level. Claude and Codex take it; OpenCode and OMP ignore it. Leave it out to keep the agent's own.
 
+A worker lives for one task: once it reports, its process ends. When you coordinate from a chat, its last message is its report. For another task use `lynx_assign`, then `lynx_worker_start`; add `restore: true` (with `worktree: previous`) only when the task needs what the earlier worker learned.
+
 ## Asking a worker
 
 `lynx_ask` with `memberId` and `text` types the text into a running worker and returns at once. Add `waitSeconds` (0 to 540) and the call waits: it types the text once the worker is free and the person has no draft in its input, then blocks until the worker reports or its turn ends. With `waitSeconds` a text may have several lines; without it, one line. It returns `report` (null when the turn ended without one), `output` (the end of the worker's screen), `running` and `status`.

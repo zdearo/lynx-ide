@@ -38,7 +38,7 @@ The conversation starts at 600 px and never goes below 450 px; drag the divider 
 - Left of the send button is the answer's speed (**tok/s**), estimated from the text as it arrives, leaving out the pauses for tools and permissions.
 - The message box grows with what you type, up to a limit; past it, it scrolls.
 - **Enter** sends and **Shift+Enter** breaks the line.
-- The picker beside the model says what the agent may do: **Full access** (never asks), **Ask first** or **Plan** (reads and proposes, changes nothing). The default comes from **Launch mode** in Settings → Agents & Team → Agents: YOLO starts with Full access and Manual with Ask first.
+- What the agent may do comes from **Launch mode** in Settings → Agents & Team → Agents: with YOLO it never asks, with Manual it asks before acting. A message that starts with `/plan` only plans: the agent reads and proposes, changing nothing. The next message without `/plan` goes back to the setting.
 - When the agent asks a question (Claude Code and Codex), pick options or write your own answer and click **Answer**.
 - What you send while it works waits above the box and goes when the answer ends.
 - **@** finds a file of the worktree and puts its path in the message.
@@ -46,13 +46,15 @@ The conversation starts at 600 px and never goes below 450 px; drag the divider 
 - A reply shows the images the agent opens or a tool returns, and those it names by a path of the worktree. Click to enlarge. Images from the internet are not loaded.
 - A conversation that finished or needs you is marked in the sidebar and the Inbox, and notifies you when the window is in the background.
 - When the agent asks for permission, the request shows in the conversation, with what an edit removes and adds.
-- Each answer starts with a **Worked for** line, with the time and the number of steps. While the agent works, it shows the thought or tool of the moment. Click the arrow to see every step and thought.
+- Each answer starts with a **Worked for** line, with the time and the number of steps. Thoughts and tools taken in a row share a one-line block, between the agent's replies, showing the step in course; click it to see them all.
 - The stop button cancels the answer in progress.
 - **New session** opens another conversation; the previous one stays in the list.
 
 ## Workers, browser and emulator
 
 The chat's agent uses Lynx's tools as a terminal does. When it delegates, the conversation joins the worktree's Team as an orchestrator, and each worker's report reaches it as a message.
+
+Claude Code, Codex and OpenCode workers show in a block inside the conversation, with their live steps, the time, permission requests and a stop button; when they finish they fold into a result line that expands. A worker's last message is its report. Each one ends when it is done, and the coordinator takes one up again only when the new task needs what it learned.
 
 ## What Lynx changes
 

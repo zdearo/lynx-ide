@@ -567,7 +567,7 @@ const DEFAULT_CONFIG: AppConfig = {
     commitMessageStyle: "conventional",
     commitMessageInstructions: null,
   },
-  orchestration: { enabled: false, releaseFinishedWorkers: false },
+  orchestration: { enabled: false },
 };
 
 /** The same rules as the Rust validation, close enough for the interface to react to them. */
@@ -1954,6 +1954,45 @@ export function installMockTauri(scenario: string): void {
           };
         });
 
+      // Two workers of a conversation: one finishes, the other stays at it.
+      const mockWorkers = (parent: string) => {
+        const start = (id: string, role: string, task: string) =>
+          void emit("chat-worker-started", {
+            parent,
+            session: id,
+            member: role,
+            role,
+            agent: "claude",
+            worktree: "",
+            model: "haiku",
+            text: task,
+            at: Date.now(),
+          });
+        const tell = (id: string, event: Record<string, unknown>) =>
+          void emit("chat-session-event", { session: id, event });
+        const step = (id: string, call: string, title: string) =>
+          tell(id, {
+            type: "tool",
+            id: call,
+            title,
+            kind: "read",
+            status: "completed",
+            diffs: [],
+          });
+        setTimeout(() => {
+          start("worker-1", "scout", "List the files in the repository");
+          start("worker-2", "reviewer", "Review the auth tests");
+          step("worker-1", "a", "Glob **/*");
+          step("worker-2", "b", "Read auth.test.ts");
+          step("worker-2", "c", "Run bun test");
+          tell("worker-1", {
+            type: "message",
+            text: "142 files in 12 folders.",
+          });
+          tell("worker-1", { type: "turnEnded", stopReason: "end_turn" });
+        }, 80);
+      };
+
       // Saved conversations live in localStorage, so a reload shows them as a restart would.
       const savedChats = () =>
         JSON.parse(localStorage.getItem("lynx.mock.chats") ?? "[]") as {
@@ -2059,6 +2098,7 @@ export function installMockTauri(scenario: string): void {
               ],
             });
           }, 50);
+          if (String(args.text).includes("worker")) mockWorkers(session);
         } else if (command === "chat_reply") {
           setTimeout(() => say({ type: "turnEnded", stopReason: "end_turn" }));
         } else if (command === "chat_answer" || command === "chat_cancel") {

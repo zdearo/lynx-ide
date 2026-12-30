@@ -200,6 +200,10 @@
   #root {
     height: 100%;
   }
+  /* The whole interface is in rem: this scales it so 13px of design reads as 14px, like OpenCode. */
+  html {
+    font-size: calc(100% * 14 / 13);
+  }
   body {
     overflow: hidden;
     font-size: var(--text-ui);

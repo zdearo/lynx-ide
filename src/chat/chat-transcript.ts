@@ -14,6 +14,8 @@ export type ChatItem =
   /** Heads the agent's answer to one message; `endedAt` is absent while it works. */
   | { kind: "turn"; startedAt: number; endedAt?: number }
   | { kind: "tool"; tool: ToolActivity }
+  /** A worker the answer started; its own conversation holds what it did. */
+  | { kind: "worker"; session: string }
   | {
       kind: "permission";
       id: number;
@@ -72,24 +74,51 @@ export function restored(json: string): Transcript {
 export type StepItem = Extract<ChatItem, { kind: "thought" | "tool" }>;
 
 export type ChatRow =
-  | Exclude<ChatItem, StepItem | { kind: "turn" }>
-  | (Extract<ChatItem, { kind: "turn" }> & { steps: StepItem[] });
+  | Exclude<ChatItem, StepItem | { kind: "turn" | "worker" }>
+  /** Heads an answer; `steps` is how many it has taken. */
+  | (Extract<ChatItem, { kind: "turn" }> & { steps: number })
+  /** Thoughts and tool calls with nothing said between them. */
+  | { kind: "steps"; steps: StepItem[] }
+  /** Workers started in one answer, drawn as one block. */
+  | { kind: "workers"; sessions: string[] };
 
-/** The thoughts and tool calls of an answer go under its turn line, out of the conversation. */
+/** The conversation in the order it happened, with steps taken in a row put together. */
 export function chatRows(items: ChatItem[]): ChatRow[] {
   const rows: ChatRow[] = [];
-  let steps: StepItem[] = [];
+  let turn: Extract<ChatRow, { kind: "turn" }> | undefined;
   for (const item of items) {
+    const last = rows.at(-1);
     if (item.kind === "turn") {
-      steps = [];
-      rows.push({ ...item, steps });
+      turn = { ...item, steps: 0 };
+      rows.push(turn);
     } else if (item.kind === "thought" || item.kind === "tool") {
-      steps.push(item);
+      if (turn) turn.steps += 1;
+      if (last?.kind === "steps") last.steps.push(item);
+      else rows.push({ kind: "steps", steps: [item] });
+    } else if (item.kind === "worker") {
+      const block = [...rows]
+        .reverse()
+        .find((row) => row.kind === "workers" || row.kind === "user");
+      if (block?.kind !== "workers") {
+        rows.push({ kind: "workers", sessions: [item.session] });
+      } else if (!block.sessions.includes(item.session)) {
+        block.sessions.push(item.session);
+      }
     } else {
       rows.push(item);
     }
   }
   return rows;
+}
+
+/** The first line of a reply, without its markdown marks, for a one-line preview. */
+export function plainLine(markdown: string) {
+  const line = markdown.split("\n").find((text) => /[\p{L}\p{N}]/u.test(text));
+  return (line ?? "")
+    .replace(/^\s*(?:#+|>|[-*+]|\d+\.)\s+/, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|~~|`/g, "")
+    .trim();
 }
 
 export function workedFor(milliseconds: number) {

@@ -7,7 +7,7 @@ icon: users
 
 # Equipe
 
-A Equipe de um worktree é quem trabalha nele e quem orquestra quem. Um coordenador (uma conversa do [Chat](chat.md) ou um bot) divide o trabalho em tarefas e inicia um worker para cada uma. Cada worker é um terminal: aparece como sessão na barra lateral e abre numa aba da área de trabalho.
+A Equipe de um worktree é quem trabalha nele e quem orquestra quem. Um coordenador (uma conversa do [Chat](chat.md) ou um bot) divide o trabalho em tarefas e inicia um worker para cada uma. Um worker vive por uma tarefa: entregue o relatório, o processo dele é encerrado. Os workers de uma conversa do Chat aparecem dentro dela; os de um bot, do OMP ou de um host SSH são terminais, com sessão na barra lateral.
 
 ## Contexto e papéis de inicialização
 
@@ -20,7 +20,6 @@ Em **Settings → Agents & Team → Roles**, você pode criar ou editar roles gl
 Em **Settings > Agents & Team > Team**:
 
 - **Coordinate agents**: desligada por padrão. Desligada, toda chamada das ferramentas de orquestração é recusada.
-- **Close finished workers**: fecha o terminal do worker depois que o coordenador recebe o relatório. O relatório fica; a saída do terminal não.
 
 ## Coordenar com um agente
 

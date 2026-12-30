@@ -535,17 +535,14 @@ mod tests {
     fn orchestration_settings_are_written_only_when_they_differ_from_defaults() {
         let (store, _dir) = setup();
         let set = AppConfig {
-            orchestration: OrchestrationConfig {
-                enabled: true,
-                release_finished_workers: true,
-            },
+            orchestration: OrchestrationConfig { enabled: true },
             ..AppConfig::default()
         };
 
         store.update(set).expect("set");
         assert_eq!(
             file_json(&store),
-            json!({ "orchestration": { "enabled": true, "releaseFinishedWorkers": true } })
+            json!({ "orchestration": { "enabled": true } })
         );
 
         store.update(AppConfig::default()).expect("reset");

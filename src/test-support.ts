@@ -103,7 +103,7 @@ export const TEST_CONFIG: AppConfig = {
     commitMessageStyle: "conventional",
     commitMessageInstructions: null,
   },
-  orchestration: { enabled: false, releaseFinishedWorkers: true },
+  orchestration: { enabled: false },
 };
 
 export function configSnapshot(

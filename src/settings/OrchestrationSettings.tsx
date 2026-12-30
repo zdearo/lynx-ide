@@ -22,19 +22,6 @@ export function OrchestrationSettings() {
           save({ ...config, orchestration: { ...orchestration, enabled } })
         }
       />
-      <SwitchSetting
-        id="orchestration-release"
-        label={copy.settings.orchestration.release.label}
-        hint={copy.settings.orchestration.release.hint}
-        checked={orchestration.releaseFinishedWorkers}
-        disabled={disabled}
-        onCommit={(releaseFinishedWorkers) =>
-          save({
-            ...config,
-            orchestration: { ...orchestration, releaseFinishedWorkers },
-          })
-        }
-      />
     </>
   );
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lynx_core::chat::ChatEvent;
+use lynx_core::chat::{ChatEvent, ChatMode};
 
 use crate::persistence::{AppDatabase, ChatPart, ChatRecord, DatabaseError, NewChatMessage};
 
@@ -64,6 +64,41 @@ impl ChatHistory {
             self.database.add_chat_part(&chat, part)?;
         }
         Ok(())
+    }
+
+    /// Ties a worker's conversation to its chat, and marks where it began in the answer.
+    pub fn worker_started(
+        &self,
+        parent: &str,
+        worker: &str,
+        member: &str,
+        role: &str,
+    ) -> Result<(), DatabaseError> {
+        self.database
+            .set_chat_worker(worker, parent, member, role)?;
+        self.flush(parent)?;
+        self.database.add_chat_part(
+            parent,
+            ChatPart::Worker {
+                session: worker.to_owned(),
+            },
+        )
+    }
+
+    pub fn worker_of(
+        &self,
+        parent: &str,
+        member: &str,
+    ) -> Result<Option<(String, Option<String>)>, DatabaseError> {
+        self.database.chat_worker(parent, member)
+    }
+
+    pub fn workers(&self, parent: &str) -> Result<Vec<String>, DatabaseError> {
+        self.database.chat_workers(parent)
+    }
+
+    pub fn mode(&self, chat: &str) -> Result<Option<ChatMode>, DatabaseError> {
+        self.database.chat_mode(chat)
     }
 
     /// Whether `id` names a conversation of the chat.

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.12.0
+
+### pt
+
+Workers na conversa
+
+#### Novidades
+
+- Os workers de uma conversa aparecem dentro dela, ao vivo: o que cada um está fazendo, há quanto tempo, o resultado, e o botão de parar.
+- Cada worker vive por uma tarefa: termina, entrega o relatório e encerra. O agente pode retomar um deles quando precisar. A opção **Close finished workers** saiu.
+- Uma mensagem que começa com `/plan` só planeja, sem mudar nada.
+
+#### Melhorias
+
+- O seletor de modo saiu da caixa de mensagem: o modo vem do **Launch mode** das configurações.
+- Passos seguidos do agente ficam num bloco só, minimizado, que mostra o que está rodando. A conversa ficou mais larga e animada.
+- A interface toda ficou cerca de 8% maior.
+- A área de trabalho abre e fecha com animação.
+
+### en
+
+Workers in the conversation
+
+#### Added
+
+- A conversation's workers show inside it, live: what each one is doing, for how long, the result, and a stop button.
+- Each worker lives for one task: it finishes, delivers its report and ends. The agent can bring one back when it needs to. The **Close finished workers** setting is gone.
+- A message that starts with `/plan` only plans, changing nothing.
+
+#### Improved
+
+- The mode picker left the message box: the mode comes from **Launch mode** in Settings.
+- Consecutive agent steps stay in one minimised block that shows what is running. The conversation is wider and animated.
+- The whole interface is about 8% larger.
+- The work area opens and closes with an animation.
+
 ## 0.11.1
 
 ### pt

@@ -16,6 +16,7 @@ import {
   useRef,
   useState,
   useCallback,
+  memo,
 } from "react";
 import {
   ArrowUpIcon,
@@ -44,6 +45,8 @@ import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
 import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { SessionPlace } from "./SessionPlace";
+import { sameRow } from "./chat-window";
+import { useEarlierTurns } from "./use-earlier-turns";
 import { useNow } from "./use-now";
 import { useSteadyScroll } from "./use-steady-scroll";
 import { ENTER } from "./Reveal";
@@ -70,6 +73,7 @@ export function ChatView({ worktree }: { worktree: string }) {
     (row) => !(row.kind === "user" && row.text.startsWith(REPORT_PREFIX)),
   );
   const { log, content, onScroll } = useSteadyScroll(chat, items);
+  const { first, more } = useEarlierTurns(chat, rows, log);
 
   // Both lists are asked for up front, so switching agents does not wait.
   useEffect(() => {
@@ -104,22 +108,21 @@ export function ChatView({ worktree }: { worktree: string }) {
           empty && "hidden",
         )}
       >
+        {first > 0 && <div ref={more} aria-hidden />}
         <div
           ref={content}
           // Rows keep their height when the box is held taller than them.
           className="mx-auto grid max-w-4xl grid-cols-1 content-start gap-3 py-3 text-ui"
         >
-          {rows.map((item, index) => (
-            <div key={index} className={cn("min-w-0 grid grid-cols-1", ENTER)}>
-              {item.kind === "steps" ? (
-                <Steps
-                  steps={item.steps}
-                  live={busy && index === rows.length - 1}
-                />
-              ) : (
-                <Item item={item} chat={chat} worktree={worktree} />
-              )}
-            </div>
+          {rows.slice(first).map((item, index) => (
+            // Keyed by its place in the whole conversation, so rows above do not renumber it.
+            <Row
+              key={first + index}
+              item={item}
+              live={busy && first + index === rows.length - 1}
+              chat={chat}
+              worktree={worktree}
+            />
           ))}
           {/* The turn line ticks every second, so only this is announced. */}
           <p role="status" className="sr-only">
@@ -141,6 +144,35 @@ export function ChatView({ worktree }: { worktree: string }) {
     </section>
   );
 }
+
+const Row = memo(
+  function Row({
+    item,
+    live,
+    chat,
+    worktree,
+  }: {
+    item: ChatRow;
+    live: boolean;
+    chat: string;
+    worktree: string;
+  }) {
+    return (
+      <div className={cn("min-w-0 grid grid-cols-1", ENTER)}>
+        {item.kind === "steps" ? (
+          <Steps steps={item.steps} live={live} />
+        ) : (
+          <Item item={item} chat={chat} worktree={worktree} />
+        )}
+      </div>
+    );
+  },
+  (a, b) =>
+    a.live === b.live &&
+    a.chat === b.chat &&
+    a.worktree === b.worktree &&
+    sameRow(a.item, b.item),
+);
 
 /** What the agent left running, which may outlast its answer. */
 function BackgroundRunning({ chat }: { chat: string }) {
@@ -285,7 +317,7 @@ function Turn({
   );
 }
 
-function Composer({
+const Composer = memo(function Composer({
   chat,
   worktree,
   busy,
@@ -572,4 +604,4 @@ function Composer({
       </div>
     </div>
   );
-}
+});

@@ -16,9 +16,17 @@ export function useSteadyScroll(chat: string, items: unknown) {
   const hold = () => {
     const top = log.current?.getBoundingClientRect().top;
     if (top === undefined) return;
-    const row = [...(content.current?.children ?? [])].find(
-      (child) => child.getBoundingClientRect().bottom > top,
-    );
+    const rows = content.current?.children;
+    if (!rows) return;
+    // Rows are in order, so the first one reaching below the top is found by halves.
+    let low = 0;
+    let high = rows.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (rows[middle]!.getBoundingClientRect().bottom > top) high = middle;
+      else low = middle + 1;
+    }
+    const row = rows[low];
     anchor.current = row ? { row, top: row.getBoundingClientRect().top } : null;
   };
 

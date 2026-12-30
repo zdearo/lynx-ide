@@ -5,6 +5,7 @@ import {
   commands,
   events,
   type ChatAgent,
+  type ChatEvent,
   type ChatMode,
   type ModelOption,
   type PromptImage,
@@ -22,6 +23,7 @@ import {
 } from "./chat-transcript";
 import { announce, type Attention } from "./chat-attention";
 import { resolveChoice, type ModelChoice } from "./chat-models";
+import { eventBatch } from "./event-batch";
 
 /** A conversation the user started. It runs in one worktree. */
 export interface Chat {
@@ -203,11 +205,37 @@ export const useChatStore = create<ChatState>((set, get) => {
       set(({ unseen }) => ({ unseen: { ...unseen, [id]: true } }));
   };
 
+  const heard = (session: string, event: ChatEvent) => {
+    update(session, (state) => applyEvent(state, event));
+    const worker = get().workers[session];
+    if (worker) {
+      // shortcut: a worker's question shows in its block, not in the Inbox.
+      if (event.type === "permission" || event.type === "question") {
+        attention(worker.parent, "needsYou");
+      }
+      return;
+    }
+    const [next, ...rest] = get().queue[session] ?? [];
+    if (event.type === "turnEnded" && next !== undefined) {
+      setQueue(session, () => rest);
+      void deliver(session, next);
+    } else if (event.type === "permission" || event.type === "question") {
+      attention(session, "needsYou");
+    } else if (
+      event.type === "failed" ||
+      (event.type === "turnEnded" && event.stopReason !== "cancelled")
+    ) {
+      attention(session, "done");
+    }
+  };
+  const batch = eventBatch(heard);
+
   const listen = () =>
     (listening ??= Promise.all([
       events.chatWorkerStarted.listen(({ payload }) => {
         const { session, parent, member, role, text, at, model } = payload;
         const agent = toChatAgent(payload.agent);
+        batch.flush();
         set(({ workers }) => ({
           workers: {
             ...workers,
@@ -235,28 +263,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         }));
       }),
       events.chatSessionEvent.listen(({ payload }) => {
-        const { session, event } = payload;
-        update(session, (state) => applyEvent(state, event));
-        const worker = get().workers[session];
-        if (worker) {
-          // shortcut: a worker's question shows in its block, not in the Inbox.
-          if (event.type === "permission" || event.type === "question") {
-            attention(worker.parent, "needsYou");
-          }
-          return;
-        }
-        const [next, ...rest] = get().queue[session] ?? [];
-        if (event.type === "turnEnded" && next !== undefined) {
-          setQueue(session, () => rest);
-          void deliver(session, next);
-        } else if (event.type === "permission" || event.type === "question") {
-          attention(session, "needsYou");
-        } else if (
-          event.type === "failed" ||
-          (event.type === "turnEnded" && event.stopReason !== "cancelled")
-        ) {
-          attention(session, "done");
-        }
+        batch.push(payload.session, payload.event);
       }),
       events.chatReport.listen(({ payload }) => {
         void deliver(payload.session, { text: payload.text, images: [] });

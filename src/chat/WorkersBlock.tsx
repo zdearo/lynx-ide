@@ -9,6 +9,7 @@ import {
   XCircleIcon,
 } from "@phosphor-icons/react";
 import { useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { ChatMarkdown } from "@/bots/BotMarkdown";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
@@ -105,10 +106,15 @@ function Branch({
 /** The workers an answer started, each with what it is doing. */
 export function WorkersBlock({ sessions }: { sessions: string[] }) {
   const workers = useChatStore((state) => state.workers);
-  const transcripts = useChatStore((state) => state.transcripts);
-  const shown = sessions.flatMap((session) => {
+  // Only its own workers': the conversation around it streams all the time.
+  const transcripts = useChatStore(
+    useShallow((state) =>
+      sessions.map((session) => state.transcripts[session]),
+    ),
+  );
+  const shown = sessions.flatMap((session, index) => {
     const worker = workers[session];
-    const transcript = transcripts[session] ?? emptyTranscript;
+    const transcript = transcripts[index] ?? emptyTranscript;
     return worker ? [{ session, worker, transcript }] : [];
   });
   if (shown.length === 0) return null;

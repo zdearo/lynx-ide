@@ -157,3 +157,39 @@ it("previews a reply without its markdown", () => {
   expect(plainLine("\n**Resumo** do `README`\nmais")).toBe("Resumo do README");
   expect(plainLine("## [Guia](a.md)")).toBe("Guia");
 });
+
+describe("changed files", () => {
+  const edit = (id: string, path: string, status = "completed") => ({
+    kind: "tool" as const,
+    tool: {
+      id,
+      title: null,
+      kind: "edit",
+      status,
+      diffs: [{ path, oldText: "a", newText: "b" }],
+    },
+  });
+
+  it("shows edits where they happened, those in a row together", () => {
+    const rows = chatRows([
+      { kind: "turn", startedAt: 0 },
+      edit("1", "a.ts"),
+      edit("2", "a.ts"),
+      { kind: "assistant", text: "now b" },
+      edit("3", "b.ts"),
+      edit("4", "c.ts", "failed"),
+    ]);
+
+    expect(rows.map((row) => row.kind)).toEqual([
+      "turn",
+      "changes",
+      "assistant",
+      "changes",
+      "steps",
+    ]);
+    const first = rows[1];
+    expect(first?.kind === "changes" && first.files).toMatchObject([
+      { path: "a.ts", edits: [{}, {}] },
+    ]);
+  });
+});

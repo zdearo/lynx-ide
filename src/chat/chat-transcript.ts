@@ -1,5 +1,6 @@
 import type {
   ChatEvent,
+  FileChange,
   PermissionChoice,
   PromptImage,
   Question,
@@ -73,6 +74,11 @@ export function restored(json: string): Transcript {
 
 export type StepItem = Extract<ChatItem, { kind: "thought" | "tool" }>;
 
+export interface ChangedFile {
+  path: string;
+  edits: FileChange[];
+}
+
 export type ChatRow =
   | Exclude<ChatItem, StepItem | { kind: "turn" | "worker" }>
   /** Heads an answer; `steps` is how many it has taken. */
@@ -80,7 +86,9 @@ export type ChatRow =
   /** Thoughts and tool calls with nothing said between them. */
   | { kind: "steps"; steps: StepItem[] }
   /** Workers started in one answer, drawn as one block. */
-  | { kind: "workers"; sessions: string[] };
+  | { kind: "workers"; sessions: string[] }
+  /** Edits made with nothing said between them, where they happened. */
+  | { kind: "changes"; files: ChangedFile[] };
 
 /** The conversation in the order it happened, with steps taken in a row put together. */
 export function chatRows(items: ChatItem[]): ChatRow[] {
@@ -93,7 +101,21 @@ export function chatRows(items: ChatItem[]): ChatRow[] {
       rows.push(turn);
     } else if (item.kind === "thought" || item.kind === "tool") {
       if (turn) turn.steps += 1;
-      if (last?.kind === "steps") last.steps.push(item);
+      // An edit that happened shows what it changed; until then it is a step like any other.
+      if (
+        item.kind === "tool" &&
+        item.tool.status === "completed" &&
+        item.tool.diffs.length > 0
+      ) {
+        const block = last?.kind === "changes" ? last : undefined;
+        const files = block?.files ?? [];
+        for (const diff of item.tool.diffs) {
+          const file = files.find((entry) => entry.path === diff.path);
+          if (file) file.edits = [...file.edits, diff];
+          else files.push({ path: diff.path, edits: [diff] });
+        }
+        if (!block) rows.push({ kind: "changes", files });
+      } else if (last?.kind === "steps") last.steps.push(item);
       else rows.push({ kind: "steps", steps: [item] });
     } else if (item.kind === "worker") {
       const block = [...rows]

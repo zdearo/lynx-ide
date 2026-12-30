@@ -28,6 +28,8 @@ export type ChatItem =
 export interface Transcript {
   items: ChatItem[];
   busy: boolean;
+  /** What the agent left running in the background, by description. */
+  background?: string[];
   /** Text streamed in the answer and the time it took; pauses for tools and permissions do not count. */
   stream?: { at: number; chars: number; ms: number };
 }
@@ -37,6 +39,24 @@ export const emptyTranscript: Transcript = { items: [], busy: false };
 /** Whether the item waits for the person, which only a running agent can hear. */
 export const isAsking = (item: ChatItem) =>
   item.kind === "permission" || item.kind === "question";
+
+/** What a conversation is at, counting what it left in the background and its workers. */
+export function chatActivity(
+  id: string,
+  transcripts: Readonly<Record<string, Transcript | undefined>>,
+  workers: Readonly<Record<string, { parent: string } | undefined>>,
+): "needsYou" | "working" | null {
+  const own = [
+    transcripts[id],
+    ...Object.entries(workers)
+      .filter(([, worker]) => worker?.parent === id)
+      .map(([session]) => transcripts[session]),
+  ];
+  if (own.some((entry) => entry?.items.some(isAsking))) return "needsYou";
+  return own.some((entry) => entry?.busy || entry?.background?.length)
+    ? "working"
+    : null;
+}
 
 /** When a turn ends, its clock stops and what still waited for the person goes. */
 const settled = (items: ChatItem[], now: number) =>
@@ -238,10 +258,19 @@ export function applyEvent(
         items: [...items, { kind: "question", id, questions }],
       };
     }
+    case "turnStarted":
+      return {
+        ...state,
+        items: [...items, { kind: "turn", startedAt: now }],
+        busy: true,
+      };
+    case "background":
+      return { ...state, background: event.tasks };
     case "turnEnded":
       return { ...state, items: settled(items, now), busy: false };
     case "failed":
       return {
+        ...state,
         items: [...settled(items, now), { kind: "error", text: event.message }],
         busy: false,
       };

@@ -284,6 +284,8 @@ impl ChatSessions {
         if let Some(tools) = self.tools.get() {
             command.envs(tools.open(id, worktree));
         }
+        // A new process has nothing of the old one's running.
+        (self.sink)(id, ChatEvent::Background { tasks: Vec::new() });
         let retired = Arc::new(AtomicBool::new(false));
         let (silent, sink, name) = (retired.clone(), self.sink.clone(), id.to_owned());
         let directory = PathBuf::from(worktree);

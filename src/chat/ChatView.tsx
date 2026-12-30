@@ -45,6 +45,7 @@ import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { SessionPlace } from "./SessionPlace";
 import { useNow } from "./use-now";
+import { useSteadyScroll } from "./use-steady-scroll";
 import { ENTER } from "./Reveal";
 import { Steps } from "./Steps";
 import { WorkersBlock, WorkersRunning } from "./WorkersBlock";
@@ -68,8 +69,7 @@ export function ChatView({ worktree }: { worktree: string }) {
   const rows = chatRows(items).filter(
     (row) => !(row.kind === "user" && row.text.startsWith(REPORT_PREFIX)),
   );
-  const log = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
+  const { log, content, onScroll } = useSteadyScroll(chat, items);
 
   // Both lists are asked for up front, so switching agents does not wait.
   useEffect(() => {
@@ -77,11 +77,6 @@ export function ChatView({ worktree }: { worktree: string }) {
     void useChatStore.getState().loadModels("claude");
     void useChatStore.getState().loadModels("codex");
   }, []);
-
-  useEffect(() => {
-    const element = log.current;
-    if (element && atEnd.current) element.scrollTop = element.scrollHeight;
-  }, [items]);
 
   return (
     <section
@@ -103,12 +98,17 @@ export function ChatView({ worktree }: { worktree: string }) {
         role="log"
         aria-label={copy.chat.title}
         tabIndex={0}
-        onScroll={({ currentTarget: at }) => {
-          atEnd.current = at.scrollHeight - at.scrollTop - at.clientHeight < 40;
-        }}
-        className={cn("min-h-0 flex-1 overflow-y-auto px-4", empty && "hidden")}
+        onScroll={onScroll}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto px-4 [overflow-anchor:none]",
+          empty && "hidden",
+        )}
       >
-        <div className="mx-auto grid max-w-4xl grid-cols-1 gap-3 py-3 text-ui">
+        <div
+          ref={content}
+          // Rows keep their height when the box is held taller than them.
+          className="mx-auto grid max-w-4xl grid-cols-1 content-start gap-3 py-3 text-ui"
+        >
           {rows.map((item, index) => (
             <div key={index} className={cn("min-w-0 grid grid-cols-1", ENTER)}>
               {item.kind === "steps" ? (
@@ -128,6 +128,7 @@ export function ChatView({ worktree }: { worktree: string }) {
         </div>
       </div>
       <WorkersRunning chat={chat} />
+      <BackgroundRunning chat={chat} />
       {/* One draft field, so what is typed survives picking where to run it. */}
       <Composer
         key={draft ? "draft" : chat}
@@ -138,6 +139,25 @@ export function ChatView({ worktree }: { worktree: string }) {
       {/* Room below keeps the composer above the middle, where the eye goes. */}
       {empty && <SessionPlace worktree={worktree} />}
     </section>
+  );
+}
+
+/** What the agent left running, which may outlast its answer. */
+function BackgroundRunning({ chat }: { chat: string }) {
+  const tasks = useChatStore((state) => state.transcripts[chat]?.background);
+  if (!tasks?.length) return null;
+  return (
+    <p
+      title={tasks.join("\n")}
+      className="mx-auto flex h-7 max-w-4xl min-w-0 shrink-0 items-center gap-2 px-4 text-meta text-muted-foreground"
+    >
+      <CircleNotchIcon
+        aria-hidden
+        className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
+      />
+      <span className="shrink-0">{copy.chat.background(tasks.length)}</span>
+      <span className="truncate font-mono">{tasks.join(", ")}</span>
+    </p>
   );
 }
 

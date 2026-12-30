@@ -1,6 +1,6 @@
 import type { HarnessId, TerminalInfo, WorktreeInfo } from "@/bindings";
 import type { Chat } from "@/chat/chat-store";
-import { isAsking, type Transcript } from "@/chat/chat-transcript";
+import { chatActivity, type Transcript } from "@/chat/chat-transcript";
 import { tabTitles } from "@/terminal/terminal-tab-title";
 
 export interface ProjectSession {
@@ -18,12 +18,6 @@ export interface ProjectSession {
   active: boolean;
 }
 
-function chatStatus(transcript: Transcript | undefined, unseen?: boolean) {
-  if (transcript?.items.some(isAsking)) return "needsYou";
-  if (transcript?.busy) return "working";
-  return unseen ? "done" : null;
-}
-
 /** A project's conversations and terminals in the order they started, so rows do not jump. */
 export function projectSessions(
   worktrees: readonly WorktreeInfo[],
@@ -32,6 +26,7 @@ export function projectSessions(
   agents: Readonly<Record<string, HarnessId | undefined>>,
   terminals: readonly TerminalInfo[],
   unseen: Readonly<Record<string, boolean | undefined>> = {},
+  workers: Readonly<Record<string, { parent: string } | undefined>> = {},
 ): ProjectSession[] {
   return worktrees
     .flatMap((worktree) => {
@@ -45,8 +40,9 @@ export function projectSessions(
         ...chats
           .filter((chat) => chat.worktree === worktree.path)
           .map((chat): ProjectSession => {
-            const transcript = transcripts[chat.id];
-            const status = chatStatus(transcript, unseen[chat.id]);
+            const status =
+              chatActivity(chat.id, transcripts, workers) ??
+              (unseen[chat.id] ? "done" : null);
             return {
               ...place,
               kind: "chat",

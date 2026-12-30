@@ -41,6 +41,8 @@ impl ChatHistory {
                     .add_chat_part(chat, ChatPart::Tool { tool: tool.clone() })
             }
             ChatEvent::Permission { .. } | ChatEvent::Question { .. } => self.flush(chat),
+            // Its parts join the last answer; what runs in the background dies with the app.
+            ChatEvent::TurnStarted | ChatEvent::Background { .. } => Ok(()),
             ChatEvent::TurnEnded { .. } => self.end(chat, None),
             ChatEvent::Failed { message } => self.end(
                 chat,

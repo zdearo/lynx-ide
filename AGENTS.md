@@ -99,7 +99,7 @@ A direção visual é a do OpenCode desktop: escura, em blocos, sem contorno, co
 - Abas de terminal: o "×" fica dentro da aba (uma `tablist` só pode conter abas) e o teclado fecha com `Delete` ou com o atalho.
 - Sessão e membro: toda sessão de terminal tem um membro, e o backend é quem garante. `TerminalManager::create` recebe um `Owner` (`session_members.rs`): `Member(id)` liga a sessão a um membro que já existe antes de o processo começar; `Loose` (o padrão da aba de terminal) cria o membro solto na worktree, com o nome que a tela mostra para o agente, ou "Shell"; `None` não vira membro (comando de bot). O backend implementa a trait pelo `TeamSessionMembers`, e `TeamChanged` avisa a tela. Fechar a sessão pela pessoa (`close`) dispensa o membro dela; `close_and_announce` (o backend encerra, como um worker liberado) não dispensa; dispensar um membro pelo Team fecha a sessão dele. O fim de processo não dispensa nada: o cartão e o Resume continuam. `restore` e `relaunch` dão membro a toda sessão viva ou restaurável que não tenha um. O frontend não cria membro nem adota sessão: `team/member-session.ts` junta o status do worker e da sessão na hora de desenhar, e o store guarda só o que o backend manda.
 - WebGL (`terminal/terminal-renderer.ts`, `WebglBudget`, 6 contextos): os contextos vão aos terminais vistos por último; quem perde segue no renderer DOM.
-- Para conferir o visual, rode o Vite e abra `?mock=full` num Chrome headless. Não capture a tela do monitor: a captura pode pegar outras janelas do usuário. `bun run e2e` (`e2e/ui-smoke.mjs`) ainda dirige o canvas que saiu e está desatualizado: não o rode sem o dono pedir.
+- Para conferir o visual, rode o Vite e abra `?mock=full` num Chrome headless. Não capture a tela do monitor: a captura pode pegar outras janelas do usuário. Várias sessões do `bun run e2e` (`e2e/ui-smoke.mjs`) ainda dirigem a interface antiga: não o rode inteiro sem o dono pedir.
 
 ## Configuração
 
@@ -393,10 +393,16 @@ Hosts SSH são máquinas Linux x86-64 e ARM64 acessadas pelo alias já configura
 - `bun run tauri dev` roda quando o dono pedir (ele testa na janela real). O hot reload cobre o frontend, e o Rust recompila sozinho.
 - Quando ele apontar uma referência (app, imagem, vídeo, código do OpenCode), olhe a referência antes de desenhar: vídeo vira quadros com `ffmpeg`.
 
+## Verificação local
+
+- Os testes e2e (`bun run e2e` e o fixture de `e2e/remote`) não precisam rodar localmente para toda mudança: são pesados e demorados.
+- Basta testar o que foi implementado e o que a mudança afeta: os testes dessas partes, `bun run check` no frontend e `bun run rust:check` / `rust:test` no backend. Na interface, confira as telas afetadas no backend simulado (`?mock=`).
+- Mudou um comportamento que o e2e cobre? Atualize o teste junto, mesmo sem rodá-lo.
+
 ## Estado atual
 
 - Versões publicadas pelo canal estável (ver `CHANGELOG.md`), com pacotes de Linux e Windows. A tela principal é a conversa; o canvas saiu.
-- Pendências conhecidas: o e2e ainda dirige o canvas; o caminho do Windows é conferido só pelo CI; a pergunta de um worker não entra no Inbox. O backend da Equipe continua (orquestração e notas), sem tela de membros: onde este arquivo fala em "cartão" ou "Team" de membros, a tela não existe mais.
+- Pendências conhecidas: parte das sessões do e2e ainda dirige a interface antiga; o caminho do Windows é conferido só pelo CI; a pergunta de um worker não entra no Inbox. O backend da Equipe continua (orquestração e notas), sem tela de membros: onde este arquivo fala em "cartão" ou "Team" de membros, a tela não existe mais.
 - Ambiente de desenvolvimento: Arch Linux (Hyprland), Node 24 e Bun. O Rust padrão da máquina é nightly, mas o projeto usa a estável via `rust-toolchain.toml`. As bibliotecas GTK e WebKit 4.1 já estão instaladas.
 
 ## Comandos
@@ -406,7 +412,7 @@ Gerenciador de pacotes: Bun (`bun install`, lockfile `bun.lock`).
 - `bun run tauri dev`: sobe o Vite e o app desktop com hot reload.
 - `bun run tauri build`: gera o pacote de release. `bun run tauri build --no-bundle` só compila o binário.
 - Build para Linux e Windows: `bun run tauri build` gera `.deb`, `.rpm` e `.AppImage` no Linux (em `src-tauri/target/release/bundle/`). O Windows (`.exe` NSIS e `.msi`) é gerado no CI, `.github/workflows/build.yml` (disparo manual ou tag `v*`), que também roda `check`, `rust:check` e `rust:test` nos dois sistemas; não dá para gerar o instalador do Windows daqui sem `makensis` e um SDK de cross-compile.
-- `bun run e2e`: sobe o Vite numa porta própria e roda `e2e/ui-smoke.mjs` no Chrome headless (precisa de Chrome; use `CHROME_PATH` se não estiver no caminho padrão).
+- `bun run e2e`: sobe o Vite numa porta própria e roda `e2e/ui-smoke.mjs` no Chrome headless (precisa de Chrome; use `CHROME_PATH` se não estiver no caminho padrão). `E2E_ONLY=<regex>` roda só as sessões cuja query ou corpo casam.
 - `bun run check`: typecheck, ESLint, Prettier (verificação) e Vitest do frontend. Rode antes de concluir uma tarefa no frontend.
 - `bun run rust:check`: `cargo fmt --check` e `cargo clippy -D warnings`.
 - `bun run rust:test`: testes do backend (inclui a checagem de sincronia dos bindings).

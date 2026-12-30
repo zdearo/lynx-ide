@@ -1,81 +1,77 @@
-import type { WindowClaim } from "@/windows/window-types";
+import type { Folder, Repo, WorktreeInfo } from "@/bindings";
+import { ownerOfWorktree } from "@/windows/window-ownership";
+import type {
+  WindowClaim,
+  WindowClaimKind,
+  WindowInfo,
+} from "@/windows/window-types";
+import { projectScopes } from "@/workspace/projects/project-scopes";
 
-export type WorkWindowPane =
-  | { key: "workspace"; kind: "workspace" }
-  | { key: `terminal:${string}`; kind: "terminal"; id: string }
-  | { key: `bot:${string}`; kind: "bot"; id: string };
-
-export interface WorkWindowContentModel {
-  panes: WorkWindowPane[];
-  hasWorkspace: boolean;
-  terminalIds: string[];
-  botIds: string[];
+export interface WorkWindowPane extends WindowClaim {
+  key: `${WindowClaimKind}:${string}`;
 }
 
-export type WorkWindowContentKind =
-  | { kind: "workspace" }
-  | { kind: "terminals"; ids: string[] }
-  | { kind: "bots"; ids: string[] }
-  | { kind: "mixed"; panes: WorkWindowPane[] }
-  | { kind: "empty" };
+const ORDER: WindowClaimKind[] = [
+  "workspace",
+  "project",
+  "worktree",
+  "terminal",
+  "bot",
+];
 
-function uniqueIds(ids: string[]): string[] {
-  return [...new Set(ids)];
-}
-
-/**
- * Every content a secondary window owns, in a stable order: the workspace when it owns a
- * workspace, project or worktree claim, then each detached terminal, then each detached bot.
- * Mixed claims keep every pane instead of discarding one kind in favour of another.
- */
+/** One pane per thing this window owns, each with its own layout. */
 export function workWindowContent(
   claims: readonly WindowClaim[],
-): WorkWindowContentModel {
-  const hasWorkspace = claims.some(
-    (claim) =>
-      claim.kind === "workspace" ||
-      claim.kind === "project" ||
-      claim.kind === "worktree",
+): WorkWindowPane[] {
+  const panes = new Map<string, WorkWindowPane>();
+  for (const { kind, id } of claims) {
+    const key = `${kind}:${id}` as const;
+    panes.set(key, { key, kind, id });
+  }
+  return [...panes.values()].sort(
+    (a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind),
   );
-  const terminalIds = uniqueIds(
-    claims
-      .filter((claim) => claim.kind === "terminal")
-      .map((claim) => claim.id),
-  );
-  const botIds = uniqueIds(
-    claims.filter((claim) => claim.kind === "bot").map((claim) => claim.id),
-  );
-  const panes: WorkWindowPane[] = [];
-  if (hasWorkspace) panes.push({ key: "workspace", kind: "workspace" });
-  for (const id of terminalIds)
-    panes.push({ key: `terminal:${id}`, kind: "terminal", id });
-  for (const id of botIds) panes.push({ key: `bot:${id}`, kind: "bot", id });
-  return { panes, hasWorkspace, terminalIds, botIds };
 }
 
-/** Compact classification kept for callers that only need what kind of window this is. */
-export function workWindowContentKind(
-  claims: readonly WindowClaim[],
-): WorkWindowContentKind {
-  const model = workWindowContent(claims);
-  if (model.panes.length === 0) return { kind: "empty" };
-  if (
-    model.hasWorkspace &&
-    model.terminalIds.length === 0 &&
-    model.botIds.length === 0
-  )
-    return { kind: "workspace" };
-  if (
-    !model.hasWorkspace &&
-    model.terminalIds.length > 0 &&
-    model.botIds.length === 0
-  )
-    return { kind: "terminals", ids: model.terminalIds };
-  if (
-    !model.hasWorkspace &&
-    model.botIds.length > 0 &&
-    model.terminalIds.length === 0
-  )
-    return { kind: "bots", ids: model.botIds };
-  return { kind: "mixed", panes: model.panes };
+export interface PaneProject {
+  repo: Repo;
+  worktrees: WorktreeInfo[];
+}
+
+export interface PaneContext {
+  windows: readonly WindowInfo[];
+  label: string;
+  repos: readonly Repo[];
+  folders: readonly Folder[];
+  worktrees: Record<string, WorktreeInfo[]>;
+}
+
+/** The workspace id of a workspace claim; null is "No workspace". */
+export const claimedScope = (id: string) =>
+  id === "" || id === "unassigned" ? null : id;
+
+/** The projects and worktrees a workspace, project or worktree pane shows. */
+export function paneProjects(
+  pane: WorkWindowPane,
+  context: PaneContext,
+): PaneProject[] {
+  const scopes = projectScopes([...context.folders], [...context.repos]);
+  return context.repos.flatMap((repo) => {
+    if (
+      pane.kind === "workspace" &&
+      scopes.byRepo.get(repo.id) !== claimedScope(pane.id)
+    )
+      return [];
+    if (pane.kind === "project" && repo.id !== pane.id) return [];
+    const worktrees = (context.worktrees[repo.id] ?? []).filter(
+      (worktree) =>
+        !worktree.prunable &&
+        (pane.kind !== "worktree" || worktree.path === pane.id) &&
+        // What moved to yet another window is not shown here.
+        ownerOfWorktree(context.windows, context, worktree.path) ===
+          context.label,
+    );
+    if (pane.kind === "worktree" && worktrees.length === 0) return [];
+    return [{ repo, worktrees }];
+  });
 }

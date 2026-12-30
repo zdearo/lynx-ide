@@ -12,6 +12,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { copy } from "@/ui-copy";
+import { ownerOfRepo, ownerOfWorktree } from "@/windows/window-ownership";
+import { useWindowStore } from "@/windows/window-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import { useChatStore } from "./chat-store";
@@ -21,11 +23,20 @@ import { QUIET_TRIGGER } from "./ModelPicker";
 export function SessionPlace({ worktree }: { worktree: string }) {
   const repos = useWorkspaceStore((state) => state.repos);
   const worktrees = useWorkspaceStore((state) => state.worktrees);
+  const folders = useWorkspaceStore((state) => state.folders);
+  const windows = useWindowStore((state) => state.windows);
+  const label = useWindowStore((state) => state.label);
+  const context = { repos, folders, worktrees };
+  // Only what this window holds can be picked.
+  const ownedOf = (id: string) =>
+    (worktrees[id] ?? []).filter(
+      (entry) => ownerOfWorktree(windows, context, entry.path) === label,
+    );
   const repo = repos.find((entry) =>
     worktrees[entry.id]?.some((w) => w.path === worktree),
   );
   if (!repo) return null;
-  const own = worktrees[repo.id] ?? [];
+  const own = ownedOf(repo.id);
   const current = own.find((entry) => entry.path === worktree);
   const move = (path: string) => {
     useWorkspaceStore.getState().selectWorktree(path);
@@ -50,21 +61,19 @@ export function SessionPlace({ worktree }: { worktree: string }) {
           <DropdownMenuRadioGroup
             value={repo.id}
             onValueChange={(id) => {
-              const main =
-                worktrees[id]?.find((w) => w.isMain) ?? worktrees[id]?.[0];
+              const owned = ownedOf(id);
+              const main = owned.find((w) => w.isMain) ?? owned[0];
               if (main) move(main.path);
             }}
           >
-            {repos.map((entry) => (
-              <DropdownMenuRadioItem
-                key={entry.id}
-                value={entry.id}
-                disabled={!worktrees[entry.id]?.length}
-              >
-                <SidebarEntityIcon kind="project" id={entry.id} />
-                {entry.name}
-              </DropdownMenuRadioItem>
-            ))}
+            {repos
+              .filter((entry) => ownedOf(entry.id).length > 0)
+              .map((entry) => (
+                <DropdownMenuRadioItem key={entry.id} value={entry.id}>
+                  <SidebarEntityIcon kind="project" id={entry.id} />
+                  {entry.name}
+                </DropdownMenuRadioItem>
+              ))}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -89,15 +98,20 @@ export function SessionPlace({ worktree }: { worktree: string }) {
               </DropdownMenuRadioItem>
             ))}
           </DropdownMenuRadioGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            onSelect={() =>
-              useWorkspaceStore.getState().openNewWorktree(repo.id)
-            }
-          >
-            <PlusIcon />
-            {copy.repo.newWorktree}
-          </DropdownMenuItem>
+          {/* A new worktree belongs to whoever holds the project. */}
+          {ownerOfRepo(windows, context, repo.id) === label && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() =>
+                  useWorkspaceStore.getState().openNewWorktree(repo.id)
+                }
+              >
+                <PlusIcon />
+                {copy.repo.newWorktree}
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

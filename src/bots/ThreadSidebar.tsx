@@ -51,6 +51,7 @@ const nameOf = (thread: ThreadSummary) => thread.title || text.untitled;
 export function ThreadSidebar({
   bot,
   onPicked,
+  column = false,
   searchId,
   query,
   onQuery,
@@ -64,6 +65,8 @@ export function ThreadSidebar({
   onCloseSearch: () => void;
   /** Called after a thread is picked, so a column that opens over the chat can close. */
   onPicked?: () => void;
+  /** A column of its own, with every thread, instead of a few under the bot's row. */
+  column?: boolean;
 }) {
   const botId = bot.id;
   const threads = useBotsStore((state) => state.threadsByBot[botId]);
@@ -71,7 +74,7 @@ export function ThreadSidebar({
   const selectThread = useBotsStore((state) => state.selectThread);
   const [renaming, setRenaming] = useState<ThreadSummary | null>(null);
   const [deleting, setDeleting] = useState<ThreadSummary | null>(null);
-  const [allOpen, setAllOpen] = useState(false);
+  const [allOpen, setAllOpen] = useState(column);
   const searchOpen = query !== undefined;
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -97,7 +100,12 @@ export function ThreadSidebar({
   return (
     <section
       aria-label={text.title}
-      className="mt-1 mb-2 ml-5 min-w-0 border-l border-sidebar-border pr-1 pl-2"
+      className={cn(
+        "min-w-0",
+        column
+          ? "px-2 pb-2"
+          : "mt-1 mb-2 ml-5 border-l border-sidebar-border pr-1 pl-2",
+      )}
     >
       <div id={searchId} hidden={!searchOpen}>
         {searchOpen && (
@@ -122,7 +130,10 @@ export function ThreadSidebar({
         )}
       </div>
       <div
-        className={cn("min-h-0", expandedList && "max-h-72 overflow-y-auto")}
+        className={cn(
+          "min-h-0",
+          expandedList && !column && "max-h-72 overflow-y-auto",
+        )}
       >
         {listed.length === 0 && wanted && (
           <p className="px-2 py-1 text-meta text-muted-foreground">
@@ -152,7 +163,7 @@ export function ThreadSidebar({
           ))}
         </ul>
       </div>
-      {!searchOpen && remaining > 0 && (
+      {!column && !searchOpen && remaining > 0 && (
         <button
           type="button"
           aria-expanded={allOpen}

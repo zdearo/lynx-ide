@@ -50,3 +50,15 @@ Se a pasta sumiu, o projeto aparece como **Not found**.
 No menu `⋯` do projeto, **Change icon…** aceita PNG, JPG e WebP de até 5 MB e 4.096 px por lado. **Use default** restaura o original.
 
 Próximo: [Worktrees](./worktrees.md).
+
+## Janelas separadas
+
+Use **Window → Open in new window** num workspace, projeto, worktree ou bot. A janela separada mostra só o que você moveu, com um layout feito para aquilo:
+
+- **Workspace:** um quadro das sessões: precisam de você, trabalhando, prontas ou paradas. Abra um cartão para trabalhar nele e use **Board** para voltar.
+- **Projeto:** os worktrees à esquerda, cada um com as suas sessões.
+- **Worktree:** as sessões em abas no topo.
+- **Terminal:** só o terminal.
+- **Bot:** as threads, a conversa e a atividade.
+
+Os botões do topo mostram a janela principal, devolvem para ela o que está na tela e listam o que espera por você nesta janela.

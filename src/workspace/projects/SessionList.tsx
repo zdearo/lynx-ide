@@ -102,15 +102,6 @@ export function SessionRows({
       .map((entry) => entry.id);
     return byOrder(known, order, (id) => id);
   };
-  const show = (row: ProjectSession) => {
-    useHomeBotsStore.getState().leave();
-    useWorkspaceStore.getState().selectWorktree(row.worktree);
-    useEditorStore.getState().show(row.worktree, null);
-    if (row.kind === "terminal")
-      useTerminalStore.getState().setActive(row.worktree, row.id);
-    else useChatStore.getState().open(row);
-  };
-
   return (
     <ul
       className={cn(
@@ -143,7 +134,7 @@ export function SessionRows({
             type="button"
             data-nav-item
             aria-current={onScreen(row) ? "true" : undefined}
-            onClick={() => show(row)}
+            onClick={() => showSession(row)}
             className={cn(
               "flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md pr-2 text-left text-nested outline-none focus-visible:ring-2 focus-visible:ring-ring",
               nested ? "pl-2" : "pl-4",
@@ -165,7 +156,7 @@ export function SessionRows({
                   : row.branch}
               </span>
             )}
-            {row.status && <Status status={row.status} />}
+            {row.status && <SessionStatus status={row.status} />}
           </button>
           <TooltipIconButton
             size="icon-xs"
@@ -186,32 +177,64 @@ export function SessionRows({
         </li>
       ))}
       {deleting && (
-        <AlertDialog open onOpenChange={(open) => !open && setDeleting(null)}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{copy.sessions.deleteTitle}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {copy.sessions.deleteBody(deleting.title)}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>{copy.sessions.deleteKeep}</AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                onClick={() => useChatStore.getState().close(deleting.id)}
-              >
-                {copy.sessions.deleteConfirm}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <DeleteSessionDialog
+          session={deleting}
+          onClose={() => setDeleting(null)}
+        />
       )}
     </ul>
   );
 }
 
+/** Puts a session on screen: its worktree, then the conversation or the terminal tab. */
+export function showSession(
+  row: Pick<ProjectSession, "kind" | "id" | "worktree">,
+) {
+  useHomeBotsStore.getState().leave();
+  useWorkspaceStore.getState().selectWorktree(row.worktree);
+  useEditorStore.getState().show(row.worktree, null);
+  if (row.kind === "terminal")
+    useTerminalStore.getState().setActive(row.worktree, row.id);
+  else useChatStore.getState().open(row);
+}
+
+/** A saved conversation does not come back, so deleting it is confirmed. */
+export function DeleteSessionDialog({
+  session,
+  onClose,
+}: {
+  session: ProjectSession;
+  onClose: () => void;
+}) {
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{copy.sessions.deleteTitle}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {copy.sessions.deleteBody(session.title)}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{copy.sessions.deleteKeep}</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => useChatStore.getState().close(session.id)}
+          >
+            {copy.sessions.deleteConfirm}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 /** A shape for each state, so it never rests on colour alone. */
-function Status({ status }: { status: NonNullable<ProjectSession["status"]> }) {
+export function SessionStatus({
+  status,
+}: {
+  status: NonNullable<ProjectSession["status"]>;
+}) {
   return (
     <span title={copy.sessions.status[status]} className="shrink-0">
       {status === "working" && (

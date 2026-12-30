@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.0
+
+### pt
+
+Arquivos alterados na conversa
+
+#### Novidades
+
+- Cada arquivo que o agente altera aparece na conversa na hora, com as linhas somadas e removidas. A seta mostra o diff e o nome abre o arquivo na área de trabalho.
+
+### en
+
+Changed files in the conversation
+
+#### Added
+
+- Each file the agent changes shows in the conversation as it happens, with the lines added and removed. The arrow shows the diff and the name opens the file in the work area.
+
 ## 0.12.0
 
 ### pt

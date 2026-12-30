@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use lynx_core::chat::{
     ChatError, ChatEvent, ChatMode, ChatSession, ClaudeSession, CodexSession, Prompt,
@@ -327,7 +327,13 @@ impl ChatSessions {
     /// The running agent's own id of the conversation, once it has one.
     pub fn agent_session(&self, id: &str) -> Option<String> {
         let slot = lock(&self.slots).get(id).cloned()?;
-        lock(&slot)
+        // Events ask from inside `send`, which holds this lock: never wait, a later event asks again.
+        let conversation = match slot.try_lock() {
+            Ok(conversation) => conversation,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        conversation
             .as_ref()
             .and_then(|current| current.session.id())
     }
@@ -456,6 +462,38 @@ mod tests {
             "#,
         ]);
         command
+    }
+
+    /// The sink of a worker asks for the agent's id, also on what a send itself emits.
+    #[test]
+    fn asking_for_the_agent_session_from_inside_a_send_does_not_deadlock() {
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let slot = Arc::new(OnceLock::<std::sync::Weak<ChatSessions>>::new());
+            let seen = slot.clone();
+            let sessions = Arc::new(ChatSessions::new(std::env::temp_dir(), move |id, _| {
+                if let Some(sessions) = seen.get().and_then(std::sync::Weak::upgrade) {
+                    sessions.agent_session(id);
+                }
+            }));
+            let _ = slot.set(Arc::downgrade(&sessions));
+            let choice = ChatChoice {
+                model: None,
+                effort: None,
+                mode: None,
+            };
+            let sent = sessions.send_with(
+                "worker-a",
+                ".",
+                ChatAgent::Claude,
+                choice,
+                None,
+                String::new().into(),
+                Command::new("lynx-no-such-agent"),
+            );
+            let _ = done.send(sent.is_err());
+        });
+        assert_eq!(finished.recv_timeout(Duration::from_secs(10)), Ok(true));
     }
 
     #[test]

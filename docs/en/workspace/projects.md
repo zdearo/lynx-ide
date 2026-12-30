@@ -50,3 +50,15 @@ If the folder is gone, the project shows as **Not found**.
 In the project's `⋯` menu, **Change icon…** accepts PNG, JPG and WebP up to 5 MB and 4,096 px per side. **Use default** restores the original.
 
 Next: [Worktrees](./worktrees.md).
+
+## Separate windows
+
+Use **Window → Open in new window** on a workspace, project, worktree or bot. A separate window shows only what you moved there, in a layout made for it:
+
+- **Workspace:** a board of its sessions: needs you, working, done or idle. Open a card to work on it, and **Board** to come back.
+- **Project:** its worktrees on the left, each with its sessions.
+- **Worktree:** the sessions as tabs at the top.
+- **Terminal:** the terminal alone.
+- **Bot:** its threads, the conversation and the activity.
+
+The buttons at the top show the main window, return what is on screen to it, and list what is waiting for you in this window.

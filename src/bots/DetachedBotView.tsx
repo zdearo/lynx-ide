@@ -1,15 +1,7 @@
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import {
   ActivityIcon,
-  ArrowBendUpLeftIcon,
-  EyeIcon,
+  PlusIcon,
   SidebarSimpleIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
@@ -28,6 +20,7 @@ import {
 import { BotInspectorDock } from "@/bots/BotInspectorDock";
 import { botPlacement } from "@/bots/bot-window-scope";
 import { shownThreadOf, useBotsStore } from "@/bots/bots-store";
+import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { McpApprovalCards } from "@/bots/mcp-approval/McpApprovalList";
 import { useMcpApprovals } from "@/bots/mcp-approval/use-mcp-approvals";
 import { XIcon } from "@/components/icons/line-icons";
@@ -37,7 +30,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
-import { MAIN_WINDOW_LABEL } from "@/windows/window-identity";
+import { windowScopeCopy } from "@/ui-copy/window-scope";
 import { useWindowStore } from "@/windows/window-store";
 
 /**
@@ -98,13 +91,13 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
   const drawerHeading = useRef<HTMLHeadingElement>(null);
   const closeFocus = useRef<string | false | null>(null);
   const panelId = useId();
+  const searchId = useId();
   const width = useBotInspector((state) => state.workspaceWidth);
   const preferred = useBotInspector((state) => state.preferredWidth);
   const pinned = useBotInspector((state) => state.pinned);
   const drawer = useBotInspector((state) => state.drawer);
   const geometry = botInspectorGeometry(width, preferred);
   const open = geometry.docked ? pinned : drawer;
-  const [returning, setReturning] = useState(false);
 
   useLayoutEffect(() => {
     const element = scope.current;
@@ -130,31 +123,6 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
     } else {
       followRef.current?.focus();
       toast.error(text.unavailableDecision);
-    }
-  }
-
-  async function showMain() {
-    try {
-      await useWindowStore.getState().focus(MAIN_WINDOW_LABEL);
-    } catch (error) {
-      toast.error(copy.windows.showFailed, {
-        description: errorMessage(error),
-      });
-    }
-  }
-
-  async function returnToMain() {
-    if (returning) return;
-    setReturning(true);
-    const windows = useWindowStore.getState();
-    try {
-      await windows.move({ kind: "bot", id: bot.id }, MAIN_WINDOW_LABEL);
-      void windows.focus(MAIN_WINDOW_LABEL).catch(() => undefined);
-    } catch (error) {
-      toast.error(copy.windows.moveFailed, {
-        description: errorMessage(error),
-      });
-      setReturning(false);
     }
   }
 
@@ -218,6 +186,35 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
       data-bot-workspace
       className="flex min-h-0 min-w-0 flex-1 bg-background text-foreground"
     >
+      <aside className="flex w-60 shrink-0 flex-col bg-sidebar text-sidebar-foreground max-[760px]:hidden">
+        <div className="flex h-12 shrink-0 items-center justify-between px-3">
+          <h2 className="text-ui font-medium">{windowScopeCopy.threads}</h2>
+          <TooltipIconButton
+            label={copy.bots.threads.newThread}
+            onClick={() =>
+              void useBotsStore
+                .getState()
+                .createThread(bot.id)
+                .catch((error: unknown) =>
+                  toast.error(copy.bots.threads.createFailed, {
+                    description: errorMessage(error),
+                  }),
+                )
+            }
+          >
+            <PlusIcon />
+          </TooltipIconButton>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <ThreadSidebar
+            column
+            bot={bot}
+            searchId={searchId}
+            onQuery={() => undefined}
+            onCloseSearch={() => undefined}
+          />
+        </div>
+      </aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header
           data-bot-top-bar
@@ -235,19 +232,6 @@ function DetachedBotRoom({ bot }: { bot: BotSummary }) {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <TooltipIconButton
-              label={copy.windows.showMainWindow}
-              onClick={() => void showMain()}
-            >
-              <EyeIcon />
-            </TooltipIconButton>
-            <TooltipIconButton
-              label={copy.windows.returnToMain}
-              disabled={returning}
-              onClick={() => void returnToMain()}
-            >
-              <ArrowBendUpLeftIcon />
-            </TooltipIconButton>
             <Button
               ref={followRef}
               variant="ghost"

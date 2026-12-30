@@ -27,9 +27,11 @@ const ChatView = lazy(() =>
 export function TerminalWorkspace({
   onToggleSidebar,
   suspended = false,
+  context,
 }: {
   onToggleSidebar: () => void;
   suspended?: boolean;
+  context?: React.ReactNode;
 }) {
   const loaded = useWorkspaceStore((state) => state.loaded);
   const repoCount = useWorkspaceStore((state) => state.repos.length);
@@ -84,6 +86,7 @@ export function TerminalWorkspace({
         ) : suspended || decision ? null : (
           <WorkspaceTopBar
             path={path}
+            context={context}
             onToggleSidebar={onToggleSidebar}
             actions={path && <WorkHeader worktree={path} />}
           />

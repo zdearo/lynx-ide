@@ -63,9 +63,8 @@ import { useNavigationStore } from "@/navigation/navigation-store";
 import { closeSecondaryWindow, useQuitGuard } from "@/quit-guard";
 import { watchTeam } from "@/team/team-store";
 import { claimsOfWindow } from "@/windows/window-ownership";
-import { WorkWindowContent } from "@/windows/WorkWindowContent";
+import { SecondaryShell } from "@/windows/SecondaryShell";
 import { WindowStartupError } from "@/windows/WindowStartupError";
-import { workWindowContent } from "@/windows/work-window-content";
 import { startWindowFocusTracking } from "@/windows/window-focus";
 import { startWindow } from "@/windows/window-startup";
 import {
@@ -119,10 +118,6 @@ function App() {
   const claims = useMemo(
     () => (secondary ? claimsOfWindow(windows, windowLabel) : []),
     [secondary, windows, windowLabel],
-  );
-  const content = useMemo(
-    () => (secondary ? workWindowContent(claims) : null),
-    [secondary, claims],
   );
   const hadClaims = useRef(false);
   const [startupAttempt, setStartupAttempt] = useState(0);
@@ -449,29 +444,20 @@ function App() {
   if (!bootstrapped) return null;
   if (secondary && !windowReady) return null;
 
-  const workspaceFrame = (
-    <WorkspaceFrame
-      wide={wide}
-      panelVisible={panelVisible}
-      drawerOpen={drawerOpen}
-      setDrawerOpen={setDrawerOpen}
-      remoteOpen={remoteOpen}
-      browsersOpen={browsersOpen}
-      toggleSidebar={toggleSidebar}
-    />
-  );
-
   return (
     <TooltipProvider delayDuration={400}>
       {secondary ? (
-        <div className="h-full bg-background text-foreground">
-          <WorkWindowContent
-            claims={claims}
-            workspace={content?.hasWorkspace ? workspaceFrame : undefined}
-          />
-        </div>
+        <SecondaryShell claims={claims} />
       ) : (
-        workspaceFrame
+        <WorkspaceFrame
+          wide={wide}
+          panelVisible={panelVisible}
+          drawerOpen={drawerOpen}
+          setDrawerOpen={setDrawerOpen}
+          remoteOpen={remoteOpen}
+          browsersOpen={browsersOpen}
+          toggleSidebar={toggleSidebar}
+        />
       )}
       <DialogHost />
       <Toaster position="bottom-right" />

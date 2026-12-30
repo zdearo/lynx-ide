@@ -13,32 +13,39 @@ export function WorkspaceTopBar({
   path,
   onToggleSidebar,
   actions,
+  context,
 }: {
   path: string | null;
   onToggleSidebar: () => void;
   actions?: ReactNode;
+  /** A secondary window's own navigation, in place of the sidebar toggle and the branch. */
+  context?: ReactNode;
 }) {
   const branch = useWorkspaceStore((state) => branchOf(state.worktrees, path));
   return (
     <>
       <TopStripContent slot="page">
-        <TooltipIconButton
-          size="icon"
-          label={copy.sidebar.toggle}
-          shortcut={shortcutLabel("toggleSidebar")}
-          className="min-[581px]:hidden"
-          onClick={onToggleSidebar}
-        >
-          <SidebarSimpleIcon />
-        </TooltipIconButton>
-        {branch && (
-          <span className="flex h-7 min-w-0 items-center gap-1.5 px-2 text-ui font-medium">
-            <GitBranchIcon
-              aria-hidden
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <span className="truncate">{branch}</span>
-          </span>
+        {context ?? (
+          <>
+            <TooltipIconButton
+              size="icon"
+              label={copy.sidebar.toggle}
+              shortcut={shortcutLabel("toggleSidebar")}
+              className="min-[581px]:hidden"
+              onClick={onToggleSidebar}
+            >
+              <SidebarSimpleIcon />
+            </TooltipIconButton>
+            {branch && (
+              <span className="flex h-7 min-w-0 items-center gap-1.5 px-2 text-ui font-medium">
+                <GitBranchIcon
+                  aria-hidden
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="truncate">{branch}</span>
+              </span>
+            )}
+          </>
         )}
       </TopStripContent>
       <TopStripContent slot="controls">{actions}</TopStripContent>

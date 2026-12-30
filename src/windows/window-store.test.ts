@@ -1,41 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { workWindowContentKind } from "@/windows/work-window-content";
 import {
   resetWindowStoreForTests,
   useWindowStore,
 } from "@/windows/window-store";
-
-describe("workWindowContentKind", () => {
-  it("renders the workspace layout for scope claims", () => {
-    expect(workWindowContentKind([{ kind: "workspace", id: "ws" }])).toEqual({
-      kind: "workspace",
-    });
-    expect(workWindowContentKind([{ kind: "project", id: "p1" }])).toEqual({
-      kind: "workspace",
-    });
-    expect(workWindowContentKind([{ kind: "worktree", id: "/p1" }])).toEqual({
-      kind: "workspace",
-    });
-  });
-
-  it("renders detached terminals or bots when there is no workspace claim", () => {
-    expect(
-      workWindowContentKind([
-        { kind: "terminal", id: "a" },
-        { kind: "terminal", id: "b" },
-      ]),
-    ).toEqual({ kind: "terminals", ids: ["a", "b"] });
-    expect(workWindowContentKind([{ kind: "bot", id: "bot-1" }])).toEqual({
-      kind: "bots",
-      ids: ["bot-1"],
-    });
-  });
-
-  it("is empty without claims", () => {
-    expect(workWindowContentKind([])).toEqual({ kind: "empty" });
-  });
-});
 
 const mocks = vi.hoisted(() => ({
   snapshot: vi.fn(),

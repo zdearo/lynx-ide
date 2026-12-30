@@ -80,7 +80,7 @@ interface ChatState {
   /** Brings the saved conversations back, once the app is up. */
   load: () => Promise<void>;
   /** Puts a conversation on screen. */
-  open: (chat: Chat) => void;
+  open: (chat: Pick<Chat, "id" | "worktree">) => void;
   /** Puts a new, empty conversation on screen. */
   fresh: (worktree: string) => void;
   close: (id: string) => void;

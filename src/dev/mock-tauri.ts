@@ -2076,6 +2076,20 @@ export function installMockTauri(scenario: string): void {
             say({ type: "tool", ...tool });
             say({
               type: "tool",
+              id: "edit",
+              title: "Edit: src/main.ts",
+              kind: "edit",
+              status: "completed",
+              diffs: [
+                {
+                  path: "src/main.ts",
+                  oldText: "const name = 'lynx';\nstart(name);",
+                  newText: "const name = 'Lynx';\nsetup();\nstart(name);",
+                },
+              ],
+            });
+            say({
+              type: "tool",
               id: "shot",
               title: "Read: screenshot.png",
               kind: "read",

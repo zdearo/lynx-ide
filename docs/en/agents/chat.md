@@ -39,6 +39,7 @@ The conversation starts at 600 px and never goes below 450 px; drag the divider 
 - The message box grows with what you type, up to a limit; past it, it scrolls.
 - **Enter** sends and **Shift+Enter** breaks the line.
 - What the agent may do comes from **Launch mode** in Settings → Agents & Team → Agents: with YOLO it never asks, with Manual it asks before acting. A message that starts with `/plan` only plans: the agent reads and proposes, changing nothing. The next message without `/plan` goes back to the setting.
+- Each file the agent changes shows in the conversation as soon as it changes, with the lines added and removed. Click a name to open the file and the arrow to see the diff. These are the agent's own edits, not those of workers or commands.
 - When the agent asks a question (Claude Code and Codex), pick options or write your own answer and click **Answer**.
 - What you send while it works waits above the box and goes when the answer ends.
 - **@** finds a file of the worktree and puts its path in the message.

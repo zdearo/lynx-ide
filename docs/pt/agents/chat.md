@@ -39,6 +39,7 @@ A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisóri
 - A caixa de mensagem cresce com o que você digita, até um limite; depois disso, rola.
 - **Enter** envia e **Shift+Enter** quebra a linha.
 - O que o agente pode fazer vem de **Launch mode** em Settings → Agents & Team → Agents: em YOLO ele não pede nada, em Manual pede antes de agir. Uma mensagem que começa com `/plan` só planeja: o agente lê e propõe, sem mudar nada. A mensagem seguinte, sem `/plan`, volta ao modo das configurações.
+- Cada arquivo alterado aparece na conversa assim que o agente o muda, com as linhas somadas e removidas. Clique no nome para abrir o arquivo e na seta para ver o diff. Entram as edições do próprio agente, não as de workers nem de comandos.
 - Quando o agente pede permissão, o pedido aparece na conversa, com o texto que entra e sai nas edições.
 - Quando ele pergunta algo (Claude Code e Codex), marque as opções ou escreva a sua resposta e clique em **Answer**.
 - Enquanto ele trabalha, o que você enviar fica numa fila, acima da caixa, e vai quando a resposta terminar.

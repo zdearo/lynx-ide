@@ -48,6 +48,7 @@ import { useNow } from "./use-now";
 import { ENTER } from "./Reveal";
 import { Steps } from "./Steps";
 import { WorkersBlock, WorkersRunning } from "./WorkersBlock";
+import { ChangedFiles } from "./ChangedFiles";
 import {
   chatRows,
   emptyTranscript,
@@ -221,6 +222,8 @@ function Item({
       return <QuestionCard chat={chat} item={item} />;
     case "workers":
       return <WorkersBlock sessions={item.sessions} />;
+    case "changes":
+      return <ChangedFiles files={item.files} worktree={worktree} />;
     case "error":
       return (
         <p role="alert" className="text-destructive">

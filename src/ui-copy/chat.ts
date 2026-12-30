@@ -44,6 +44,10 @@ export const chatCopy = {
     thought: "Thinking",
     workedFor: (time: string) => `Worked for ${time}`,
     steps: (count: number) => `${count} ${count === 1 ? "step" : "steps"}`,
+    changedFiles: (count: number) =>
+      `${count} ${count === 1 ? "file" : "files"} changed`,
+    openFile: (name: string) => `Open ${name}`,
+    showDiff: (name: string) => `Changes to ${name}`,
     tool: "Tool",
     permissionTitle: "Permission needed",
     before: "Removed",

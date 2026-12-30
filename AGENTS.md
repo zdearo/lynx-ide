@@ -8,6 +8,16 @@ Contexto do projeto para agentes de IA (Claude Code, Codex e similares) que trab
 
 O foco atual é o **núcleo**: worktrees, terminais de agentes e estado básico. Revisão de diff, integrações (GitHub, Linear, Jira), orquestração e CLI própria entram depois, nas fases do TODO.
 
+## Direção do produto
+
+Decisões do dono do projeto. Valem para todo trabalho novo; mude só se ele pedir.
+
+- **A conversa é a tela principal.** O canvas saiu e não volta. Terminais, arquivos, diff, PR, notas, browser e emulador ficam na área de trabalho, à direita dela. A referência de UI e UX é o OpenCode desktop.
+- **Agnóstico ao agente e por protocolo.** O chat fala com o agente pelo protocolo dele, com implementação própria em Rust, sem adaptador npm. Delegação é pelos workers do Lynx, não pelos subagents nativos.
+- **Comportamento certo por padrão, sem opção.** Antes de criar uma chave ou um seletor, pergunte se o comportamento pode ser fixo (um worker vive por uma tarefa; o modo vem da configuração e `/plan` é um comando).
+- **Home e Inbox.** A Home é onde se trabalha; o Inbox junta o que espera decisão. Pedidos de bots, relatórios de workers e checks de PR no Inbox ficam para depois.
+- O que o Lynx injeta no contexto de um agente soma aos arquivos do usuário, sem substituí-los, e o agente responde no idioma da pessoa.
+
 ## Stack
 
 - **Desktop:** Tauri v2
@@ -54,7 +64,15 @@ Versões atuais: Tauri 2.12, tauri-specta 2.0.0-rc.25, React 19, Vite 8, TypeScr
 
 ## Interface
 
-A direção visual do Lynx é centrada no terminal: interface escura e compacta, com a árvore de worktrees, as abas de terminal e o painel de revisão bem distintos. Priorize estados legíveis e navegação por teclado (ver `PRODUCT.md`). As diretrizes de cada tela ficam em `.impeccable/surfaces/`.
+A direção visual é a do OpenCode desktop: escura, em blocos, sem contorno, com a conversa no centro, sessões à esquerda e a área de trabalho à direita. Priorize estados legíveis e navegação por teclado (ver `PRODUCT.md`). As diretrizes de cada tela ficam em `.impeccable/surfaces/`.
+
+- **Pouco texto.** Sem título, aviso, dica, atalho ou ícone de marcado que a pessoa não precise para decidir.
+- **Seletor mostra o que está em uso.** Sem opção "default": o botão diz o modelo e o effort.
+- **Menus.** O segundo nível é um submenu ao passar o mouse, não um modal; o clique direito abre o mesmo que o `⋯`, e o `⋯` só abre no clique.
+- **Tudo entra e sai animado**, curto (200–300 ms) e desligado com `motion-reduce`: sidebars, área de trabalho, blocos e linhas da conversa. A animação não pode espremer o conteúdo nem redimensionar terminal a cada quadro.
+- **O que precisa de espaço vai para a área de trabalho**, nunca cobre a janela inteira. A conversa mantém a largura; quem cresce ou encolhe é a área.
+- **Na conversa o que o agente faz fica sempre visível**: o passo em andamento aparece, passos seguidos viram um bloco só minimizado, os workers aparecem no meio dela e o texto usa a largura toda da coluna.
+- **Listas não fazem esperar**: mostre o que já se sabe (cache) e atualize por trás.
 
 - Todo texto visível vem de `ui-copy/`. Não escreva strings soltas em componentes.
 - Cores e tamanhos vêm dos tokens de `src/index.css`: `bg-live` (terminal rodando), `text-agent` (glifos de agente), `text-ui` (13px, nome do worktree), `text-nested` (12px, linhas aninhadas) e `text-meta` (12px, idade). Nada de valores fixos. Tamanho de fonte novo precisa ser declarado em `src/index.css` e também em `src/lib/utils.ts` (o `cn` lê `text-*` sem isso como cor e descarta a classe quando uma cor vem depois). A única exceção é o tema do xterm, que desenha em canvas e não lê tokens oklch.
@@ -64,9 +82,10 @@ A direção visual do Lynx é centrada no terminal: interface escura e compacta,
 - **Uma escala só.** Controle (botão, campo, select, aba, botão de ícone): 28 px, ícone de 16, texto de 13 (`text-ui`; `text-sm` vale o mesmo). Texto secundário: 12 (`text-meta`, `text-nested`). 24 px (`icon-xs`, `xs`) só dentro de linha de lista, e nada clicável abaixo disso. O tamanho vem do primitivo: não passe `h-*` ou `size-*` solto num controle.
 - **Abas e filtros** têm um só estilo, pílula preenchida (`FilterStrip`, `SegmentedControl`, `Tabs` padrão). Não use aba sublinhada.
 - **Respiro.** `gap-1` entre botões de ícone, `gap-2` entre controles, `px-3` nas laterais de um bloco. Linhas de lista e de árvore têm 28 px.
-- **Sem contorno.** Cartão, campo, botão, seleção e bloco se distinguem pelo preenchimento (`bg-muted`, `bg-card`, `bg-sidebar`), nunca por `border`. Selecionado é preenchido, não contornado. Cartão usa `bg-muted/40`. Restam: anel de foco, popover e diálogo (`ring`), borda tracejada de área vazia ou de soltar, bolinhas de estado e erro (`border-destructive`). Sem divisória sob header.
+- **Sem contorno.** Cartão, campo, botão, seleção, menu, popover e bloco se distinguem pelo preenchimento (`bg-muted`, `bg-card`, `bg-sidebar`) e, nos que flutuam, pela sombra, nunca por `border` nem `ring`. Selecionado é preenchido e suave, não contornado. Cartão usa `bg-muted/40`. Restam: anel de foco, borda tracejada de área vazia ou de soltar, bolinhas de estado e erro (`border-destructive`). Sem divisória sob header.
 - **Topo em pílulas.** O que entra na faixa (branch, abas de arquivo, título da página) é uma pílula solta de 28 px; a atual é preenchida com `bg-muted`.
-- **Animação das sidebars.** Painel lateral que abre e fecha usa `SidebarTrack` (largura, 200 ms), como o inspetor dos bots.
+- **Animação das laterais.** Painel lateral que abre e fecha usa `SidebarTrack` (largura, 200 ms), como o inspetor dos bots. A área de trabalho anima a largura do centro só quando é aberta ou fechada (arrastar e redimensionar respondem na hora) e o conteúdo dela já nasce na largura final (`TerminalWorkspace.tsx`, `WorkArea.tsx`).
+- **Faixa do topo sem sobras.** Uma página da área de trabalho não tem botão de voltar nem leva as ações dela para o topo: elas ficam dentro da própria página.
 - Raios em três passos: `rounded-md` para controles e linhas (botão, campo, aba, item de lista), `rounded-lg` para superfícies (cartão, diálogo, menu) e `rounded-sm` para marcas e chips. `rounded-full` só em bolinha e avatar. Não use `rounded-xl`, `rounded` puro nem valor fixo.
 - O estado nunca depende só de cor: ponto cheio significa que há terminal rodando, ponto vazado que não há.
 - Atalhos: Cmd no macOS e, nos demais, Ctrl+Shift para as letras que o shell usa (T/W/N/B) e Ctrl puro para as outras (configurações: Cmd/Ctrl+`,`). Eles são capturados na fase de captura da janela, antes do terminal.
@@ -79,7 +98,7 @@ A direção visual do Lynx é centrada no terminal: interface escura e compacta,
 - Abas de terminal: o "×" fica dentro da aba (uma `tablist` só pode conter abas) e o teclado fecha com `Delete` ou com o atalho.
 - Sessão e membro: toda sessão de terminal tem um membro, e o backend é quem garante. `TerminalManager::create` recebe um `Owner` (`session_members.rs`): `Member(id)` liga a sessão a um membro que já existe antes de o processo começar; `Loose` (o padrão da aba de terminal) cria o membro solto na worktree, com o nome que a tela mostra para o agente, ou "Shell"; `None` não vira membro (comando de bot). O backend implementa a trait pelo `TeamSessionMembers`, e `TeamChanged` avisa a tela. Fechar a sessão pela pessoa (`close`) dispensa o membro dela; `close_and_announce` (o backend encerra, como um worker liberado) não dispensa; dispensar um membro pelo Team fecha a sessão dele. O fim de processo não dispensa nada: o cartão e o Resume continuam. `restore` e `relaunch` dão membro a toda sessão viva ou restaurável que não tenha um. O frontend não cria membro nem adota sessão: `team/member-session.ts` junta o status do worker e da sessão na hora de desenhar, e o store guarda só o que o backend manda.
 - WebGL (`terminal/terminal-renderer.ts`, `WebglBudget`, 6 contextos): os contextos vão aos terminais vistos por último; quem perde segue no renderer DOM.
-- O contrato visual é verificado com `bun run e2e` (Chrome headless contra o backend simulado, inclui axe WCAG A/AA). Rode-o ao mexer na interface. Não capture a tela do monitor: a captura pode pegar outras janelas do usuário.
+- Para conferir o visual, rode o Vite e abra `?mock=full` num Chrome headless. Não capture a tela do monitor: a captura pode pegar outras janelas do usuário. `bun run e2e` (`e2e/ui-smoke.mjs`) ainda dirige o canvas que saiu e está desatualizado: não o rode sem o dono pedir.
 
 ## Configuração
 
@@ -189,7 +208,7 @@ A orquestração é a Equipe (`src-tauri/src/team/`): a árvore de membros de ca
 - Modo (`ChatMode`: plan, ask, all): não há seletor na tela. Segue `agents.launchMode` (`yolo`, o padrão, vira all; `manual`, ask); uma mensagem que começa com `/plan` vai em plan (`without_plan_command` tira o comando do prompt). No Claude é `--permission-mode`, no OpenCode as regras de `OPENCODE_CONFIG_CONTENT` (os dois reiniciam o processo ao mudar) e no Codex vai em cada turno.
 - Fila: o que se envia durante uma resposta espera em `chat-store.ts` e sai no `turnEnded`. Imagens coladas vão em base64 para o agente e ficam na parte `user` da mensagem; `@` busca arquivos com `search_worktree_files`. O **+** (`chat_pick_attachments`) abre o diálogo no backend, e `chat_clipboard_image` lê a área de transferência quando o WebKitGTK não põe a imagem no evento de colar. Imagens que uma ferramenta devolve ficam em `ToolActivity.images`; uma imagem em Markdown só é lida se for um caminho do worktree (`image-path.ts`).
 - Conversas salvas no `app.db`, gravadas pelo backend (`chat/chat_history.rs`, `persistence/chat_tables.rs`), no esquema do OpenCode: `chats` (uma por conversa, com `agent_session`, o id do próprio agente que a retoma num processo novo: `--resume` no Claude, `session/resume` no ACP), `chat_messages` (a da pessoa e a resposta) e `chat_parts` (texto, pensamento, ferramenta, erro). `chat_send` grava a mensagem e os eventos do agente passam pelo histórico antes de ir à tela; o texto em streaming só vai ao banco quando o bloco termina. `chat_list` devolve os itens no formato da tela e `chat_close` apaga a conversa.
-- `src/chat/`: `chat-transcript.ts` (redutor puro dos eventos), `chat-store.ts` (conversas por id; `load` as traz do backend) e `ChatView.tsx`. O mock simula uma resposta com pedido de permissão.
+- `src/chat/`: `chat-transcript.ts` (redutor puro dos eventos), `chat-store.ts` (conversas por id; `load` as traz do backend) e `ChatView.tsx`. O mock simula uma resposta com pedido de permissão. `ChangedFiles.tsx` mostra, no ponto da conversa em que aconteceram (edições seguidas num bloco só), os arquivos alterados, com `+`/`−` e o diff de cada um (`line-diff.ts`), a partir de `ToolActivity.diffs`; o que um worker ou um comando de shell altera não entra.
 - `examples/acp_probe.rs` grava o tráfego cru de um agente e guarda os achados. O teste ignorado `real_opencode_cancels_a_running_command` usa o OpenCode logado.
 
 ## Browser
@@ -227,6 +246,14 @@ O browser embutido roda o Chromium (CEF) num processo à parte, `lynx-browser-ho
 Ao alterar comportamento visível ao usuário, atualize no mesmo PR os guias correspondentes em `docs/pt` e `docs/en`. Use o mesmo slug e ordem nos dois idiomas, frontmatter YAML com title, description, order e icon, H1 e links relativos .md. Coloque imagens em docs/assets. Valide com `(cd scripts/distribution && bun install --frozen-lockfile) && bun scripts/distribution/docs.mjs`. O desktop e a ferramenta lynx_docs incorporam os guias offline. A Action Documentation publica latest no bucket separado lynx-docs. O build arquiva a documentação de cada release. O Worker, broker e site estão no repositório lynx-ide-web.
 
 ## Atualizações
+
+**Lançar uma versão** (um push na `main` com versão maior que a do canal estável publica na hora, para todos):
+
+1. Versão em `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` (pacote `lynx-ide`) e `src-tauri/tauri.conf.json`. Minor para função nova, patch para ajuste.
+2. Entrada no `CHANGELOG.md` com `### pt` e `### en`, um título e seções `#### Novidades|Melhorias|Correções` (em inglês `Added|Improved|Fixed`; outro nome quebra o parser).
+3. Valide: `bun run check`, `bun run rust:check`, `bun run rust:test` e `bun scripts/distribution/docs.mjs`.
+4. Commit `chore(release): Lynx X.Y.Z`, PR para a `main` e `gh pr merge --rebase`. O dono não espera o CI do PR quando pede para ir à `main`.
+5. Acompanhe o workflow `Build` da `main` até `Publish the update` e confira a versão em `https://lynx.zdearo.dev/downloads/channels/stable.json`.
 
 Lynx se atualiza pelo `tauri-plugin-updater`, com a checagem no Rust (`src-tauri/src/updates/`). `update_state.rs` é puro: as fases que a tela mostra e a regra de quem pode se atualizar sozinho (no Linux, só o AppImage; `.deb` e `.rpm` são da gerência de pacotes). `update_service.rs` checa ao abrir o app e a cada 6 horas, enquanto `updates.checkAutomatically` estiver ligado; guarda o `Update` encontrado, baixa e instala quando o usuário pede, e emite `update-status-changed`. Checar à mão funciona sempre.
 
@@ -357,11 +384,18 @@ Hosts SSH são máquinas Linux x86-64 e ARM64 acessadas pelo alias já configura
 - **Contrato IPC:** os tipos de comandos e eventos são definidos só no Rust (`tauri-specta`) e o TypeScript é gerado em `src/bindings.ts`. Nunca edite esse arquivo à mão e não chame `invoke("...")` direto: use `commands.*` de `@/bindings`. Para criar um comando: derive `serde::Serialize` e `specta::Type` nos tipos, anote a função com `#[tauri::command]` e `#[specta::specta]`, registre em `src-tauri/src/ipc.rs` (`collect_commands!`) e rode `bun run bindings`. O teste `committed_bindings_match_rust_contract` falha se o arquivo ficar desatualizado. As versões de `specta` e `tauri-specta` estão fixadas com `=` porque ainda são release candidates: atualize-as juntas e deliberadamente.
 - **Testes:** a lógica de Git é testada com repositórios temporários criados dentro do próprio teste (crate `tempfile`).
 - **Log:** `log::info!` e `log::error!` gravam em `LYNX_HOME/logs/lynx.log` (`app_log.rs`; nível info para cima; ao passar de 5 MB, o arquivo vira `lynx.1.log` na próxima abertura). Use o log para o que a tela não deve mostrar, como a resposta completa de um erro do provedor. Nunca logue token, código de autorização nem verificador.
-- **Commits:** só quando o dono do projeto pedir.
+- **Commits:** só quando o dono do projeto pedir, o mesmo para push, PR e versão. Nunca ponha atribuição de IA (`Co-Authored-By`, "Generated with…") em commit, PR ou qualquer texto de git. Ao fazer um trabalho em etapas, são commits na mesma branch, não um PR por etapa.
+
+## Como trabalhar aqui
+
+- Verificação proporcional à mudança: rode o que ela pode quebrar e não repita o que já passou e não foi tocado. Diga o que não foi verificado.
+- `bun run tauri dev` roda quando o dono pedir (ele testa na janela real). O hot reload cobre o frontend, e o Rust recompila sozinho.
+- Quando ele apontar uma referência (app, imagem, vídeo, código do OpenCode), olhe a referência antes de desenhar: vídeo vira quadros com `ffmpeg`.
 
 ## Estado atual
 
-- Fase 0 concluída. Fase 1: backend de worktrees, persistência e terminais prontos; interface mínima pronta (sidebar por repositório, abas de terminal, diálogos). Falta a verificação na janela real do Tauri. Ver TODO.md.
+- Versões publicadas pelo canal estável (ver `CHANGELOG.md`), com pacotes de Linux e Windows. A tela principal é a conversa; o canvas saiu.
+- Pendências conhecidas: o e2e ainda dirige o canvas; o caminho do Windows é conferido só pelo CI; a pergunta de um worker não entra no Inbox. O backend da Equipe continua (orquestração e notas), sem tela de membros: onde este arquivo fala em "cartão" ou "Team" de membros, a tela não existe mais.
 - Ambiente de desenvolvimento: Arch Linux (Hyprland), Node 24 e Bun. O Rust padrão da máquina é nightly, mas o projeto usa a estável via `rust-toolchain.toml`. As bibliotecas GTK e WebKit 4.1 já estão instaladas.
 
 ## Comandos

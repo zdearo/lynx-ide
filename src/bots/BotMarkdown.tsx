@@ -1,24 +1,11 @@
 import { memo } from "react";
 import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { toast } from "sonner";
 
-import { commands } from "@/bindings";
 import { CodeBlock } from "@/bots/CodeBlock";
 import { withPieces } from "@/bots/reply-pieces";
-import { errorMessage } from "@/lib/error-message";
-import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
-import { copy } from "@/ui-copy";
-
-/** Opens a link in the browser, so the app's own window stays where it is. */
-function openLink(url: string) {
-  unwrap(commands.openLink(url)).catch((error: unknown) =>
-    toast.error(copy.bots.chat.linkFailed, {
-      description: errorMessage(error),
-    }),
-  );
-}
+import { openLink } from "@/bots/open-link";
 
 // Every element gets our own look. An https link opens in the browser; the app's window never navigates.
 const COMPONENTS: Components = {

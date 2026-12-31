@@ -731,6 +731,7 @@ export const events = {
 	botPrivateChanged: makeEvent<BotPrivateChanged>("bot-private-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
 	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
+	botsChanged: makeEvent<BotsChanged>("bots-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
 	browserAgentReleased: makeEvent<BrowserAgentReleased>("browser-agent-released"),
 	browserControlChanged: makeEvent<BrowserControlChanged>("browser-control-changed"),
@@ -1071,6 +1072,8 @@ export type BotSummary = {
 	provider: string,
 	model: string | null,
 	team: string | null,
+	/**  The bot that comes with Lynx: the person cannot change or delete it. */
+	builtin?: boolean,
 };
 
 /**  The person's own choice on a bot thread's tab. The bot never sends one. */
@@ -1150,11 +1153,15 @@ export type BotWorkReport = {
 
 export type BotWorkStatus = "queued" | "waiting" | "working" | "needsYou" | "turnEnded" | "done" | "failed" | "stopped" | "disconnected" | "unknown";
 
+/**  Bots or channels were made or changed without the screen asking: it lists them again. */
+export type BotsChanged = Record<string, never>;
+
 /**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
 export type BotsConfig = {
 	chatgpt: ChatGptBotsConfig,
 	decider: DeciderBotsConfig,
 	memory: MemoryBotsConfig,
+	lynx: LynxBotsConfig,
 };
 
 /**  A branch against its remote. `upstream` is `None` for a branch that was never pushed. */
@@ -1703,7 +1710,13 @@ export type ConfigSnapshot = {
 	fileBroken: boolean,
 };
 
-export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
+export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string } | 
+/**  Another bot's change, which only the bot that comes with Lynx proposes. */
+{ operation: "forBot"; bot: string; change: ConfigurationChange } | { operation: "updateProfile"; name?: string | null; title?: string | null; model?: string | null; face?: BotFace | null } | { operation: "updateSkill"; name: string; description: string; body: string } | { operation: "removeSkill"; name: string } | 
+/**  Applied by the app, which has the conversations and processes to remove with it. */
+{ operation: "deleteBot" } | 
+/**  Applied by the app, which holds the settings. */
+{ operation: "setSetting"; key: string; value: string };
 
 export type ConnectionAction = { action: "list" } | { action: "create"; kind: ConnectionKind; repo: string; repositoryId: string; publicOrigin: string } | { action: "reusableGitHubEvents"; repositoryId: string } | { action: "attachGitHubEvents"; sourceId: string; repositoryId: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
 
@@ -2264,6 +2277,11 @@ export type LinkedFolderPreview = {
 export type LiveCredentials = {
 	url: string,
 	token: string,
+};
+
+/**  The bot that comes with Lynx. On until the user turns it off. */
+export type LynxBotsConfig = {
+	enabled: boolean,
 };
 
 export type ManagedBotSkill = {

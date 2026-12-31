@@ -195,7 +195,8 @@ impl PrivateMessages {
         Ok(bot_folder::list(&self.bots_dir)
             .map_err(|error| error.to_string())?
             .into_iter()
-            .filter(|other| other.id != bot)
+            // The bot that comes with Lynx is talked to by the person.
+            .filter(|other| other.id != bot && !other.builtin)
             .collect())
     }
 

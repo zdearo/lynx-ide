@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use specta::Type;
 
 use crate::bots::avatar_library;
+use crate::bots::lynx_bot;
 use crate::private_file;
 
 /// The bot that exists until the bots screen can create more.
@@ -24,7 +25,7 @@ pub const COLORS: [&str; 8] = [
 pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
 pub static INSTRUCTIONS_WRITING: Mutex<()> = Mutex::new(());
 pub const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
-const SETTINGS_FILE: &str = "bot.json";
+pub const SETTINGS_FILE: &str = "bot.json";
 /// The bot's own area, the only part of its folder it may write. Its settings stay outside it.
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 const MAX_NAME: usize = 40;
@@ -150,6 +151,9 @@ pub struct BotSummary {
     pub provider: String,
     pub model: Option<String>,
     pub team: Option<String>,
+    /// The bot that comes with Lynx: the person cannot change or delete it.
+    #[serde(default)]
+    pub builtin: bool,
 }
 
 /// What the form asks for when a bot is created.
@@ -214,6 +218,8 @@ pub struct BotsRoot(pub PathBuf);
 
 #[derive(Debug, thiserror::Error)]
 pub enum BotError {
+    #[error("the Lynx bot comes with the app: only its model can change")]
+    BuiltIn,
     #[error("the bot name needs 1 to 40 characters, with letters or digits")]
     InvalidName,
     #[error("the title can be at most 120 characters")]
@@ -489,6 +495,7 @@ pub fn update_instructions(
     id: &str,
     instructions: &str,
 ) -> Result<BotDetail, BotError> {
+    refuse_builtin(id)?;
     check_instructions(instructions)?;
     let folder = BotFolder::existing(bots_dir, id)?;
     let _guard = INSTRUCTIONS_WRITING
@@ -508,6 +515,9 @@ pub fn update_setup(bots_dir: &Path, id: &str, setup: BotSetup) -> Result<BotDet
     }
     let model = model_of(setup.model)?;
     let team = team_of(setup.team)?;
+    if lynx_bot::is_lynx(id) && (setup.provider != "claude" || team.is_some()) {
+        return Err(BotError::BuiltIn);
+    }
     edit_settings(bots_dir, id, |settings| {
         settings.provider = setup.provider;
         settings.model = model;
@@ -522,6 +532,7 @@ pub fn update_self_profile(
     id: &str,
     profile: BotSelfProfile,
 ) -> Result<BotDetail, BotError> {
+    refuse_builtin(id)?;
     let name = profile
         .name
         .map(|name| {
@@ -577,6 +588,7 @@ pub fn update_profile(
     id: &str,
     profile: BotProfile,
 ) -> Result<BotDetail, BotError> {
+    refuse_builtin(id)?;
     let name = profile.name.trim().to_owned();
     if name.is_empty() || name.chars().count() > MAX_NAME || slug(&name).is_empty() {
         return Err(BotError::InvalidName);
@@ -599,6 +611,13 @@ fn title_of(title: String) -> Result<Option<String>, BotError> {
         return Err(BotError::InvalidTitle);
     }
     Ok((!title.is_empty()).then(|| title.to_owned()))
+}
+
+fn refuse_builtin(id: &str) -> Result<(), BotError> {
+    if lynx_bot::is_lynx(id) {
+        return Err(BotError::BuiltIn);
+    }
+    Ok(())
 }
 
 /// The folder of a bot that exists, for the features that keep their files in it. Never makes one.
@@ -684,6 +703,7 @@ fn write_settings(folder: &BotFolder, settings: &BotSettings) -> Result<(), BotE
 
 /// Removes a bot's folder with its settings, instructions and conversation. Nothing outside it is touched.
 pub fn delete(bots_dir: &Path, id: &str) -> Result<(), BotError> {
+    refuse_builtin(id)?;
     let folder = BotFolder::existing(bots_dir, id)?;
     fs::remove_dir_all(folder.dir())?;
     Ok(())
@@ -703,6 +723,7 @@ pub fn detail(bots_dir: &Path, id: &str) -> Result<BotDetail, BotError> {
         provider,
         model,
         team,
+        builtin: _,
     } = summary(id.to_owned(), settings);
     let title = folder.settings()?.title;
     Ok(BotDetail {
@@ -720,7 +741,10 @@ pub fn detail(bots_dir: &Path, id: &str) -> Result<BotDetail, BotError> {
 }
 
 fn summary(id: String, settings: BotSettings) -> BotSummary {
-    let name = if settings.name.trim().is_empty() {
+    let builtin = lynx_bot::is_lynx(&id);
+    let name = if builtin {
+        lynx_bot::NAME.to_owned()
+    } else if settings.name.trim().is_empty() {
         id.clone()
     } else {
         settings.name
@@ -729,10 +753,15 @@ fn summary(id: String, settings: BotSettings) -> BotSummary {
         id,
         name,
         color: settings.color,
-        face: settings.face,
+        face: if builtin {
+            Some(lynx_bot::face())
+        } else {
+            settings.face
+        },
         provider: settings.provider,
         model: settings.model,
         team: settings.team,
+        builtin,
     }
 }
 
@@ -814,6 +843,9 @@ fn claim_folder(bots_dir: &Path, base: &str) -> io::Result<(String, PathBuf)> {
         } else {
             format!("{base}-{number}")
         };
+        if lynx_bot::is_lynx(&id) {
+            continue;
+        }
         let dir = bots_dir.join(&id);
         match fs::create_dir(&dir) {
             Ok(()) => return Ok((id, dir)),

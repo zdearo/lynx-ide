@@ -16,6 +16,15 @@ import { Textarea } from "@ui-sdk/react/textarea";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { catalog, type PropsOf } from "@/bots/generated-ui/catalog";
+import {
+  Badge,
+  BlockIcon,
+  Progress,
+  Stat,
+  Timeline,
+} from "@/bots/generated-ui/DisplayBlocks";
+import { TONE_COLOR } from "@/bots/generated-ui/tone-colors";
+import { LinkCards } from "@/bots/generated-ui/LinkCards";
 import { GeneratedPlot, PlotMark } from "@/bots/generated-ui/GeneratedPlot";
 import {
   LocalCheckbox,
@@ -46,17 +55,6 @@ import { cn } from "@/lib/utils";
 /** Props the renderer adds after validation: the element's key, for the parts that need an identity. */
 type Identified<K extends "Form" | "ChoiceField" | "TextField"> = PropsOf<K> & {
   nodeId: string;
-};
-
-/** Tokens for graphics and text tones. Colours come from the theme, never raw values. */
-const TONE_COLOR: Record<PropsOf<"Rect">["tone"], string> = {
-  default: "var(--foreground)",
-  muted: "var(--muted-foreground)",
-  added: "var(--diff-added)",
-  modified: "var(--diff-modified)",
-  removed: "var(--diff-removed)",
-  agent: "var(--agent)",
-  grid: "var(--border)",
 };
 
 const GAP: Record<PropsOf<"Stack">["gap"], string> = {
@@ -270,6 +268,22 @@ function TextFieldView({ props }: { props: Identified<"TextField"> }) {
  */
 const { registry } = defineRegistry(catalog, {
   components: {
+    Grid: ({ props, children }) => (
+      <div
+        className={cn("grid", GAP[props.gap])}
+        style={{
+          gridTemplateColumns: `repeat(${props.columns}, minmax(0, 1fr))`,
+        }}
+      >
+        {children}
+      </div>
+    ),
+    Icon: ({ props }) => <BlockIcon {...props} />,
+    Stat: ({ props }) => <Stat {...props} />,
+    Badge: ({ props }) => <Badge {...props} />,
+    Progress: ({ props }) => <Progress {...props} />,
+    LinkCards: ({ props }) => <LinkCards {...props} />,
+    Timeline: ({ props }) => <Timeline {...props} />,
     Stack: ({ props, children }) => (
       <div className={cn("flex flex-col", GAP[props.gap])}>{children}</div>
     ),

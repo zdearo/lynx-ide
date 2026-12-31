@@ -15,6 +15,7 @@ use super::claude_launch::{
     RUN_DIR, claude_md_excludes, cli_settings_json, external_servers, folder_name, memory_sections,
     with_guide,
 };
+use super::lynx_bot;
 use super::mcp_policy::{Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
 use crate::agents::skill_file;
@@ -88,8 +89,15 @@ pub fn launch(
         return Err(ProfileError::Provider);
     }
     let dir = folder.dir();
+    // Its text and skills are this build's, not what an older one left on disk.
+    let instructions = if lynx_bot::is_lynx(session.bot()) {
+        lynx_bot::install_skills(dir)?;
+        lynx_bot::INSTRUCTIONS.to_owned()
+    } else {
+        folder.instructions()?
+    };
     let cli = bridge.map(|bridge| bridge.executable());
-    let (context, memory) = prompts(dir, session, &folder.instructions()?, cli);
+    let (context, memory) = prompts(dir, session, &instructions, cli);
     let prompt = [context.as_str(), memory.as_str()]
         .into_iter()
         .filter(|part| !part.is_empty())
@@ -322,5 +330,46 @@ mod tests {
         );
         assert!(!said.contains("ZEBRA"), "{said}");
         assert_eq!(asked.len(), 1, "{asked:?}");
+    }
+
+    #[test]
+    #[ignore = "uses the user's plan"]
+    fn real_lynx_bot_loads_the_skill_that_fits() {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("root");
+        lynx_bot::ensure(&root).expect("lynx");
+        let session = SessionKey::thread(lynx_bot::ID, "t");
+        let home = std::env::var_os("HOME").expect("home");
+        let profile = launch(&root, Path::new(&home), None, None, &session).expect("profile");
+        let (sent, events) = mpsc::channel();
+        let sessions = ChatSessions::new(root.clone(), move |_, event| {
+            let _ = sent.send(event);
+        });
+        let choice = ChatChoice::default();
+        let asked = "Quero um bot que revise meus e-mails antes de eu enviar. Monta pra mim.";
+        sessions
+            .send_with(
+                "bot:lynx-builtin:t",
+                profile,
+                choice,
+                None,
+                asked.to_owned().into(),
+            )
+            .expect("send");
+        let (mut said, mut used) = (String::new(), Vec::new());
+        loop {
+            match events
+                .recv_timeout(Duration::from_secs(180))
+                .expect("event")
+            {
+                ChatEvent::Message { text } => said.push_str(&text),
+                ChatEvent::Tool(tool) => used.push(tool.title),
+                ChatEvent::TurnEnded { .. } => break,
+                ChatEvent::Failed { message } => panic!("{message}"),
+                _ => {}
+            }
+        }
+        sessions.shutdown();
+        println!("{said}\nused: {used:#?}");
     }
 }

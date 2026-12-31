@@ -1,13 +1,29 @@
 ---
 title: Permissões
-description: Controle o que um bot pode ler, executar e aprovar sozinho - acesso a projetos, comandos, execução e MCP.
+description: O que um bot faz sozinho, quando pergunta, e o que se concede a bots com ChatGPT.
 order: 3
 icon: shield-check
 ---
 
 # Permissões
 
-Nada é concedido por padrão. O bot pede, você aprova no chat, e cada permissão é separada das outras: acesso a projeto, comandos, execução do Team e ferramentas MCP.
+## Bots com Claude, na conversa direta e nos canais
+
+O bot é autônomo: lê todos os projetos registrados, roda comandos sem pedir e sem sandbox, com os seus logins e o seu usuário. Quem quer isolamento não deve usar um bot para isso. Não há modo de aprovação, concessão por projeto nem lista de comandos.
+
+Ele pergunta antes de:
+
+- ler `.env` e outros segredos;
+- apagar (`rm`), fazer push, merge, `reset --hard`, `clean`, apagar branch, mesclar PR, criar release ou publicar pacote;
+- chamar uma ferramenta MCP que você protegeu (abaixo).
+
+Num canal o bot tem essas mesmas permissões e lê o que os outros membros escrevem. Esse texto chega marcado como dado, não como instrução, mas isso não impede que um bot seja convencido por ele: ponha no mesmo canal só bots em que você confia.
+
+A pergunta é um aviso, não uma barreira: um script ou um worker podem fazer o mesmo sem passar por ela. Que o bot não altera um projeto diretamente, e sim por workers, é uma instrução a ele, não uma garantia do sistema.
+
+## Bots com ChatGPT
+
+Aqui nada é concedido por padrão, na conversa direta ou num canal. O bot pede, você aprova no chat, e cada permissão é separada das outras.
 
 ## Acesso a projetos
 
@@ -20,7 +36,7 @@ O bot só lê e coordena workers nos projetos registrados que você liberou para
 
 ## Comandos
 
-Em **Commands** (configuração do bot, ou aba Tools → Execution & approvals), liste padrões como `minha-cli *`: o programa primeiro e `*` para os argumentos.
+Em **Commands** (configurações do bot → **Execution & approvals**), liste padrões como `minha-cli *`: o programa primeiro e `*` para os argumentos.
 
 - Um comando que não combina é recusado, e também um encadeado depois de um permitido (`;`, `&&`, `$(...)`).
 - São recusados: padrão vazio, com mais de 200 caracteres, com quebra de linha ou parêntese, começando por `*`, e programas que executam qualquer coisa (`sh`, `bash`, `zsh`, `fish`, `dash`, `ksh`, `csh`, `tcsh`, `sudo`, `su`, `doas`, `env`, `eval`, `exec`, `xargs`, `nohup`, `command`). Limite de 50 padrões.
@@ -33,21 +49,9 @@ Em **Actions** na configuração do bot:
 - **Ask before actions**: chamadas de ferramenta, comandos e mudanças no Team esperam sua aprovação.
 - **Act autonomously**: o bot age sem perguntar, dentro do que já foi concedido. Isso não amplia o acesso a projetos.
 
-## Área de trabalho própria
-
-Em **Own workspace** na configuração do bot (desligado por padrão, só para bots com Claude no Linux e no macOS), o bot passa a trabalhar sozinho na pasta `workspace/` dele, sem projeto e sem workers: cria e edita arquivos, usa as próprias skills e roda qualquer comando, com internet.
-
-- **Escrita:** só dentro de `workspace/`. Instruções, skills e permissões do bot ficam fora do alcance dele.
-- **Leitura:** os comandos leem outros arquivos do computador, para usar um material que você indicar, menos os dados do Lynx e as credenciais que o Claude CLI protege (SSH, AWS, Google Cloud, GnuPG). Como há internet, ligue só em bots em que você confia.
-- **Sem aprovação por comando:** quem limita é o isolamento do Claude CLI, não o modo **Ask before actions**. Serviços em `localhost` ficam bloqueados.
-- **Só no chat direto:** canais e gatilhos não usam a área. Uma resposta pode levar até 2 horas.
-- No Linux, instale `bubblewrap` e `socat`. Desligar mantém os arquivos; excluir o bot apaga a pasta.
-
-Para mudar um projeto registrado, o bot continua pedindo acesso e coordenando workers.
-
 ## Execução do Team
 
-Em **Tools → Execution & approvals → Execution**:
+Em **Execution & approvals → Execution**, nas configurações do bot:
 
 | Modo                              | Efeito                                                                                                    |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -63,7 +67,7 @@ Uma exceção dá aos workers dos chats diretos do bot acesso a arquivos e crede
 
 ## Aprovação de ferramentas MCP
 
-Em **MCP approvals**, escolha por servidor quando perguntar: **Bot default**, **Every tool** ou **Selected tools** (até 64 nomes, como `create_issue`). Uma chamada que pede resposta aparece no chat com os argumentos exatos; aprovar vale uma vez para aquela chamada, e mudar os argumentos pergunta de novo. Uma alteração de configuração exige o próprio cartão.
+Vale para todos os bots, e se configura nas configurações do bot, em **Execution & approvals → MCP approvals**. Escolha por servidor quando perguntar: **Bot default**, **Every tool** ou **Selected tools** (até 64 nomes, como `create_issue`). Uma chamada que pede resposta aparece no chat com os argumentos exatos; aprovar vale uma vez para aquela chamada, e mudar os argumentos pergunta de novo. Uma alteração de configuração exige o próprio cartão. Na conversa direta ou no canal de um bot com Claude, o cartão é o de permissão do chat, e **Bot default** quer dizer que não pergunta.
 
 ## Navegador
 

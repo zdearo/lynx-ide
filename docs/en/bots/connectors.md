@@ -22,7 +22,7 @@ Each bot needs its own grant. **Revoke from this bot** removes only that bot's g
 | GitHub                | Open PRs, recent CI runs and checks in the granted repositories        | Official Lynx app: authorize in the browser, copy the code shown and paste it into **Connection code** |
 | Linear                | Search and read issues the account can see in the authorized workspace | Sign in through Linear's official MCP; `read` scope only. No project or team filter                    |
 | Sentry                | Organizations and issues the account can access                        | Sign in through Sentry's official MCP; read-only. No project filter                                    |
-| Signed custom webhook | Signed notices in the bot's Activity                                   | Create it in **Connections**, copy the local URL and secret, test, enable and forward the route        |
+| Signed custom webhook | Signed notices in the bot's Work                                       | Create it in **Connections**, copy the local URL and secret, test, enable and forward the route        |
 
 Connectors never give access to workers, projects or channels.
 
@@ -41,12 +41,12 @@ Connectors never give access to workers, projects or channels.
 - GitHub: Lynx tries to end the session on the official service. To revoke the OAuth grant, open https://github.com/settings/applications, go to **Authorized GitHub Apps** and use **Revoke**.
 - Linear and Sentry: Lynx tries to revoke the tokens at the provider and tells you whether it was accepted. Without confirmation the account is still removed from Lynx and you can revoke it in the provider's settings.
 
-## Webhooks that feed Activity
+## Webhooks that feed Work
 
 | Type                                   | Purpose                                                                         |
 | -------------------------------------- | ------------------------------------------------------------------------------- |
 | **Pull requests and failed workflows** | GitHub events that fire triggers; needs a repository already granted to the bot |
-| **Failed workflow alerts**             | CI notices in Activity only, no account                                         |
+| **Failed workflow alerts**             | CI notices in Work only, no account                                             |
 | **Signed custom webhook**              | Signed JSON from another service                                                |
 
 All are received by the local receiver on `127.0.0.1`. The last two only record notices: they do not start a bot reply, send data to the model or run commands. To receive from outside, publish the route through your own HTTPS tunnel or proxy (see [Triggers](./triggers.md#local-receiver)).

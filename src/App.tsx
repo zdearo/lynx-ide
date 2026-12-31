@@ -23,9 +23,9 @@ import { useAgentCatalogStore } from "@/agents/agent-catalog-store";
 import { DialogHost } from "@/dialog-host";
 import { invalidateBotActivity } from "@/bots/activity/bot-activity-store";
 import { useBotChatStore } from "@/bots/bot-chat-store";
-import { useBotInspector } from "@/bots/bot-inspector-store";
-import { useBotsStore } from "@/bots/bots-store";
-import { useChatStore } from "@/chat/chat-store";
+import { useBotPreviewStore } from "@/bots/bot-preview-store";
+import { botOnScreen, useHomeBotsStore } from "@/bots/home-bots-store";
+import { botOfChat, useChatStore } from "@/chat/chat-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
@@ -127,23 +127,17 @@ function App() {
   const toggleSidebar = useCallback(() => {
     const navigation = useNavigationStore.getState();
     if (navigation.activeView === "browsers" && wide) return;
-    if (navigation.activeView === "bots" && useBotInspector.getState().drawer)
-      useBotInspector.getState().closeDrawer();
     navigation.togglePanel(wide);
   }, [wide]);
 
   const toggleFilesPanel = useCallback(() => {
-    if (useNavigationStore.getState().activeView === "bots") {
-      const { selectedId, selectedChannelId } = useBotsStore.getState();
-      if (
-        !useNavigationStore.getState().drawerOpen &&
-        (selectedId || selectedChannelId)
-      ) {
-        useBotInspector.getState().toggle();
-      }
+    const area = useWorkAreaStore.getState();
+    const view = useNavigationStore.getState().activeView;
+    // Beside a bot the shortcut shows and hides its own area.
+    if (botOnScreen(view, useHomeBotsStore.getState().open)) {
+      area.setOpen(!area.open);
       return;
     }
-    const area = useWorkAreaStore.getState();
     const path = useWorkspaceStore.getState().selectedWorktreePath;
     if (area.open && path && area.active[path] === "section:files")
       area.setOpen(false);
@@ -299,17 +293,12 @@ function App() {
     });
 
     // A bot's reply comes in pieces while it is written; the chat shows them as they arrive.
-    // A channel reports its status, and each message it saves, as it goes.
-    const unlistenChannelStatus = events.channelStatus.listen(({ payload }) => {
-      useBotChatStore.getState().status(payload.thread, {
-        phase: payload.phase,
-        author: payload.author,
-        waiting: payload.waiting,
-      });
-    });
     const unlistenMessageAdded = events.chatMessageAdded.listen(
       ({ payload }) => {
         useBotChatStore.getState().added(payload.thread, payload.message);
+        const bot = botOfChat(payload.thread);
+        if (bot && payload.message.request)
+          useBotPreviewStore.getState().invalidate(bot);
       },
     );
 
@@ -376,7 +365,6 @@ function App() {
       void unlistenBotReply.then((unlisten) => unlisten());
       void unlistenBotActivity.then((unlisten) => unlisten());
       void unlistenBotTurns.then((unlisten) => unlisten());
-      void unlistenChannelStatus.then((unlisten) => unlisten());
       void unlistenMessageAdded.then((unlisten) => unlisten());
       void unlistenConfig.then((unlisten) => unlisten());
       void unlistenUpdate.then((unlisten) => unlisten());

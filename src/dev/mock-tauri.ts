@@ -10,6 +10,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AgentStatus,
   AppConfig,
+  AvatarKind,
   ActivityRun,
   BotDetail,
   BotWorkItem,
@@ -42,6 +43,7 @@ import type {
   TeamRoleProfile,
   RoleEdit,
   TerminalInfo,
+  HeldTrigger,
   TriggerRequest,
   TriggerRunView,
   TriggerSource,
@@ -66,6 +68,7 @@ import { allowsPrFilters, eventOptions } from "@/bots/triggers/trigger-model";
 import { lastPreviewMessage, previewText } from "@/bots/bot-message-preview";
 import { canOrchestrate } from "@/team/team-hierarchy";
 import { isValidConnection, pairKey, type TeamPair } from "@/team/team-pairs";
+import type { ChatItem } from "@/chat/chat-transcript";
 
 type Args = Record<string, unknown>;
 
@@ -570,6 +573,36 @@ const DEFAULT_CONFIG: AppConfig = {
   orchestration: { enabled: false },
 };
 
+const MOCK_ROCKET = JSON.stringify({
+  version: 1,
+  id: "rocket",
+  name: "Rocket",
+  body: {
+    path: "M50 9C66 18 74 34 74 52V66L86 78V88L70 82H30L14 88V78L26 66V52C26 34 34 18 50 9Z",
+  },
+  eyes: { x: 50, y: 48, spacing: 16, scale: 1.1 },
+});
+const mockLooks = {
+  shape: new Map<string, string>(),
+  mood: new Map<string, string>(),
+  color: new Map<string, string>(),
+};
+const MOCK_MOOD = JSON.stringify({
+  version: 1,
+  id: "smug",
+  name: "Smug",
+  arc: 0.2,
+  slit: 0.6,
+  openLeft: 0.8,
+  openRight: 0.8,
+  gazeX: 0.5,
+  gazeY: -0.3,
+  tilt: -9,
+  turn: 0.2,
+  lift: -1,
+  flat: -0.04,
+});
+
 /** The same rules as the Rust validation, close enough for the interface to react to them. */
 function configIssue(config: AppConfig): string | null {
   const { terminal, worktrees } = config;
@@ -747,29 +780,62 @@ export function installMockTauri(scenario: string): void {
           id: "lead",
           name: "Lead",
           color: "indigo",
+          face: null,
           provider: "claude",
           model: "sonnet",
           team: null,
         },
       ]
     : [];
-  if (githubAccounts)
+  // `&private` adds a second bot and what the two wrote to each other, stopped at the limit.
+  const privateChat =
+    full && new URLSearchParams(window.location.search).has("private");
+  const privateItems = (session: string): ChatItem[] | null => {
+    if (!privateChat) return null;
+    const mark = (bot: string, peer: string, sent: boolean): ChatItem => ({
+      kind: "private",
+      bot,
+      peer,
+      sent,
+    });
+    if (session === "channel:dm.lead.scout")
+      return [
+        { kind: "speaker", bot: "lead" },
+        { kind: "assistant", text: "Can you check which tests cover auth?" },
+        { kind: "speaker", bot: "scout" },
+        { kind: "assistant", text: "`auth.test.ts`, 12 cases. All pass." },
+      ];
+    if (session.startsWith("bot:lead:"))
+      return [
+        { kind: "user", text: "Ask Scout about the auth tests." },
+        mark("lead", "scout", true),
+        { kind: "assistant", text: "Scout says the 12 auth tests pass." },
+      ];
+    if (session.startsWith("bot:scout:")) return [mark("scout", "lead", false)];
+    return null;
+  };
+  if (githubAccounts || privateChat)
     mockBots.push({
       id: "scout",
       name: "Scout",
       color: "teal",
+      face: null,
       provider: "claude",
       model: "sonnet",
       team: null,
     });
   let mockChannels: ChannelSummary[] = [];
-  const mockChannelConversations = new Map<string, ChatMessage[]>();
   // The instructions and the conversation of each mock bot, by id, as the backend keeps them.
   const mockInstructions = new Map<string, string>();
   const mockTitles = new Map<string, string | null>();
+  const mockMemories = new Map<string, string>();
   // A conversation is kept by its thread's id.
   const mockConversations = new Map<string, ChatMessage[]>();
   // Each thread's unfinished turns, as the backend keeps them, and the threads whose answer is being written.
+  /** What waits for each chat, and which ones are answering; the backend owns both in the app. */
+  const mockChatQueue = new Map<string, (Args & { id: number })[]>();
+  const mockChatBusy = new Set<string>();
+  let mockChatQueued = 0;
   const mockTurns = new Map<string, TurnRecord[]>();
   const mockImageBytes = new Map<string, string>();
   const mockAnswering = new Set<string>();
@@ -810,7 +876,7 @@ export function installMockTauri(scenario: string): void {
   const threadsOfMockBot = (bot: string): ThreadSummary[] => {
     let list = mockThreads.get(bot);
     if (!list) {
-      list = [newMockThread()];
+      list = [{ ...newMockThread(), main: true }];
       mockThreads.set(bot, list);
     }
     return list;
@@ -890,6 +956,7 @@ export function installMockTauri(scenario: string): void {
   });
   const demoTriggerRows = new Map<string, TriggerView[]>();
   const demoTriggerRuns = new Map<string, TriggerRunView[]>();
+  const mockHeldTriggers: HeldTrigger[] = [];
   const demoConnectionRows = new Map<string, ConnectionView[]>();
   const demoWebhookGrants = new Map<string, string>();
   const demoConnectionViews = (bot: string) =>
@@ -983,6 +1050,14 @@ export function installMockTauri(scenario: string): void {
         },
       },
     ]);
+    mockHeldTriggers.push({
+      id: "fixture-held",
+      bot: "lead",
+      name: "Review outside pull requests",
+      repository: "demo/checkout",
+      sender: "outsider",
+      at,
+    });
     demoTriggerRuns.set("lead", [
       {
         id: "fixture-completed",
@@ -1963,7 +2038,7 @@ export function installMockTauri(scenario: string): void {
             member: role,
             role,
             agent: "claude",
-            worktree: "",
+            worktree: "/home/dev/lynx-ide",
             model: "haiku",
             text: task,
             at: Date.now(),
@@ -1990,6 +2065,23 @@ export function installMockTauri(scenario: string): void {
             text: "142 files in 12 folders.",
           });
           tell("worker-1", { type: "turnEnded", stopReason: "end_turn" });
+          // A bot's worker waits for the person, so the Inbox has something of its own.
+          if (parent.startsWith("bot:"))
+            tell("worker-2", {
+              type: "permission",
+              id: 901,
+              tool: {
+                id: "w",
+                title: "Bash: bun run e2e",
+                kind: "execute",
+                status: "pending",
+                diffs: [],
+              },
+              choices: [
+                { id: "allow", name: "Allow once", kind: "allow_once" },
+                { id: "reject", name: "Reject", kind: "reject_once" },
+              ],
+            });
         }, 80);
       };
 
@@ -1998,19 +2090,70 @@ export function installMockTauri(scenario: string): void {
         JSON.parse(localStorage.getItem("lynx.mock.chats") ?? "[]") as {
           id: string;
           items: string;
+          startedAt: number;
         }[];
       const keepChats = (chats: unknown) =>
         localStorage.setItem("lynx.mock.chats", JSON.stringify(chats));
       if (command === "chat_pick_attachments")
         return { images: [], files: ["src/App.tsx"] };
       if (command === "chat_clipboard_image") return null;
-      if (command === "chat_list") return savedChats();
+      if (command === "chat_list")
+        return savedChats()
+          .filter((chat) => !chat.id.startsWith("channel:"))
+          .map((chat) => ({
+            updatedAt: chat.startedAt,
+            ...chat,
+            items: undefined,
+          }));
+      // The mock keeps whole conversations, so one page holds everything.
+      if (command === "chat_history")
+        return {
+          items:
+            JSON.stringify(privateItems(String(args.session))) !== "null"
+              ? JSON.stringify(privateItems(String(args.session)))
+              : (savedChats().find((chat) => chat.id === args.session)?.items ??
+                "[]"),
+          before: null,
+        };
       if (command === "chat_close")
         keepChats(savedChats().filter((c) => c.id !== args.session));
+      if (command === "chat_archive") {
+        keepChats(
+          savedChats().map((c) =>
+            c.id === args.session ? { ...c, archived: args.archived } : c,
+          ),
+        );
+        return null;
+      }
       if (command.startsWith("chat_")) {
         const session = String(args.session);
-        const say = (event: Record<string, unknown>) =>
+        const waiting = () =>
+          (mockChatQueue.get(session) ?? []).map((entry) => ({
+            id: entry.id,
+            text: entry.text,
+            images: entry.images,
+          }));
+        const announce = (sent: unknown) =>
+          void emit("chat-queue-event", { session, queue: waiting(), sent });
+        const say = (event: Record<string, unknown>) => {
           void emit("chat-session-event", { session, event });
+          if (event.type !== "turnEnded") return;
+          mockChatBusy.delete(session);
+          const [next, ...rest] = mockChatQueue.get(session) ?? [];
+          if (!next) return;
+          mockChatQueue.set(session, rest);
+          setTimeout(() => void mockCommand("chat_send", next));
+        };
+        if (command === "chat_unqueue") {
+          mockChatQueue.set(
+            session,
+            (mockChatQueue.get(session) ?? []).filter(
+              (entry) => entry.id !== args.message,
+            ),
+          );
+          announce(null);
+          return null;
+        }
         const tool = {
           id: "edit-1",
           title: "hello.txt",
@@ -2019,6 +2162,24 @@ export function installMockTauri(scenario: string): void {
           diffs: [{ path: "hello.txt", oldText: null, newText: "hi" }],
         };
         if (command === "chat_send") {
+          if (mockChatBusy.has(session)) {
+            mockChatQueue.set(session, [
+              ...(mockChatQueue.get(session) ?? []),
+              { ...args, id: ++mockChatQueued },
+            ]);
+            announce(null);
+            return null;
+          }
+          mockChatBusy.add(session);
+          const [kind, bot, thread] = session.split(":");
+          if (kind === "bot") {
+            const found = threadsOfMockBot(bot!).find((t) => t.id === thread);
+            if (found) {
+              found.title ||= String(args.text).split("\n")[0]!;
+              found.updatedAt = Math.floor(Date.now() / 1000);
+            }
+          }
+          announce({ text: args.text, images: args.images ?? [] });
           const known = savedChats().find((c) => c.id === session);
           const at = Date.now();
           keepChats([
@@ -2031,6 +2192,8 @@ export function installMockTauri(scenario: string): void {
               startedAt: Math.floor(at / 1000),
               ...(args.choice as object),
               ...known,
+              updatedAt: Math.floor(at / 1000),
+              archived: false,
               items: JSON.stringify([
                 ...(JSON.parse(known?.items ?? "[]") as object[]),
                 {
@@ -2044,6 +2207,85 @@ export function installMockTauri(scenario: string): void {
               ]),
             },
           ]);
+          // Each member answers in turn, named over what it says.
+          if (kind === "channel") {
+            const members =
+              mockChannels.find((channel) => channel.id === bot)?.members ?? [];
+            setTimeout(async () => {
+              for (const member of mockBots.filter((one) =>
+                members.includes(one.id),
+              )) {
+                say({ type: "speaker", bot: member.id });
+                say({ type: "message", text: `Oi, sou ${member.name}.` });
+                await delay(60);
+              }
+              say({ type: "turnEnded", stopReason: "end_turn" });
+            }, 50);
+            return null;
+          }
+          // A bot's turn with what only a bot's screen draws.
+          if (kind === "bot" && String(args.text).startsWith("pieces")) {
+            const asked = {
+              id: `ask-${Date.now()}`,
+              author: "bot",
+              text: "I need it to follow the pull request.",
+              at: Math.floor(Date.now() / 1000),
+              request: {
+                kind: "commands",
+                items: ["gh pr *"],
+                state: "pending",
+              },
+            };
+            mockConversations.set(thread!, [
+              ...(mockConversations.get(thread!) ?? []),
+              asked as never,
+            ]);
+            setTimeout(() => {
+              void emit("chat-message-added", {
+                thread: session,
+                message: asked,
+              });
+              const step = (id: string, title: string) =>
+                say({
+                  type: "tool",
+                  id,
+                  title,
+                  kind: null,
+                  status: "completed",
+                  diffs: [],
+                });
+              say({ type: "thought", text: "Private reasoning." });
+              step("b1", "Bash: gh pr view 42 --repo zdearo/lynx");
+              step("b2", "Bash: /opt/lynx --cli lynx_check '{}'");
+              say({
+                type: "message",
+                text: "[lynx](lynx:project) has [#42](<lynx:pr/https://github.com/zdearo/lynx/pull/42>) open: CI [passed](lynx:status/ok) in [3 min](lynx:value), and [dev](lynx:worker) changed [src/main.ts](lynx:file).\n\n```lynx-progress\nWaiting for the review.\n```\n\n[Merge it](lynx:reply) [Wait](lynx:reply)",
+              });
+              say({
+                type: "permission",
+                id: 1,
+                tool: {
+                  id: "rm",
+                  title: "Bash: rm -rf dist",
+                  kind: null,
+                  status: "pending",
+                  diffs: [],
+                },
+                choices: [
+                  { id: "once", name: "Allow once", kind: "allow_once" },
+                  { id: "reject", name: "Reject", kind: "reject_once" },
+                ],
+              });
+            }, 50);
+            return null;
+          }
+          if (String(args.text).startsWith("fail")) {
+            setTimeout(() => {
+              mockChatBusy.delete(session);
+              say({ type: "failed", message: "The agent is not logged in" });
+            }, 50);
+            return null;
+          }
           if (String(args.text).startsWith("ask")) {
             setTimeout(() =>
               say({
@@ -3234,6 +3476,12 @@ export function installMockTauri(scenario: string): void {
         }
         case "bots_list":
           return structuredClone(mockBots);
+        case "bots_open_chat":
+          return (
+            mockChatQueue.get(
+              `bot:${String(args.id)}:${String(args.thread)}`,
+            ) ?? []
+          );
         case "bots_message_previews":
           return mockBots.flatMap(({ id: bot }) => {
             const previews = (mockThreads.get(bot) ?? []).flatMap(
@@ -3249,6 +3497,13 @@ export function installMockTauri(scenario: string): void {
                         author: message.author,
                         at: message.at,
                         text: previewText(message).slice(0, 160),
+                        pending: (mockThreads.get(bot) ?? [])
+                          .filter(({ id }) =>
+                            (mockConversations.get(id) ?? []).some(
+                              (one) => one.request?.state === "pending",
+                            ),
+                          )
+                          .map(({ id }) => `bot:${bot}:${id}`),
                       },
                     ]
                   : [];
@@ -3256,6 +3511,51 @@ export function installMockTauri(scenario: string): void {
             );
             return previews.sort((a, b) => b.at - a.at).slice(0, 1);
           });
+        case "bots_sync_hosts":
+          return [];
+        case "bots_move_state":
+          return false;
+        case "bots_move": {
+          const [name] = String(args.id).split("@");
+          const moved = args.host ? `${name}@${String(args.host)}` : name;
+          mockBots = mockBots.map((bot) =>
+            bot.id === args.id ? { ...bot, id: moved! } : bot,
+          );
+          mockInstructions.set(
+            moved!,
+            mockInstructions.get(String(args.id)) ?? "",
+          );
+          return moved;
+        }
+        case "avatar_list":
+          return [...mockLooks[args.kind as AvatarKind]].map(
+            ([id, definition]) => ({ id, definition }),
+          );
+        case "avatar_save": {
+          const entries = mockLooks[args.kind as AvatarKind];
+          const definition = JSON.parse(String(args.definition)) as {
+            id: string;
+          };
+          let id = definition.id;
+          if (!args.replace)
+            for (let n = 2; entries.has(id); n += 1)
+              id = `${definition.id}-${n}`;
+          const saved = JSON.stringify({ ...definition, id });
+          entries.set(id, saved);
+          return { id, definition: saved };
+        }
+        case "avatar_delete":
+          mockLooks[args.kind as AvatarKind].delete(String(args.id));
+          return null;
+        case "avatar_draft": {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          const drawn = args.kind === "mood" ? MOCK_MOOD : MOCK_ROCKET;
+          // A description with "fail" answers with something that is not a definition.
+          return String(args.description).includes("fail")
+            ? "I cannot draw that."
+            : `\`\`\`json\n${drawn}\n\`\`\``;
+        }
+        case "bots_create_on_host":
         case "bots_create": {
           const bot = args.bot as NewBot;
           const name = bot.name.trim();
@@ -3266,16 +3566,36 @@ export function installMockTauri(scenario: string): void {
               .replace(/^-|-$/g, ""),
             name,
             color: bot.color,
+            face: bot.face,
             provider: bot.provider,
             model: bot.model,
             team: bot.team,
           };
+          if (command === "bots_create_on_host") {
+            created.id = `${created.id}@${String(args.host)}`;
+          }
           mockBots = [...mockBots, created].sort((a, b) =>
             a.name.localeCompare(b.name),
           );
           mockInstructions.set(created.id, bot.instructions);
           mockTitles.set(created.id, null);
           return structuredClone(created);
+        }
+        case "bots_memory":
+        case "bots_memory_save": {
+          const id = String(args.id);
+          if (command === "bots_memory_save") {
+            mockMemories.set(id, String(args.text));
+          }
+          const text = mockMemories.get(id) ?? "";
+          return {
+            text,
+            lines: text ? text.split("\n").length : 0,
+            bytes: new TextEncoder().encode(text).length,
+            loadedLines: text ? text.split("\n").length : 0,
+            maxLines: 200,
+            maxBytes: 24 * 1024,
+          };
         }
         case "bots_get": {
           const id = String(args.id);
@@ -3323,6 +3643,10 @@ export function installMockTauri(scenario: string): void {
             };
           }
           bot.name = profile.name.trim();
+          if (profile.face)
+            bot.face = Object.values(profile.face).some(Boolean)
+              ? profile.face
+              : null;
           mockTitles.set(id, profile.title?.trim() || null);
           const detail: BotDetail = {
             ...structuredClone(bot),
@@ -3441,9 +3765,17 @@ export function installMockTauri(scenario: string): void {
             result.repositories = demoRepositories;
           return result;
         }
+        case "bots_held_triggers":
+          return structuredClone(mockHeldTriggers);
         case "bots_triggers": {
           const bot = String(args.botId);
           const request = args.request as TriggerRequest;
+          if (request.action === "run" || request.action === "dismiss") {
+            const index = mockHeldTriggers.findIndex(
+              (row) => row.id === request.id,
+            );
+            if (index >= 0) mockHeldTriggers.splice(index, 1);
+          }
           const sources = demoSources(bot);
           const triggers = demoTriggerRows.get(bot) ?? [];
           if (request.action === "save") {
@@ -3985,7 +4317,6 @@ export function installMockTauri(scenario: string): void {
           mockChannels = mockChannels.filter(
             (candidate) => candidate.id !== id,
           );
-          mockChannelConversations.delete(id);
           return null;
         }
         case "channels_list":
@@ -4006,81 +4337,10 @@ export function installMockTauri(scenario: string): void {
           );
           return structuredClone(created);
         }
-        case "channels_conversation":
-          return structuredClone(
-            mockChannelConversations.get(String(args.id)) ?? [],
-          );
-        case "channels_chat": {
-          const id = String(args.id);
-          const channel = mockChannels.find((candidate) => candidate.id === id);
-          if (!channel) {
-            throw {
-              kind: "invalidBot",
-              message: "there is no channel with that id",
-            };
-          }
-          const thread = `channel:${id}`;
-          const text = String(args.text).trim();
-          const log = mockChannelConversations.get(id) ?? [];
-          mockChannelConversations.set(id, log);
-          // The backend's order: the person's message, the routing, then each member in turn.
-          const person: ChatMessage = {
-            id: crypto.randomUUID(),
-            author: "user",
-            text,
-            at: Math.floor(Date.now() / 1000),
-            speaker: null,
-          };
-          log.push(person);
-          void emit("chat-message-added", { thread, message: person });
-          void emit("channel-status", {
-            thread,
-            phase: "routing",
-            author: null,
-            waiting: [],
-          });
-          const members = channel.members.filter((memberId) =>
-            mockBots.some((candidate) => candidate.id === memberId),
-          );
-          for (const [index, memberId] of members.entries()) {
-            const member = mockBots.find(
-              (candidate) => candidate.id === memberId,
-            );
-            if (!member) continue;
-            const waiting = members.slice(index + 1);
-            void emit("channel-status", {
-              thread,
-              phase: "answering",
-              author: member.id,
-              waiting,
-            });
-            const reply = `Oi, sou ${member.name}.`;
-            for (const piece of reply.split(/(?<=\s)/)) {
-              await delay(60);
-              void emit("bot-reply-delta", {
-                thread,
-                author: member.id,
-                text: piece,
-              });
-            }
-            const saved: ChatMessage = {
-              id: crypto.randomUUID(),
-              author: "bot",
-              text: reply,
-              at: Math.floor(Date.now() / 1000),
-              speaker: member.id,
-            };
-            log.push(saved);
-            void emit("chat-message-added", { thread, message: saved });
-          }
-          void emit("channel-status", {
-            thread,
-            phase: "idle",
-            author: null,
-            waiting: [],
-          });
-          return null;
-        }
+        case "bots_private_stopped":
+          return privateChat ? ["dm.lead.scout"] : [];
+        case "channels_open_chat":
+          return mockChatQueue.get(`channel:${String(args.id)}`) ?? [];
         case "bots_activity":
           return {
             revision: 0,
@@ -4112,6 +4372,8 @@ export function installMockTauri(scenario: string): void {
                         ? "working"
                         : "waiting",
               dependsOn: [],
+              agent: "claude",
+              model: "sonnet",
               reports:
                 row.taskState === "done"
                   ? [
@@ -4130,9 +4392,7 @@ export function installMockTauri(scenario: string): void {
         }
         case "bots_conversation_page": {
           const key = String(args.conversation);
-          const history = key.startsWith("channel:")
-            ? (mockChannelConversations.get(key.slice("channel:".length)) ?? [])
-            : (mockConversations.get(key.split(":")[2]) ?? []);
+          const history = mockConversations.get(key.split(":")[2]) ?? [];
           const before =
             args.before == null
               ? -1
@@ -4218,8 +4478,6 @@ export function installMockTauri(scenario: string): void {
           mockConversations.delete(String(args.thread));
           return null;
         }
-        case "channels_stop":
-          return false;
         // Stopping a turn is stopping the bot's answer: the mock has one answer at a time.
         case "bots_stop_turn":
         case "bots_stop": {

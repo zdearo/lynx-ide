@@ -7,6 +7,9 @@ export type WorkSection =
 export type TabKey =
   `section:${WorkSection}` | `file:${string}` | `terminal:${string}`;
 
+/** The views of the area beside a bot's conversation. */
+export type BotTab = "work" | "files" | "connections" | "browser";
+
 /** The conversation's width until the person drags it, and the least it takes. */
 export const CHAT_WIDTH = 600;
 export const CHAT_MIN_WIDTH = 450;
@@ -26,6 +29,9 @@ interface WorkAreaState {
   chatWidth: number;
   /** The area's width on screen, so the top strip lines up with it. */
   areaWidth: number | null;
+  /** The view picked beside a bot's conversation. */
+  botTab: BotTab;
+  showBotTab: (tab: BotTab) => void;
   /** The file tree beside an open file. */
   tree: boolean;
 
@@ -46,6 +52,12 @@ export const useWorkAreaStore = create<WorkAreaState>((set, get) => ({
   chatWidth: Math.max(CHAT_MIN_WIDTH, Number(read(WIDTH_KEY)) || CHAT_WIDTH),
   areaWidth: null,
   tree: true,
+  botTab: "work",
+
+  showBotTab(botTab) {
+    set({ botTab });
+    get().setOpen(true);
+  },
 
   show(worktree, section) {
     set(({ sections, active }) => ({

@@ -14,6 +14,8 @@ interface BotReplyContentProps {
   onRespond?: (response: string) => Promise<void>;
   /** Let Markdown segments use the whole reply column; generated widgets keep their own limits. */
   wideReplies?: boolean;
+  /** The chat screen's bot: `lynx:` links become pieces, and a reply button answers with this. */
+  pieces?: boolean;
 }
 
 /** A bot's reply in a 1:1 chat: its Markdown, and each `lynx-ui` block as a UI or a readable notice. */
@@ -22,6 +24,7 @@ export const BotReplyContent = memo(function BotReplyContent({
   state,
   onRespond,
   wideReplies = false,
+  pieces = false,
 }: BotReplyContentProps) {
   const parts = useMemo(() => {
     const immediate = [];
@@ -43,7 +46,16 @@ export const BotReplyContent = memo(function BotReplyContent({
       {parts.map(({ part, index, spec }) => {
         if (part.kind === "markdown") {
           return (
-            <ChatMarkdown key={index} wideReplies={wideReplies}>
+            <ChatMarkdown
+              key={index}
+              wideReplies={wideReplies}
+              pieces={pieces}
+              onReply={
+                pieces && onRespond
+                  ? (answer) => void onRespond(answer)
+                  : undefined
+              }
+            >
               {part.text}
             </ChatMarkdown>
           );

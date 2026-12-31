@@ -17,17 +17,23 @@ import {
   useState,
   useCallback,
   memo,
+  type ReactNode,
 } from "react";
 import {
   ArrowUpIcon,
   CircleNotchIcon,
+  PaperPlaneRightIcon,
   PlusIcon,
   StopIcon,
 } from "@phosphor-icons/react";
 
+import { botDrafts } from "@/bots/bot-draft-store";
 import { ChatMarkdown } from "@/bots/BotMarkdown";
+import { CopyButton } from "@/bots/CopyButton";
+import { BotReplyContent } from "@/bots/generated-ui/BotReplyContent";
 import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -39,11 +45,11 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
-import lynxLogo from "../../assets/logo.svg";
-
+import { LynxMark } from "./LynxMark";
 import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
 import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
+import { RecentSessions } from "./RecentSessions";
 import { SessionPlace } from "./SessionPlace";
 import { sameRow } from "./chat-window";
 import { useEarlierTurns } from "./use-earlier-turns";
@@ -53,27 +59,64 @@ import { ENTER } from "./Reveal";
 import { Steps } from "./Steps";
 import { WorkersBlock, WorkersRunning } from "./WorkersBlock";
 import { ChangedFiles } from "./ChangedFiles";
+import { PrivateMarker } from "./PrivateMarker";
 import {
-  chatRows,
+  shownRows,
+  isPrivateNote,
   emptyTranscript,
+  retryable,
   tokensPerSecond,
   workedFor,
   type ChatRow,
 } from "./chat-transcript";
 
-export function ChatView({ worktree }: { worktree: string }) {
-  const chat = useChatStore((state) => chatKey(state, worktree));
-  const draft = useChatStore((state) => !state.current[worktree]);
-  const { items, busy } = useChatStore(
+/** A conversation with a bot, which lives in no worktree and brings its own agent and model. */
+export interface BotPlace {
+  chat: string;
+  name: string;
+  /** Its avatar, over the empty conversation. */
+  mark: ReactNode;
+  /** What waits for the person outside the transcript, above the composer. */
+  extra?: ReactNode;
+  /** In a channel, who each of its bots is. A channel takes words only. */
+  voice?: (
+    bot: string,
+    speaking?: boolean,
+  ) => { name: string; mark: ReactNode };
+  /** Two bots' private conversation: the person reads it and answers what it asks them. */
+  readOnly?: boolean;
+}
+
+export function ChatView({
+  worktree = "",
+  bot,
+}: {
+  worktree?: string;
+  bot?: BotPlace;
+}) {
+  const chat = useChatStore((state) => bot?.chat ?? chatKey(state, worktree));
+  const draft = useChatStore((state) => !bot && !state.current[worktree]);
+  const transcript = useChatStore(
     (state) => state.transcripts[chat] ?? emptyTranscript,
   );
-  const empty = items.length === 0;
-  // The workers' block already shows what the report sent to the agent says.
-  const rows = chatRows(items).filter(
-    (row) => !(row.kind === "user" && row.text.startsWith(REPORT_PREFIX)),
-  );
+  const { items, busy } = transcript;
+  const readOnly = bot?.readOnly;
+  const again = bot && !readOnly && retryable(transcript);
+  const history = useChatStore((state) => state.history[chat]);
+  // A conversation still being read is not a new one.
+  // A bot's is being read until it says otherwise.
+  const empty =
+    items.length === 0 &&
+    (bot ? history?.loading === false : !history?.loading);
+  const shown = shownRows(items);
+  // Only the two bots write there, and each message already has its author over it.
+  const rows = readOnly
+    ? shown.filter((row) => row.kind !== "user" && row.kind !== "turn")
+    : shown;
+  // Who is writing in a channel: the last one to take the turn.
+  const speaking = rows.map((row) => row.kind).lastIndexOf("speaker");
   const { log, content, onScroll } = useSteadyScroll(chat, items);
-  const { first, more } = useEarlierTurns(chat, rows, log);
+  const { first, more, above } = useEarlierTurns(chat, rows, log);
 
   // Both lists are asked for up front, so switching agents does not wait.
   useEffect(() => {
@@ -88,14 +131,16 @@ export function ChatView({ worktree }: { worktree: string }) {
       // An empty conversation puts the composer in the middle, under the mark.
       className={cn("flex h-full min-h-0 flex-col", empty && "justify-center")}
     >
-      {empty && (
-        <div className="flex items-center justify-center gap-4 pb-6 opacity-15">
-          <h2 className="sr-only">{copy.chat.emptyTitle}</h2>
-          <img src={lynxLogo} alt="" className="size-16 grayscale" />
-          <span aria-hidden className="text-6xl font-semibold tracking-tight">
-            Lynx
-          </span>
+      {empty && bot && (
+        <div className="grid justify-items-center gap-2 pb-6">
+          {bot.mark}
+          <h2 className="text-ui font-medium">{bot.name}</h2>
         </div>
+      )}
+      {empty && !bot && (
+        <LynxMark>
+          <h2 className="sr-only">{copy.chat.emptyTitle}</h2>
+        </LynxMark>
       )}
       <div
         ref={log}
@@ -104,43 +149,76 @@ export function ChatView({ worktree }: { worktree: string }) {
         tabIndex={0}
         onScroll={onScroll}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-4 [overflow-anchor:none]",
+          "min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]",
           empty && "hidden",
         )}
       >
-        {first > 0 && <div ref={more} aria-hidden />}
+        {above && <div ref={more} aria-hidden />}
         <div
           ref={content}
           // Rows keep their height when the box is held taller than them.
-          className="mx-auto grid max-w-4xl grid-cols-1 content-start gap-3 py-3 text-ui"
+          className="mx-auto grid max-w-4xl grid-cols-1 content-start gap-3 px-4 py-3 text-ui"
         >
           {rows.slice(first).map((item, index) => (
             // Keyed by its place in the whole conversation, so rows above do not renumber it.
             <Row
-              key={first + index}
+              key={first + index - (history?.rowsAbove ?? 0)}
               item={item}
-              live={busy && first + index === rows.length - 1}
+              live={
+                busy &&
+                (first + index === rows.length - 1 ||
+                  first + index === speaking)
+              }
               chat={chat}
               worktree={worktree}
+              botName={bot?.name}
+              voice={bot?.voice}
+              readOnly={readOnly}
             />
           ))}
+          {again && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="justify-self-start"
+              onClick={() =>
+                void useChatStore
+                  .getState()
+                  .sendTo(chat, again.text, again.images)
+              }
+            >
+              {copy.bots.chat.tryAgain}
+            </Button>
+          )}
           {/* The turn line ticks every second, so only this is announced. */}
           <p role="status" className="sr-only">
             {busy ? copy.chat.working : ""}
           </p>
         </div>
       </div>
-      <WorkersRunning chat={chat} />
-      <BackgroundRunning chat={chat} />
+      {!bot && <WorkersRunning chat={chat} />}
+      {/* A bot says it in one line, without the commands behind it. */}
+      {!bot && <BackgroundRunning chat={chat} />}
+      {bot?.extra}
       {/* One draft field, so what is typed survives picking where to run it. */}
-      <Composer
-        key={draft ? "draft" : chat}
-        chat={chat}
-        worktree={worktree}
-        busy={busy}
-      />
+      {!readOnly && (
+        <Composer
+          key={draft ? "draft" : chat}
+          chat={chat}
+          worktree={worktree}
+          busy={busy}
+          botName={bot?.name}
+          channel={bot?.voice !== undefined}
+        />
+      )}
       {/* Room below keeps the composer above the middle, where the eye goes. */}
-      {empty && <SessionPlace worktree={worktree} />}
+      {empty && !bot && <SessionPlace worktree={worktree} />}
+      {/* Its own height, so the composer does not move with what is listed. */}
+      {empty && !bot && (
+        <div className="h-[max(20vh,12rem)] shrink-0 overflow-y-auto">
+          <RecentSessions worktree={worktree} />
+        </div>
+      )}
     </section>
   );
 }
@@ -151,18 +229,43 @@ const Row = memo(
     live,
     chat,
     worktree,
+    botName,
+    voice,
+    readOnly,
   }: {
+    readOnly?: boolean;
     item: ChatRow;
     live: boolean;
     chat: string;
     worktree: string;
+    botName?: string;
+    voice?: BotPlace["voice"];
   }) {
+    const plain = botName !== undefined;
+    // A bot changes nothing itself, and the diffs would open in no worktree.
+    if (plain && item.kind === "changes") return null;
+    // Nor does it show what it thought.
+    const steps =
+      item.kind === "steps" && plain
+        ? item.steps.filter((step) => step.kind === "tool")
+        : item.kind === "steps"
+          ? item.steps
+          : [];
+    if (item.kind === "steps" && steps.length === 0) return null;
     return (
       <div className={cn("min-w-0 grid grid-cols-1", ENTER)}>
         {item.kind === "steps" ? (
-          <Steps steps={item.steps} live={live} />
+          <Steps steps={steps} live={live} plain={plain} />
         ) : (
-          <Item item={item} chat={chat} worktree={worktree} />
+          <Item
+            item={item}
+            chat={chat}
+            worktree={worktree}
+            botName={botName}
+            voice={voice}
+            readOnly={readOnly}
+            live={live}
+          />
         )}
       </div>
     );
@@ -171,6 +274,9 @@ const Row = memo(
     a.live === b.live &&
     a.chat === b.chat &&
     a.worktree === b.worktree &&
+    a.botName === b.botName &&
+    a.voice === b.voice &&
+    a.readOnly === b.readOnly &&
     sameRow(a.item, b.item),
 );
 
@@ -211,7 +317,7 @@ function Speed({ chat }: { chat: string }) {
 
 /** The reply, with the images it names read from the worktree. */
 function Reply({ text, worktree }: { text: string; worktree: string }) {
-  const image = useCallback(
+  const read = useCallback(
     ({ src, alt }: { src?: string | Blob; alt?: string }) => (
       <WorktreeImage
         worktree={worktree}
@@ -222,28 +328,34 @@ function Reply({ text, worktree }: { text: string; worktree: string }) {
     [worktree],
   );
   return (
-    <ChatMarkdown wideReplies image={image}>
+    // Outside a worktree there is nowhere to read a named image from.
+    <ChatMarkdown wideReplies image={worktree ? read : undefined}>
       {text}
     </ChatMarkdown>
   );
 }
 
-/** How `reports.rs` heads what it hands a coordinator. */
-const REPORT_PREFIX = "Relatório do worker ";
-
 function Item({
   item,
   chat,
   worktree,
+  botName,
+  voice,
+  live,
+  readOnly,
 }: {
+  readOnly?: boolean;
+  voice?: BotPlace["voice"];
+  live: boolean;
   item: Exclude<ChatRow, { kind: "steps" }>;
   chat: string;
   worktree: string;
+  botName?: string;
 }) {
   switch (item.kind) {
     case "user":
       return (
-        <div className="grid max-w-full gap-2 justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
+        <div className="group relative grid max-w-full gap-2 justify-self-end rounded-lg bg-card px-3 py-2 whitespace-pre-wrap">
           <span className="sr-only">{copy.chat.you}: </span>
           {item.images && (
             <span className="flex flex-wrap justify-end gap-2">
@@ -257,23 +369,78 @@ function Item({
             </span>
           )}
           {item.text}
+          {botName !== undefined && item.text && (
+            <CopyButton
+              text={item.text}
+              label={copy.bots.chat.copyMessage}
+              className="absolute top-1 -left-8"
+            />
+          )}
         </div>
       );
     case "assistant":
       return (
         <div className="min-w-0 break-words">
-          <span className="sr-only">{copy.chat.agent}: </span>
-          <Reply text={item.text} worktree={worktree} />
+          {/* In a channel the line above names who speaks. */}
+          {!voice && (
+            <span className="sr-only">{botName ?? copy.chat.agent}: </span>
+          )}
+          {botName === undefined ? (
+            <Reply text={item.text} worktree={worktree} />
+          ) : (
+            <div className="group grid min-w-0 grid-cols-1">
+              <BotReplyContent
+                pieces
+                wideReplies
+                text={item.text}
+                state={live ? "streaming" : "complete"}
+                onRespond={
+                  live || readOnly
+                    ? undefined
+                    : (answer) => useChatStore.getState().sendTo(chat, answer)
+                }
+              />
+              {!live && (
+                <CopyButton
+                  text={item.text}
+                  label={copy.bots.chat.copyMessage}
+                  className="justify-self-end"
+                />
+              )}
+            </div>
+          )}
         </div>
       );
+    case "private":
+      return (
+        <PrivateMarker
+          over={chat}
+          bot={item.bot}
+          peer={item.peer}
+          sent={item.sent}
+        />
+      );
+    case "speaker": {
+      const speaker = voice?.(item.bot, live);
+      return speaker ? (
+        <p className="flex items-center gap-2 text-ui font-medium">
+          {speaker.mark}
+          {speaker.name}
+        </p>
+      ) : null;
+    }
     case "turn":
-      return <Turn {...item} />;
+      return <Turn {...item} steps={botName === undefined ? item.steps : 0} />;
     case "permission":
-      return <PermissionCard chat={chat} item={item} />;
+      return (
+        <PermissionCard chat={chat} item={item} plain={botName !== undefined} />
+      );
     case "question":
       return <QuestionCard chat={chat} item={item} />;
     case "workers":
-      return <WorkersBlock sessions={item.sessions} />;
+      return (
+        <WorkersBlock sessions={item.sessions} plain={botName !== undefined} />
+      );
     case "changes":
       return <ChangedFiles files={item.files} worktree={worktree} />;
     case "error":
@@ -321,12 +488,22 @@ const Composer = memo(function Composer({
   chat,
   worktree,
   busy,
+  botName,
+  channel,
 }: {
   chat: string;
   worktree: string;
   busy: boolean;
+  botName?: string;
+  channel?: boolean;
 }) {
-  const [text, setText] = useState("");
+  // A bot keeps what was being typed in each thread.
+  const [text, setText] = useState(() =>
+    botName === undefined ? "" : botDrafts.read(chat),
+  );
+  useEffect(() => {
+    if (botName !== undefined) botDrafts.write(chat, text);
+  }, [botName, chat, text]);
   const field = useRef<HTMLTextAreaElement>(null);
   // Grows with what is typed, up to its max height; measured, as WebKitGTK lacks `field-sizing`.
   useLayoutEffect(() => {
@@ -347,11 +524,21 @@ const Composer = memo(function Composer({
     element.style.overflowY = parseFloat(after) > limit ? "auto" : "hidden";
   }, [text]);
   const agent = useChatStore((state) => state.agents[chat] ?? "opencode");
+  // A host bot's workers have no screen of their own: Stop stays while they run.
+  const hostWorking = useChatStore(
+    (state) =>
+      chat.startsWith("bot:") &&
+      chat.includes("@") &&
+      !!state.transcripts[chat]?.background?.length,
+  );
   // A conversation keeps its agent: another one would not know what was said.
   const started = useChatStore(
-    (state) => (state.transcripts[chat]?.items.length ?? 0) > 0,
+    (state) =>
+      (state.transcripts[chat]?.items.length ?? 0) > 0 ||
+      !!state.history[chat]?.loading,
   );
-  const waiting = useChatStore((state) => state.queue[chat]);
+  const queued = useChatStore((state) => state.queue[chat]);
+  const waiting = queued?.filter((message) => !isPrivateNote(message.text));
   const [images, setImages] = useState<PromptImage[]>([]);
   const [at, setAt] = useState<ReturnType<typeof mentionAt>>(null);
   const [result, setResult] = useState<{ query: string; paths: string[] }>();
@@ -401,11 +588,17 @@ const Composer = memo(function Composer({
     }
     field.current?.focus();
   };
-  const submit = () => {
+  const submit = (stopFirst = false) => {
     if (!text.trim() && images.length === 0) return;
     // Nothing to plan yet.
     if (text.trim() === "/plan" && images.length === 0) return;
-    void useChatStore.getState().send(worktree, text.trim(), images);
+    const { send, sendTo } = useChatStore.getState();
+    if (botName === undefined) void send(worktree, text.trim(), images);
+    else
+      // Queued first, so the stopped turn hands over to it.
+      void sendTo(chat, text.trim(), images).then(() => {
+        if (stopFirst) useChatStore.getState().stop(chat);
+      });
     setText("");
     setImages([]);
     setAt(null);
@@ -430,7 +623,9 @@ const Composer = memo(function Composer({
               <TooltipIconButton
                 size="icon-xs"
                 label={copy.chat.unqueue(message.text.split("\n")[0]!)}
-                onClick={() => useChatStore.getState().unqueue(chat, index)}
+                onClick={() =>
+                  useChatStore.getState().unqueue(chat, message.id)
+                }
               >
                 <XIcon />
               </TooltipIconButton>
@@ -492,8 +687,20 @@ const Composer = memo(function Composer({
         )}
         <Textarea
           ref={field}
-          aria-label={copy.chat.composerLabel}
-          placeholder={copy.chat.composerPlaceholder}
+          // A channel has several agents, so its box is named after the channel.
+          aria-label={
+            channel
+              ? copy.bots.channels.placeholder(botName!.slice(1))
+              : copy.chat.composerLabel
+          }
+          placeholder={
+            botName === undefined
+              ? copy.chat.composerPlaceholder
+              : channel
+                ? // The channel's name carries its "#", which the text adds too.
+                  copy.bots.channels.placeholder(botName.slice(1))
+                : copy.bots.chat.placeholder(botName)
+          }
           value={text}
           rows={1}
           className="max-h-52 transition-[height] duration-150 motion-reduce:transition-none bg-transparent min-h-0 px-1.5 py-3 focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
@@ -502,10 +709,12 @@ const Composer = memo(function Composer({
           onChange={(event) => {
             const { value, selectionStart } = event.target;
             setText(value);
-            setAt(mentionAt(value, selectionStart));
+            // Mentions name files of a worktree.
+            if (botName === undefined) setAt(mentionAt(value, selectionStart));
           }}
           onBlur={() => setAt(null)}
           onPaste={(event) => {
+            if (channel) return;
             const files = [...event.clipboardData.files];
             if (files.some(isImage)) {
               event.preventDefault();
@@ -549,38 +758,44 @@ const Composer = memo(function Composer({
         />
         {/* In a narrow column the picks take a second line instead of running out. */}
         <div className="flex flex-wrap items-center gap-1">
-          <TooltipIconButton
-            label={copy.chat.attach}
-            onClick={() => void attach()}
-          >
-            <PlusIcon />
-          </TooltipIconButton>
-          <Select
-            value={agent}
-            disabled={started}
-            onValueChange={(value) =>
-              useChatStore.getState().choose(chat, toChatAgent(value))
-            }
-          >
-            <SelectTrigger
-              aria-label={copy.chat.agentLabel}
-              className={QUIET_TRIGGER}
+          {!channel && (
+            <TooltipIconButton
+              label={copy.chat.attach}
+              onClick={() => void attach()}
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {CHAT_AGENTS.map((id) => (
-                <SelectItem key={id} value={id}>
-                  <AgentBrandIcon harness={id} />
-                  {copy.chat.agents[id]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <ModelPicker chat={chat} agent={agent} />
+              <PlusIcon />
+            </TooltipIconButton>
+          )}
+          {botName === undefined && (
+            <>
+              <Select
+                value={agent}
+                disabled={started}
+                onValueChange={(value) =>
+                  useChatStore.getState().choose(chat, toChatAgent(value))
+                }
+              >
+                <SelectTrigger
+                  aria-label={copy.chat.agentLabel}
+                  className={QUIET_TRIGGER}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CHAT_AGENTS.map((id) => (
+                    <SelectItem key={id} value={id}>
+                      <AgentBrandIcon harness={id} />
+                      {copy.chat.agents[id]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <ModelPicker chat={chat} agent={agent} />
+            </>
+          )}
           <span className="flex-1" />
           <Speed chat={chat} />
-          {busy && (
+          {(busy || hostWorking) && (
             <TooltipIconButton
               label={copy.chat.stop}
               variant="default"
@@ -589,13 +804,23 @@ const Composer = memo(function Composer({
               <StopIcon weight="fill" />
             </TooltipIconButton>
           )}
+          {botName !== undefined &&
+            busy &&
+            (text.trim() || images.length > 0) && (
+              <TooltipIconButton
+                label={copy.chat.stopAndSend}
+                onClick={() => submit(true)}
+              >
+                <PaperPlaneRightIcon />
+              </TooltipIconButton>
+            )}
           {/* While the agent works, what is typed waits its turn. */}
           {(!busy || text.trim() || images.length > 0) && (
             <TooltipIconButton
               label={busy ? copy.chat.queueSend : copy.chat.send}
               variant="default"
               disabled={!text.trim() && images.length === 0}
-              onClick={submit}
+              onClick={() => submit()}
             >
               <ArrowUpIcon />
             </TooltipIconButton>

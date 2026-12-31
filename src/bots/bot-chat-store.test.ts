@@ -16,9 +16,6 @@ const mocks = vi.hoisted(() => ({
   botsQueueRun: vi.fn(),
   botsDenyAccess: vi.fn(),
   botsApproveAccess: vi.fn(),
-  channelsStop: vi.fn(),
-  channelsChat: vi.fn(),
-  channelsConversation: vi.fn(),
 }));
 
 vi.mock("@/bindings", () => ({ commands: mocks }));
@@ -119,7 +116,6 @@ function resetMocks() {
   mocks.botsTurns.mockResolvedValue(ok([]));
   mocks.botsStop.mockResolvedValue(ok(true));
   mocks.botsStopTurn.mockResolvedValue(ok(true));
-  mocks.channelsStop.mockResolvedValue(ok(true));
 }
 
 describe("image attachments", () => {
@@ -146,7 +142,6 @@ describe("image attachments", () => {
     await expect(
       useBotChatStore.getState().send(channelThread("dev"), "", image),
     ).resolves.toBe(false);
-    expect(mocks.channelsChat).not.toHaveBeenCalled();
   });
 
   it("does not mistake a bot-published image for the end of its text reply", () => {
@@ -299,55 +294,19 @@ describe("conversation reads that overlap", () => {
     expect(texts()).toEqual(["oi", "Primeira resposta"]);
   });
 
-  it("versions channels independently, keeping newer history and concurrent chat events", async () => {
-    const OLD = channelThread("old");
-    const OTHER = channelThread("other");
-    const staleHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
-    const otherHistory = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
-    mocks.channelsConversation
-      .mockReturnValueOnce(staleHistory.promise)
-      .mockReturnValueOnce(otherHistory.promise)
-      .mockResolvedValueOnce(ok([saved("newer", "atualizada", "bot")]));
-    const stale = useBotChatStore.getState().load(OLD);
-    const other = useBotChatStore.getState().load(OTHER);
-    useBotChatStore
-      .getState()
-      .added(OLD, saved("event", "chegou por evento", "user"));
-    await useBotChatStore.getState().load(OLD);
-    staleHistory.resolve(ok([saved("older", "versão antiga", "bot")]));
-    otherHistory.resolve(ok([saved("other", "outra conversa", "bot")]));
-    await Promise.all([stale, other]);
-
-    const { threads } = useBotChatStore.getState();
-    expect(threads[OLD]?.messages?.map((m) => m.text)).toEqual([
-      "atualizada",
-      "chegou por evento",
-    ]);
-    expect(threads[OTHER]?.messages?.map((m) => m.text)).toEqual([
-      "outra conversa",
-    ]);
-  });
-
   it("does not resurrect deleted conversations and allows a fresh load", async () => {
     const staleBot = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
-    const staleChannel = deferred<ReturnType<typeof ok<ChatMessage[]>>>();
-    const channel = channelThread("remove");
     mocks.botsConversation
       .mockReturnValueOnce(staleBot.promise)
       .mockResolvedValue(ok([saved("new", "novo", "user")]));
-    mocks.channelsConversation.mockReturnValueOnce(staleChannel.promise);
     const readBot = useBotChatStore.getState().turnsChanged(THREAD);
-    const readChannel = useBotChatStore.getState().load(channel);
     useBotChatStore.getState().forgetBot("ada");
-    useBotChatStore.getState().forget(channel);
     await useBotChatStore.getState().load(THREAD);
 
     staleBot.resolve(ok([saved("old", "antigo", "user")]));
-    staleChannel.resolve(ok([saved("old", "canal antigo", "user")]));
-    await Promise.all([readBot, readChannel]);
+    await readBot;
 
     expect(texts()).toEqual(["novo"]);
-    expect(useBotChatStore.getState().threads[channel]).toBeUndefined();
   });
 
   it("does not bring back a forgotten thread when a submission finishes", async () => {
@@ -825,20 +784,6 @@ describe("a bot answers in one thread at a time", () => {
     expect(Object.keys(useBotChatStore.getState().threads)).toEqual([
       botThread("bento", "t1"),
     ]);
-  });
-});
-
-describe("stopping an answer", () => {
-  beforeEach(() => {
-    useBotChatStore.setState({ threads: {} });
-    resetMocks();
-  });
-
-  it("stops a channel by the channel", async () => {
-    await useBotChatStore.getState().stop("channel:dev");
-
-    expect(mocks.channelsStop).toHaveBeenCalledWith("dev");
-    expect(mocks.botsStop).not.toHaveBeenCalled();
   });
 });
 

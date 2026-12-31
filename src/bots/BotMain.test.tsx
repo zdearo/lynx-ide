@@ -11,6 +11,7 @@ const bot: BotSummary = {
   id: "ada",
   name: "Ada",
   color: "sky",
+  face: null,
   provider: "claude",
   model: null,
   team: null,
@@ -20,7 +21,6 @@ const channel: ChannelSummary = { id: "dev", name: "dev", members: ["ada"] };
 function toolbar(
   pickedBot: BotSummary | null,
   pickedChannel: ChannelSummary | null,
-  open = false,
   needs = 0,
 ) {
   return renderToStaticMarkup(
@@ -30,41 +30,42 @@ function toolbar(
       createElement(BotTopBar, {
         bot: pickedBot,
         channel: pickedChannel,
-        threadTitle: pickedBot ? "The active conversation" : undefined,
-        panelId: "work-inspector",
-        open,
+        threadTitle: pickedBot ? "Another conversation" : undefined,
         needs,
         onToggleSidebar: () => {},
-        onToggleInspector: () => {},
         onSettings: () => {},
       }),
     ),
   );
 }
 
+const views = [
+  copy.bots.activity.tab,
+  copy.bots.activity.files,
+  copy.bots.activity.connections,
+  copy.rightPanel.browser.tab,
+];
+
 describe("BotTopBar", () => {
-  it("keeps navigation, one work toggle and the name as Configuration instead of Bots tabs", () => {
+  it("keeps the threads inside the bot and the work area's views beside them", () => {
     const markup = toolbar(bot, null);
     expect(markup).toContain(`aria-label="${copy.sidebar.toggle}"`);
-    expect(markup).toContain("The active conversation");
-    expect(markup).toContain('aria-label="Follow work" aria-expanded="false"');
+    expect(markup).toContain("Another conversation");
+    expect(markup).toContain(`aria-label="${copy.bots.threads.title}"`);
     expect(markup).toContain('aria-label="Configuration: ');
-    expect(markup).not.toContain('aria-label="More options"');
-    expect(markup).not.toContain('aria-label="Conversations"');
-    expect(markup).not.toContain('aria-label="Configuration"');
-    expect(markup).not.toContain('aria-label="Bot browser"');
+    for (const view of views) expect(markup).toContain(`aria-label="${view}"`);
   });
 
-  it("exposes the actionable count and the currently open panel", () => {
-    const markup = toolbar(bot, null, true, 2);
-    expect(markup).toContain('aria-label="Follow work: 2 need your attention"');
-    expect(markup).toContain(
-      'aria-expanded="true" aria-controls="work-inspector"',
+  it("counts what needs the person on Work", () => {
+    expect(toolbar(bot, null, 2)).toContain(
+      'aria-label="Work: 2 need your attention"',
     );
   });
 
-  it("keeps the same controls for channels and hides them without a subject", () => {
-    expect(toolbar(null, channel)).toContain('aria-label="Follow work"');
-    expect(toolbar(null, null)).not.toContain('aria-label="Follow work"');
+  it("gives a channel only Work, and nothing without a subject", () => {
+    const markup = toolbar(null, channel);
+    expect(markup).toContain(`aria-label="${copy.bots.activity.tab}"`);
+    expect(markup).not.toContain(`aria-label="${copy.bots.activity.files}"`);
+    expect(toolbar(null, null)).not.toContain('aria-pressed="');
   });
 });

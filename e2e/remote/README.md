@@ -47,6 +47,16 @@ desktop nativo nem a verificação em hosts físicos diferentes.
 
 O cenário `git-sync.py` clona de um Git origin descartável e autenticado por SSH e cria worktrees independentes nos dois hosts. O teste sem SSH de `lynx-server` exercita o handshake, framing, Files, status, stage, commit e a recuperação de um resultado ainda sem ACK.
 
+## Bot no host
+
+O teste usa um `claude` falso, sem plano nem login: copie o `FAKE_CLAUDE` de `src-tauri/crates/lynx-server/tests/stdio.rs` para um arquivo `claude` executável numa pasta própria, ponha essa pasta primeiro no `PATH` do fixture e rode:
+
+```sh
+PATH="$fake:$PATH" python3 e2e/remote/ssh-fixture.py --dir "$fixture/hosts" &
+# Aguarde "$fixture/hosts/fixture.json"; exporte PATH e LYNX_REMOTE_SSH_FIXTURE como acima.
+cargo test --locked --manifest-path src-tauri/Cargo.toml -p lynx-ide --lib a_bot_over_ssh -- --ignored
+```
+
 ## Git, PR e terminal persistente
 
 O fixture padrão não aceita push. Para rodar os testes Git contra um origin

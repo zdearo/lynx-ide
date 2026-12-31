@@ -22,7 +22,7 @@ Cada bot precisa da própria concessão. **Revoke from this bot** remove só a c
 | GitHub                | PRs abertos, execuções de CI e checks dos repositórios concedidos | App oficial do Lynx: autorize no navegador, copie o código exibido e cole em **Connection code** |
 | Linear                | Busca e leitura de issues da conta no workspace autorizado        | Login pelo MCP oficial; escopo `read`. Não há filtro por projeto ou equipe                       |
 | Sentry                | Organizações e issues acessíveis à conta                          | Login pelo MCP oficial; só leitura. Não há filtro por projeto                                    |
-| Signed custom webhook | Avisos assinados na Activity do bot                               | Crie em **Connections**, copie a URL local e o segredo, teste, habilite e encaminhe a rota       |
+| Signed custom webhook | Avisos assinados em Work, no bot                                  | Crie em **Connections**, copie a URL local e o segredo, teste, habilite e encaminhe a rota       |
 
 Conectores não dão acesso a workers, projetos nem canais.
 
@@ -41,12 +41,12 @@ Conectores não dão acesso a workers, projetos nem canais.
 - GitHub: o Lynx tenta encerrar a sessão no serviço oficial. Para revogar o OAuth, abra https://github.com/settings/applications, vá em **Authorized GitHub Apps** e use **Revoke**.
 - Linear e Sentry: o Lynx tenta revogar os tokens no provedor e informa se foi aceito. Sem confirmação, a conta continua removida do Lynx e você revoga nas configurações do provedor.
 
-## Webhooks que entram na Activity
+## Webhooks que entram em Work
 
 | Tipo                                   | Para quê                                                                          |
 | -------------------------------------- | --------------------------------------------------------------------------------- |
 | **Pull requests and failed workflows** | Eventos do GitHub que disparam gatilhos; exige um repositório já concedido ao bot |
-| **Failed workflow alerts**             | Só avisos de CI na Activity, sem conta                                            |
+| **Failed workflow alerts**             | Só avisos de CI em Work, sem conta                                                |
 | **Signed custom webhook**              | JSON assinado de outro serviço                                                    |
 
 Todos são recebidos pelo receptor local, em `127.0.0.1`. Os dois últimos só registram avisos: não iniciam resposta do bot, não enviam dados ao modelo e não executam comandos. Para receber de fora, publique a rota no seu túnel ou proxy HTTPS (veja [Gatilhos](./triggers.md#recebimento-local)).

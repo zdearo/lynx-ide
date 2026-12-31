@@ -1,44 +1,34 @@
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
-  lazy,
-  Suspense,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import {
-  ActivityIcon,
+  ChatsCircleIcon,
   EyeIcon,
-  FolderSimpleIcon,
-  PlugsConnectedIcon,
+  PlusIcon,
   SidebarSimpleIcon,
-  ToolboxIcon,
 } from "@phosphor-icons/react";
 import { toast } from "sonner";
 
 import { TopStripContent } from "@/navigation/TopStrip";
 import { commands, type BotSummary, type ChannelSummary } from "@/bindings";
-import { BotInspectorDock } from "@/bots/BotInspectorDock";
-import { BotAvatar } from "@/bots/BotAvatar";
+import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
+import { useChatAsks } from "@/bots/activity/use-chat-asks";
+import { BotsOverview } from "@/bots/BotsOverview";
 import { useWorkAttention } from "@/bots/activity/bot-work-store";
 import { useThreadDecisions } from "@/bots/activity/use-thread-decisions";
 import { botThread, channelThread } from "@/bots/bot-chat-store";
-import {
-  botInspectorGeometry,
-  useBotInspector,
-} from "@/bots/bot-inspector-store";
+import { BotWorkArea, BotWorkHeader } from "@/bots/BotWorkArea";
 import {
   selectedBotOf,
+  isHostBot,
   selectedChannelOf,
   shownThreadOf,
   useBotsStore,
 } from "@/bots/bots-store";
+import { PrivateChat } from "@/bots/PrivateChat";
+import { usePrivateChat } from "@/bots/use-private-chat";
 import { McpApprovalCards } from "@/bots/mcp-approval/McpApprovalList";
 import { useMcpApprovals } from "@/bots/mcp-approval/use-mcp-approvals";
-import { XIcon } from "@/components/icons/line-icons";
+import { ThreadSidebar } from "@/bots/ThreadSidebar";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -47,17 +37,19 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
-import { cn } from "@/lib/utils";
-import { useNavigationStore } from "@/navigation/navigation-store";
 import { shortcutLabel } from "@/platform-shortcuts";
 import { copy } from "@/ui-copy";
 import { botTriggers } from "@/ui-copy/bot-triggers";
 import { botPlacement } from "@/bots/bot-window-scope";
 import { windowScopeCopy } from "@/ui-copy/window-scope";
+import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { MAIN_WINDOW_LABEL } from "@/windows/window-identity";
 import { ownerOfBot } from "@/windows/window-ownership";
@@ -70,11 +62,6 @@ const BotChat = lazy(() =>
 const ChannelChat = lazy(() =>
   import("@/bots/ChannelChat").then(({ ChannelChat }) => ({
     default: ChannelChat,
-  })),
-);
-const ActivityPanel = lazy(() =>
-  import("@/bots/activity/BotActivityPanel").then(({ BotActivityPanel }) => ({
-    default: BotActivityPanel,
   })),
 );
 const BotDetails = lazy(() =>
@@ -91,58 +78,25 @@ const BotTriggerSettings = lazy(() =>
   ),
 );
 
-const BotHome = lazy(() =>
-  import("@/bots/home/BotHomePanel").then(({ BotHomePanel }) => ({
-    default: BotHomePanel,
-  })),
-);
-const BotTools = lazy(() =>
-  import("@/bots/tools/BotToolsPanel").then(({ BotToolsPanel }) => ({
-    default: BotToolsPanel,
-  })),
-);
-const BotConnections = lazy(() =>
-  import("@/bots/connections/BotConnectionsPanel").then(
-    ({ BotConnectionsPanel }) => ({
-      default: BotConnectionsPanel,
-    }),
-  ),
-);
-
 const text = copy.bots.activity;
-const sections = [
-  { id: "activity", label: text.tab, Icon: ActivityIcon },
-  { id: "files", label: text.files, Icon: FolderSimpleIcon },
-  { id: "tools", label: text.tools, Icon: ToolboxIcon },
-  { id: "connections", label: text.connections, Icon: PlugsConnectedIcon },
-] as const;
-type Section = (typeof sections)[number]["id"];
 
 export function BotTopBar({
   bot,
   channel,
   threadTitle,
   projectContext,
-  panelId,
-  open,
   needs,
   onToggleSidebar,
-  onToggleInspector,
   onSettings,
-  followRef,
   menuRef,
 }: {
   bot: BotSummary | null;
   channel: ChannelSummary | null;
   threadTitle?: string;
   projectContext?: string;
-  panelId: string;
-  open: boolean;
   needs: number;
   onToggleSidebar: () => void;
-  onToggleInspector: () => void;
   onSettings: () => void;
-  followRef?: React.Ref<HTMLButtonElement>;
   menuRef?: React.Ref<HTMLButtonElement>;
 }) {
   return (
@@ -165,7 +119,7 @@ export function BotTopBar({
             className="flex h-7 min-w-0 items-center gap-2 rounded-md bg-muted px-2 text-left outline-none hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring"
           >
             {bot ? (
-              <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
+              <LiveBotAvatar name={bot.name} seed={bot.id} color={bot.color} />
             ) : (
               <span aria-hidden="true" className="text-muted-foreground">
                 #
@@ -182,61 +136,94 @@ export function BotTopBar({
               )}
             </div>
           </button>
-          <div className="ml-auto flex shrink-0 items-center gap-1">
-            {bot && (
-              <WindowClaimOwnerBadge claim={{ kind: "bot", id: bot.id }} />
-            )}
-            {bot && projectContext && (
-              <span
-                data-bot-project-context
-                className="hidden max-w-36 truncate rounded-md bg-sidebar-accent px-2 py-1 text-meta text-muted-foreground min-[760px]:inline"
-                title={text.projectContext(projectContext)}
-              >
-                {text.projectContext(projectContext)}
-              </span>
-            )}
-            <Button
-              ref={followRef}
-              variant="ghost"
-              size="icon-sm"
-              onClick={onToggleInspector}
-              aria-label={
-                needs
-                  ? `${text.follow}: ${text.needsCount(needs)}`
-                  : text.follow
-              }
-              aria-expanded={open}
-              aria-controls={open ? panelId : undefined}
-              className={cn("relative", open && "bg-sidebar-accent")}
+          {bot && <ThreadMenu bot={bot} />}
+          {bot && <WindowClaimOwnerBadge claim={{ kind: "bot", id: bot.id }} />}
+          {bot && projectContext && (
+            <span
+              data-bot-project-context
+              className="hidden max-w-36 truncate rounded-md bg-sidebar-accent px-2 py-1 text-meta text-muted-foreground min-[760px]:inline"
+              title={text.projectContext(projectContext)}
             >
-              <SidebarSimpleIcon aria-hidden="true" mirrored />
-              {needs > 0 && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 rounded-full bg-warning/10 px-1 text-meta text-warning tabular-nums"
-                >
-                  {needs}
-                </span>
-              )}
-            </Button>
-          </div>
+              {text.projectContext(projectContext)}
+            </span>
+          )}
+          {!(bot && isHostBot(bot.id)) && (
+            <BotWorkHeader bot={bot !== null} needs={needs} />
+          )}
         </>
       ) : null}
     </header>
   );
 }
 
+/** The bot's other conversations. They live only here, inside the bot. */
+function ThreadMenu({ bot }: { bot: BotSummary }) {
+  const [open, setOpen] = useState(false);
+  const threads = copy.bots.threads;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <TooltipIconButton label={threads.title}>
+          <ChatsCircleIcon />
+        </TooltipIconButton>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-72 p-0">
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+          <h2 className="text-meta font-medium text-muted-foreground">
+            {threads.title}
+          </h2>
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              setOpen(false);
+              void useBotsStore
+                .getState()
+                .createThread(bot.id)
+                .catch((error: unknown) =>
+                  toast.error(threads.createFailed, {
+                    description: errorMessage(error),
+                  }),
+                );
+            }}
+          >
+            <PlusIcon />
+            {threads.newThread}
+          </Button>
+        </div>
+        <ThreadSidebar bot={bot} searchable onPicked={() => setOpen(false)} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** Where the conversation and the work area sit, which the workspace frame decides. */
+export interface BotFrame {
+  center: string;
+  /** Whether the work area is on screen, also while it closes. */
+  area: boolean;
+  closing: boolean;
+}
+
 export function BotWorkspace({
   onToggleSidebar,
+  frame,
 }: {
   onToggleSidebar: () => void;
+  frame: BotFrame;
 }) {
   const bot = useBotsStore(selectedBotOf);
   const windows = useWindowStore((state) => state.windows);
   const windowLabel = useWindowStore((state) => state.label);
   if (bot && botPlacement(windows, windowLabel, bot.id) !== "workspace")
-    return <BotElsewhere botId={bot.id} owner={ownerOfBot(windows, bot.id)} />;
-  return <BotWorkspaceContent onToggleSidebar={onToggleSidebar} />;
+    return (
+      <div data-workspace-center className={frame.center}>
+        <BotElsewhere botId={bot.id} owner={ownerOfBot(windows, bot.id)} />
+      </div>
+    );
+  return (
+    <BotWorkspaceContent onToggleSidebar={onToggleSidebar} frame={frame} />
+  );
 }
 
 /** The selected bot lives in another window; this one points at it instead of opening a second chat. */
@@ -260,7 +247,12 @@ function BotElsewhere({ botId, owner }: { botId: string; owner: string }) {
       data-bot-elsewhere={owner}
       className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
     >
-      <BotAvatar name={bot.name} seed={bot.id} color={bot.color} size="lg" />
+      <LiveBotAvatar
+        name={bot.name}
+        seed={bot.id}
+        color={bot.color}
+        size="lg"
+      />
       <div className="grid gap-1">
         <h1 className="text-ui font-medium">{bot.name}</h1>
         <p className="text-meta text-muted-foreground">{description}</p>
@@ -288,8 +280,10 @@ function BotElsewhere({ botId, owner }: { botId: string; owner: string }) {
 
 function BotWorkspaceContent({
   onToggleSidebar,
+  frame,
 }: {
   onToggleSidebar: () => void;
+  frame: BotFrame;
 }) {
   const bot = useBotsStore(selectedBotOf);
   const channel = useBotsStore(selectedChannelOf);
@@ -297,20 +291,25 @@ function BotWorkspaceContent({
   const threadId = useBotsStore((state) =>
     bot ? shownThreadOf(state, bot.id) : null,
   );
-  const threadTitle = useBotsStore((state) =>
-    bot
-      ? state.threadsByBot[bot.id]?.find((thread) => thread.id === threadId)
-          ?.title
-      : undefined,
-  );
+  // The main conversation is the bot itself; only another one is named.
+  const threadTitle = useBotsStore((state) => {
+    if (!bot) return undefined;
+    const shown = state.threadsByBot[bot.id]?.find(
+      (thread) => thread.id === threadId,
+    );
+    return shown?.main ? undefined : shown?.title;
+  });
   const thread =
     bot && threadId
       ? botThread(bot.id, threadId)
       : channel
         ? channelThread(channel.id)
         : "";
+  const privatePair = usePrivateChat(thread);
   const decisions = useThreadDecisions(thread);
-  const mcp = useMcpApprovals(bot && threadId ? bot.id : null, {
+  // A host's bot has its conversation here and nothing of the work area.
+  const onHost = bot !== null && isHostBot(bot.id);
+  const mcp = useMcpApprovals(bot && threadId && !onHost ? bot.id : null, {
     kind: "thread",
     id: threadId ?? "",
   });
@@ -328,22 +327,12 @@ function BotWorkspaceContent({
     return botScopeId ? [[botScopeId, null] as const] : [];
   }, [botScopeId, channelScopeId, channelMembersKey]);
   const workNeeds = useWorkAttention(scopes);
-  const needs = decisions.length + mcp.waiting.length + workNeeds;
+  const asks = useChatAsks(thread);
+  const needs = decisions.length + mcp.waiting.length + asks.length + workNeeds;
 
-  const scope = useRef<HTMLDivElement>(null);
-  const followRef = useRef<HTMLButtonElement>(null);
   const triggersOpener = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLButtonElement>(null);
-  const drawerHeading = useRef<HTMLHeadingElement>(null);
-  const closeFocus = useRef<string | false | null>(null);
-  const panelId = useId();
-  const width = useBotInspector((state) => state.workspaceWidth);
-  const preferred = useBotInspector((state) => state.preferredWidth);
-  const pinned = useBotInspector((state) => state.pinned);
-  const drawer = useBotInspector((state) => state.drawer);
-  const geometry = botInspectorGeometry(width, preferred);
   const available = Boolean(bot || channel);
-  const open = available && (geometry.docked ? pinned : drawer);
   const [settingsFor, setSettingsFor] = useState<string | null>(null);
   const [triggersFor, setTriggersFor] = useState<string | null>(null);
   const settingsBody = useRef<HTMLDivElement>(null);
@@ -360,7 +349,7 @@ function BotWorkspaceContent({
   });
 
   useEffect(() => {
-    if (!botId || settingsFor) return;
+    if (!botId || isHostBot(botId) || settingsFor) return;
     let active = true;
     void unwrap(commands.botsDefaultProject(botId)).then(
       (projectId) => {
@@ -374,10 +363,6 @@ function BotWorkspaceContent({
       active = false;
     };
   }, [botId, settingsFor]);
-  const [selection, setSelection] = useState<{
-    bot: string;
-    section: Section;
-  } | null>(null);
   const subject = bot
     ? `bot:${bot.id}`
     : channel
@@ -394,181 +379,47 @@ function BotWorkspaceContent({
     );
   }
 
-  const section =
-    bot && selection?.bot === bot.id ? selection.section : "activity";
-  const currentSection =
-    sections.find(({ id }) => id === section) ?? sections[0];
-
-  function chooseSection(value: Section, reveal = false) {
-    if (bot) setSelection({ bot: bot.id, section: value });
-    if (reveal && !open) useBotInspector.getState().toggle();
+  /** Narrow, the area lies over the conversation and has to give way to what it points at. */
+  function uncover() {
+    const width = document.querySelector("[data-workspace-frame]")?.clientWidth;
+    if (width !== undefined && width <= 936)
+      useWorkAreaStore.getState().setOpen(false);
   }
-
-  useLayoutEffect(() => {
-    const element = scope.current;
-    if (!element) return;
-    const measure = () =>
-      useBotInspector.getState().measure(element.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-      useBotInspector.getState().closeDrawer();
-    };
-  }, []);
 
   function focusToolApproval(id: string) {
-    const target = scope.current?.querySelector<HTMLElement>(
-      `[data-bot-tool-approval="${CSS.escape(id)}"]`,
-    );
-    if (target) {
-      target.focus({ preventScroll: true });
-      target.scrollIntoView({ block: "nearest" });
-    } else {
-      followRef.current?.focus();
-      toast.error(text.unavailableDecision);
-    }
+    uncover();
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(
+        `[data-bot-tool-approval="${CSS.escape(id)}"]`,
+      );
+      if (target) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "nearest" });
+      } else {
+        toast.error(text.unavailableDecision);
+      }
+    });
   }
 
-  const activity = (
-    <ActivityPanel
-      thread={thread}
-      decisions={decisions}
-      toolApprovals={mcp.waiting}
-      onReveal={() => {
-        if (!geometry.docked) {
-          closeFocus.current = false;
-          useBotInspector.getState().closeDrawer();
-        }
-      }}
-      onToolApproval={(id) => {
-        if (geometry.docked) focusToolApproval(id);
-        else {
-          closeFocus.current = id;
-          useBotInspector.getState().closeDrawer();
-        }
-      }}
-    />
-  );
-  const panel = (
-    <>
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <currentSection.Icon
-            aria-hidden="true"
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-          <h2
-            ref={geometry.docked ? undefined : drawerHeading}
-            tabIndex={geometry.docked ? undefined : -1}
-            className="truncate text-ui font-semibold outline-none"
-          >
-            {currentSection.label}
-          </h2>
-        </div>
-        <TooltipIconButton
-          label={text.close}
-          onClick={() => {
-            useBotInspector.getState().toggle();
-            if (geometry.docked) followRef.current?.focus();
-          }}
-        >
-          <XIcon />
-        </TooltipIconButton>
-      </div>
-      {bot ? (
-        <Tabs
-          key={bot.id}
-          value={section}
-          activationMode="manual"
-          onValueChange={(value) => {
-            const next = sections.find(({ id }) => id === value);
-            if (next) chooseSection(next.id);
-          }}
-          className="@container/bot-inspector min-h-0 flex-1 gap-0"
-        >
-          <TabsList
-            aria-label={text.sections}
-
-            className="w-full shrink-0 justify-between gap-0 px-2"
-          >
-            {sections.map(({ id, label, Icon }) => (
-              <TabsTrigger key={id} value={id} className="gap-1 px-1 text-meta">
-                <Icon
-                  aria-hidden="true"
-                  className="hidden size-3 @min-[342px]/bot-inspector:inline"
-                />
-                {label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-          <Suspense
-            fallback={
-              <p
-                role="status"
-                className="px-3 py-4 text-meta text-muted-foreground"
-              >
-                {text.loadingSection}
-              </p>
-            }
-          >
-            <TabsContent value="activity" className="min-h-0">
-              {activity}
-            </TabsContent>
-            <TabsContent value="files" className="min-h-0 overflow-y-auto">
-              <BotHome botId={bot.id} />
-            </TabsContent>
-            <TabsContent value="tools" className="min-h-0 overflow-y-auto">
-              <BotTools key={bot.id} botId={bot.id} />
-            </TabsContent>
-            <TabsContent
-              value="connections"
-              className="min-h-0 overflow-y-auto"
-            >
-              <BotConnections
-                botId={bot.id}
-                onTriggers={(button) => {
-                  triggersOpener.current = button;
-                  setSettingsFor(subject);
-                  setTriggersFor(subject);
-                }}
-              />
-            </TabsContent>
-          </Suspense>
-        </Tabs>
-      ) : (
-        <div className="min-h-0 flex-1">
-          <Suspense fallback={null}>{activity}</Suspense>
-        </div>
-      )}
-    </>
-  );
-
   return (
-    <div ref={scope} data-bot-workspace className="flex min-h-0 min-w-0 flex-1">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <>
+      <div data-workspace-center data-bot-workspace className={frame.center}>
         <TopStripContent slot="page">
           <BotTopBar
             bot={bot}
             channel={channel}
             threadTitle={threadTitle}
             projectContext={projectContext}
-            panelId={panelId}
-            open={open}
             needs={needs}
             onToggleSidebar={onToggleSidebar}
-            onToggleInspector={() => {
-              if (section !== "activity") chooseSection("activity", true);
-              else useBotInspector.getState().toggle();
-            }}
             onSettings={() => setSettingsFor(subject)}
-            followRef={followRef}
             menuRef={menuRef}
           />
         </TopStripContent>
         <div data-bot-chat-area className="relative min-h-0 min-w-0 flex-1">
-          {channel ? (
+          {privatePair ? (
+            <PrivateChat key={privatePair} pair={privatePair} />
+          ) : channel ? (
             <Suspense fallback={null}>
               <ChannelChat
                 key={channel.id}
@@ -594,60 +445,28 @@ function BotWorkspaceContent({
               />
             </Suspense>
           ) : (
-            <div className="absolute inset-0 flex items-center justify-center px-6 text-center text-ui text-muted-foreground">
-              {copy.bots.chat.pickBot}
-            </div>
+            <BotsOverview />
           )}
         </div>
       </div>
-      {geometry.docked && available && (
-        <BotInspectorDock
-          id={panelId}
-          label={bot ? text.sections : text.tab}
-          open={open}
-          width={geometry.width}
-          max={geometry.max}
-        >
-          {panel}
-        </BotInspectorDock>
+      {frame.area && available && !onHost && (
+        <BotWorkArea
+          bot={bot?.id ?? null}
+          closing={frame.closing}
+          activity={{
+            thread,
+            decisions,
+            toolApprovals: mcp.waiting,
+            onReveal: uncover,
+            onToolApproval: focusToolApproval,
+          }}
+          onTriggers={(button) => {
+            triggersOpener.current = button;
+            setSettingsFor(subject);
+            setTriggersFor(subject);
+          }}
+        />
       )}
-      <Sheet
-        open={!geometry.docked && open}
-        onOpenChange={(next) =>
-          !next && useBotInspector.getState().closeDrawer()
-        }
-      >
-        <SheetContent
-          id={geometry.docked ? undefined : panelId}
-          side="right"
-          data-bot-inspector="overlay"
-          aria-describedby={undefined}
-          className="gap-0 bg-sidebar p-0 text-sidebar-foreground data-[side=right]:w-[min(88vw,22rem)]"
-          showCloseButton={false}
-          onOpenAutoFocus={(event) => {
-            // Focusing the close icon would open its tooltip; Escape should dismiss
-            // the drawer on the first press.
-            event.preventDefault();
-            drawerHeading.current?.focus({ preventScroll: true });
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const target = closeFocus.current;
-            closeFocus.current = null;
-            if (typeof target === "string") focusToolApproval(target);
-            else if (
-              target !== false &&
-              !useNavigationStore.getState().drawerOpen
-            )
-              followRef.current?.focus();
-          }}
-        >
-          <SheetTitle className="sr-only">
-            {bot ? text.sections : text.tab}
-          </SheetTitle>
-          {panel}
-        </SheetContent>
-      </Sheet>
       <Dialog
         open={Boolean(subject && settingsFor === subject)}
         onOpenChange={(next) => {
@@ -715,6 +534,6 @@ function BotWorkspaceContent({
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

@@ -48,6 +48,10 @@ export const settingsPageCopy = {
       label: "Agents & Team",
       description: "Set up local coding agents, plan limits and Team behavior.",
     },
+    shapes: {
+      label: "Bot avatars",
+      description: "Try a look, and make shapes, moods and colors of your own.",
+    },
     bots: {
       label: "Bots & accounts",
       description: "Manage providers for the bots you chat with in Lynx.",

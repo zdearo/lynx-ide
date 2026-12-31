@@ -255,6 +255,7 @@ fn new_bot(name: &str, instructions: &str) -> NewBot {
         name: name.trim().into(),
         instructions: instructions.trim().into(),
         color: "sky".into(),
+        face: None,
         provider: "claude".into(),
         model: None,
         team: None,

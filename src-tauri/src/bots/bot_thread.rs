@@ -10,14 +10,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::bot_access::AccessState;
 use super::bot_conversation::{self, Author};
 use super::bot_folder::BotError;
 use super::conversation_key::ConversationKey;
+use crate::persistence::ChatActivity;
 use crate::private_file;
 use crate::unix_secs::UnixSecs;
 
 const THREADS_DIR: &str = "threads";
 const META_FILE: &str = "thread.json";
+const MAIN_FILE: &str = "main-thread";
 const MAX_TITLE: usize = 60;
 /// How much of a first message becomes the title.
 const TITLE_FROM_MESSAGE: usize = 40;
@@ -30,6 +33,9 @@ pub struct ThreadSummary {
     pub title: String,
     pub created_at: UnixSecs,
     pub updated_at: UnixSecs,
+    /// The bot's main conversation, the one picking the bot opens.
+    #[serde(default)]
+    pub main: bool,
 }
 
 /// A short, plain text preview across a bot's direct conversations.
@@ -41,6 +47,9 @@ pub struct BotMessagePreview {
     pub author: Author,
     pub text: String,
     pub at: UnixSecs,
+    /// The conversations with a request the person has not answered, so the bot says it needs them
+    /// before any of them is opened.
+    pub pending: Vec<String>,
 }
 
 /// Omit Lynx's presentation blocks before flattening the Markdown into a sidebar line.
@@ -93,8 +102,27 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
             Some((thread, message))
         })
         .max_by_key(|(_, message)| message.at)?;
-    let plain = preview_text(&message.text, message.author);
-    let mut chars = if plain.is_empty() && message.image.is_some() {
+    Some(preview(
+        bot,
+        thread,
+        message.author,
+        &message.text,
+        message.at,
+        message.image.is_some(),
+    ))
+}
+
+/// One sidebar line out of a message.
+fn preview(
+    bot: String,
+    thread: String,
+    author: Author,
+    text: &str,
+    at: UnixSecs,
+    image: bool,
+) -> BotMessagePreview {
+    let plain = preview_text(text, author);
+    let mut chars = if plain.is_empty() && image {
         "Image attachment"
     } else {
         &plain
@@ -104,13 +132,101 @@ pub(super) fn latest_message(bot_dir: &Path, bot: String) -> Option<BotMessagePr
     if chars.next().is_some() {
         text.push('…');
     }
-    Some(BotMessagePreview {
+    BotMessagePreview {
         bot,
         thread,
-        author: message.author,
+        author,
         text,
-        at: message.at,
-    })
+        at,
+        pending: Vec::new(),
+    }
+}
+
+/// The keys of the bot's threads that hold an unanswered request.
+pub(super) fn pending_threads(bot_dir: &Path, bot: &str) -> Vec<String> {
+    ids(bot_dir)
+        .into_iter()
+        .filter(|thread| {
+            let Ok(dir) = dir(bot_dir, thread) else {
+                return false;
+            };
+            // The pending requests come with any page, even a page of one.
+            bot_conversation::page(&dir, None, 1).is_ok_and(|page| {
+                page.messages
+                    .iter()
+                    .chain(&page.pending_requests)
+                    .any(|message| {
+                        message
+                            .request
+                            .as_ref()
+                            .is_some_and(|request| request.state == AccessState::Pending)
+                    })
+            })
+        })
+        .map(|thread| key_of(bot, &thread))
+        .collect()
+}
+
+/// The bot's threads as the chat core sees them: its history says when each was last active, and
+/// names one that has no title yet.
+pub fn with_chat_activity(
+    mut threads: Vec<ThreadSummary>,
+    bot: &str,
+    chats: &[ChatActivity],
+) -> Vec<ThreadSummary> {
+    for thread in &mut threads {
+        let key = key_of(bot, &thread.id);
+        let Some(chat) = chats.iter().find(|chat| chat.id == key) else {
+            continue;
+        };
+        if thread.title.is_empty() {
+            thread.title = chat.title.chars().take(MAX_TITLE).collect();
+        }
+        thread.updated_at = thread.updated_at.max(secs(chat.at));
+    }
+    threads.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then(b.created_at.cmp(&a.created_at))
+    });
+    threads
+}
+
+/// The preview of the latest thing said in the chat core, if it is newer than `saved`.
+pub fn latest_preview(
+    saved: Option<BotMessagePreview>,
+    bot: &str,
+    chats: &[ChatActivity],
+) -> Option<BotMessagePreview> {
+    let latest = chats
+        .iter()
+        .filter(|chat| chat.last.is_some())
+        .max_by_key(|chat| chat.at);
+    let said = latest.and_then(|chat| {
+        let (kind, text) = chat.last.as_ref()?;
+        let author = match kind.as_str() {
+            "user" => Author::User,
+            "error" => Author::Error,
+            _ => Author::Bot,
+        };
+        let thread = chat.id.rsplit(':').next()?.to_owned();
+        Some(preview(
+            bot.to_owned(),
+            thread,
+            author,
+            text,
+            secs(chat.at),
+            text.is_empty(),
+        ))
+    });
+    match (said, saved) {
+        (Some(said), Some(saved)) if saved.at > said.at => Some(saved),
+        (said, saved) => said.or(saved),
+    }
+}
+
+fn secs(millis: i64) -> UnixSecs {
+    UnixSecs::new(u32::try_from(millis / 1000).unwrap_or_default())
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -121,6 +237,38 @@ struct Meta {
 }
 
 /// The key a thread's events and conversation go by on the screen.
+/// Marks the main thread among `threads`, listed the most recently active first. A bot with none yet,
+/// or whose main one is gone, takes the latest that the person started.
+pub fn mark_main(bot_dir: &Path, threads: &mut [ThreadSummary]) {
+    let path = bot_dir.join(MAIN_FILE);
+    let kept = fs::read_to_string(&path).unwrap_or_default();
+    let found = threads
+        .iter()
+        .position(|thread| thread.id == kept.trim())
+        .or_else(|| {
+            threads
+                .iter()
+                .position(|thread| !thread.id.starts_with("auto-"))
+        });
+    let Some(thread) = found.map(|at| &mut threads[at]) else {
+        return;
+    };
+    thread.main = true;
+    if thread.id != kept.trim()
+        && let Err(error) = private_file::write(&path, thread.id.as_bytes())
+    {
+        log::error!("could not keep a bot's main thread: {error}");
+    }
+}
+
+/// The bot's main thread, made when it has none.
+pub fn main_of(bot_dir: &Path) -> Result<String, BotError> {
+    let mut threads = list(bot_dir)?;
+    mark_main(bot_dir, &mut threads);
+    let at = threads.iter().position(|thread| thread.main).unwrap_or(0);
+    Ok(threads.swap_remove(at).id)
+}
+
 pub fn key_of(bot: &str, thread: &str) -> String {
     ConversationKey::Thread {
         bot: bot.to_owned(),
@@ -194,7 +342,23 @@ fn create_with_id(bot_dir: &Path, id: String, title: &str) -> Result<ThreadSumma
         title: title.to_owned(),
         created_at: now,
         updated_at: now,
+        main: false,
     })
+}
+
+/// The folder of a conversation that arrived from another machine, if it has none yet.
+pub fn adopt(bot_dir: &Path, thread: &str, title: &str) -> Result<(), BotError> {
+    if !valid_id(thread) {
+        return Err(BotError::UnknownThread);
+    }
+    if dir(bot_dir, thread).is_err() {
+        create_with_id(
+            bot_dir,
+            thread.to_owned(),
+            &title.chars().take(MAX_TITLE).collect::<String>(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Gives a thread a title. A blank one makes it untitled again.
@@ -291,6 +455,7 @@ fn summary(id: &str, dir: &Path) -> Option<ThreadSummary> {
         title: meta.title,
         created_at: meta.created_at,
         updated_at: updated,
+        main: false,
     })
 }
 
@@ -335,6 +500,27 @@ mod tests {
             preview_text("````md\n```lynx-ui\nExample\n```\n````", Author::Bot),
             "````md ```lynx-ui Example ``` ````"
         );
+    }
+
+    #[test]
+    fn the_chat_names_orders_and_previews_the_threads_it_holds() {
+        let dir = bot();
+        let old = create(dir.path()).expect("old");
+        let new = create(dir.path()).expect("new");
+        let chats = [ChatActivity {
+            id: key_of("ada", &old.id),
+            title: "Fix the tests".to_owned(),
+            at: (i64::from(new.updated_at.get()) + 60) * 1000,
+            last: Some(("assistant".to_owned(), "Done.".to_owned())),
+        }];
+
+        let listed = with_chat_activity(list(dir.path()).expect("list"), "ada", &chats);
+
+        assert_eq!(listed[0].id, old.id);
+        assert_eq!(listed[0].title, "Fix the tests");
+        let preview = latest_preview(None, "ada", &chats).expect("preview");
+        assert_eq!((preview.thread, preview.text.as_str()), (old.id, "Done."));
+        assert_eq!(preview.author, Author::Bot);
     }
 
     #[test]
@@ -436,5 +622,77 @@ mod tests {
             );
             assert!(delete(dir.path(), bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_thread_with_an_unanswered_request_is_listed_before_it_is_opened() {
+        let folder = tempfile::tempdir().expect("folder");
+        let asked = create(folder.path()).expect("thread").id;
+        create(folder.path()).expect("quiet thread");
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "project", "items": [], "state": "pending",
+        }))
+        .expect("request");
+        bot_conversation::append(
+            &dir(folder.path(), &asked).expect("dir"),
+            &[bot_conversation::ChatMessage::new(Author::Bot, "May I?").requesting(request)],
+        )
+        .expect("append");
+
+        assert_eq!(
+            pending_threads(folder.path(), "ada"),
+            [key_of("ada", &asked)]
+        );
+    }
+
+    #[test]
+    fn the_main_thread_stays_when_another_is_more_recent() {
+        let bot = tempfile::tempdir().expect("bot");
+        let thread = |id: &str| ThreadSummary {
+            id: id.to_owned(),
+            title: String::new(),
+            created_at: secs(1),
+            updated_at: secs(1),
+            main: false,
+        };
+        let main = |ids: &[&str]| {
+            let mut threads: Vec<_> = ids.iter().map(|id| thread(id)).collect();
+            mark_main(bot.path(), &mut threads);
+            threads.into_iter().find(|one| one.main).map(|one| one.id)
+        };
+        assert_eq!(main(&["auto-x", "b", "a"]).as_deref(), Some("b"));
+        assert_eq!(main(&["a", "b"]).as_deref(), Some("b"));
+        // Deleted, so the latest takes its place.
+        assert_eq!(main(&["a"]).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_conversation_is_never_recalled_in_another_one() {
+        // Only topics are recalled: the messages of other chats never reach this one.
+        let dir = tempfile::tempdir().expect("dir");
+        crate::bots::bot_topics::append(
+            dir.path(),
+            "aniversario",
+            None,
+            None,
+            "Meu aniversário é em março",
+            "2026-10-27",
+        )
+        .expect("topic");
+        let old = create(dir.path()).expect("old");
+        bot_conversation::append(
+            &super::dir(dir.path(), &old.id).expect("dir"),
+            &[crate::bots::bot_conversation::ChatMessage::new(
+                Author::User,
+                "Meu aniversário é em junho",
+            )],
+        )
+        .expect("write");
+
+        let found = crate::bots::bot_recall::recall(dir.path(), "Quando é meu aniversário mesmo?")
+            .expect("recalled");
+
+        assert!(!found.contains("junho"), "{found}");
+        assert!(found.contains("março"), "{found}");
     }
 }

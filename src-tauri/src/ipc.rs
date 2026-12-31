@@ -10,8 +10,8 @@ use crate::bots::bot_tab_commands as bot_tab;
 use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
-    BotCommandsChanged, BotConnectionsChanged, BotReplyDelta, ChannelStatus, ChatGptAuthChanged,
-    ChatMessageAdded,
+    BotCommandsChanged, BotConnectionsChanged, BotPrivateChanged, BotReplyDelta,
+    ChatGptAuthChanged, ChatMessageAdded, RemoteChatReset,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
 use crate::browser::page_share_commands as page_share;
@@ -51,15 +51,18 @@ use crate::windows::window_commands as windows;
 use crate::workspace::workspace_commands as workspace;
 use crate::workspace::workspace_events::WorktreeCreated;
 
-use crate::chat::chat_commands::{self as chat, ChatReport, ChatSessionEvent};
+use crate::chat::chat_commands::{self as chat, ChatQueueEvent, ChatSessionEvent};
+use crate::chat::triggered_chat::ChatStarted;
 use crate::chat::worker_runs::ChatWorkerStarted;
 
 pub fn builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .commands(collect_commands![
             app_info::app_info,
+            chat::chat_history,
             chat::chat_list,
             chat::chat_send,
+            chat::chat_unqueue,
             chat::chat_models,
             chat::chat_answer,
             chat::chat_reply,
@@ -67,6 +70,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             chat::chat_clipboard_image,
             chat::chat_cancel,
             chat::chat_worker_stop,
+            chat::chat_archive,
             chat::chat_close,
             remote::remote_hosts,
             remote::remote_host_save,
@@ -106,6 +110,11 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_list,
             bots::bots_models,
             bots::bots_message_previews,
+            bots::bots_open_chat,
+            bots::bots_create_on_host,
+            bots::bots_sync_hosts,
+            crate::bots::bot_move_commands::bots_move,
+            crate::bots::bot_move_commands::bots_move_state,
             bots::bots_create,
             bots::bots_get,
             bots::bots_conversation,
@@ -113,9 +122,14 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_activity,
             crate::bots::bot_connections::bots_connections,
             crate::bots::bot_triggers::bots_triggers,
+            crate::bots::bot_triggers::bots_held_triggers,
             bots::bots_chat,
             bots::bots_update_instructions,
             bots::bots_update_profile,
+            bots::avatar_list,
+            bots::avatar_save,
+            bots::avatar_delete,
+            bots::avatar_draft,
             bots::bots_delete,
             bots::bots_delete_impact,
             bots::bots_grants,
@@ -129,8 +143,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_set_default_project,
             bots::bots_approval_mode,
             bots::bots_set_approval_mode,
-            bots::bots_workspace,
-            bots::bots_set_workspace,
             bots::bots_jev_status,
             bots::bots_jev_save_key,
             bots::bots_jev_clear_key,
@@ -166,7 +178,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_queue_cancel,
             bots::bots_retry,
             bots::bots_queue_run,
-            bots::channels_stop,
             bots::bots_skills,
             bots::bots_skills_inventory,
             bots::bots_skill_preview,
@@ -189,8 +200,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::channels_delete,
             bots::channels_list,
             bots::channels_create,
-            bots::channels_conversation,
-            bots::channels_chat,
+            bots::channels_open_chat,
+            bots::bots_private_stopped,
             browser::browser_open,
             browser::browser_navigate,
             browser::browser_back,
@@ -391,8 +402,9 @@ pub fn builder() -> Builder<tauri::Wry> {
         ])
         .events(collect_events![
             ChatSessionEvent,
-            ChatReport,
+            ChatQueueEvent,
             ChatWorkerStarted,
+            ChatStarted,
             TerminalCreated,
             TerminalClosed,
             TerminalExit,
@@ -421,9 +433,10 @@ pub fn builder() -> Builder<tauri::Wry> {
             BotTurnsChanged,
             BotActivityChanged,
             BotCommandsChanged,
+            RemoteChatReset,
             BotConnectionsChanged,
-            ChannelStatus,
             ChatMessageAdded,
+            BotPrivateChanged,
             McpApprovalsChanged,
             TeamChanged,
             WindowSnapshot,

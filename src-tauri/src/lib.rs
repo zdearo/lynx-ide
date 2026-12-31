@@ -33,6 +33,7 @@ mod workspace;
 use lynx_pty_daemon::server::daemon_dir;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tauri::{Manager, RunEvent};
 
@@ -106,6 +107,9 @@ pub fn run() {
                     .or_else(|| std::env::home_dir().map(lynx_home))?;
                 Some(home.join("bots"))
             })
+        })
+        .or_else(|| {
+            config::config_cli::run_if_requested(&arguments, || std::env::home_dir().map(lynx_home))
         })
         .or_else(|| terminal::daemon_host::run_if_requested(&arguments))
         .or_else(|| {
@@ -202,11 +206,44 @@ pub fn run() {
             app.manage(updates);
 
             app.manage(Arc::new(chat::worker_runs::WorkerRuns::default()));
+            app.manage(Arc::new(chat::chat_queue::ChatQueue::default()));
             let chat_events = app.handle().clone();
             app.manage(Arc::new(chat::chat_sessions::ChatSessions::new(
                 lynx_home(app.path().home_dir()?),
-                move |session, event| chat::chat_commands::relay(&chat_events, session, event),
+                move |session, event| {
+                    let ended = matches!(event, lynx_core::chat::ChatEvent::TurnEnded { .. });
+                    chat::chat_commands::relay(&chat_events, session, event);
+                    // A finished turn of a bot may leave something to remember.
+                    if ended
+                        && let Ok(bots::conversation_key::SessionKey::Thread { bot, thread }) =
+                            session.parse()
+                    {
+                        let chat = chat_events.state::<Arc<bots::bot_chat::BotChat>>();
+                        bots::bot_chat::BotChat::after_turn(Arc::clone(&chat), bot, thread);
+                    }
+                },
             )));
+
+            // The chat core runs the direct conversations of Claude bots.
+            let bots = app.handle().clone();
+            app.state::<Arc<chat::chat_sessions::ChatSessions>>()
+                .register_profiles(move |session| {
+                    let key = session.parse::<bots::conversation_key::SessionKey>().ok()?;
+                    if !bots.state::<Arc<bots::bot_chat::BotChat>>().in_core(&key) {
+                        return Some(Err("this bot conversation is not run here".to_owned()));
+                    }
+                    let cli = bots.state::<Arc<bots::claude_cli::ClaudeCli>>();
+                    Some(cli.launch(&key).map_err(|error| error.to_string()))
+                });
+            let idle = app.handle().clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(60));
+                    // A quiet conversation gives back its process; the next message resumes it.
+                    idle.state::<Arc<chat::chat_sessions::ChatSessions>>()
+                        .end_idle(Duration::from_secs(30 * 60));
+                }
+            });
 
             // The ChatGPT sign-in keeps its credentials beside the config, never inside it.
             let chatgpt_login = Arc::new(bots::chatgpt_login::ChatGptLogin::new(
@@ -228,11 +265,14 @@ pub fn run() {
             let bots_dir = lynx_home(app.path().home_dir()?).join("bots");
             let bots_root = Arc::new(bots::bot_folder::BotsRoot(bots_dir.clone()));
             app.manage(Arc::clone(&bots_root));
+            app.manage(Arc::new(bots::host_bots::HostBots::new(
+                bots_dir.with_file_name("remote-bots.json"),
+            )));
             let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
                 bots_dir.with_file_name("bot-connections.json"),
             ));
             let bot_catalog = Arc::new(bots::bot_catalog::BotCatalog::new(bots_dir.clone()));
-            bot_connections.set_catalog(Arc::clone(&bot_catalog));
+            bot_connections.set_catalog(bot_catalog.clone());
             let changed_connections = app.handle().clone();
             bot_connections.on_changed(Arc::new(move |bot| {
                 let _ = bots::bots_events::BotConnectionsChanged {
@@ -244,6 +284,7 @@ pub fn run() {
                 bots_dir.clone(),
                 Arc::clone(&bot_connections),
             ));
+            bot_triggers.set_skills(Arc::new(bots::bot_triggers::FolderSkills));
             app.manage(Arc::clone(&bot_triggers));
             app.manage(bot_connections);
             let claude_cli = Arc::new(bots::claude_cli::ClaudeCli::new(
@@ -278,8 +319,12 @@ pub fn run() {
                 bots_dir.join("jev.key"),
                 Arc::new(move || decider_config.config().bots.decider.enabled),
             )));
-            channel_chat.attach_activity(bots::bot_turn_ipc::activity_notify(app.handle()));
             app.manage(channel_chat);
+            app.manage(Arc::new(bots::channel_turns::ChannelRuns::default()));
+            app.manage(Arc::new(bots::bot_private::PrivateMessages::new(
+                bots_dir.clone(),
+                lynx_home(app.path().home_dir()?).join("channels"),
+            )));
 
             // AppDatabase::open creates the folder the file sits in.
             let database_file = app_database_file(app.path().app_data_dir()?);
@@ -304,7 +349,7 @@ pub fn run() {
 
             let browser_home = lynx_home(app.path().home_dir()?);
             app.manage(Arc::new(chat::chat_history::ChatHistory::new(
-                AppDatabase::open(&database_file)?,
+                persistence::Database::open(&database_file)?,
             )));
             let browser_database = Arc::new(AppDatabase::open(&database_file)?);
             let browser_service = Arc::new(
@@ -344,6 +389,8 @@ pub fn run() {
             let registered: Arc<dyn bots::bot_access::RegisteredRepos> = Arc::new(
                 workspace::registered_repos::RegisteredWorkspaces(app.handle().clone()),
             );
+            app.state::<Arc<bots::bot_chat::BotChat>>()
+                .open_all_projects(Arc::clone(&registered));
             app.manage(Arc::clone(&registered));
             // Decides a bot's calls to its protected MCP servers. The hub answers it and the bridge registers each turn.
             let mcp_gate = Arc::new(bots::mcp_gate::McpGate::default());
@@ -378,7 +425,7 @@ pub fn run() {
             let bot_exists =
                 move |bot_id: &str| bots::bot_folder::folder_of(&team_bots, bot_id).is_ok();
             let team = Arc::new(team::team_service::TeamService::new(
-                team_database,
+                team_database.shared(),
                 Box::new(bot_exists.clone()),
             ));
             app.manage(Arc::clone(&team));
@@ -415,6 +462,66 @@ pub fn run() {
             let bot_chat = Arc::clone(&*app.state::<Arc<bots::bot_chat::BotChat>>());
             bot_chat.attach_announce(Arc::clone(&announce));
             bot_chat.attach_reports(Arc::clone(&reports));
+            {
+                let core = app.handle().clone();
+                bot_chat.attach_core(Box::new(move |session, note| {
+                    use bots::conversation_key::SessionKey;
+                    let chat = core.state::<Arc<bots::bot_chat::BotChat>>();
+                    let (bot, thread) = match session {
+                        SessionKey::Thread { bot, thread } => (bot, thread.clone()),
+                        SessionKey::Channel { bot, id } => {
+                            if bots::channel_turns::report(&core, bot, id, note)? {
+                                return Ok(());
+                            }
+                            // Out of that channel: the bot reads it in its own conversation.
+                            let thread = chat.thread_for(session).map_err(|e| e.to_string())?;
+                            (bot, thread)
+                        }
+                    };
+                    let thread = thread.as_str();
+                    let history = core.state::<Arc<chat::chat_history::ChatHistory>>();
+                    // Before the note makes a row, which would leave the thread's past behind.
+                    chat.import_thread(history.database(), bot, thread)
+                        .map_err(|error| error.to_string())?;
+                    let session = bots::bot_thread::key_of(bot, thread);
+                    // A bot is autonomous: its turns and its workers ask for nothing.
+                    chat::chat_commands::submit_report(
+                        &core,
+                        &session,
+                        note,
+                        lynx_core::chat::ChatMode::All,
+                    )
+                    .map_err(|error| error.to_string())
+                }));
+            }
+            {
+                let queue = Arc::clone(&*app.state::<Arc<chat::chat_queue::ChatQueue>>());
+                bot_chat.attach_core_busy(Box::new(move |prefix| queue.answering(prefix)));
+            }
+            {
+                let core = app.handle().clone();
+                bot_chat.attach_core_said(Box::new(move |conversation| {
+                    let history = core.state::<Arc<chat::chat_history::ChatHistory>>();
+                    history.database().chat_said(conversation).ok()
+                }));
+            }
+            {
+                let core = app.handle().clone();
+                bot_chat.attach_core_images(Box::new(move |session, name, image| {
+                    chat::chat_commands::relay(
+                        &core,
+                        session,
+                        lynx_core::chat::ChatEvent::Tool(lynx_core::chat::ToolActivity {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            title: Some(name),
+                            kind: Some("image".to_owned()),
+                            status: Some("completed".to_owned()),
+                            images: vec![image],
+                            ..Default::default()
+                        }),
+                    );
+                }));
+            }
             let bot_chat_for_commands = Arc::clone(&bot_chat);
             let bot_processes = Arc::new(bots::bot_processes::BotProcesses::new(
                 Arc::new(bots::app_command_host::AppCommandHost::new(
@@ -422,6 +529,8 @@ pub fn run() {
                 )),
                 lynx_home(app.path().home_dir()?).join("bots"),
             ));
+            let free = Arc::clone(&bot_chat_for_commands);
+            bot_processes.attach_unrestricted(Box::new(move |session| free.in_core(session)));
             app.manage(Arc::clone(&bot_processes));
             let changed_commands = app.handle().clone();
             use tauri_specta::Event;
@@ -446,6 +555,7 @@ pub fn run() {
                 Arc::clone(&bot_catalog),
                 Arc::clone(&registered),
             ));
+            trigger_runtime.attach_starter(chat::triggered_chat::starter(app.handle()));
             let bot_tools = Arc::new(
                 bots::bot_tools::BotTools::new(
                     bot_chat,
@@ -454,7 +564,11 @@ pub fn run() {
                     bot_processes,
                     bots_dir.clone(),
                 )
-                .with_catalog(bot_catalog),
+                .with_catalog(bot_catalog)
+                .with_private(bots::bot_private::Private {
+                    messages: Arc::clone(&app.state::<Arc<bots::bot_private::PrivateMessages>>()),
+                    host: Arc::new(bots::bot_private_app::AppPrivate(app.handle().clone())),
+                }),
             );
             app.manage(Arc::clone(&bot_tools));
             let chat_sessions = Arc::clone(&app.state::<Arc<chat::chat_sessions::ChatSessions>>());
@@ -469,7 +583,7 @@ pub fn run() {
                     let _ = team::team_events::TeamChanged {}.emit(&team_screen);
                 }),
             ));
-            chat_sessions.connect(Arc::clone(&chat_tools));
+            chat_sessions.connect(chat_tools.clone());
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(
                     Arc::new(browser::AgentToolBridge::new(
@@ -488,7 +602,12 @@ pub fn run() {
                 )))
                 .with_bots(bot_tools)
                 .with_triggers(trigger_runtime.clone())
-                .with_joins(move |session| chat_tools.join_team(&chat_sessions, session)),
+                .with_joins(move |session| {
+                    // A bot is in its teams as a bot, never adopted as an agent.
+                    if bots::bot_bridge::bot_of_session(session).is_none() {
+                        chat_tools.join_team(&chat_sessions, session);
+                    }
+                }),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());

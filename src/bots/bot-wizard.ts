@@ -1,13 +1,15 @@
-import type { NewBot } from "@/bindings";
+import type { BotFace, NewBot } from "@/bindings";
 import {
   REACHABLE_PROVIDERS,
   type BotColor,
   type BotProvider,
 } from "@/bots/bot-colors";
+import { derivedShape, EMPTY_FACE } from "@/bots/bot-face";
 
 /** The steps of the wizard, in the order it shows them. The last one only reviews. */
 export const WIZARD_STEPS = [
   "name",
+  "look",
   "engine",
   "instructions",
   "review",
@@ -19,6 +21,8 @@ export type WizardStep = (typeof WIZARD_STEPS)[number];
 export interface WizardDraft {
   name: string;
   color: BotColor;
+  /** What the person picked for the avatar; the rest is derived. */
+  face: BotFace;
   provider: BotProvider;
   model: string;
   instructions: string;
@@ -29,6 +33,7 @@ export interface WizardDraft {
 export const EMPTY_DRAFT: WizardDraft = {
   name: "",
   color: "rose",
+  face: EMPTY_FACE,
   provider: "claude",
   model: "",
   instructions: "",
@@ -53,6 +58,8 @@ function nameIsValid(name: string): boolean {
 /** Whether what the wizard holds for `step` is enough to go on. */
 export function canAdvance(step: WizardStep, draft: WizardDraft): boolean {
   switch (step) {
+    case "look":
+      return true;
     case "name":
       return nameIsValid(draft.name) && draft.team.trim().length <= MAX_TEAM;
     case "engine":
@@ -78,6 +85,11 @@ export function toNewBot(draft: WizardDraft): NewBot {
   return {
     name: draft.name.trim(),
     color: draft.color,
+    // The id is not known yet, so the shape on screen is the one that is saved.
+    face: {
+      ...draft.face,
+      shape: draft.face.shape ?? derivedShape(draft.name.trim()),
+    },
     provider: draft.provider,
     model: draft.model.trim() || null,
     instructions: draft.instructions.trim(),

@@ -52,6 +52,21 @@ pub enum ChatEvent {
         id: u32,
         questions: Vec<Question>,
     },
+    /// In a room with several bots: what follows is this one's.
+    Speaker {
+        bot: String,
+    },
+    /// A private message between two bots, without its words: `bot` is the one whose conversation
+    /// this is, `peer` the other one, `sent` whether `bot` wrote it.
+    Private {
+        bot: String,
+        peer: String,
+        sent: bool,
+    },
+    /// Something went wrong that does not end the turn, as one member of a room failing.
+    Error {
+        text: String,
+    },
     /// The agent began a turn nobody asked for, as when a background task it left ends.
     TurnStarted,
     /// What the agent has running in the background now, by description; empty when nothing.

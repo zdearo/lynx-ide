@@ -1,0 +1,120 @@
+---
+title: Talk to a bot
+description: An assistant with its own identity and memory that talks with you and delegates code to agents.
+order: 0
+icon: bot
+---
+
+# Talk to a bot
+
+A bot is an assistant you keep over time: it has a name, instructions, memory, skills, MCP servers, connections and triggers, and it does not belong to a worktree. To change code, it delegates to agents (workers).
+
+## Create
+
+Bots and channels live in the **Bots** view of the side bar, with search, the last message and each one's state. The number on its button counts what waits for you in bots and channels. With no bot or channel picked, the centre lists what waits for you and what the bots are doing; click to open the conversation.
+
+To keep a bot or channel at hand in **Home**, use the **⋯** or right click in the Bots view and choose **Pin to Home**. Pins (up to 6) show as squares above the projects, with their state (working or waiting for you), and open the chat without leaving Home. The **+** square pins another; right click a square to unpin it. With nothing pinned, Home shows none of this.
+
+Use the **+** by **Bots**, then pick a name, an engine (your installed Claude Code or your ChatGPT account), a model and instructions.
+
+## Appearance and states
+
+Each bot has a shape, a mood, a colour and dark or light eyes. Pick them in the **Appearance** step when you create it, or later under **Appearance** in the bot's settings. The large preview follows the pointer, shows any state (idle, thinking, working, waiting, needs you, done, failed, asleep) and how the bot looks in the list and pinned. With nothing picked, Lynx derives the shape from the bot and keeps its colour.
+
+- **Shapes:** the classic ones (circle, pebble, capsule...), Lynx's own (lynx, terminal, commit, bug...) and yours.
+- **Moods:** neutral, happy, sleepy, surprised, suspicious, curious, proud, grumpy and yours. A mood holds under the states.
+- **Colors:** the 12 colours and the ones you save. A colour with no contrast against the background gets a rim.
+
+The avatar shows what is going on:
+
+| Situation                | Avatar                                |
+| ------------------------ | ------------------------------------- |
+| Needs you                | Faces you, stretches, hops and shakes |
+| Using a tool             | Bent over the work                    |
+| Thinking                 | Head tilted, eyes up                  |
+| Waiting for a worker     | Leaning, eyes narrowed                |
+| Failed                   | Tipped, eyes half closed              |
+| Answer you have not seen | Celebrates once, then happy eyes      |
+| Ready                    | Still                                 |
+| Quiet for 12 hours       | Eyes closed                           |
+
+It blinks when it picks a message up and when it is done. Only an avatar that is visible and has something going on moves; with the system's reduced motion on, it holds still.
+
+### Your own shapes, moods and colours
+
+**Settings > Bot avatars** is the studio. **Create a custom shape**, in the bot's Appearance, opens that page.
+
+- **Shape:** describe it ("a rocket") and an installed agent (Claude Code, Codex or OpenCode) draws it, on its own plan; or **Duplicate** any shape. In the editor, drag the eyes (or use the arrow keys), set their position, spacing and size, change the body's width and height and mirror it. A change that would break the limits is not applied.
+- **Mood:** **New mood**, **Duplicate** or a description. Start from a preset and set each eye, the eyes' shape, the gaze, tilt, turn, height and squash.
+- **Colour:** **New color**, from the picker or a `#rrggbb` code, saved with a name.
+
+**Save** keeps it and **Discard** drops it. What you make belongs to this computer and any bot can wear it. A bot carries the definition of what it wears, so it holds on a host bot and after a move. Deleting one puts the bots of this computer that wore it back to the default.
+
+An outside AI agent can edit the three libraries from any terminal, even with Lynx closed:
+
+```sh
+lynx-ide config list
+lynx-ide config avatar-shapes save shape.json   # or - to read stdin; --replace writes over the same id
+lynx-ide config avatar-moods list
+lynx-ide config avatar-colors delete lime
+```
+
+`config list` describes each area's format and gives an example. Each entry is one file in `avatar-shapes/`, `avatar-moods/` or `avatar-colors/` of the Lynx folder (`~/.lynx`, or `LYNX_HOME`); an invalid file is ignored.
+
+The avatar engine and the drawing prompt come from [Open Bot Avatar](https://github.com/DominikScholz/open-bot-avatar) (MIT).
+
+## Talk
+
+Clicking a bot opens its **main conversation**, where it left off. On the right, the work area has **Work**, **Files**, **Connections** and **Browser**; instructions, memory and access are in the bot settings (the gear at the top).
+
+With Claude, the conversation uses the same screen as the [chat](../agents/chat.md): what the bot does shows as plain sentences, workers as cards and permission requests in the conversation itself. While it answers, what you send waits in a queue.
+
+- The state shows in the Bots view list and on the pins: working, waiting for you, waiting for a worker, ready or failed. It also counts a thread you have not opened yet.
+- Other conversations are optional and live inside the bot, under the **Conversations** button at the top. The most recent one you already had becomes the main one. A conversation that waits for you marks the bot and shows in the **Inbox**.
+- The bot delegates without asking which agent or model to use (the last one used in the project, or whatever you ask for) and checks the report, asking for fixes at most twice. The worker shows in its block in the conversation and in the project's sidebar, under the bot's name; you can open it, talk to it and stop it. Once done it leaves the sidebar and opens from its card.
+- **Try again** repeats the last message when it got no answer; **Stop and send** interrupts and sends the new one.
+
+On first opening, each older thread is copied into the new history, and the original files stay as they are. What was queued stays queued and goes with your next message; an answer that was being written shows as interrupted and does not run again by itself.
+
+ChatGPT bots and triggers keep the previous screen and engine.
+
+## A bot on an SSH host
+
+With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the Claude Code installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**.
+
+A bot on a host has several conversations (the **Conversations** button, as on a local bot), automatic memory (following this computer's setting) and editable settings: name, description, instructions, model, team and memory. It always uses the host's Claude. The list shows the last message of each one.
+
+Bots created from another computer show up once this one connects to the same host.
+
+**Workers on the host.** Ask for a change and the bot delegates it to a Claude Code worker on that machine, in a separate worktree or in the project's checkout, and answers when the report arrives, even with Lynx closed. The projects are the ones you registered on that host (the app sends them with each message), and **Settings, Orchestration** on this computer must be on. The worker runs without asking for confirmation; a question from it is answered automatically with "nobody can answer". The screen does not show a host's workers yet: the conversation only says which ones run in the background. Ask the bot to follow one; **Stop** stops the conversation's workers, and so does deleting the conversation or the bot. New worktrees live in `~/.lynx-server/bots/worktrees`.
+
+For now a bot on a host has no Codex or OpenCode workers, background commands (`bot_start_command`), access requests, channels, Work, Files, Connections, Browser, image sending by the bot, skills, MCP servers or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+
+### Moving a bot
+
+In a Claude bot's settings, **Where it lives** moves it between this computer and a host, or between hosts. The bot has to be stopped, out of channels and with its triggers off. Its folder, memory and conversations travel; the source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: MCP servers and their secrets (set them up again), project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
+
+## Channels
+
+A channel is a conversation between you and a few bots. Whoever you mention with `@` answers; with no mention, Lynx chooses. Each answer shows the bot's name and avatar, and a bot can hand the turn on by mentioning another. **Stop** ends the whole queue. Older history is copied on first opening, and the original files stay as they are. Channels do not take images.
+
+## Messages between bots
+
+The bots on this computer can call on each other and talk privately, one pair at a time, on Claude or ChatGPT. The sender does not wait: it goes on, and the answer comes back to the same conversation (or channel) later.
+
+Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
+
+After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files, and bots on an SSH host do not take part yet.
+
+## Memory
+
+The bot writes what matters to `MEMORY.md` and topics in its folder, and uses it in every thread. Every few answers Lynx also notes new facts (turn this off in **Settings → Bots**).
+
+## Not available in this conversation
+
+Editing and resending a message, branching from it and searching inside the conversation.
+
+## See also
+
+- [Permissions](./permissions.md)
+- [Projects](./projects.md)

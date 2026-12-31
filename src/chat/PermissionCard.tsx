@@ -3,20 +3,44 @@ import { Button } from "@/components/ui/button";
 import type { InboxPermission } from "@/inbox/inbox-items";
 import { copy } from "@/ui-copy";
 
+import { permissionPhrase, toolParts } from "./activity-phrase";
 import { useChatStore } from "./chat-store";
 
 export function PermissionCard({
   chat,
   item,
+  plain = false,
 }: {
   chat: string;
   item: InboxPermission;
+  /** Says it in a sentence, with the exact command in the details. */
+  plain?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-1 gap-2 rounded-lg bg-card p-3">
-      <h3 className="font-medium">{copy.chat.permissionTitle}</h3>
-      <ToolLine tool={item.tool} />
-      <Diffs tool={item.tool} />
+    <div
+      data-chat-ask={item.id}
+      className="grid grid-cols-1 gap-2 rounded-lg bg-card p-3"
+    >
+      <h3 className="font-medium">
+        {plain ? permissionPhrase(item.tool) : copy.chat.permissionTitle}
+      </h3>
+      {plain ? (
+        // Open: it is what the person approves.
+        <details open className="grid grid-cols-1">
+          <summary className="cursor-pointer text-meta text-muted-foreground">
+            {copy.chat.details}
+          </summary>
+          <p className="max-h-40 overflow-auto font-mono text-nested break-all whitespace-pre-wrap text-muted-foreground">
+            {toolParts(item.tool).detail || item.tool.title}
+          </p>
+          <Diffs tool={item.tool} />
+        </details>
+      ) : (
+        <>
+          <ToolLine tool={item.tool} />
+          <Diffs tool={item.tool} />
+        </>
+      )}
       <div className="flex flex-wrap gap-2">
         {item.choices.map((choice) => (
           <Button

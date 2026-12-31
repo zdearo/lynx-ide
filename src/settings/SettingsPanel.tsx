@@ -13,6 +13,7 @@ import type { IconComponent } from "@/components/icons/icon-component";
 import { Button } from "@/components/ui/button";
 import { useConfigStore } from "@/config/config-store";
 import { AgentsSettings } from "@/settings/AgentsSettings";
+import { AvatarStudioSettings } from "@/settings/AvatarStudioSettings";
 import { BotsSettings } from "@/settings/BotsSettings";
 import { BrowserSettings, EngineSetting } from "@/settings/BrowserSettings";
 import { ConnectionsSettings } from "@/settings/ConnectionsSettings";
@@ -79,6 +80,12 @@ export function SettingsPanel({
         <Card>
           <BotsSettings />
         </Card>
+      );
+    case "shapes":
+      return (
+        <div id="settings-avatar-studio">
+          <AvatarStudioSettings />
+        </div>
       );
     case "connections":
       return <ConnectionsSettings />;

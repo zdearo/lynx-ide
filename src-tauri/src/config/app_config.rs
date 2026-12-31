@@ -113,16 +113,7 @@ pub enum LaunchMode {
     Yolo,
 }
 
-/// How hard an agent thinks. Each agent's launch line maps it to its own flag; agents without one ignore it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentEffort {
-    Low,
-    Medium,
-    High,
-    Xhigh,
-    Max,
-}
+pub use lynx_core::orchestration::{AgentEffort, OrchestrationConfig};
 
 /// How agents are started from a new terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -144,13 +135,6 @@ pub struct GitConfig {
     pub commit_message_style: CommitMessageStyle,
     /// The text used when the style is `Custom`. `None` means no text of its own.
     pub commit_message_instructions: Option<String>,
-}
-
-/// Orchestration: a coordinator agent starts workers for its tasks. Off until the user turns it on.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestrationConfig {
-    pub enabled: bool,
 }
 
 /// When Lynx sends a system notification, while the window is not in front.

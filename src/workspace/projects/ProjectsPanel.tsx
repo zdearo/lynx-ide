@@ -241,24 +241,24 @@ export function ProjectsPanel({ onNavigate }: { onNavigate?: () => void }) {
       <div className="px-2">
         <SearchSessionsAction onNavigate={onNavigate} />
       </div>
-      <PinnedBots onNavigate={onNavigate} />
-      <div className="flex h-9 shrink-0 items-center gap-0.5 pr-2 pl-3.5">
-        <h3 className="flex-1 text-meta text-muted-foreground">
-          {flat ? copy.sessions.heading : copy.sidebar.title}
-        </h3>
-        <SidebarViewMenu />
-        {loaded && (
-          <TooltipIconButton
-            size="icon-xs"
-            label={copy.sidebar.addProject}
-            onClick={() => askAddProject(true)}
-          >
-            <PlusIcon />
-          </TooltipIconButton>
-        )}
-      </div>
-
       <ScrollArea ref={tree} className="min-h-0 flex-1">
+        <PinnedBots onNavigate={onNavigate} />
+        <div className="flex h-9 shrink-0 items-center gap-0.5 pr-2 pl-3.5">
+          <h3 className="flex-1 text-meta text-muted-foreground">
+            {flat ? copy.sessions.heading : copy.sidebar.title}
+          </h3>
+          <SidebarViewMenu />
+          {loaded && (
+            <TooltipIconButton
+              size="icon-xs"
+              label={copy.sidebar.addProject}
+              onClick={() => askAddProject(true)}
+            >
+              <PlusIcon />
+            </TooltipIconButton>
+          )}
+        </div>
+
         {empty ? (
           <div className="px-3 pt-1">
             <p className="text-ui text-sidebar-foreground">

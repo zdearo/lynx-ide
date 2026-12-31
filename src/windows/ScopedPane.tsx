@@ -34,9 +34,13 @@ import {
   type PaneProject,
   type WorkWindowPane,
 } from "@/windows/work-window-content";
-import type { ProjectSession } from "@/workspace/projects/project-sessions";
+import {
+  listedSessions,
+  type ProjectSession,
+} from "@/workspace/projects/project-sessions";
 import {
   DeleteSessionDialog,
+  SessionContextMenu,
   SessionRows,
   SessionStatus,
   showSession,
@@ -144,7 +148,10 @@ function Worktree({ worktree }: { worktree: WorktreeInfo }) {
   const selected = useWorkspaceStore(
     (state) => state.selectedWorktreePath === worktree.path,
   );
-  const rows = useSessions([worktree]).map((row) => ({ ...row, branch: null }));
+  // shortcut: a bot's workers are listed in the main window only.
+  const rows = useSessions([worktree])
+    .filter((row) => row.kind !== "worker")
+    .map((row) => ({ ...row, branch: null }));
   const name = worktree.branch ?? worktree.name;
   return (
     <section aria-label={name}>
@@ -182,7 +189,14 @@ function SessionTabs({ worktrees }: { worktrees: WorktreeInfo[] }) {
   // Terminals already have tabs in the work area, while it is open.
   const areaOpen = useWorkAreaStore((state) => state.open);
   const [deleting, setDeleting] = useState<ProjectSession | null>(null);
-  const rows = sessions.filter((row) => row.kind === "chat" || !areaOpen);
+  const opened = useChatStore((state) => state.opened);
+  const rows = listedSessions(
+    sessions.filter(
+      (row) => row.kind === "chat" || (row.kind === "terminal" && !areaOpen),
+    ),
+    (row) => current[row.worktree] === row.id,
+    opened,
+  );
   const path = worktrees[0]?.path;
 
   return (
@@ -190,44 +204,51 @@ function SessionTabs({ worktrees }: { worktrees: WorktreeInfo[] }) {
       {rows.map((row) => {
         const shown = row.kind === "chat" && current[row.worktree] === row.id;
         return (
-          <div
+          <SessionContextMenu
             key={row.id}
-            className={cn(
-              "flex h-7 shrink-0 items-center rounded-md",
-              shown ? "bg-muted" : "hover:bg-muted/60",
-            )}
+            row={row}
+            onDelete={() => setDeleting(row)}
           >
-            <button
-              type="button"
-              aria-current={shown ? "true" : undefined}
-              onClick={() => showSession(row)}
-              className="flex h-7 max-w-48 items-center gap-1.5 rounded-md px-2 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <div
+              className={cn(
+                "flex h-7 shrink-0 items-center rounded-md",
+                shown ? "bg-muted" : "hover:bg-muted/60",
+              )}
             >
-              <SessionIcon row={row} />
-              <span className="truncate">{row.title}</span>
-              {row.status && <SessionStatus status={row.status} />}
-            </button>
-            {shown && (
-              <TooltipIconButton
-                size="icon-xs"
-                className="mr-0.5"
-                label={copy.sessions.delete(row.title)}
-                onClick={() => setDeleting(row)}
+              <button
+                type="button"
+                aria-current={shown ? "true" : undefined}
+                onClick={() => showSession(row)}
+                className="flex h-7 max-w-48 items-center gap-1.5 rounded-md px-2 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <XIcon />
-              </TooltipIconButton>
-            )}
-            {row.kind === "terminal" && (
-              <TooltipIconButton
-                size="icon-xs"
-                className="mr-0.5"
-                label={copy.sessions.close(row.title)}
-                onClick={() => requestCloseTerminal(row.id)}
-              >
-                <XIcon />
-              </TooltipIconButton>
-            )}
-          </div>
+                <SessionIcon row={row} />
+                <span className="truncate">{row.title}</span>
+                {row.status && <SessionStatus status={row.status} />}
+              </button>
+              {shown &&
+                row.status !== "working" &&
+                row.status !== "needsYou" && (
+                  <TooltipIconButton
+                    size="icon-xs"
+                    className="mr-0.5"
+                    label={copy.sessions.close(row.title)}
+                    onClick={() => useChatStore.getState().dismiss(row.id)}
+                  >
+                    <XIcon />
+                  </TooltipIconButton>
+                )}
+              {row.kind === "terminal" && (
+                <TooltipIconButton
+                  size="icon-xs"
+                  className="mr-0.5"
+                  label={copy.sessions.close(row.title)}
+                  onClick={() => requestCloseTerminal(row.id)}
+                >
+                  <XIcon />
+                </TooltipIconButton>
+              )}
+            </div>
+          </SessionContextMenu>
         );
       })}
       {path && (
@@ -273,7 +294,9 @@ function Board({
   projects: PaneProject[];
   onOpen: (focused: boolean) => void;
 }) {
-  const sessions = useSessions(projects.flatMap((entry) => entry.worktrees));
+  const sessions = useSessions(
+    projects.flatMap((entry) => entry.worktrees),
+  ).filter((row) => row.kind !== "worker");
   const places = new Map(
     projects.flatMap(({ repo, worktrees }) =>
       worktrees.map((worktree) => [

@@ -25,7 +25,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-lynx-core = { path = "crates/lynx-core" }
+lynx-core = { path = "crates/lynx-core", features = ["storage"] }
 lynx-github = { path = "crates/lynx-github" }
 lynx-server = { path = "crates/lynx-server" }
 tauri = { version = "2", features = ["specta"] }
@@ -68,6 +68,13 @@ tokio = { version = "1", features = ["io-util", "net", "process", "rt", "sync", 
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+
+# Smaller builds and quicker links: line numbers for this workspace, nothing for its dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 # Line tables keep backtraces readable. Full debug info makes linking the test binary slow on Windows.
 [profile.test]

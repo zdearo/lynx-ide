@@ -228,7 +228,7 @@ impl Tail {
 }
 
 /// Where Claude keeps its transcripts: `CLAUDE_CONFIG_DIR` when set, else `~/.claude`.
-fn claude_projects_dir() -> Option<PathBuf> {
+pub(crate) fn claude_projects_dir() -> Option<PathBuf> {
     Some(home_of("CLAUDE_CONFIG_DIR", ".claude")?.join("projects"))
 }
 
@@ -247,7 +247,7 @@ fn clean(text: Option<String>) -> Option<String> {
 
 /// Claude names each project folder after the working directory, so the transcript is looked up by
 /// its file name in every folder instead of recomputing that name.
-fn find_transcript(projects: &Path, file_name: &str) -> Option<PathBuf> {
+pub(crate) fn find_transcript(projects: &Path, file_name: &str) -> Option<PathBuf> {
     std::fs::read_dir(projects)
         .ok()?
         .flatten()
@@ -256,7 +256,7 @@ fn find_transcript(projects: &Path, file_name: &str) -> Option<PathBuf> {
 }
 
 /// The id comes from the agent's hook and is typed into a file name, so only plain characters pass.
-fn is_plain(id: &str) -> bool {
+pub(crate) fn is_plain(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id

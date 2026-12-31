@@ -1,5 +1,7 @@
 import { useHomeBotsStore } from "@/bots/home-bots-store";
-import { useChatStore } from "@/chat/chat-store";
+import { useBotsStore } from "@/bots/bots-store";
+import { botOfChat, channelOfChat, useChatStore } from "@/chat/chat-store";
+import { pairOf } from "@/chat/chat-transcript";
 import { useBrowserStore } from "@/browser/browser-store";
 import { useEditorStore } from "@/editor/editor-store";
 import { useInboxStore } from "@/inbox/inbox-store";
@@ -15,6 +17,29 @@ export function revealInProject(
   path: string,
   { sessionId, chatId }: { sessionId?: string; chatId?: string } = {},
 ) {
+  const bot = chatId ? botOfChat(chatId) : undefined;
+  if (bot) {
+    useInboxStore.getState().select(null);
+    useNavigationStore.getState().showProjects(true, true);
+    useHomeBotsStore.getState().show(bot);
+    const thread = chatId!.split(":")[2];
+    if (thread) useBotsStore.getState().selectThread(bot, thread);
+    return;
+  }
+  const channel = chatId ? channelOfChat(chatId) : undefined;
+  const pair = pairOf(channel ?? "");
+  if (pair) {
+    // It opens over the first bot's conversation, whichever thread that is.
+    revealInProject(path, { chatId: `bot:${pair[0]}:` });
+    useChatStore.getState().openPrivate(`bot:${pair[0]}:`, pair);
+    return;
+  }
+  if (channel) {
+    useInboxStore.getState().select(null);
+    useNavigationStore.getState().showProjects(true, true);
+    useHomeBotsStore.getState().showChannel(channel);
+    return;
+  }
   const { repos, folders, worktrees } = useWorkspaceStore.getState();
   const windows = useWindowStore.getState();
   const owner = ownerOfWorktree(
@@ -42,6 +67,8 @@ export function revealInProject(
   const chats = useChatStore.getState();
   const chat = chats.chats.find((entry) => entry.id === chatId);
   if (chat) chats.open(chat);
+  else if (chatId && chats.workers[chatId])
+    chats.open({ id: chatId, worktree: path });
   if (sessionId) {
     useTerminalStore.getState().setActive(path, sessionId);
   }

@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  type ReactNode,
 } from "react";
 
 import { BrowserSection } from "@/browser/BrowserSection";
@@ -43,20 +44,27 @@ const FileEditor = lazy(() =>
   import("@/editor/FileEditor").then((m) => ({ default: m.FileEditor })),
 );
 
-/** The second place of work, beside the conversation: terminals, files and the sections, as tabs. */
-export function WorkArea({
-  worktree,
-  closing = false,
-}: {
-  worktree: string;
-  closing?: boolean;
-}) {
-  const tabs = useWorkTabs(worktree);
-  const picked = useWorkAreaStore((state) => state.active[worktree]);
-  const shown = shownTab(
-    tabs.map((tab) => tab.key),
-    picked,
+/** The conversation's column, which keeps its width while what is beside it grows or shrinks. */
+export const centerClass = (beside: boolean, moving: boolean) =>
+  cn(
+    "surface-block relative flex min-h-0 min-w-0 flex-col bg-background",
+    beside
+      ? "w-[clamp(450px,var(--chat-width),max(450px,100%-486px))] shrink-0 @max-[936px]:w-full @max-[936px]:shrink"
+      : "w-full",
+    moving &&
+      "transition-[width] duration-200 ease-out motion-reduce:transition-none",
   );
+
+/** The block beside a conversation: its splitter, and a column that already has its final width. */
+export function AreaFrame({
+  label,
+  closing = false,
+  children,
+}: {
+  label: string;
+  closing?: boolean;
+  children: ReactNode;
+}) {
   const area = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = area.current;
@@ -76,7 +84,7 @@ export function WorkArea({
   return (
     <section
       id="work-area"
-      aria-label={copy.workArea.label}
+      aria-label={label}
       className={cn(
         "surface-block relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background @max-[936px]:absolute @max-[936px]:inset-0 @max-[936px]:z-30",
         // Over the conversation there is no width to give back, so it slides.
@@ -92,26 +100,48 @@ export function WorkArea({
         ref={area}
         className="relative min-h-0 w-[calc(100cqw-clamp(450px,var(--chat-width),max(450px,100cqw-486px))-0.375rem)] flex-1 @max-[936px]:w-full"
       >
-        {shown === null ? (
-          <Empty worktree={worktree} />
-        ) : shown.startsWith("terminal:") ? (
-          <Terminal key={shown} id={shown.slice("terminal:".length)} />
-        ) : (
-          <Suspense fallback={null}>
-            <Panel
-              worktree={worktree}
-              section={
-                shown.startsWith("section:")
-                  ? (shown.slice("section:".length) as WorkSection)
-                  : "files"
-              }
-              // A file tab shows its file even when the editor was last on another.
-              file={shown.startsWith("file:") ? shown.slice(5) : null}
-            />
-          </Suspense>
-        )}
+        {children}
       </div>
     </section>
+  );
+}
+
+/** The second place of work, beside the conversation: terminals, files and the sections, as tabs. */
+export function WorkArea({
+  worktree,
+  closing = false,
+}: {
+  worktree: string;
+  closing?: boolean;
+}) {
+  const tabs = useWorkTabs(worktree);
+  const picked = useWorkAreaStore((state) => state.active[worktree]);
+  const shown = shownTab(
+    tabs.map((tab) => tab.key),
+    picked,
+  );
+
+  return (
+    <AreaFrame label={copy.workArea.label} closing={closing}>
+      {shown === null ? (
+        <Empty worktree={worktree} />
+      ) : shown.startsWith("terminal:") ? (
+        <Terminal key={shown} id={shown.slice("terminal:".length)} />
+      ) : (
+        <Suspense fallback={null}>
+          <Panel
+            worktree={worktree}
+            section={
+              shown.startsWith("section:")
+                ? (shown.slice("section:".length) as WorkSection)
+                : "files"
+            }
+            // A file tab shows its file even when the editor was last on another.
+            file={shown.startsWith("file:") ? shown.slice(5) : null}
+          />
+        </Suspense>
+      )}
+    </AreaFrame>
   );
 }
 

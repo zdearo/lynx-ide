@@ -1,0 +1,36 @@
+//! A bot's own files: its folder, settings, execution policy and memory.
+
+pub mod avatar_geometry;
+pub mod avatar_library;
+pub mod avatar_look;
+pub mod avatar_shape;
+pub mod base_instructions;
+#[cfg(feature = "storage")]
+pub mod bot_connections;
+pub mod bot_execution_policy;
+pub mod bot_folder;
+pub mod bot_mcp;
+pub mod bot_memory;
+pub mod bot_memory_capture;
+#[cfg(feature = "storage")]
+pub mod bot_move;
+pub mod bot_profile;
+pub mod bot_recall;
+#[cfg(feature = "storage")]
+pub mod bot_team;
+pub mod bot_topics;
+#[cfg(feature = "storage")]
+pub mod bot_trigger_admission;
+#[cfg(feature = "storage")]
+pub mod bot_triggers;
+pub mod claude_launch;
+pub mod claude_models;
+pub mod mcp_policy;
+pub mod mcp_policy_store;
+pub mod model_catalog;
+#[cfg(feature = "storage")]
+pub mod trigger_refusal;
+#[cfg(feature = "storage")]
+pub mod trigger_webhook_payload;
+#[cfg(feature = "storage")]
+pub mod trigger_webhook_receiver;

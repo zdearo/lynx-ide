@@ -27,24 +27,22 @@ mod platform {
 
     /// Chromium's sandbox on Linux builds its jail from user namespaces. Some systems switch them
     /// off, and Ubuntu 24.04 and later let a program create one but take its powers away unless an
-    /// AppArmor profile says otherwise, which leaves the sandbox unable to start.
+    /// AppArmor profile says otherwise (`apparmor/lynx-browser-host`), which leaves the sandbox
+    /// unable to start. The sysctl stays on with the profile, so only trying tells.
     pub fn decide() -> Sandbox {
-        if restricted_by_apparmor() {
-            return off("the system restricts unprivileged user namespaces (AppArmor)");
+        if can_use_user_namespace() {
+            return Sandbox {
+                enabled: true,
+                reason: "",
+            };
         }
-        if !can_create_user_namespace() {
-            return off("the system does not allow unprivileged user namespaces");
-        }
-        Sandbox {
-            enabled: true,
-            reason: "",
-        }
-    }
-
-    fn off(reason: &'static str) -> Sandbox {
         Sandbox {
             enabled: false,
-            reason,
+            reason: if restricted_by_apparmor() {
+                "the system restricts unprivileged user namespaces (AppArmor)"
+            } else {
+                "the system does not allow unprivileged user namespaces"
+            },
         }
     }
 
@@ -54,15 +52,17 @@ mod platform {
     }
 
     /// Tries it in a child process: `unshare` for a user namespace only works in a program with a
-    /// single thread, and the host already has more than one.
-    fn can_create_user_namespace() -> bool {
+    /// single thread, and the host already has more than one. The second `unshare` needs a power
+    /// inside the new namespace, which is what a restricted system takes away.
+    fn can_use_user_namespace() -> bool {
         // SAFETY: the child only calls `unshare` and `_exit`, which are safe after `fork`.
         unsafe {
             match libc::fork() {
                 -1 => false,
                 0 => {
-                    let code = i32::from(libc::unshare(libc::CLONE_NEWUSER) != 0);
-                    libc::_exit(code)
+                    let failed = libc::unshare(libc::CLONE_NEWUSER) != 0
+                        || libc::unshare(libc::CLONE_NEWNET) != 0;
+                    libc::_exit(i32::from(failed))
                 }
                 child => {
                     let mut status = 0;

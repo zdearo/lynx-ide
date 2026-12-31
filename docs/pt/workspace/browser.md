@@ -11,7 +11,7 @@ O Lynx traz um browser embutido (Chromium) para você abrir páginas ao lado do 
 
 ## Instalar o motor
 
-O motor não vem no app: é um programa separado, baixado uma vez para `~/.lynx/engine/` (cerca de 140 MB). Disponível para Linux x64 e Windows x64; macOS ainda não.
+O motor não vem no app: é um programa separado, baixado uma vez para `~/.lynx/engine/` (cerca de 140 MB). Disponível para Linux x64, Linux ARM64 e Windows x64; macOS ainda não.
 
 1. Abra o browser. Se faltar o motor, aparece **The browser needs its engine**.
 2. Clique em **Download the engine**. O Lynx confere a assinatura e o SHA-256 antes de instalar.

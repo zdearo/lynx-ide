@@ -11,7 +11,7 @@ Lynx ships a built-in browser (Chromium) so you can open pages next to your code
 
 ## Install the engine
 
-The engine is not part of the app: it is a separate program, downloaded once to `~/.lynx/engine/` (about 140 MB). Available for Linux x64 and Windows x64; not macOS yet.
+The engine is not part of the app: it is a separate program, downloaded once to `~/.lynx/engine/` (about 140 MB). Available for Linux x64, Linux ARM64 and Windows x64; not macOS yet.
 
 1. Open the browser. If the engine is missing you see **The browser needs its engine**.
 2. Click **Download the engine**. Lynx verifies the signature and the SHA-256 before installing.

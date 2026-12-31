@@ -42,11 +42,11 @@ const engineRoot = join(lynxHome, "engine");
 const index = "https://cef-builds.spotifycdn.com/index.json";
 // The build of the host itself. Bump it when the host changes but the CEF build and the protocol do
 // not: the package gets a new name, so the app reinstalls it. The protocol stays as it is.
-const engineRevision = 2;
+const engineRevision = 3;
 const windows = platform() === "win32";
 const hostName = windows ? "lynx-browser-host.exe" : "lynx-browser-host";
 // The platform as the CEF index and the manifest name it.
-const enginePlatform = windows ? "windows-x64" : "linux-x64";
+const enginePlatform = windows ? "windows-x64" : `linux-${arch()}`;
 // The engine's own library, which tells a CEF folder from any other.
 const libraryName = windows ? "libcef.dll" : "libcef.so";
 
@@ -87,9 +87,10 @@ async function protocolVersion() {
 
 function cefPlatform() {
   if (platform() === "linux" && arch() === "x64") return "linux64";
+  if (platform() === "linux" && arch() === "arm64") return "linuxarm64";
   if (platform() === "win32" && arch() === "x64") return "windows64";
   fail(
-    `${platform()}/${arch()} is not supported yet: the host runs on Linux x64 and Windows x64 only`,
+    `${platform()}/${arch()} is not supported yet: the host runs on Linux x64 and ARM64 and Windows x64 only`,
   );
 }
 

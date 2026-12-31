@@ -20,6 +20,8 @@ pub const MANIFEST_URL_ENV: &str = "LYNX_ENGINE_MANIFEST_URL";
 /// The platform this build can run an engine on, as the manifest names it.
 pub const PLATFORM: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
     "linux-x64"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "linux-arm64"
 } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
     "windows-x64"
 } else {

@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -899,10 +900,38 @@ wrap_context_menu_handler! {
     }
 }
 
+/// Linux with neither an X11 nor a Wayland display to open.
+fn no_display(variable: impl Fn(&str) -> Option<OsString>) -> bool {
+    cfg!(target_os = "linux")
+        && ["DISPLAY", "WAYLAND_DISPLAY"]
+            .into_iter()
+            .all(|name| variable(name).is_none_or(|value| value.is_empty()))
+}
+
 wrap_app! {
     pub struct HostApp {}
 
     impl App {
+        // A server has no X11 or Wayland to connect to, and every page is off-screen anyway.
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&CefString>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let browser_process = process_type.is_none_or(|kind| kind.to_string().is_empty());
+            if let Some(command_line) = command_line
+                && browser_process
+                && no_display(|name| std::env::var_os(name))
+            {
+                command_line.append_switch_with_value(
+                    Some(&CefString::from("ozone-platform")),
+                    Some(&CefString::from("headless")),
+                );
+                // The GPU process would look for an X display to draw with, and fail over and over.
+                command_line.append_switch(Some(&CefString::from("disable-gpu")));
+            }
+        }
+
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
             Some(HostBrowserProcess::new())
         }
@@ -1210,5 +1239,20 @@ wrap_client! {
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
             Some(HostContextMenu::new())
         }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::no_display;
+
+    #[test]
+    fn only_a_linux_without_any_display_goes_headless() {
+        assert_eq!(no_display(|_| None), cfg!(target_os = "linux"));
+        assert_eq!(no_display(|_| Some("".into())), cfg!(target_os = "linux"));
+        assert!(!no_display(|name| (name == "DISPLAY").then(|| ":0".into())));
+        assert!(!no_display(
+            |name| (name == "WAYLAND_DISPLAY").then(|| "wayland-0".into())
+        ));
     }
 }

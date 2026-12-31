@@ -81,7 +81,8 @@ fn file_identity(_metadata: &fs::Metadata) -> Option<FileIdentity> {
     None
 }
 
-pub(super) struct UploadFile {
+/// A file that passed the checks, and what it was at that moment.
+pub struct UploadFile {
     pub path: PathBuf,
     pub name: String,
     pub relative: String,
@@ -100,10 +101,18 @@ struct ScannedFile {
 }
 
 impl UploadFile {
+    /// The content's hash, as hex.
+    pub fn digest(&self) -> String {
+        self.digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     /// Checks again, immediately before the page receives the file, that every component below
     /// the worktree root is still a plain directory or file, that the path still resolves to the
     /// same file, and that its identity, size and bytes did not change.
-    pub(super) fn revalidate(&self) -> Result<(), String> {
+    pub fn revalidate(&self) -> Result<(), String> {
         let root_meta = fs::symlink_metadata(&self.root)
             .map_err(|error| format!("the worktree root is not accessible: {error}"))?;
         if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
@@ -140,7 +149,7 @@ impl UploadFile {
     }
 }
 
-pub(super) fn resolve(worktree_path: &str, input: &str) -> Result<UploadFile, String> {
+pub fn resolve(worktree_path: &str, input: &str) -> Result<UploadFile, String> {
     if input.is_empty() || input.len() > 4096 {
         return Err("path must be a file path of 1 to 4096 characters".to_owned());
     }

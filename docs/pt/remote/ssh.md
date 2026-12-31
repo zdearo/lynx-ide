@@ -61,9 +61,9 @@ Na [Equipe](../agents/team.md), um worker remoto sem conexão aparece como **SSH
 Para ver um servidor de desenvolvimento do host (por exemplo, Vite na porta 5173) no seu computador:
 
 - Na aba **Previews** do host, informe **Remote port** (1 a 65535) e use **Forward port**. Inicie antes o servidor no host.
-- Ou, num worktree remoto, abra `⋯` do projeto → **Worktrees** → o worktree → **Preview…**: o Lynx lista as portas abertas pelos processos desse worktree, e **Open** cria o túnel.
+- Ou, num worktree remoto, abra `⋯` do projeto → **Worktrees** → o worktree → **Preview…**: o Lynx lista as portas abertas pelos processos desse worktree, e **Open** abre a página num [browser que roda no host](../workspace/browser.md), sem túnel.
 
-A porta é encaminhada só para este computador (loopback). Para cada preview há **Open in Lynx** (abre um browser do worktree com a página veja a aba **Browser** da área de trabalho e [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** e **Reconnect**. Se o SSH cair, o preview fica **Disconnected**, reconecta sozinho e o endereço aberto não muda. Se aparecer "The preview page didn't load", confira se o servidor está rodando na porta remota.
+No encaminhamento, a porta chega só a este computador (loopback). Para cada preview há **Open in Lynx** (abre um browser do worktree com a página veja a aba **Browser** da área de trabalho e [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** e **Reconnect**. Se o SSH cair, o preview fica **Disconnected**, reconecta sozinho e o endereço aberto não muda. Se aparecer "The preview page didn't load", confira se o servidor está rodando na porta remota.
 
 ## Esquecer um host
 

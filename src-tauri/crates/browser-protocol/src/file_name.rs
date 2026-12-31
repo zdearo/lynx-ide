@@ -3,7 +3,7 @@
 
 use std::path::{Component, Path};
 
-pub(super) fn valid_file_name(name: &str) -> Result<(), String> {
+pub fn valid_file_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > 128 {
         return Err("fileName must be a simple name of 1 to 128 characters".to_owned());
     }

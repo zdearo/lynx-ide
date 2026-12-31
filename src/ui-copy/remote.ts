@@ -144,7 +144,7 @@ export const remoteCopy = {
   worktreePreview: "Preview…",
   worktreePreviewTitle: (name: string) => `Preview ${name}`,
   worktreePreviewBody:
-    "Ports open on the SSH host by this worktree’s processes. Opening one forwards it through the host connection and shows it here.",
+    "Ports open on the SSH host by this worktree’s processes. Opening one loads it in a browser running on that machine, shown here.",
   worktreePreviewLoading: "Looking for open ports…",
   worktreePreviewNone: "No port is open in this worktree.",
   worktreePreviewFailed: "Could not look for open ports",

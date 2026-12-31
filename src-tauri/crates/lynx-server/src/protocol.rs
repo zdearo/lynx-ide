@@ -3,6 +3,7 @@
 
 use std::io::{self, Read, Write};
 
+use lynx_browser_protocol::remote::{ClientMessage, DaemonMessage};
 use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::chat::{ChatEvent, PromptImage};
 
@@ -14,7 +15,7 @@ use crate::rpc::{Request, RpcFailure};
 mod event_credit;
 pub use event_credit::EventCredit;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// Maximum number of unconsumed events on each terminal or tunnel channel.
 pub const STREAM_WINDOW: usize = 32;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -107,6 +108,9 @@ pub enum Message {
         data: Vec<u8>,
     },
     TunnelClose,
+    /// Opens a line to this host's browser; `Browser` messages follow both ways on the channel.
+    BrowserAttach,
+    Browser(Box<ClientMessage>),
     AgentToolReply {
         id: uuid::Uuid,
         result: Value,
@@ -165,6 +169,7 @@ pub enum ServerEvent {
         #[serde(skip)]
         data: Vec<u8>,
     },
+    Browser(Box<DaemonMessage>),
     TunnelClosed,
     TunnelError {
         message: String,
@@ -185,6 +190,7 @@ impl ServerEvent {
             | Self::ChatUnavailable { .. }
             | Self::WatchError { .. }
             | Self::TunnelData { .. }
+            | Self::Browser(_)
             | Self::TunnelClosed
             | Self::TunnelError { .. } => None,
         }
@@ -316,6 +322,10 @@ fn body(message: &Message) -> &[u8] {
         Message::Event(
             ServerEvent::TerminalSnapshot { data, .. } | ServerEvent::TerminalOutput { data, .. },
         ) => data.as_bytes(),
+        Message::Event(ServerEvent::Browser(message)) => match &**message {
+            DaemonMessage::Frame { data, .. } => data,
+            _ => &[],
+        },
         _ => &[],
     }
 }
@@ -330,6 +340,11 @@ fn set_body(message: &mut Message, body: Vec<u8>) -> Result<(), ProtocolError> {
         Message::Event(
             ServerEvent::TerminalSnapshot { data, .. } | ServerEvent::TerminalOutput { data, .. },
         ) => *data = text(body)?,
+        Message::Event(ServerEvent::Browser(message)) => match &mut **message {
+            DaemonMessage::Frame { data, .. } => *data = body,
+            _ if body.is_empty() => {}
+            _ => return Err(ProtocolError::InvalidFrame),
+        },
         _ if body.is_empty() => {}
         _ => return Err(ProtocolError::InvalidFrame),
     }

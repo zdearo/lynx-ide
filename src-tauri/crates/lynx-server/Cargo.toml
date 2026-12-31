@@ -5,6 +5,7 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+lynx-browser-protocol = { path = "../browser-protocol" }
 lynx-core = { path = "../lynx-core" }
 lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
 portable-pty = "0.9.0"

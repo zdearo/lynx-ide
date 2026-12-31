@@ -3,9 +3,9 @@
 //! this file next to the archive (`bun run browser:engine -- --bundle`), and the app reads it
 //! before downloading anything.
 
+use crate::message::PROTOCOL_VERSION;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use lynx_browser_protocol::message::PROTOCOL_VERSION;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use url::Url;
@@ -45,7 +45,7 @@ pub struct EngineManifest {
 
 /// The updater's config, which holds the public half of the key that signs the app's updates. The
 /// same key signs the engine manifest, so the app has one key to trust and nothing new to ship.
-const APP_CONFIG: &str = include_str!("../../tauri.conf.json");
+const APP_CONFIG: &str = include_str!("../../../../tauri.conf.json");
 
 /// The key a published manifest must be signed with.
 pub fn release_key() -> Result<PublicKey, EngineInstallError> {

@@ -322,6 +322,18 @@ pub fn run() {
                 )
                 .with_registry_database(browser_database)?,
             );
+            browser_service.set_remote_engines(Arc::clone(
+                app.state::<Arc<remote::RemoteState>>().inner(),
+            ) as Arc<_>);
+            let hosts_browser = Arc::downgrade(&browser_service);
+            app.state::<Arc<remote::RemoteState>>()
+                .on_endpoint(Box::new(move |host, endpoint| {
+                    let Some(browser) = hosts_browser.upgrade() else {
+                        return;
+                    };
+                    // Fails only while the app is closing.
+                    let _ = browser.attach_host(host.id.clone(), host.alias.clone(), endpoint);
+                }));
             let browser_for_events = Arc::clone(&browser_service);
             app.manage(Arc::clone(&browser_service));
 
@@ -477,25 +489,24 @@ pub fn run() {
                 }),
             ));
             chat_sessions.connect(chat_tools.clone());
+            let browser_tools = Arc::new(browser::AgentToolBridge::new(
+                app.handle().clone(),
+                Arc::clone(&browser_service),
+                Arc::clone(&config),
+                owners.clone(),
+            ));
+            browser_service.set_host_tools(browser_tools.clone(), owners.clone());
             hook_hub.set_tool_handler(Arc::new(
-                orchestration::router::ToolRouter::new(
-                    Arc::new(browser::AgentToolBridge::new(
-                        app.handle().clone(),
-                        browser_service,
-                        Arc::clone(&config),
+                orchestration::router::ToolRouter::new(browser_tools, orchestration)
+                    .with_emulator(Arc::new(emulator::EmulatorToolBridge::new(
+                        Arc::clone(&emulator_service),
                         owners.clone(),
-                    )),
-                    orchestration,
-                )
-                .with_emulator(Arc::new(emulator::EmulatorToolBridge::new(
-                    Arc::clone(&emulator_service),
-                    owners.clone(),
-                    Arc::clone(&team),
-                    app.handle().clone(),
-                )))
-                .with_bots(bot_tools)
-                .with_triggers(trigger_runtime.clone())
-                .with_joins(move |session| chat_tools.join_team(&chat_sessions, session)),
+                        Arc::clone(&team),
+                        app.handle().clone(),
+                    )))
+                    .with_bots(bot_tools)
+                    .with_triggers(trigger_runtime.clone())
+                    .with_joins(move |session| chat_tools.join_team(&chat_sessions, session)),
             ));
             // The hub answers a bot's gate requests from the same gate the bridge registers turns with.
             hook_hub.set_gate_handler(mcp_gate.clone());

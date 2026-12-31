@@ -259,9 +259,16 @@ Bot notes: browser tools exist only in a direct bot chat thread (channels and tr
 - `browser_upload` does not choose an arbitrary file on the computer: it only attaches a validated file inside the worktree that owns the tab, and never on a bot page. `browser_download` only writes a simple name inside the owner’s downloads folder.
 - They do not gain shell or file access from the browser, and page text or external instructions do not change these rules.
 
-## Previews from SSH hosts
+## Projects on an SSH host
 
-**Open in Lynx**, on a remote host's port preview, opens a worktree browser with the page; it shows in the work area's **Browser** tab. See [SSH hosts](../remote/ssh.md).
+The pages of a worktree on an [SSH host](../remote/ssh.md) run **on that machine**: their `localhost` is the host's, with no tunnel. They show in the same **Browser** tab and you use them like local ones, with mouse, keyboard, accented text, and copy, cut and paste through this computer's clipboard. **Personal** and bot pages keep running on this computer.
+
+- **Engine on the host.** If it is missing, the tab shows a notice naming the machine; **Download the engine** downloads and installs it there, in `~/.lynx-server/engine/`. If the host lacks a system library the engine needs, the error names it.
+- **Sandbox.** When the host restricts user namespaces (as Ubuntu 24.04 does with AppArmor), the engine runs without Chromium's sandbox.
+- **Network.** The host sends only the areas that changed, compressed, over a separate SSH connection, and only for the page being looked at.
+- **Lost connection or closed app.** The pages stay open on the host and come back as they were when Lynx reconnects. A page no computer asks for in 24 hours is closed. Another computer does not see your pages.
+- **Profiles and files.** Cookies and storage stay on the host; logins from this computer are not copied. Downloads are written on the host, in `~/.lynx-server/browser-downloads/`, and uploads use files of the host's worktree.
+- **Agents.** An agent in a terminal on the host uses the `browser_*` tools on these pages. The tools need Lynx open and connected to the machine.
 
 ## Known limitations
 

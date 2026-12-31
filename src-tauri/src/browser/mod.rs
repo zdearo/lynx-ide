@@ -7,6 +7,7 @@ mod agent_browser_bridge;
 mod agent_icon;
 mod agent_permissions;
 mod agent_pointer;
+mod clipboard;
 use lynx_core::agents::agent_tool_definitions;
 pub mod browser_commands;
 mod browser_error;
@@ -21,11 +22,13 @@ mod browser_state;
 mod click_counter;
 mod detached_window;
 pub mod engine_commands;
-mod engine_files;
-mod engine_install_error;
-mod engine_installer;
+pub(crate) mod engine_link;
 mod engine_location;
-mod engine_manifest;
+#[cfg(test)]
+mod engine_package_test;
+use lynx_browser_protocol::engine::{
+    engine_files, engine_install_error, engine_installer, engine_manifest,
+};
 #[cfg(target_os = "linux")]
 mod key_codes;
 mod key_names;
@@ -47,6 +50,7 @@ mod page_owner;
 pub mod page_share_commands;
 mod page_snapshot;
 mod page_thumbnail;
+mod remote_link;
 mod web_address;
 
 use std::sync::Arc;
@@ -143,6 +147,18 @@ impl BrowserEvents for TauriBrowserEvents {
 
     fn agent_released(&self) {
         let _ = BrowserAgentReleased {}.emit(&self.app);
+    }
+
+    fn engine_progress(&self, progress: engine_installer::EngineProgress) {
+        let _ = BrowserEngineProgress { progress }.emit(&self.app);
+    }
+
+    fn clipboard_read(&self) -> Option<String> {
+        clipboard::read(&self.app)
+    }
+
+    fn clipboard_write(&self, text: String) {
+        clipboard::write(&self.app, text);
     }
 
     fn control_changed(&self, page: PageId, holder: Holder) {

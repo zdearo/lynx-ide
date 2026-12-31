@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 
+import { HostEngineGate } from "@/browser/HostEngineGate";
 import { useBrowserReveal } from "@/browser/hub/browser-reveal";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 import { ConnectedBrowserPane } from "@/browser/registry/ConnectedBrowserPane";
@@ -83,7 +84,8 @@ export function BrowserSection() {
           className="min-h-0 flex-1"
         />
       ) : (
-        <div className="grid justify-items-center gap-2 px-4 py-6 text-center">
+        <div className="relative grid flex-1 content-start justify-items-center gap-2 px-4 py-6 text-center">
+          {path && <HostEngineGate key={path} worktreePath={path} />}
           <p className="max-w-60 text-ui text-muted-foreground">
             {copy.rightPanel.browser.empty}
           </p>

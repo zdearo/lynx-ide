@@ -511,6 +511,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE chats ADD COLUMN parent TEXT;
      ALTER TABLE chats ADD COLUMN member TEXT;
      ALTER TABLE chats ADD COLUMN role TEXT;",
+    "ALTER TABLE chats ADD COLUMN usage TEXT;",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

@@ -1,6 +1,6 @@
 //! Chat conversations: a row per conversation, per message and per part of an answer.
 
-use lynx_core::chat::{ChatMode, PromptImage};
+use lynx_core::chat::{ChatMode, ContextUsage, PromptImage};
 use std::collections::HashMap;
 
 use lynx_core::chat::ToolActivity;
@@ -26,6 +26,8 @@ pub struct ChatRecord {
     pub parent: Option<String>,
     pub member: Option<String>,
     pub role: Option<String>,
+    /// How full its context last was.
+    pub usage: Option<ContextUsage>,
 }
 
 /// What the person sent, and the conversation it belongs to (created by the first one).
@@ -200,7 +202,7 @@ impl AppDatabase {
             }
         }
         let mut statement = connection.prepare(
-            "SELECT id, worktree, agent, title, started_at, model, effort, mode, parent, member, role
+            "SELECT id, worktree, agent, title, started_at, model, effort, mode, parent, member, role, usage
              FROM chats ORDER BY started_at, rowid",
         )?;
         let chats = statement.query_map([], |row| {
@@ -221,6 +223,9 @@ impl AppDatabase {
                 parent: row.get(8)?,
                 member: row.get(9)?,
                 role: row.get(10)?,
+                usage: row
+                    .get::<_, Option<String>>(11)?
+                    .and_then(|data| serde_json::from_str(&data).ok()),
             })
         })?;
         Ok(chats.collect::<Result<_, _>>()?)
@@ -242,6 +247,16 @@ impl AppDatabase {
         self.lock().execute(
             "UPDATE chats SET agent_session = ?2 WHERE id = ?1",
             [chat, session],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_chat_usage(&self, chat: &str, usage: &ContextUsage) -> Result<(), DatabaseError> {
+        let data = serde_json::to_string(usage)
+            .map_err(|error| DatabaseError::InvalidData(error.to_string()))?;
+        self.lock().execute(
+            "UPDATE chats SET usage = ?2 WHERE id = ?1",
+            params![chat, data],
         )?;
         Ok(())
     }

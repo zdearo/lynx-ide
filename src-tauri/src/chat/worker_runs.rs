@@ -120,7 +120,10 @@ impl WorkerRuns {
                 run.ended = true;
                 return true;
             }
-            ChatEvent::Thought { .. } | ChatEvent::TurnStarted | ChatEvent::Background { .. } => {}
+            ChatEvent::Thought { .. }
+            | ChatEvent::TurnStarted
+            | ChatEvent::Background { .. }
+            | ChatEvent::Usage(_) => {}
         }
         false
     }

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.14.0
+
+### pt
+
+Contexto da conversa
+
+#### Novidades
+
+- No topo da conversa, um anel mostra quanto do contexto está em uso. Clique para ver a porcentagem, o cache hit, a evolução e, no Claude Code, o que ocupa espaço.
+- **Compact** resume a conversa e libera contexto quando você quiser.
+
+### en
+
+Conversation context
+
+#### Added
+
+- At the top of the conversation, a ring shows how much of the context is in use. Click it for the percentage, the cache hit, how it grew and, with Claude Code, what fills it.
+- **Compact** summarises the conversation and frees context whenever you want.
+
 ## 0.13.2
 
 ### pt

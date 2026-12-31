@@ -26,7 +26,24 @@ export const inboxCopy = {
       done: "Look at what it did, then mark it as seen or give it the next task.",
       working: "Nothing to decide yet.",
     },
+    held: {
+      explain: (repository: string | null, sender: string | null) =>
+        `An automated run is waiting for you${
+          repository ? `, from ${repository}` : ""
+        }${sender ? ` (sent by ${sender})` : ""}. Its sender was not confirmed to have write access, so it did not start by itself.`,
+      run: "Run",
+      dismiss: "Dismiss",
+      failed: "That run is no longer waiting.",
+    },
     openAgent: "Open terminal",
+    openChannel: "Open channel",
+    privateLimit: {
+      title: "Two bots are waiting for you",
+      explain:
+        "They sent each other 10 messages without you. Write to either of them to let them go on.",
+      open: "Open private conversation",
+    },
+    openBot: "Open bot",
     openProject: "Open in project",
     markSeen: "Mark as seen",
     count: (count: number) => `${count} waiting`,

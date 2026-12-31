@@ -13,8 +13,12 @@ use crate::error::{AppError, IpcError};
 use crate::orchestration::service::{Orchestration, WorkerRow};
 use crate::process::blocking_task::run_blocking;
 use crate::team::team_events::TeamChanged;
-use crate::team::team_model::NewTeamMember;
 use crate::team::team_service::TeamService;
+use lynx_core::bots::avatar_library::{self, AvatarKind, SavedLook};
+use lynx_core::bots::avatar_look;
+use lynx_core::bots::avatar_shape;
+use lynx_core::changes::draft_preferences::CommitMessageAgent;
+use lynx_core::error::WorktreeError;
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
@@ -23,25 +27,40 @@ use super::bot_configuration;
 use super::bot_conversation::{Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{
-    self, ApprovalMode, BotDetail, BotError, BotProfile, BotSetup, BotSummary, BotsRoot, NewBot,
+    self, ApprovalMode, BotDetail, BotError, BotFace, BotProfile, BotSetup, BotSummary, BotsRoot,
+    NewBot,
 };
 use super::bot_mcp::{self, BotMcpServer};
 use super::bot_memory::{self, MemoryView};
+use super::bot_private::{PrivateHost as _, PrivateMessages};
+use super::bot_private_app::{self, AppPrivate};
 use super::bot_processes::{BotProcesses, RunningCommand};
 use super::bot_skills::{self, BotSkill};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bot_tools::Announce;
 use super::bot_turn::TurnRecord;
-use super::bots_events::{BotReplyDelta, ChannelStatus, ChatMessageAdded};
+use super::bots_events::{BotReplyDelta, ChatMessageAdded};
+use super::channel;
 use super::channel::{ChannelSummary, NewChannel};
-use super::channel_chat::{ChannelChat, ChannelSink};
+use super::channel_chat::ChannelChat;
+use super::channel_turns::{self, ChannelRuns};
 use super::chatgpt_bot::ChatGptBot;
 use super::chatgpt_login::{ChatGptLogin, ChatGptStatus};
 use super::command_permissions;
-use super::conversation_key::{ConversationKey, SessionKey};
+use super::conversation_key::{ConversationKey, SessionKey, channel_label};
+use super::core_conversation;
+use super::host_bots;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
+use crate::agents::session_title::claude_projects_dir;
+use crate::chat::chat_history::ChatHistory;
+use crate::chat::chat_queue::{ChatQueue, QueuedMessage};
+use crate::chat::chat_sessions::ChatSessions;
+use crate::chat::worker_runs;
+use crate::persistence::ChatActivity;
+use lynx_server::bot_rpc::BotChange;
+use tauri::Manager as _;
 
 /// The recent executions and the traces for messages in the visible page.
 #[tauri::command]
@@ -75,6 +94,7 @@ pub async fn bots_activity(
 /// Returns at most one window of history, plus outstanding decisions.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn bots_conversation_page(
     chat: State<'_, Arc<BotChat>>,
     channels: State<'_, Arc<ChannelChat>>,
@@ -116,9 +136,37 @@ pub async fn bots_conversation_page(
 /// Every bot in the bots folder, by name.
 #[tauri::command]
 #[specta::specta]
-pub async fn bots_list(root: State<'_, Arc<BotsRoot>>) -> Result<Vec<BotSummary>, IpcError> {
+pub async fn bots_list(
+    app: AppHandle,
+    root: State<'_, Arc<BotsRoot>>,
+) -> Result<Vec<BotSummary>, IpcError> {
     let root = Arc::clone(root.inner());
-    run_blocking(move || Ok::<_, AppError>(bot_folder::list(&root.0)?)).await
+    run_blocking(move || {
+        let mut bots = bot_folder::list(&root.0)?;
+        bots.extend(host_bots::summaries(&app));
+        Ok::<_, AppError>(bots)
+    })
+    .await
+}
+
+/// Makes a bot that lives on an SSH host and answers with the host's own Claude Code.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_create_on_host(
+    app: AppHandle,
+    root: State<'_, Arc<BotsRoot>>,
+    host: String,
+    mut bot: NewBot,
+) -> Result<BotSummary, IpcError> {
+    carry(&root, &mut bot.face);
+    run_blocking(move || host_bots::create(&app, &host, bot)).await
+}
+
+/// Asks each host with bots what they are now; answers with the conversations waiting on the person.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_sync_hosts(app: AppHandle) -> Result<Vec<String>, IpcError> {
+    run_blocking(move || host_bots::sync(&app)).await
 }
 
 /// Loads the current provider's own catalog without sending a chat message.
@@ -136,18 +184,78 @@ pub async fn bots_models(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_message_previews(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
+    chat: State<'_, Arc<BotChat>>,
+    history: State<'_, Arc<ChatHistory>>,
 ) -> Result<Vec<BotMessagePreview>, IpcError> {
     let root = Arc::clone(root.inner());
+    let chat = Arc::clone(chat.inner());
+    let history = Arc::clone(history.inner());
     run_blocking(move || {
+        let mut previews = Vec::new();
+        for bot in bot_folder::list(&root.0)? {
+            let Ok(dir) = bot_folder::folder_of(&root.0, &bot.id) else {
+                continue;
+            };
+            let saved = bot_thread::latest_message(&dir, bot.id.clone());
+            previews.extend(match core_chats(&chat, &history, &bot.id)? {
+                Some(chats) => {
+                    bot_thread::latest_preview(saved, &bot.id, &chats).map(|mut preview| {
+                        preview.pending = bot_thread::pending_threads(&dir, &bot.id);
+                        preview
+                    })
+                }
+                None => saved,
+            });
+        }
+        previews.extend(host_bots::previews(&app));
+        Ok::<_, AppError>(previews)
+    })
+    .await
+}
+
+/// What the chat core holds of a bot's conversations; none for a bot it does not answer.
+fn core_chats(
+    chat: &BotChat,
+    history: &ChatHistory,
+    bot: &str,
+) -> Result<Option<Vec<ChatActivity>>, AppError> {
+    if !chat.answers_in_core(bot) {
+        return Ok(None);
+    }
+    Ok(Some(
+        history.database().chat_activity(&format!("bot:{bot}:"))?,
+    ))
+}
+
+/// Gets a bot's thread ready for the chat screen, copying its past into the chat's history the first
+/// time, and returns what still waits to be sent in it.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_open_chat(
+    chat: State<'_, Arc<BotChat>>,
+    history: State<'_, Arc<ChatHistory>>,
+    id: String,
+    thread: String,
+) -> Result<Vec<QueuedMessage>, IpcError> {
+    let chat = Arc::clone(chat.inner());
+    let history = Arc::clone(history.inner());
+    // A host's queue comes with its history.
+    if host_bots::split(&id).is_some() {
+        return Ok(Vec::new());
+    }
+    run_blocking(move || {
+        chat.import_thread(history.database(), &id, &thread)
+            .map_err(|error| {
+                log::error!("could not import a bot's thread: {error}");
+                AppError::ChangeRefused("The conversation could not be brought into the chat")
+            })?;
+        let mut queued = history.database().queued_chat_messages()?;
         Ok::<_, AppError>(
-            bot_folder::list(&root.0)?
-                .into_iter()
-                .filter_map(|bot| {
-                    let dir = bot_folder::folder_of(&root.0, &bot.id).ok()?;
-                    bot_thread::latest_message(&dir, bot.id)
-                })
-                .collect(),
+            queued
+                .remove(&bot_thread::key_of(&id, &thread))
+                .unwrap_or_default(),
         )
     })
     .await
@@ -158,20 +266,106 @@ pub async fn bots_message_previews(
 #[specta::specta]
 pub async fn bots_create(
     root: State<'_, Arc<BotsRoot>>,
-    bot: NewBot,
+    mut bot: NewBot,
 ) -> Result<BotSummary, IpcError> {
+    carry(&root, &mut bot.face);
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::create(&root.0, bot)?)).await
+}
+
+/// The avatar library sits beside the bots' folder, in the Lynx home.
+fn library_home(root: &BotsRoot) -> &Path {
+    root.0.parent().unwrap_or(&root.0)
+}
+
+/// Fills in the custom definitions a face names, so they travel with the bot.
+fn carry(root: &BotsRoot, face: &mut Option<BotFace>) {
+    if let Some(face) = face {
+        avatar_library::carry(library_home(root), face);
+    }
+}
+
+/// The custom shapes, moods or colours of this computer, which any bot can wear.
+#[tauri::command]
+#[specta::specta]
+pub async fn avatar_list(
+    root: State<'_, Arc<BotsRoot>>,
+    kind: AvatarKind,
+) -> Result<Vec<SavedLook>, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(avatar_library::list(library_home(&root), kind)?)).await
+}
+
+/// `replace` writes over the entry with the same id; otherwise the id is numbered until free.
+#[tauri::command]
+#[specta::specta]
+pub async fn avatar_save(
+    root: State<'_, Arc<BotsRoot>>,
+    kind: AvatarKind,
+    definition: String,
+    replace: bool,
+) -> Result<SavedLook, IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        Ok::<_, AppError>(avatar_library::save(
+            library_home(&root),
+            kind,
+            &definition,
+            replace,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn avatar_delete(
+    root: State<'_, Arc<BotsRoot>>,
+    kind: AvatarKind,
+    id: String,
+) -> Result<(), IpcError> {
+    let root = Arc::clone(root.inner());
+    run_blocking(move || Ok::<_, AppError>(avatar_library::delete(library_home(&root), kind, &id)?))
+        .await
+}
+
+/// Asks an agent CLI to draw a shape or a mood from a description. The answer is untrusted text:
+/// the screen validates it and nothing is saved until the person accepts it.
+#[tauri::command]
+#[specta::specta]
+pub async fn avatar_draft(
+    kind: AvatarKind,
+    agent: CommitMessageAgent,
+    model: Option<String>,
+    description: String,
+) -> Result<String, IpcError> {
+    let design = match kind {
+        AvatarKind::Mood => avatar_look::MOOD_PROMPT,
+        _ => avatar_shape::DESIGN_PROMPT,
+    };
+    run_blocking(move || {
+        avatar_shape::draft(design, agent, model.as_deref(), &description)
+            .map_err(|error| AppError::from(WorktreeError::from(error)))
+    })
+    .await
 }
 
 /// Replaces what a bot is told to do. Its next answer already uses the new instructions.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_update_instructions(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     instructions: String,
 ) -> Result<BotDetail, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || {
+            host_bots::edit(&app, &host, &bot, BotChange::Instructions(instructions))
+        })
+        .await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         Ok::<_, AppError>(bot_folder::update_instructions(
@@ -187,10 +381,19 @@ pub async fn bots_update_instructions(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_update_profile(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
-    profile: BotProfile,
+    mut profile: BotProfile,
 ) -> Result<BotDetail, IpcError> {
+    carry(&root, &mut profile.face);
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || {
+            host_bots::edit(&app, &host, &bot, BotChange::Profile(profile))
+        })
+        .await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::update_profile(&root.0, &id, profile)?))
         .await
@@ -246,10 +449,16 @@ pub async fn bots_set_default_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_update_setup(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     setup: BotSetup,
 ) -> Result<BotDetail, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::edit(&app, &host, &bot, BotChange::Setup(setup)))
+            .await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::update_setup(&root.0, &id, setup)?)).await
 }
@@ -274,24 +483,6 @@ pub async fn bots_set_approval_mode(
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::set_approval_mode(&root.0, &id, mode)?))
         .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_workspace(root: State<'_, Arc<BotsRoot>>, id: String) -> Result<bool, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || Ok::<_, AppError>(bot_folder::workspace_enabled(&root.0, &id)?)).await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_set_workspace(
-    root: State<'_, Arc<BotsRoot>>,
-    id: String,
-    enabled: bool,
-) -> Result<bool, IpcError> {
-    let root = Arc::clone(root.inner());
-    run_blocking(move || Ok::<_, AppError>(bot_folder::set_workspace(&root.0, &id, enabled)?)).await
 }
 
 /// Whether a Jev key is saved. The key itself never leaves the backend.
@@ -418,9 +609,14 @@ pub async fn bots_stop_command(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_memory(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<MemoryView, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::memory(&app, &host, &bot)).await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -433,10 +629,15 @@ pub async fn bots_memory(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_memory_save(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     text: String,
 ) -> Result<MemoryView, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::save_memory(&app, &host, &bot, text)).await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -699,12 +900,25 @@ pub async fn bots_mcp_remove(
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_update_members(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
+    bots: State<'_, Arc<BotChat>>,
     id: String,
     members: Vec<String>,
 ) -> Result<ChannelSummary, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.update_members(&id, members)?)).await
+    let bots = Arc::clone(bots.inner());
+    run_blocking(move || {
+        let before = chat.folder(&id)?.1.members;
+        let updated = chat.update_members(&id, members)?;
+        // A member that left takes its session with it; if it comes back it is told everything.
+        for gone in before.iter().filter(|bot| !updated.members.contains(bot)) {
+            let session = SessionKey::of(gone, &channel_label(&id)).to_string();
+            forget_in_core(&app, &bots, &session, Some(&session));
+        }
+        Ok::<_, AppError>(updated)
+    })
+    .await
 }
 
 /// Removes a bot with its conversation. Refused while the bot is answering.
@@ -720,14 +934,64 @@ pub async fn bots_delete(
     let chat = Arc::clone(chat.inner());
     let processes = Arc::clone(processes.inner());
     let orchestration = Arc::clone(orchestration.inner());
+    let handle = app.clone();
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::delete(&handle, &host, &bot)).await;
+    }
     let team_changed = run_blocking(move || {
-        Ok::<_, AppError>(delete_bot(&chat, &processes, &orchestration, &id)?)
+        let messages = Arc::clone(&handle.state::<Arc<PrivateMessages>>());
+        let pairs = messages.pairs_of(&[&id]);
+        if pairs.iter().any(|pair| {
+            handle.state::<Arc<ChannelRuns>>().writing(pair)
+                || handle
+                    .state::<Arc<ChatQueue>>()
+                    .answering(&channel_turns::conversation_of(pair))
+        }) {
+            return Err(BotError::Busy.into());
+        }
+        let team_changed = delete_bot(&chat, &processes, &orchestration, &id)?;
+        forget_in_core(&handle, &chat, &format!("bot:{id}:"), None);
+        forget_pairs(&handle, &chat, &id, &pairs);
+        Ok::<_, AppError>(team_changed)
     })
     .await?;
     if team_changed {
         let _ = TeamChanged {}.emit(&app);
     }
     Ok(())
+}
+
+/// The bot's private conversations go with it, along with the other bot's session in each.
+fn forget_pairs(app: &AppHandle, chat: &BotChat, id: &str, pairs: &[String]) {
+    for pair in pairs {
+        let Some((a, b)) = channel::pair_members(pair) else {
+            continue;
+        };
+        let other = if a == id { b } else { a };
+        if let Err(error) = app.state::<Arc<ChannelChat>>().delete(pair) {
+            log::error!("could not remove a private conversation: {error}");
+        }
+        for conversation in [
+            format!("bot:{other}:{}", channel_label(pair)),
+            channel_turns::conversation_of(pair),
+        ] {
+            forget_in_core(app, chat, &conversation, Some(&conversation));
+        }
+    }
+    if !pairs.is_empty() {
+        AppPrivate(app.clone()).changed();
+    }
+}
+
+/// The private conversations between bots that reached their limit and wait for the person.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_private_stopped(
+    messages: State<'_, Arc<PrivateMessages>>,
+) -> Result<Vec<String>, IpcError> {
+    let messages = Arc::clone(messages.inner());
+    run_blocking(move || Ok::<_, AppError>(messages.stopped())).await
 }
 
 /// What deleting a bot takes with it, for the confirmation. Changes nothing.
@@ -762,6 +1026,39 @@ fn delete_bot(
             log::error!("could not remove bot {id} from the team: {error}");
             Ok(false)
         }
+    }
+}
+
+/// Drops what the chat core holds of the deleted conversations: the one `only` names, or all that begin
+/// with `prefix`. Best effort: the bot or thread is gone already.
+fn forget_in_core(app: &AppHandle, chat: &BotChat, prefix: &str, only: Option<&str>) {
+    if !chat.core_attached() {
+        return;
+    }
+    let history = app.state::<Arc<ChatHistory>>();
+    let found = match only {
+        Some(conversation) => Ok(vec![conversation.to_owned()]),
+        None => history.database().chats_starting_with(prefix),
+    };
+    let projects = claude_projects_dir();
+    let removed = found.and_then(|conversations| {
+        for conversation in conversations {
+            for worker in history.workers(&conversation)? {
+                worker_runs::stop(app, &worker);
+            }
+            channel_turns::drop_session(app, &conversation);
+            core_conversation::forget(
+                &history,
+                &app.state::<Arc<ChatSessions>>(),
+                &app.state::<Arc<ChatQueue>>(),
+                projects.as_deref(),
+                &conversation,
+            )?;
+        }
+        Ok(())
+    });
+    if let Err(error) = removed {
+        log::error!("could not remove a bot's conversation from the chat: {error}");
     }
 }
 
@@ -845,9 +1142,14 @@ pub async fn bots_approve_access(
                 message,
             }
             .emit(&app);
+            // The chat screen does not draw the old thread, so the bot says how it went.
+            if chat.in_core(&session) {
+                chat.wake(&session, &note);
+                BotChat::kick(Arc::clone(&chat), session);
+            }
             return Ok(BotReply { ok, text: note });
         }
-        if configuration {
+        if configuration || chat.in_core(&session) {
             chat.wake(&session, &note);
             BotChat::kick(Arc::clone(&chat), session);
             return Ok(BotReply {
@@ -982,51 +1284,7 @@ fn main_team_worktree(repos: &dyn RegisteredRepos, repo_id: &str) -> Result<Stri
     }
 }
 
-/// Used only for an exact, already-authorized registered checkout.
-pub(crate) fn ensure_bot_worktree_team(
-    bots_dir: &Path,
-    team: &TeamService,
-    bot: &str,
-    worktree: &str,
-) -> Result<(), BotError> {
-    prepare_bot_worktree_team(bots_dir, team, bot, worktree).map(|_| ())
-}
-
-/// Prepare the coordinator in the exact Team, returning its ID only if this call created it.
-fn prepare_bot_worktree_team(
-    bots_dir: &Path,
-    team: &TeamService,
-    bot: &str,
-    worktree: &str,
-) -> Result<Option<String>, BotError> {
-    if team
-        .members()
-        .map_err(|error| BotError::ProjectTeam(error.to_string()))?
-        .iter()
-        .any(|member| member.bot_id.as_deref() == Some(bot) && member.worktree == worktree)
-    {
-        return Ok(None);
-    }
-    let role = bot_folder::detail(bots_dir, bot)?.name;
-    match team.add_member(NewTeamMember::Bot {
-        bot_id: bot.to_owned(),
-        role,
-        worktree: worktree.to_owned(),
-    }) {
-        Ok(member) => Ok(Some(member.id)),
-        Err(error)
-            if team.members().is_ok_and(|members| {
-                members.iter().any(|member| {
-                    member.bot_id.as_deref() == Some(bot) && member.worktree == worktree
-                })
-            }) =>
-        {
-            let _ = error;
-            Ok(None)
-        }
-        Err(error) => Err(BotError::ProjectTeam(error.to_string())),
-    }
-}
+pub(crate) use lynx_core::bots::bot_team::{ensure_bot_worktree_team, prepare_bot_worktree_team};
 
 /// Brings existing project grants into the unified project/team model when Lynx starts.
 pub fn reconcile_project_teams(bots_dir: &Path, repos: &dyn RegisteredRepos, team: &TeamService) {
@@ -1146,9 +1404,11 @@ pub async fn bots_workers(
 pub async fn bots_work(
     orchestration: State<'_, Arc<Orchestration>>,
     root: State<'_, Arc<BotsRoot>>,
+    history: State<'_, Arc<crate::chat::chat_history::ChatHistory>>,
     bot: String,
     origin: Option<String>,
 ) -> Result<Vec<crate::orchestration::bot_work::BotWorkItem>, IpcError> {
+    let history = Arc::clone(history.inner());
     let orchestration = Arc::clone(orchestration.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {
@@ -1160,7 +1420,14 @@ pub async fn bots_work(
         {
             return Err(AppError::ChangeRefused("Unknown bot work origin"));
         }
-        Ok(orchestration.bot_work(&bot, origin.as_deref())?)
+        let mut work = orchestration.bot_work(&bot, origin.as_deref())?;
+        for item in &mut work {
+            if let Some((agent, model)) = history.database().chat_member_launch(&item.member_id)? {
+                item.agent = Some(agent);
+                item.model = model;
+            }
+        }
+        Ok(work)
     })
     .await
 }
@@ -1168,7 +1435,15 @@ pub async fn bots_work(
 /// One bot's settings, instructions and folder, for the details tab.
 #[tauri::command]
 #[specta::specta]
-pub async fn bots_get(root: State<'_, Arc<BotsRoot>>, id: String) -> Result<BotDetail, IpcError> {
+pub async fn bots_get(
+    app: AppHandle,
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<BotDetail, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::detail(&app, &host, &bot)).await;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || Ok::<_, AppError>(bot_folder::detail(&root.0, &id)?)).await
 }
@@ -1189,20 +1464,42 @@ pub async fn bots_conversation(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_threads(
+    app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
+    history: State<'_, Arc<ChatHistory>>,
     id: String,
 ) -> Result<Vec<ThreadSummary>, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || Ok::<_, AppError>(host_bots::threads(&app, &host, &bot)))
+            .await;
+    }
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.threads(&id)?)).await
+    let history = Arc::clone(history.inner());
+    run_blocking(move || {
+        let threads = chat.threads(&id)?;
+        let mut threads = match core_chats(&chat, &history, &id)? {
+            Some(chats) => bot_thread::with_chat_activity(threads, &id, &chats),
+            None => threads,
+        };
+        bot_thread::mark_main(&chat.folder(&id)?, &mut threads);
+        Ok::<_, AppError>(threads)
+    })
+    .await
 }
 
 /// Starts a new thread with a bot.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_thread_create(
+    app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
     id: String,
 ) -> Result<ThreadSummary, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::create_thread(&app, &host, &bot)).await;
+    }
     let chat = Arc::clone(chat.inner());
     run_blocking(move || Ok::<_, AppError>(chat.create_thread(&id)?)).await
 }
@@ -1211,11 +1508,17 @@ pub async fn bots_thread_create(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_thread_rename(
+    app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
     id: String,
     thread: String,
     title: String,
 ) -> Result<ThreadSummary, IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::rename_thread(&app, &host, &bot, &thread, title))
+            .await;
+    }
     let chat = Arc::clone(chat.inner());
     run_blocking(move || Ok::<_, AppError>(chat.rename_thread(&id, &thread, &title)?)).await
 }
@@ -1224,12 +1527,23 @@ pub async fn bots_thread_rename(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_thread_delete(
+    app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
     id: String,
     thread: String,
 ) -> Result<(), IpcError> {
+    if let Some((bot, host)) = host_bots::split(&id) {
+        let (bot, host) = (bot.to_owned(), host.to_owned());
+        return run_blocking(move || host_bots::delete_thread(&app, &host, &bot, &thread)).await;
+    }
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.delete_thread(&id, &thread)?)).await
+    run_blocking(move || {
+        chat.delete_thread(&id, &thread)?;
+        let conversation = bot_thread::key_of(&id, &thread);
+        forget_in_core(&app, &chat, &conversation, Some(&conversation));
+        Ok::<_, AppError>(())
+    })
+    .await
 }
 
 /// Stops the answer a bot is writing in a thread. What it had written stays there, marked as stopped.
@@ -1242,17 +1556,6 @@ pub async fn bots_stop(
 ) -> Result<bool, IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || Ok::<_, AppError>(chat.stop(&id, &thread))).await
-}
-
-/// Stops the answer of a channel: who is writing, and who was waiting. What was written stays.
-#[tauri::command]
-#[specta::specta]
-pub async fn channels_stop(
-    chat: State<'_, Arc<ChannelChat>>,
-    id: String,
-) -> Result<bool, IpcError> {
-    let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.stop(&id))).await
 }
 
 /// Every channel, by name.
@@ -1280,41 +1583,51 @@ pub async fn channels_create(
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_delete(
-    chat: State<'_, Arc<ChannelChat>>,
-    id: String,
-) -> Result<(), IpcError> {
-    let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.delete(&id)?)).await
-}
-
-/// The conversation of a channel, oldest message first.
-#[tauri::command]
-#[specta::specta]
-pub async fn channels_conversation(
-    chat: State<'_, Arc<ChannelChat>>,
-    id: String,
-) -> Result<Vec<ChatMessage>, IpcError> {
-    let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.history(&id)?)).await
-}
-
-/// Sends the person's message to a channel. While the members answer, the channel's events go out as
-/// they happen: each message saved, the status of the answer, and the pieces of each reply.
-#[tauri::command]
-#[specta::specta]
-pub async fn channels_chat(
     app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
+    bots: State<'_, Arc<BotChat>>,
+    history: State<'_, Arc<ChatHistory>>,
     id: String,
-    text: String,
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
+    let bots = Arc::clone(bots.inner());
+    let history = Arc::clone(history.inner());
     run_blocking(move || {
-        let mut events = ChannelEvents {
-            thread: ConversationKey::Channel { id: id.clone() }.to_string(),
-            app,
-        };
-        Ok::<_, AppError>(chat.send_streaming(&id, &text, &mut events)?)
+        // A turn a member began by itself is an answer too.
+        if app.state::<Arc<ChannelRuns>>().writing(&id) {
+            return Err(BotError::ChannelBusy.into());
+        }
+        chat.delete(&id)?;
+        // The members' sessions, including those of bots that had already left or been deleted.
+        let suffix = format!(":{}", channel_label(&id));
+        let sessions = history.database().chats_starting_with("bot:")?;
+        let gone = sessions.into_iter().filter(|chat| chat.ends_with(&suffix));
+        for conversation in gone.chain([channel_turns::conversation_of(&id)]) {
+            forget_in_core(&app, &bots, &conversation, Some(&conversation));
+        }
+        Ok::<_, AppError>(())
+    })
+    .await
+}
+
+/// Gets a channel ready for the chat screen, copying its past into the chat's history the first time,
+/// and returns what still waits to be sent in it.
+#[tauri::command]
+#[specta::specta]
+pub async fn channels_open_chat(
+    app: AppHandle,
+    history: State<'_, Arc<ChatHistory>>,
+    id: String,
+) -> Result<Vec<QueuedMessage>, IpcError> {
+    let history = Arc::clone(history.inner());
+    run_blocking(move || {
+        channel_turns::import(&app, &id)?;
+        let mut queued = history.database().queued_chat_messages()?;
+        Ok::<_, AppError>(
+            queued
+                .remove(&channel_turns::conversation_of(&id))
+                .unwrap_or_default(),
+        )
     })
     .await
 }
@@ -1345,6 +1658,7 @@ pub async fn bots_queue_send(
 ) -> Result<Submitted, IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
+        bot_private_app::person_spoke(&app, &[&id]);
         let mut on_text = stream_to(app, id.clone(), thread.clone());
         let submitted = chat.queue_turn(&id, &thread, &turn, &text, &mut on_text)?;
         after_answer(&chat, &submitted, &id, &thread);
@@ -1367,6 +1681,7 @@ pub async fn bots_send_image(
 ) -> Result<Submitted, IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
+        bot_private_app::person_spoke(&app, &[&id]);
         let image = super::bot_image::PreparedImage::upload(image)?;
         let mut on_text = stream_to(app, id.clone(), thread.clone());
         let submitted = chat.queue_image_turn(&id, &thread, &turn, &text, &image, &mut on_text)?;
@@ -1448,6 +1763,7 @@ pub async fn bots_stop_and_send(
 ) -> Result<Submitted, IpcError> {
     let chat = Arc::clone(chat.inner());
     run_blocking(move || {
+        bot_private_app::person_spoke(&app, &[&id]);
         let mut on_text = stream_to(app, id.clone(), thread.clone());
         let submitted = chat.stop_and_send(
             &id,
@@ -1552,41 +1868,6 @@ fn after_answer(chat: &Arc<BotChat>, submitted: &Submitted, id: &str, thread: &s
     }
 }
 
-/// Turns what a channel's send reports into the events the screen listens to.
-struct ChannelEvents {
-    thread: String,
-    app: AppHandle,
-}
-
-impl ChannelSink for ChannelEvents {
-    fn text(&mut self, author: &str, piece: &str) {
-        let _ = BotReplyDelta {
-            thread: self.thread.clone(),
-            author: author.to_owned(),
-            text: piece.to_owned(),
-        }
-        .emit(&self.app);
-    }
-
-    fn status(&mut self, phase: &str, author: Option<&str>, waiting: &[String]) {
-        let _ = ChannelStatus {
-            thread: self.thread.clone(),
-            phase: phase.to_owned(),
-            author: author.map(str::to_owned),
-            waiting: waiting.to_vec(),
-        }
-        .emit(&self.app);
-    }
-
-    fn message(&mut self, message: &ChatMessage) {
-        let _ = ChatMessageAdded {
-            thread: self.thread.clone(),
-            message: message.clone(),
-        }
-        .emit(&self.app);
-    }
-}
-
 /// Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 /// `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
 #[tauri::command]
@@ -1675,7 +1956,7 @@ mod tests {
     fn team_over(database: &Arc<AppDatabase>, bots: &Path) -> Arc<TeamService> {
         let bots = bots.to_path_buf();
         Arc::new(TeamService::new(
-            Arc::clone(database),
+            database.shared(),
             Box::new(move |bot_id: &str| bot_folder::folder_of(&bots, bot_id).is_ok()),
         ))
     }
@@ -1738,7 +2019,7 @@ mod tests {
             repo_id: Some("repo".into()),
             ..AccessRequest::default()
         };
-        let failing = TeamService::new(Arc::clone(&database), Box::new(|_| false));
+        let failing = TeamService::new(database.shared(), Box::new(|_| false));
         assert!(matches!(
             apply_access(&bots, "docs", "card", &repos, &failing, &request),
             Err(BotError::ProjectTeam(_))

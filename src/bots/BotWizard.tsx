@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
+import { commands, type RemoteHost } from "@/bindings";
 import { useDialogStore } from "@/dialog-store";
-import { BotAvatar } from "@/bots/BotAvatar";
+import { useHomeBotsStore } from "@/bots/home-bots-store";
+import { AvatarStudio } from "@/bots/studio/AvatarStudio";
 import { BotModelPicker } from "@/bots/BotModelPicker";
-import { BOT_COLORS, type BotColor } from "@/bots/bot-colors";
 import { EnginePicker } from "@/bots/EnginePicker";
 import {
   EMPTY_DRAFT,
@@ -23,11 +24,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { unwrapRemote } from "@/remote/remote-result";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+
+/** The select's value for a bot that stays here; a host is its id. */
+const LOCAL = "local";
 
 /** Makes a bot in a few steps, like an onboarding. The new bot is picked as soon as it exists. */
 export function BotWizard() {
@@ -37,6 +49,21 @@ export function BotWizard() {
   const [draft, setDraft] = useState<WizardDraft>(EMPTY_DRAFT);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const createOnHost = useBotsStore((state) => state.createOnHost);
+  const [host, setHost] = useState(LOCAL);
+  const [hosts, setHosts] = useState<RemoteHost[]>([]);
+  useEffect(() => {
+    let live = true;
+    // Without the list there is only this computer.
+    void unwrapRemote(commands.remoteHosts()).then(
+      (found) => live && setHosts(found),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const text = copy.bots.wizard;
   const index = WIZARD_STEPS.indexOf(step);
@@ -63,7 +90,12 @@ export function BotWizard() {
     setSaving(true);
     setError(null);
     try {
-      await create(toNewBot(draft));
+      const created =
+        host === LOCAL
+          ? await create(toNewBot(draft))
+          : await createOnHost(host, toNewBot(draft));
+      // Picking it in the store does not put its chat in the centre; the Home does.
+      useHomeBotsStore.getState().show(created.id);
       askBotWizard(false);
     } catch (failure) {
       setError(errorMessage(failure));
@@ -74,7 +106,12 @@ export function BotWizard() {
 
   return (
     <Dialog open onOpenChange={(open) => !open && askBotWizard(false)}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
+      <DialogContent
+        className={cn(
+          "max-h-[calc(100dvh-2rem)] overflow-y-auto",
+          step === "look" ? "sm:max-w-3xl" : "sm:max-w-md",
+        )}
+      >
         <DialogHeader>
           <DialogTitle>{text.title}</DialogTitle>
           <DialogDescription>
@@ -99,7 +136,53 @@ export function BotWizard() {
 
         <form onSubmit={(event) => void next(event)} className="grid gap-4">
           {step === "name" && <NameStep draft={draft} onChange={change} />}
-          {step === "engine" && <EngineStep draft={draft} onChange={change} />}
+          {step === "name" && hosts.length > 0 && (
+            <label className="grid gap-1.5 text-meta text-muted-foreground">
+              {text.name.machine}
+              <Select
+                value={host}
+                onValueChange={(next) => {
+                  setHost(next);
+                  // A host runs its own Claude Code.
+                  if (next !== LOCAL && draft.provider !== "claude")
+                    change({ provider: "claude", model: "" });
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper" align="start">
+                  <SelectItem value={LOCAL}>
+                    {text.name.thisComputer}
+                  </SelectItem>
+                  {hosts.map((option) => (
+                    <SelectItem key={option.id} value={option.id}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </label>
+          )}
+          {step === "look" && (
+            <div className="grid gap-4">
+              <StepTitle title={text.look.title} body={text.look.body} />
+              <AvatarStudio
+                name={draft.name.trim()}
+                seed={draft.name.trim()}
+                color={draft.color}
+                face={draft.face}
+                onChange={(face) => change({ face })}
+              />
+            </div>
+          )}
+          {step === "engine" && (
+            <EngineStep
+              draft={draft}
+              onChange={change}
+              onHost={host !== LOCAL}
+            />
+          )}
           {step === "instructions" && (
             <InstructionsStep draft={draft} onChange={change} />
           )}
@@ -137,12 +220,6 @@ function NameStep({ draft, onChange }: StepProps) {
   return (
     <div className="grid gap-4">
       <StepTitle title={text.name.title} body={text.name.body} />
-      <div className="flex items-center gap-3">
-        <BotAvatar name={draft.name} color={draft.color} size="lg" />
-        <p className="min-w-0 truncate text-ui">
-          {draft.name.trim() || text.name.placeholder}
-        </p>
-      </div>
       <label className="grid gap-1.5 text-meta text-muted-foreground">
         {text.name.label}
         <Input
@@ -162,44 +239,29 @@ function NameStep({ draft, onChange }: StepProps) {
           onChange={(event) => onChange({ team: event.target.value })}
         />
       </label>
-      <fieldset className="grid gap-1.5">
-        <legend className="text-meta text-muted-foreground">
-          {text.name.colour}
-        </legend>
-        <div className="flex flex-wrap gap-1.5">
-          {BOT_COLORS.map((option: BotColor) => (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={draft.color === option}
-              aria-label={text.name.colours[option]}
-              title={text.name.colours[option]}
-              onClick={() => onChange({ color: option })}
-              className={cn(
-                "size-6 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                draft.color === option &&
-                  "ring-2 ring-ring ring-offset-2 ring-offset-popover",
-              )}
-              style={{ backgroundColor: `var(--bot-${option})` }}
-            />
-          ))}
-        </div>
-      </fieldset>
     </div>
   );
 }
 
-function EngineStep({ draft, onChange }: StepProps) {
+function EngineStep({
+  draft,
+  onChange,
+  onHost,
+}: StepProps & { onHost: boolean }) {
   const text = copy.bots.wizard;
   return (
     <div className="grid gap-4">
       <StepTitle title={text.engine.title} body={text.engine.body} />
-      <EnginePicker
-        value={draft.provider}
-        onChange={(provider) => {
-          if (provider !== draft.provider) onChange({ provider, model: "" });
-        }}
-      />
+      {onHost ? (
+        <p className="text-meta text-muted-foreground">{text.engine.onHost}</p>
+      ) : (
+        <EnginePicker
+          value={draft.provider}
+          onChange={(provider) => {
+            if (provider !== draft.provider) onChange({ provider, model: "" });
+          }}
+        />
+      )}
       <BotModelPicker
         provider={draft.provider}
         value={draft.model}
@@ -237,7 +299,6 @@ function ReviewStep({ draft }: { draft: WizardDraft }) {
   const text = copy.bots.wizard;
   const rows: [string, string][] = [
     [text.review.name, draft.name.trim()],
-    [text.review.colour, text.name.colours[draft.color]],
     [text.review.engine, copy.bots.providers[draft.provider]],
     [text.review.model, draft.model.trim() || text.engine.modelPlaceholder],
   ];

@@ -63,6 +63,12 @@ pub enum HeadlessError {
     Turn(#[from] bot_folder::BotError),
 }
 
+impl From<lynx_core::bots::trigger_refusal::Refused> for HeadlessError {
+    fn from(refused: lynx_core::bots::trigger_refusal::Refused) -> Self {
+        Self::WebhookSetup(refused.into())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WebhookSetup {
@@ -326,8 +332,15 @@ impl HeadlessBotRuntime {
             labels: Vec::new(),
             run_id: None,
             webhook_context: job.event.webhook_context.clone(),
+            sender: None,
+            approved: false,
         };
-        let Ok(instruction) = bot_triggers::prompt(&job.config, &event, &dir) else {
+        let Ok(instruction) = bot_triggers::prompt(
+            Some(&super::bot_triggers::FolderSkills),
+            &job.config,
+            &event,
+            &dir,
+        ) else {
             return (
                 TriggerStatus::Failed,
                 Some("The saved trigger instruction could not be loaded."),
@@ -769,6 +782,7 @@ mod tests {
                 NewBot {
                     name: "Reporter".into(),
                     color: "rose".into(),
+                    face: None,
                     provider: "claude".into(),
                     model: Some("fixture-model".into()),
                     instructions: "Owner instructions.".into(),
@@ -825,6 +839,19 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"R
             }
         }
 
+        /// Opens again after a drop. A process another test is starting holds the lock until it execs.
+        fn reopen(&self) -> Result<HeadlessBotRuntime, HeadlessError> {
+            for _ in 0..50 {
+                match HeadlessBotRuntime::open(&self.dir, &self.exe) {
+                    Err(HeadlessError::InUse) => {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    opened => return opened,
+                }
+            }
+            HeadlessBotRuntime::open(&self.dir, &self.exe)
+        }
+
         fn run(&self, app: &HeadlessBotRuntime) -> Result<BotReply, HeadlessError> {
             app.run(self.turn(), &mut |_| {})
         }
@@ -864,7 +891,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"R
         assert_eq!(app.chat.history(&f.bot, &threads[0]).unwrap().len(), 2);
         drop(app);
 
-        let resumed = HeadlessBotRuntime::open(&f.dir, &f.exe).unwrap();
+        let resumed = f.reopen().unwrap();
         assert_eq!(f.run(&resumed).unwrap(), reply);
         assert_eq!(f.calls().lines().count(), 1);
     }
@@ -878,7 +905,7 @@ printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"R
             Err(HeadlessError::InUse)
         ));
         drop(app);
-        assert!(HeadlessBotRuntime::open(&f.dir, &f.exe).is_ok());
+        assert!(f.reopen().is_ok());
     }
 
     #[test]

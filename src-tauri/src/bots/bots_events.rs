@@ -5,6 +5,13 @@ use tauri_specta::Event;
 use super::bot_conversation::ChatMessage;
 use super::chatgpt_login::ChatGptStatus;
 
+/// What happened to a host's conversation can no longer be replayed: the screen reads it again.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteChatReset {
+    pub session: String,
+}
+
 /// The background commands of one bot changed.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
@@ -36,16 +43,10 @@ pub struct BotReplyDelta {
     pub text: String,
 }
 
-/// Where a channel's answer stands: `routing` while the router picks who answers, `answering` while a
-/// member writes (`author`), and `idle` once nothing is left. `waiting` are the members still to answer.
+/// A private conversation between bots reached its limit, or may go on again.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
-pub struct ChannelStatus {
-    pub thread: String,
-    pub phase: String,
-    pub author: Option<String>,
-    pub waiting: Vec<String>,
-}
+pub struct BotPrivateChanged {}
 
 /// A message was saved to a channel's conversation, so the chat shows it as soon as it is written.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]

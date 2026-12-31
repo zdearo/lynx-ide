@@ -54,6 +54,13 @@ describe("the bot wizard", () => {
     expect(toNewBot(READY)).toEqual({
       name: "Bento",
       color: "rose",
+      face: {
+        shape: "cloud",
+        color: null,
+        mood: null,
+        eyes: null,
+        kept: null,
+      },
       provider: "claude",
       model: null,
       instructions: "Você organiza a rotina.",

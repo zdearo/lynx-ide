@@ -1,0 +1,236 @@
+//! What the desktop asks of the bots that live on this host, and what they answer.
+
+use lynx_core::bots::bot_connections::ConnectionAction;
+use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
+use lynx_core::bots::bot_move::MoveRequest;
+use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::chat::chat_dispatch::PromptText;
+use lynx_core::chat::chat_queue::QueuedMessage;
+use lynx_core::chat::{ChatEvent, PromptImage};
+use lynx_core::storage::ChatPage;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "do", rename_all_fields = "camelCase")]
+pub enum BotRequest {
+    List,
+    Create {
+        bot: NewBot,
+    },
+    Delete {
+        id: String,
+    },
+    Detail {
+        id: String,
+    },
+    Edit {
+        id: String,
+        change: BotChange,
+    },
+    Memory {
+        id: String,
+    },
+    SaveMemory {
+        id: String,
+        text: String,
+    },
+    Threads {
+        id: String,
+    },
+    CreateThread {
+        id: String,
+    },
+    RenameThread {
+        session: String,
+        title: String,
+    },
+    DeleteThread {
+        session: String,
+    },
+    History {
+        session: String,
+        before: Option<u32>,
+    },
+    Send {
+        session: String,
+        text: String,
+        images: Vec<PromptImage>,
+        plan: bool,
+        /// The person's setting: whether what is said may be filed in the bot's memory.
+        capture: bool,
+        setup: HostSetup,
+    },
+    Unqueue {
+        session: String,
+        message: u32,
+    },
+    Answer {
+        session: String,
+        permission: u32,
+        choice: String,
+    },
+    Reply {
+        session: String,
+        question: u32,
+        answers: Vec<Vec<String>>,
+    },
+    Cancel {
+        session: String,
+    },
+    /// What happened after `after`, waiting up to `wait_ms` for something to. Without an epoch it
+    /// only says where the log is.
+    Events {
+        epoch: Option<Uuid>,
+        after: u64,
+        wait_ms: u32,
+    },
+    /// The bot's triggers: list them, change one, or decide a held run.
+    Triggers {
+        id: String,
+        request: TriggerRequest,
+    },
+    /// The bot's webhooks on this host.
+    Connections {
+        id: String,
+        request: ConnectionAction,
+    },
+    /// The runs of every bot that wait for the person.
+    HeldTriggers,
+    /// One step of moving a bot to or from this host.
+    Move {
+        request: MoveRequest,
+    },
+    /// Ends a daemon that has nothing to do, for a newer one to take its place.
+    Retire,
+}
+
+impl BotRequest {
+    pub fn mutates(&self) -> bool {
+        !matches!(
+            self,
+            Self::List
+                | Self::Detail { .. }
+                | Self::Memory { .. }
+                | Self::Threads { .. }
+                | Self::History { .. }
+                | Self::Events { .. }
+                | Self::Retire
+                | Self::HeldTriggers
+                | Self::Triggers {
+                    request: TriggerRequest::List,
+                    ..
+                }
+                | Self::Connections {
+                    request: ConnectionAction::List,
+                    ..
+                }
+                | Self::Move {
+                    request: MoveRequest::State { .. }
+                        | MoveRequest::Read { .. }
+                        | MoveRequest::Received { .. }
+                }
+        )
+    }
+}
+
+/// What the desktop knows about this host and the bots on it need to delegate work.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSetup {
+    /// The person's orchestration setting.
+    pub orchestration: bool,
+    /// The projects registered on this host.
+    pub projects: Vec<HostProject>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProject {
+    pub id: String,
+    pub name: String,
+    /// Its registered checkout on this host.
+    pub path: String,
+}
+
+/// One thing the details of a bot change.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "what", content = "to")]
+pub enum BotChange {
+    Instructions(String),
+    Profile(BotProfile),
+    Setup(BotSetup),
+}
+
+/// A conversation of a bot; `at` is when it was last said something in, or when it began.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostThread {
+    pub id: String,
+    pub title: String,
+    pub at: i64,
+}
+
+/// The last thing said in any of a bot's conversations.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPreview {
+    pub session: String,
+    pub kind: String,
+    pub text: String,
+    pub at: i64,
+}
+
+/// A point in the daemon's event log. The epoch changes when the daemon starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Cursor {
+    pub epoch: Uuid,
+    pub seq: u64,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBot {
+    pub bot: BotSummary,
+    /// Its conversations waiting for an answer of the person.
+    pub waiting: Vec<String>,
+    pub latest: Option<HostPreview>,
+}
+
+/// A page of a conversation and, for the newest one, what is not in it yet.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostHistory {
+    pub page: ChatPage,
+    pub queue: Vec<QueuedMessage>,
+    pub pending: Vec<ChatEvent>,
+    pub cursor: Cursor,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEvents {
+    pub cursor: Cursor,
+    /// The log no longer holds what came after the cursor asked for: read the conversations again.
+    pub reset: bool,
+    pub items: Vec<HostEvent>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct HostEvent {
+    pub seq: u64,
+    pub session: String,
+    pub update: HostUpdate,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum HostUpdate {
+    Event {
+        event: ChatEvent,
+    },
+    Queue {
+        queue: Vec<QueuedMessage>,
+        sent: Option<PromptText>,
+    },
+}

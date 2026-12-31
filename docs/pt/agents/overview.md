@@ -81,8 +81,8 @@ Em **Agents & Team > Plan limits** o Lynx mostra no rodapé quanto dos planos do
 - Vários agentes cooperando: [Equipe](team.md).
 - Agentes em outra máquina: [Hosts SSH](../remote/ssh.md).
 
-Abaixo do Inbox dá para **fixar até três bots** (no **alfinete** de **Bots**). Clicar num deles abre o chat no centro, sem sair da Home; a seta leva à tela de bots.
+Os **bots** e canais ficam logo acima dos projetos, com a última mensagem e o estado. Ver [Conversar com um bot](../bots/overview.md).
 
 ## Inbox
 
-O **Inbox**, no topo da **Home**, junta o que os agentes de todos os workspaces esperam de você: pedidos de permissão do chat (respondidos ali mesmo), agentes esperando resposta, trabalhos prontos para revisar e o que ainda está em andamento. Um agente de terminal só pode ser respondido no terminal dele. **Esc** volta para onde você estava e as setas trocam de item.
+O **Inbox**, no topo da **Home**, junta o que os agentes de todos os workspaces esperam de você: pedidos de permissão e perguntas do chat, dos bots e dos workers, e os cartões que pedem sua decisão (respondidos ali mesmo), agentes esperando resposta, trabalhos prontos para revisar e o que ainda está em andamento. Um agente de terminal só pode ser respondido no terminal dele. **Esc** volta para onde você estava e as setas trocam de item.

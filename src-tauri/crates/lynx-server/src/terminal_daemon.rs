@@ -114,7 +114,7 @@ pub fn ensure(dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn detach(command: &mut Command) {
+pub(crate) fn detach(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid only affects the child being exec'd.
     unsafe {
@@ -129,7 +129,7 @@ fn detach(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-fn detach(_command: &mut Command) {}
+pub(crate) fn detach(_command: &mut Command) {}
 
 pub fn create(
     session: &str,

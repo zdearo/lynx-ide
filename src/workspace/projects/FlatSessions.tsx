@@ -3,7 +3,12 @@ import { useChatStore } from "@/chat/chat-store";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
 
-import { projectSessions, type ProjectSession } from "./project-sessions";
+import {
+  listedSessions,
+  projectSessions,
+  type ProjectSession,
+} from "./project-sessions";
+import { useAskedBy } from "@/workspace/projects/use-project-sessions";
 import { SessionRows } from "./SessionList";
 
 const STATUSES = ["needsYou", "working", "done", null] as const;
@@ -23,6 +28,10 @@ export function FlatSessions({
   const workers = useChatStore((state) => state.workers);
   const agents = useChatStore((state) => state.agents);
   const terminals = useTerminalStore((state) => state.sessions);
+  const askedBy = useAskedBy();
+  const unseen = useChatStore((state) => state.unseen);
+  const current = useChatStore((state) => state.current);
+  const opened = useChatStore((state) => state.opened);
   const rows = repos
     .flatMap((repo) =>
       projectSessions(
@@ -31,26 +40,27 @@ export function FlatSessions({
         transcripts,
         agents,
         terminals,
-        {},
+        unseen,
         workers,
+        askedBy,
       ).map((row) => ({ ...row, project: repo.name })),
     )
     .sort((a, b) => a.startedAt - b.startedAt);
+  // Filtered here too, so no group is left with only its heading.
+  const shown = listedSessions(
+    rows,
+    (row) => current[row.worktree] === row.id,
+    opened,
+  );
 
-  if (rows.length === 0)
-    return (
-      <li className="px-1.5 text-meta text-muted-foreground">
-        {copy.sessions.none}
-      </li>
-    );
   if (!byStatus)
     return (
       <li>
-        <SessionRows rows={rows} />
+        <SessionRows rows={shown} />
       </li>
     );
   return STATUSES.map((status) => {
-    const own = rows.filter((row: ProjectSession) => row.status === status);
+    const own = shown.filter((row: ProjectSession) => row.status === status);
     if (own.length === 0) return null;
     return (
       <li key={status ?? "idle"}>

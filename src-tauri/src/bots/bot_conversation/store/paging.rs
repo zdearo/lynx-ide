@@ -217,7 +217,8 @@ pub(crate) fn latest_visible(dir: &Path) -> Result<Option<ChatMessage>, BotError
         .query_row(
             &format!(
                 "SELECT m.body FROM messages AS m WHERE m.visible = 1
-         AND {PUBLISHED_REQUEST} ORDER BY m.slot DESC, m.placement DESC LIMIT 1"
+         AND {PUBLISHED_REQUEST}
+         AND instr(m.body, '\"private\":{{') = 0 ORDER BY m.slot DESC, m.placement DESC LIMIT 1"
             ),
             [],
             |row| row.get::<_, String>(0),

@@ -1,10 +1,11 @@
 import { memo } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 
 import { commands } from "@/bindings";
 import { CodeBlock } from "@/bots/CodeBlock";
+import { withPieces } from "@/bots/reply-pieces";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { cn } from "@/lib/utils";
@@ -161,7 +162,13 @@ interface ChatMarkdownProps {
   wideReplies?: boolean;
   /** Draws an image the reply names. Without it, only its description is shown. */
   image?: Components["img"];
+  /** Draws `lynx:` links as pieces; a reply button sends its own text through this. */
+  onReply?: (text: string) => void;
+  pieces?: boolean;
 }
+
+const keepPieces = (url: string) =>
+  url.startsWith("lynx:") ? url : defaultUrlTransform(url);
 
 // Draft renders and new provider deltas do not change earlier messages. Keep
 // their ReactMarkdown parse and resulting tree until the text or layout changes.
@@ -169,8 +176,11 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   children,
   wideReplies = false,
   image,
+  onReply,
+  pieces = false,
 }: ChatMarkdownProps) {
   if (!children) return null;
+  const base = image ? { ...CHAT_COMPONENTS, img: image } : CHAT_COMPONENTS;
   return (
     <div
       className={cn(
@@ -180,9 +190,8 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     >
       <Markdown
         remarkPlugins={[remarkGfm]}
-        components={
-          image ? { ...CHAT_COMPONENTS, img: image } : CHAT_COMPONENTS
-        }
+        components={pieces ? withPieces(base, onReply) : base}
+        urlTransform={pieces ? keepPieces : undefined}
       >
         {children}
       </Markdown>

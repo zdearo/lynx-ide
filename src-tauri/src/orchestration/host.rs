@@ -5,12 +5,13 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use lynx_core::chat::ChatMode;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::agents::activity::AgentStatus;
 use crate::agents::agent_prompt_file;
-use crate::agents::harness::HarnessId;
+use crate::agents::harness::{HarnessId, harness_named};
 use crate::agents::hook_install::HookInstallState;
 use crate::agents::hook_targets::HookTargets;
 use crate::agents::launch_line::launch_line_with_effort;
@@ -44,7 +45,6 @@ use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::reports::ReportSource;
 use super::service::Orchestration;
 use super::service::{ChatWorker, FirstPrompt, WorkerHost, quote_for_shell};
-use crate::chat::chat_commands::ChatReport;
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatAgent;
 use crate::chat::worker_runs::{self, WorkerRuns, WorkerSpec};
@@ -93,8 +93,7 @@ fn chat_agent(harness: HarnessId) -> Option<ChatAgent> {
     }
 }
 
-/// A chat has no terminal to paste into: its screen gets the reports and queues them as a message.
-/// shortcut: a report is lost if the window reloads while it waits in that queue.
+/// A chat has no terminal to paste into: its reports join the queue of the conversation.
 fn hand_to_chat(app: AppHandle, session: String) {
     // Off the caller's thread, which may hold the team's turn.
     std::thread::spawn(move || {
@@ -102,11 +101,12 @@ fn hand_to_chat(app: AppHandle, session: String) {
         let Some(reports) = source.take(&session) else {
             return;
         };
-        let report = ChatReport {
-            session,
-            text: reports.text.clone(),
+        let mode = match app.state::<Arc<ConfigStore>>().config().agents.launch_mode {
+            LaunchMode::Manual => ChatMode::Ask,
+            LaunchMode::Yolo => ChatMode::All,
         };
-        match report.emit_to(&app, "main") {
+        // Stored first, marked as read second: a crash in between repeats a report, never loses it.
+        match crate::chat::chat_commands::submit_report(&app, &session, &reports.text, mode) {
             Ok(()) => source.sent(&reports),
             Err(error) => {
                 log::error!("could not hand reports to a chat: {error}");
@@ -122,21 +122,20 @@ impl WorkerHost for AppWorkers {
     }
 
     fn notify(&self, session: &str) {
+        // A bot first: it decides by itself whether the chat core's queue takes it.
+        if let Ok(key) = session.parse::<SessionKey>() {
+            let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
+            chat.wake_reports(&key);
+            BotChat::kick(chat, key);
+            return;
+        }
         let chat_history = self.app.try_state::<Arc<ChatHistory>>();
         if chat_history.is_some_and(|history| history.contains(session)) {
             hand_to_chat(self.app.clone(), session.to_owned());
-            return;
-        }
-        let Ok(key) = session.parse::<SessionKey>() else {
+        } else if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {
             // An agent orchestrator is woken through its terminal, once it is idle.
-            if let Some(wakes) = self.app.try_state::<Arc<AgentWakes>>() {
-                wakes.note(session);
-            }
-            return;
-        };
-        let chat = Arc::clone(&*self.app.state::<Arc<BotChat>>());
-        chat.wake_reports(&key);
-        BotChat::kick(chat, key);
+            wakes.note(session);
+        }
     }
 
     fn changed(&self) {
@@ -257,7 +256,12 @@ impl WorkerHost for AppWorkers {
         if !repos.repos().iter().any(|repo| repo.id == project_id) {
             return Err("The selected/default project is no longer registered. Choose a project explicitly; work was not routed elsewhere.".into());
         }
-        if !settings.projects.iter().any(|grant| grant.id == project_id) {
+        let grants = self
+            .app
+            .state::<Arc<BotChat>>()
+            .grants(&bot)
+            .map_err(|error| error.to_string())?;
+        if !grants.iter().any(|grant| grant.id == project_id) {
             return Err(
                 "Project context is not access. Ask for access to this project before delegating."
                     .into(),
@@ -313,8 +317,12 @@ impl WorkerHost for AppWorkers {
         let Some(bot) = bot_of_session(caller) else {
             return Ok(false);
         };
+        // An autonomous bot has no grant to check.
+        let autonomous = caller
+            .parse::<SessionKey>()
+            .is_ok_and(|key| self.app.state::<Arc<BotChat>>().in_core(&key));
         let bots = self.app.state::<Arc<BotsRoot>>();
-        if execution_policy::mode_for(&bots.0, &bot)? == ExecutionMode::Legacy {
+        if autonomous || execution_policy::mode_for(&bots.0, &bot)? == ExecutionMode::Legacy {
             return Ok(false);
         }
         let work = self
@@ -526,13 +534,29 @@ impl WorkerHost for AppWorkers {
     }
 
     fn runs_chat_worker(&self, caller: &str, worktree: &str, harness: HarnessId) -> bool {
-        chat_agent(harness).is_some()
+        // A bot's conversation left in the history by another run does not count without the chat core.
+        let bot_outside = caller
+            .parse::<SessionKey>()
+            .is_ok_and(|key| !self.app.state::<Arc<BotChat>>().in_core(&key));
+        !bot_outside
+            && chat_agent(harness).is_some()
             && !WorktreeTarget::is_ssh_key(worktree)
             && self
                 .app
                 .try_state::<Arc<ChatHistory>>()
                 .is_some_and(|history| history.contains(caller))
     }
+    fn last_used(&self, worktree: &str) -> Option<(HarnessId, Option<String>)> {
+        let workspace = self.app.state::<WorkspaceService>();
+        let project = workspace.repo_id_of_worktree(worktree)?;
+        let history = self.app.try_state::<Arc<ChatHistory>>()?;
+        let picks = history.database().chat_picks().ok()?;
+        picks
+            .into_iter()
+            .filter(|(folder, ..)| workspace.repo_id_of_worktree(folder).as_ref() == Some(&project))
+            .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+    }
+
     fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
         let agent = chat_agent(worker.harness).ok_or("this agent has no chat protocol")?;
         let effort = worker
@@ -551,7 +575,10 @@ impl WorkerHost for AppWorkers {
                 model: worker.setup.model.clone(),
                 effort,
                 text: worker.text,
+                instructions: worker.instructions,
                 restore: worker.setup.restore,
+                // A bot is autonomous, and so is who works for it.
+                mode: bot_of_session(worker.caller).map(|_| ChatMode::All),
             },
         )
     }

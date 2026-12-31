@@ -1,17 +1,28 @@
 import { useMemo } from "react";
 
+import type { PageOwner } from "@/bindings";
 import { useBrowserRegistry } from "@/browser/registry/browser-registry-store";
 
-/** The browser instances a worktree owns. */
-export function useWorktreeBrowsers(path: string | null) {
+/** The browser instances a worktree or a bot owns. */
+export function useOwnedBrowsers(owner: PageOwner | null) {
   const instances = useBrowserRegistry((state) => state.instances);
+  const key = owner && ownerKey(owner);
   return useMemo(
-    () =>
-      instances.filter(
-        ({ owner }) =>
-          owner.kind === "workspace" && owner.worktreePath === path,
-      ),
-    [instances, path],
+    () => instances.filter((instance) => ownerKey(instance.owner) === key),
+    [instances, key],
+  );
+}
+
+export const ownerKey = (owner: PageOwner) =>
+  owner.kind === "workspace"
+    ? owner.worktreePath
+    : owner.kind === "bot"
+      ? `bot:${owner.id}`
+      : owner.kind;
+
+export function useWorktreeBrowsers(path: string | null) {
+  return useOwnedBrowsers(
+    path === null ? null : { kind: "workspace", worktreePath: path },
   );
 }
 

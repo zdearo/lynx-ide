@@ -58,7 +58,7 @@ pub fn repo_refs(repo: &Path) -> Result<RepoRefs, GitError> {
 
 /// The branch a new worktree starts from. `origin/HEAD` can outlive the branch it named (a remote that renamed
 /// its default), so it is used only while that branch still exists.
-fn default_base_ref(repo: &Path) -> String {
+pub fn default_base_ref(repo: &Path) -> String {
     let remote_default = git(repo)
         .args(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         .run();

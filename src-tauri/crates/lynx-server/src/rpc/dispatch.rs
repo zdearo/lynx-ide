@@ -105,6 +105,7 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
             Ok(Value::Null)
         }
         Request::TerminalList => value(terminal_daemon::list().map_err(internal)?),
+        Request::Bot { bot } => crate::bot_daemon::call(*bot),
         Request::EnsureAgent { harness } => {
             if !hub.status().listening {
                 return Err(internal(hub.status().reason.unwrap_or_else(|| {

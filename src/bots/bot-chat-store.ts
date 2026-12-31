@@ -21,7 +21,6 @@ export const botThread = (bot: string, thread: string) =>
 export const channelThread = (id: string) => `channel:${id}`;
 
 const isChannel = (thread: string) => thread.startsWith("channel:");
-const idOf = (thread: string) => thread.slice(thread.indexOf(":") + 1);
 /** The bot and the thread of a bot's key, or null for a channel's. */
 const botAndThread = (key: string): { bot: string; thread: string } | null => {
   const [kind, bot, thread] = key.split(":");
@@ -105,8 +104,6 @@ interface ChatState {
   ) => Promise<void>;
   /** A piece of a reply arrived. Pieces that come after the reply is complete are dropped. */
   delta: (thread: string, author: string, piece: string) => void;
-  /** A channel's answer changed status. */
-  status: (thread: string, status: AnswerStatus) => void;
   /** A message was saved to a conversation, so it is shown as soon as it exists. */
   added: (thread: string, message: ChatMessage) => void;
   /** A saved reply has finished drawing its text. */
@@ -339,6 +336,8 @@ export const useBotChatStore = create<ChatState>((set, get) => {
   const reloadTurns = async (thread: string) => {
     const key = botAndThread(thread);
     if (!key) return;
+    // A channel is read by the chat.
+    if (isChannel(thread)) return false;
     const reads = readsOf(thread);
     const version = ++reads.next;
     const turns = await unwrap(commands.botsTurns(key.bot, key.thread));
@@ -363,9 +362,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
             commands.botsConversationPage(thread, null, null, null, PAGE_LIMIT),
           )
         : unwrap(
-            isChannel(thread)
-              ? commands.channelsConversation(idOf(thread))
-              : commands.botsConversation(key?.bot ?? "", key?.thread ?? ""),
+            commands.botsConversation(key?.bot ?? "", key?.thread ?? ""),
           ).then((messages) => ({
             messages,
             olderCursor: null,
@@ -611,36 +608,8 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     async send(thread, text, image) {
       const key = botAndThread(thread);
-      if (!key) {
-        // A channel answers one message at a time, and shows each message as it happens, through events.
-        if (image || threadOf(get(), thread).thinking) return false;
-        const sent = text.trim();
-        const reads = readsOf(thread);
-        patch(thread, {
-          thinking: true,
-          streaming: "",
-          streamingAuthor: null,
-          status: null,
-        });
-        let accepted = false;
-        try {
-          await unwrap(commands.channelsChat(idOf(thread), sent));
-          accepted = true;
-        } catch (error) {
-          if (stillHere(thread, reads))
-            add(thread, "error", errorMessage(error));
-        } finally {
-          if (stillHere(thread, reads)) {
-            patch(thread, {
-              thinking: false,
-              streaming: "",
-              streamingAuthor: null,
-              status: null,
-            });
-          }
-        }
-        return accepted;
-      }
+      // A channel is written to in the chat.
+      if (!key) return false;
       const sent = text.trim();
       if (!sent && !image) return false;
       const turn = newTurnId();
@@ -673,10 +642,7 @@ export const useBotChatStore = create<ChatState>((set, get) => {
 
     async stop(thread) {
       const key = botAndThread(thread);
-      if (!key) {
-        await unwrap(commands.channelsStop(idOf(thread)));
-        return;
-      }
+      if (!key) return;
       const turn = runningTurnOf(threadOf(get(), thread));
       await unwrap(
         turn
@@ -808,10 +774,6 @@ export const useBotChatStore = create<ChatState>((set, get) => {
         // The guard above let this piece through, so it belongs to a series that is accepted now.
         ended: false,
       });
-    },
-
-    status(thread, status) {
-      patch(thread, { status });
     },
 
     added(thread, message) {

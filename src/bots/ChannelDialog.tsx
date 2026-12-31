@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import type { BotSummary } from "@/bindings";
+import { useHomeBotsStore } from "@/bots/home-bots-store";
 import { MemberPicker } from "@/bots/MemberPicker";
 import { useBotsStore } from "@/bots/bots-store";
 import { Button } from "@/components/ui/button";
@@ -36,7 +37,8 @@ export function ChannelDialog({
     if (!ready || saving) return;
     setSaving(true);
     try {
-      await createChannel({ name: name.trim(), members });
+      const created = await createChannel({ name: name.trim(), members });
+      useHomeBotsStore.getState().showChannel(created.id);
       onClose();
     } catch (error) {
       toast.error(text.createFailed, { description: errorMessage(error) });

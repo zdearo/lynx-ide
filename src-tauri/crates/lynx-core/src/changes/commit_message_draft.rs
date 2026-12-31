@@ -38,6 +38,10 @@ pub enum DraftError {
     Failed { agent: &'static str, stderr: String },
     #[error("{agent} returned no message")]
     Empty { agent: &'static str },
+    #[error("describe the shape in 1 to 500 characters")]
+    BadDescription,
+    #[error("that model id is not valid")]
+    BadModel,
     #[error("could not run {agent}: {source}")]
     Spawn {
         agent: &'static str,
@@ -173,6 +177,8 @@ fn run_agent(
     agent: Agent,
     prompt: &str,
     timeout: Duration,
+    // `Some` asks for an agent with no tools, with that model or its default.
+    without_tools: Option<Option<&str>>,
 ) -> Result<String, DraftError> {
     let mut command = if cfg!(windows) {
         // A Windows CLI is usually a `.cmd` shim, which only the shell can start.
@@ -183,6 +189,37 @@ fn run_agent(
         Command::new(agent.binary)
     };
     command.args(agent.args).current_dir(root);
+    if let Some(model) = without_tools {
+        if let Some(model) = model {
+            let flag = if agent.id == CommitMessageAgent::Claude {
+                "--model"
+            } else {
+                "-m"
+            };
+            command.args([flag, model]);
+        }
+        // Claude and Codex are told to have no tools; OpenCode only by denying every permission.
+        match agent.id {
+            CommitMessageAgent::Claude => command.args([
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--disable-slash-commands",
+            ]),
+            CommitMessageAgent::Codex => command.args([
+                "-c",
+                "features.shell_tool=false",
+                "-c",
+                "features.unified_exec=false",
+                // The person's own config is where its MCP servers come from.
+                "--ignore-user-config",
+            ]),
+            _ => &mut command,
+        };
+        command.env("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*":"deny"}}"#);
+    }
     app_image_environment::clean_command(&mut command);
     let output =
         run_bounded(&mut command, prompt.as_bytes(), timeout).map_err(|error| match error {
@@ -239,8 +276,19 @@ pub fn ask_agent(
     prompt: &str,
 ) -> Result<(&'static str, String), DraftError> {
     let agent = choose_agent(choice, on_path)?;
-    let answer = run_agent(root, agent, prompt, TIMEOUT)?;
+    let answer = run_agent(root, agent, prompt, TIMEOUT, None)?;
     Ok((agent.label, answer))
+}
+
+/// Like `ask_agent`, for a prompt that needs no file and no command: the agent gets no tools.
+pub fn ask_agent_without_tools(
+    root: &Path,
+    choice: CommitMessageAgent,
+    model: Option<&str>,
+    prompt: &str,
+) -> Result<String, DraftError> {
+    let agent = choose_agent(choice, on_path)?;
+    run_agent(root, agent, prompt, TIMEOUT, Some(model))
 }
 
 #[cfg(test)]
@@ -336,8 +384,14 @@ mod tests {
             args: &[],
         };
 
-        let answer =
-            run_agent(dir.path(), cat, "hello agent", Duration::from_secs(10)).expect("run");
+        let answer = run_agent(
+            dir.path(),
+            cat,
+            "hello agent",
+            Duration::from_secs(10),
+            None,
+        )
+        .expect("run");
 
         assert_eq!(answer, "hello agent");
     }
@@ -353,8 +407,8 @@ mod tests {
             args: &["5"],
         };
 
-        let error =
-            run_agent(dir.path(), sleep, "", Duration::from_millis(200)).expect_err("timed out");
+        let error = run_agent(dir.path(), sleep, "", Duration::from_millis(200), None)
+            .expect_err("timed out");
 
         assert!(matches!(error, DraftError::TimedOut { .. }));
     }

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 
@@ -9,18 +10,26 @@ import {
   type ChatMode,
   type ModelOption,
   type PromptImage,
+  type QueuedMessage,
 } from "@/bindings";
 import { useConfigStore } from "@/config/config-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import {
+  pairOf,
   applyEvent,
   emptyTranscript,
-  restored,
   type Transcript,
 } from "./chat-transcript";
+import {
+  newestPage,
+  olderPage,
+  wholeHistory,
+  type History,
+} from "./chat-history";
 import { announce, type Attention } from "./chat-attention";
 import { resolveChoice, type ModelChoice } from "./chat-models";
 import { eventBatch } from "./event-batch";
@@ -33,17 +42,28 @@ export interface Chat {
   title: string;
   /** Seconds, as terminal sessions have it. */
   startedAt: number;
+  /** Seconds, when something was last said. */
+  updatedAt?: number;
+  /** Put away: kept, but listed only by the search. */
+  archived?: boolean;
 }
 
 /** A worker of a conversation. Its transcript is kept under its id, like a chat's. */
 export interface Worker {
+  /** The conversation whose screen shows it. */
   parent: string;
+  /** The session that started it, when that is not the conversation shown: a channel member's. */
+  owner?: string;
   member: string;
   role: string;
   /** What it was told to do, in a line. */
   task: string;
   agent: ChatAgent;
   model: string | null;
+  /** The folder it works in. */
+  worktree?: string;
+  /** Seconds. */
+  startedAt: number;
 }
 
 export const CHAT_AGENTS = ["opencode", "claude", "codex"] as const;
@@ -67,6 +87,33 @@ const modeFor = (text: string): ChatMode =>
 /** What the composer's picks hang on before the first message makes the conversation. */
 const draftKey = (worktree: string) => `draft:${worktree}`;
 
+/** A bot's conversation, `bot:<bot>:<thread>`, is no session of any worktree. */
+export const botOfChat = (id: string) =>
+  id.startsWith("bot:") ? id.split(":")[1] : undefined;
+
+/** A channel's conversation, `channel:<id>`, is no session of any worktree either. */
+export const channelOfChat = (id: string) =>
+  id.startsWith("channel:") ? id.slice("channel:".length) : undefined;
+
+/** Where what happens in a session shows: a channel member's session shows in its channel. */
+export const shownIn = (session: string) => {
+  const channel = /^bot:[^:]+:ch-(.+)$/.exec(session)?.[1];
+  return channel ? `channel:${channel}` : session;
+};
+
+/** What the bots' side knows of a conversation's bot; it sets these, so the chat does not import it. */
+export const botHost = {
+  /** For what draws a bot's name or face: told when the bots change, and what they are. */
+  subscribe: (listener: () => void): (() => void) => (void listener, () => {}),
+  bots: (): unknown => null,
+  name: (bot: string) => bot,
+  /** The bot's face, small. */
+  face: (bot: string): ReactNode => void bot,
+  channelName: (channel: string) => channel,
+  /** Something was said in one of its conversations. */
+  changed: (bot: string): void => void bot,
+};
+
 export const chatKey = (
   state: { current: Record<string, string | undefined> },
   worktree: string,
@@ -78,6 +125,12 @@ interface ChatState {
   current: Record<string, string | undefined>;
   transcripts: Record<string, Transcript | undefined>;
   workers: Record<string, Worker | undefined>;
+  /** Of each conversation read or born in this window; a saved one has none until it is shown. */
+  history: Record<string, History | undefined>;
+  /** Reads the newest page of a saved conversation, once. */
+  read: (id: string) => Promise<void>;
+  /** Puts the page above what is shown. */
+  readEarlier: (id: string) => Promise<void>;
   stopWorker: (session: string) => void;
   /** Brings the saved conversations back, once the app is up. */
   load: () => Promise<void>;
@@ -85,6 +138,14 @@ interface ChatState {
   open: (chat: Pick<Chat, "id" | "worktree">) => void;
   /** Puts a new, empty conversation on screen. */
   fresh: (worktree: string) => void;
+  /** Put on screen since the app started and not closed: the sidebar keeps them. Not saved. */
+  opened: Record<string, boolean | undefined>;
+  /** Takes a conversation out of the sidebar. Nothing is stopped or put away. */
+  dismiss: (id: string) => void;
+  /** Puts a conversation away, ending its process. */
+  archive: (id: string) => void;
+  restore: (id: string) => void;
+  /** Deletes it for good. */
   close: (id: string) => void;
   /** Who answers in each conversation; OpenCode until the user picks. */
   agents: Record<string, ChatAgent | undefined>;
@@ -104,11 +165,24 @@ interface ChatState {
     images?: PromptImage[],
   ) => Promise<void>;
   /** Messages waiting for the turn to end, per conversation. */
-  queue: Record<string, Message[] | undefined>;
-  unqueue: (id: string, index: number) => void;
+  queue: Record<string, QueuedMessage[] | undefined>;
+  unqueue: (id: string, message: number) => void;
   answer: (id: string, permission: number, choice: string) => void;
   reply: (id: string, question: number, answers: string[][]) => void;
   stop: (id: string) => void;
+  /** Reads a bot's conversation, which the backend first brings into the chat. */
+  openBot: (bot: string, thread: string) => Promise<void>;
+  openChannel: (channel: string) => Promise<void>;
+  sendTo: (id: string, text: string, images?: PromptImage[]) => Promise<void>;
+  /** The bot's conversation on screen, if any. */
+  shownBot: string | undefined;
+  showBot: (id: string | undefined) => void;
+  /** Drops what is known of the conversations whose id begins with `prefix`. */
+  forget: (prefix: string) => void;
+  /** Two bots' private conversation on screen, over the conversation it was opened from. */
+  privateChat?: { pair: string; over: string };
+  openPrivate: (over: string, bots: [string, string]) => void;
+  closePrivate: () => void;
 }
 
 let listening: Promise<unknown> | null = null;
@@ -148,42 +222,69 @@ export const useChatStore = create<ChatState>((set, get) => {
   const report = (title: string) => (error: unknown) =>
     toast.error(title, { description: errorMessage(error) });
 
-  const setQueue = (id: string, next: (waiting: Message[]) => Message[]) =>
-    set(({ queue }) => ({
-      queue: { ...queue, [id]: next(queue[id] ?? []) },
+  const markArchived = (id: string, archived: boolean) =>
+    set(({ chats }) => ({
+      chats: chats.map((chat) =>
+        chat.id === id ? { ...chat, archived } : chat,
+      ),
     }));
 
-  /** Sends to a conversation that exists, or queues it while the agent works. */
+  const touch = (id: string) => {
+    if (!get().chats.some((chat) => chat.id === id)) return;
+    const updatedAt = Math.floor(Date.now() / 1000);
+    set(({ chats }) => ({
+      chats: chats.map((chat) =>
+        chat.id === id ? { ...chat, updatedAt } : chat,
+      ),
+    }));
+  };
+
+  const offScreen = (current: ChatState["current"], id: string) =>
+    Object.fromEntries(
+      Object.entries(current).filter(([, open]) => open !== id),
+    );
+
+  /** Hands a message to the backend, which sends it now or when the conversation is free. */
   const deliver = async (session: string, message: Message) => {
     const { text, images } = message;
+    // A bot's and a channel's agent and model are not picked here.
+    const bot = botOfChat(session) ?? channelOfChat(session);
     const chat = get().chats.find((entry) => entry.id === session);
-    if (!chat) return;
-    if (get().transcripts[session]?.busy) {
-      setQueue(session, (waiting) => [...waiting, message]);
-      return;
-    }
-    update(session, ({ items }) => ({
-      items: [
-        ...items,
-        { kind: "user", text, ...(images.length > 0 && { images }) },
-        { kind: "turn", startedAt: Date.now() },
-      ],
-      busy: true,
-    }));
+    const worker = get().workers[session];
+    if (!chat && !bot && !worker) return;
     try {
       await listen();
-      const agent = get().agents[session] ?? "opencode";
-      const picked = resolveChoice(
-        await get().loadModels(agent),
-        get().choices[session] ?? get().last[agent],
-      );
-      const choice = { ...picked, mode: modeFor(text) };
-      // Kept, so a pick made elsewhere does not change this conversation.
-      set(({ choices }) => ({
-        choices: { ...choices, [session]: choice },
-      }));
+      let agent: ChatAgent = "claude";
+      // A bot's model is its profile's, and it asks for nothing on its own.
+      let choice = {
+        model: null as string | null,
+        effort: null as string | null,
+        mode: modeFor(text) === "plan" ? "plan" : ("all" as ChatMode),
+      };
+      if (!bot) {
+        agent = get().agents[session] ?? "opencode";
+        const picked = resolveChoice(
+          await get().loadModels(agent),
+          get().choices[session] ?? get().last[agent],
+        );
+        // A bot's worker is as autonomous as the bot.
+        const autonomous =
+          worker && (botOfChat(worker.parent) || channelOfChat(worker.parent));
+        choice = { ...picked, mode: autonomous ? "all" : modeFor(text) };
+        // Kept, so a pick made elsewhere does not change this conversation.
+        set(({ choices }) => ({
+          choices: { ...choices, [session]: choice },
+        }));
+      }
       await unwrap(
-        commands.chatSend(session, chat.worktree, agent, choice, text, images),
+        commands.chatSend(
+          session,
+          chat?.worktree ?? worker?.worktree ?? "",
+          agent,
+          choice,
+          text,
+          images,
+        ),
       );
     } catch (error) {
       update(session, (state) =>
@@ -195,13 +296,27 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   /** Says what a conversation needs of the person, unless it is in front of them. */
   const attention = (id: string, next: Attention) => {
-    const chat = get().chats.find((entry) => entry.id === id);
-    if (!chat) return;
-    const { current, agents } = get();
-    const shown = announce(chat, agents[id] ?? "opencode", next, {
-      current: current[chat.worktree] === id,
-    });
-    if (next === "done" && !shown)
+    const bot = botOfChat(id);
+    const channel = channelOfChat(id);
+    let seen: boolean;
+    if (bot || channel) {
+      const name = bot
+        ? botHost.name(bot)
+        : `#${botHost.channelName(channel!)}`;
+      seen = announce(name, copy.bots.title, next, get().shownBot === id);
+    } else {
+      const chat = get().chats.find((entry) => entry.id === id);
+      if (!chat) return;
+      const { current, agents } = get();
+      seen = announce(
+        copy.chat.agents[agents[id] ?? "opencode"],
+        chat.worktree.split(/[/\\]/).pop() ?? chat.worktree,
+        next,
+        useWorkspaceStore.getState().selectedWorktreePath === chat.worktree &&
+          current[chat.worktree] === id,
+      );
+    }
+    if (next === "done" && !seen)
       set(({ unseen }) => ({ unseen: { ...unseen, [id]: true } }));
   };
 
@@ -209,18 +324,21 @@ export const useChatStore = create<ChatState>((set, get) => {
     update(session, (state) => applyEvent(state, event));
     const worker = get().workers[session];
     if (worker) {
-      // shortcut: a worker's question shows in its block, not in the Inbox.
       if (event.type === "permission" || event.type === "question") {
         attention(worker.parent, "needsYou");
       }
       return;
     }
-    const [next, ...rest] = get().queue[session] ?? [];
-    if (event.type === "turnEnded" && next !== undefined) {
-      setQueue(session, () => rest);
-      void deliver(session, next);
-    } else if (event.type === "permission" || event.type === "question") {
+    if (event.type === "turnEnded" || event.type === "failed") touch(session);
+    const bot = botOfChat(session);
+    if (bot && (event.type === "turnEnded" || event.type === "failed"))
+      botHost.changed(bot);
+    // Something else is about to be sent, so the conversation is not done.
+    if (event.type === "turnEnded" && get().queue[session]?.length) return;
+    if (event.type === "permission" || event.type === "question") {
       attention(session, "needsYou");
+    } else if (pairOf(channelOfChat(session) ?? "")) {
+      // Two bots talking to each other leaves nothing for the person to look at.
     } else if (
       event.type === "failed" ||
       (event.type === "turnEnded" && event.stopReason !== "cancelled")
@@ -232,20 +350,38 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   const listen = () =>
     (listening ??= Promise.all([
+      // An automated run started a conversation: list it, so what it asks reaches the Inbox.
+      events.chatStarted.listen(() => void get().load()),
       events.chatWorkerStarted.listen(({ payload }) => {
-        const { session, parent, member, role, text, at, model } = payload;
+        const { session, parent, member, role, text, at, model, worktree } =
+          payload;
         const agent = toChatAgent(payload.agent);
+        const shown = shownIn(parent);
         batch.flush();
-        set(({ workers }) => ({
+        // A new worker has nothing saved; a restored one is read when shown.
+        if (!get().workers[session])
+          set(({ history }) => ({
+            history: { ...history, [session]: wholeHistory },
+          }));
+        set(({ workers, agents, choices }) => ({
+          agents: { ...agents, [session]: agent },
+          // Talking to it keeps the model it was started with.
+          choices: {
+            ...choices,
+            [session]: { model, effort: null, mode: "all" },
+          },
           workers: {
             ...workers,
             [session]: {
-              parent,
+              parent: shown,
+              ...(shown !== parent && { owner: parent }),
               member,
               role,
               task: text.split("\n")[0] ?? "",
               agent,
               model,
+              worktree,
+              startedAt: Math.floor((at ?? Date.now()) / 1000),
             },
           },
         }));
@@ -257,16 +393,44 @@ export const useChatStore = create<ChatState>((set, get) => {
           ],
           busy: true,
         }));
-        update(parent, (state) => ({
+        update(shown, (state) => ({
           ...state,
           items: [...state.items, { kind: "worker", session }],
         }));
       }),
+      // A host's conversation that missed events is read again from the start.
+      events.remoteChatReset.listen(({ payload: { session } }) => {
+        batch.flush();
+        set(({ transcripts, history }) => ({
+          transcripts: { ...transcripts, [session]: undefined },
+          history: { ...history, [session]: undefined },
+        }));
+        void get().read(session);
+      }),
       events.chatSessionEvent.listen(({ payload }) => {
         batch.push(payload.session, payload.event);
       }),
-      events.chatReport.listen(({ payload }) => {
-        void deliver(payload.session, { text: payload.text, images: [] });
+      events.chatQueueEvent.listen(({ payload }) => {
+        const { session, queue, sent } = payload;
+        set(({ queue: queued }) => ({
+          queue: { ...queued, [session]: queue },
+        }));
+        if (!sent) return;
+        touch(session);
+        // Something said in it, as a worker's report, brings it back.
+        if (get().chats.some((chat) => chat.id === session && chat.archived))
+          markArchived(session, false);
+        const bot = botOfChat(session);
+        if (bot) botHost.changed(bot);
+        const { text, images } = sent;
+        update(session, ({ items }) => ({
+          items: [
+            ...items,
+            { kind: "user", text, ...(images.length > 0 && { images }) },
+            { kind: "turn", startedAt: Date.now() },
+          ],
+          busy: true,
+        }));
       }),
     ]));
 
@@ -276,13 +440,69 @@ export const useChatStore = create<ChatState>((set, get) => {
     transcripts: {},
     workers: {},
     agents: {},
+    history: {},
+
+    async read(id) {
+      const saved =
+        botOfChat(id) ??
+        channelOfChat(id) ??
+        get().workers[id] ??
+        get().chats.some((chat) => chat.id === id);
+      if (!saved || get().history[id]) return;
+      const keep = (history: History | undefined) =>
+        set((state) => ({ history: { ...state.history, [id]: history } }));
+      keep({ ...wholeHistory, loading: true });
+      try {
+        const page = await unwrap(commands.chatHistory(id, null));
+        set(({ transcripts, history }) => ({
+          transcripts: {
+            ...transcripts,
+            [id]: newestPage(page.items, transcripts[id]),
+          },
+          history: {
+            ...history,
+            [id]: { ...wholeHistory, before: page.before },
+          },
+        }));
+      } catch (error) {
+        // Forgotten, so opening it again asks again.
+        keep(undefined);
+        report(copy.chat.readFailed)(error);
+      }
+    },
+
+    async readEarlier(id) {
+      const history = get().history[id];
+      if (history?.before == null || history.loading) return;
+      set((state) => ({
+        history: { ...state.history, [id]: { ...history, loading: true } },
+      }));
+      try {
+        const page = await unwrap(commands.chatHistory(id, history.before));
+        set(({ transcripts, history: all }) => {
+          const next = olderPage(
+            page.items,
+            page.before,
+            transcripts[id] ?? emptyTranscript,
+            history,
+          );
+          return {
+            transcripts: { ...transcripts, [id]: next.transcript },
+            history: { ...all, [id]: next.history },
+          };
+        });
+      } catch (error) {
+        set((state) => ({ history: { ...state.history, [id]: history } }));
+        report(copy.chat.readFailed)(error);
+      }
+    },
 
     stopWorker(session) {
       const worker = get().workers[session];
       if (!worker) return;
-      unwrap(commands.chatWorkerStop(worker.parent, worker.member)).catch(
-        report(copy.chat.stopFailed),
-      );
+      unwrap(
+        commands.chatWorkerStop(worker.owner ?? worker.parent, worker.member),
+      ).catch(report(copy.chat.stopFailed));
     },
 
     async load() {
@@ -301,12 +521,17 @@ export const useChatStore = create<ChatState>((set, get) => {
                   [
                     record.id,
                     {
-                      parent: record.parent,
+                      parent: shownIn(record.parent),
+                      ...(shownIn(record.parent) !== record.parent && {
+                        owner: record.parent,
+                      }),
                       member: record.member ?? "",
                       role: record.role ?? "",
                       task: record.title,
                       agent: toChatAgent(record.agent),
                       model: record.model,
+                      worktree: record.worktree,
+                      startedAt: record.startedAt,
                     },
                   ],
                 ]
@@ -314,16 +539,35 @@ export const useChatStore = create<ChatState>((set, get) => {
           ),
         );
         return {
+          queue: {
+            ...byId((record) => record.queue),
+            ...get().queue,
+          },
           workers: { ...workers, ...get().workers },
+          // The items come later, on open; how full the context was is known now.
+          transcripts: {
+            ...Object.fromEntries(
+              saved.flatMap((record) =>
+                record.usage
+                  ? [[record.id, { ...emptyTranscript, usage: record.usage }]]
+                  : [],
+              ),
+            ),
+            ...transcripts,
+          },
           chats: [
             ...saved
               .filter((record) => !record.parent)
-              .map(({ id, worktree, title, startedAt }) => ({
-                id,
-                worktree,
-                title,
-                startedAt,
-              })),
+              .map(
+                ({ id, worktree, title, startedAt, updatedAt, archived }) => ({
+                  id,
+                  worktree,
+                  title,
+                  startedAt,
+                  updatedAt,
+                  archived,
+                }),
+              ),
             ...chats,
           ],
           agents: {
@@ -334,19 +578,16 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...byId(({ model, effort, mode }) => ({ model, effort, mode })),
             ...choices,
           },
-          transcripts: {
-            ...byId((record) => ({
-              ...restored(record.items),
-              usage: record.usage ?? undefined,
-            })),
-            ...transcripts,
-          },
         };
       });
     },
 
     open({ id, worktree }) {
-      set(({ current, unseen }) => ({
+      if (get().chats.some((chat) => chat.id === id && chat.archived))
+        get().restore(id);
+      void get().read(id);
+      set(({ current, unseen, opened }) => ({
+        opened: { ...opened, [id]: true },
         unseen: { ...unseen, [id]: false },
         current: { ...current, [worktree]: id },
       }));
@@ -356,6 +597,43 @@ export const useChatStore = create<ChatState>((set, get) => {
       set(({ current }) => ({
         current: { ...current, [worktree]: undefined },
       }));
+    },
+
+    opened: {},
+    dismiss(id) {
+      set(({ current, unseen, opened }) => ({
+        current: offScreen(current, id),
+        opened: { ...opened, [id]: false },
+        unseen: { ...unseen, [id]: false },
+      }));
+    },
+
+    archive(id) {
+      unwrap(commands.chatArchive(id, true))
+        .then(() => {
+          markArchived(id, true);
+          // Read again from what was saved: what was live ended with the process.
+          const without = <T>(all: Record<string, T>) => {
+            const rest = { ...all };
+            delete rest[id];
+            return rest;
+          };
+          set(({ current, transcripts, history, unseen }) => ({
+            current: offScreen(current, id),
+            transcripts: without(transcripts),
+            history: without(history),
+            unseen: without(unseen),
+          }));
+        })
+        .catch(report(copy.chat.stopFailed));
+    },
+
+    restore(id) {
+      markArchived(id, false);
+      void unwrap(commands.chatArchive(id, false)).catch((error: unknown) => {
+        markArchived(id, true);
+        report(copy.chat.readFailed)(error);
+      });
     },
 
     close(id) {
@@ -368,9 +646,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               ),
             ),
             chats: chats.filter((chat) => chat.id !== id),
-            current: Object.fromEntries(
-              Object.entries(current).filter(([, open]) => open !== id),
-            ),
+            current: offScreen(current, id),
           })),
         )
         .catch(report(copy.chat.stopFailed));
@@ -422,8 +698,10 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     queue: {},
     unseen: {},
-    unqueue(id, index) {
-      setQueue(id, (waiting) => waiting.filter((_, at) => at !== index));
+    unqueue(id, message) {
+      void unwrap(commands.chatUnqueue(id, message)).catch(
+        report(copy.chat.sendFailed),
+      );
     },
 
     async send(worktree, text, images = []) {
@@ -439,8 +717,10 @@ export const useChatStore = create<ChatState>((set, get) => {
           title: text.split("\n")[0] || copy.chat.imageTitle,
           startedAt: Math.floor(Date.now() / 1000),
         };
-        set(({ chats, current, agents, choices }) => ({
+        set(({ chats, current, agents, choices, opened }) => ({
+          opened: { ...opened, [chat.id]: true },
           chats: [...chats, chat],
+          history: { ...get().history, [chat.id]: wholeHistory },
           current: { ...current, [worktree]: chat.id },
           agents: { ...agents, [chat.id]: agents[draft] },
           choices: { ...choices, [chat.id]: choices[draft] },
@@ -477,6 +757,72 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     stop(id) {
       unwrap(commands.chatCancel(id)).catch(report(copy.chat.stopFailed));
+    },
+
+    async openBot(bot, thread) {
+      const id = `bot:${bot}:${thread}`;
+      await listen();
+      try {
+        const waiting = await unwrap(commands.botsOpenChat(bot, thread));
+        // A host's queue (`<bot>@<host>`) comes with its history and its events.
+        if (!bot.includes("@"))
+          set(({ queue }) => ({ queue: { ...queue, [id]: waiting } }));
+      } catch (error) {
+        report(copy.chat.readFailed)(error);
+        return;
+      }
+      await get().read(id);
+    },
+
+    async openChannel(channel) {
+      const id = `channel:${channel}`;
+      await listen();
+      try {
+        const waiting = await unwrap(commands.channelsOpenChat(channel));
+        set(({ queue }) => ({ queue: { ...queue, [id]: waiting } }));
+      } catch (error) {
+        report(copy.chat.readFailed)(error);
+        return;
+      }
+      await get().read(id);
+    },
+
+    async sendTo(id, text, images = []) {
+      await listen();
+      await deliver(id, { text, images });
+    },
+
+    openPrivate(over, bots) {
+      set({
+        privateChat: { pair: `dm.${[...bots].sort().join(".")}`, over },
+      });
+    },
+    closePrivate() {
+      set({ privateChat: undefined });
+    },
+
+    shownBot: undefined,
+    showBot(id) {
+      set(({ unseen }) => ({
+        shownBot: id,
+        unseen: id ? { ...unseen, [id]: false } : unseen,
+      }));
+    },
+
+    forget(prefix) {
+      const without = <T>(all: Record<string, T>) =>
+        Object.fromEntries(
+          Object.entries(all).filter(([id]) =>
+            // Only a prefix that ends in ":" names a family: #dev is not #devops.
+            prefix.endsWith(":") ? !id.startsWith(prefix) : id !== prefix,
+          ),
+        );
+      set(({ transcripts, history, queue, unseen }) => ({
+        transcripts: without(transcripts),
+        history: without(history),
+        queue: without(queue),
+        unseen: without(unseen),
+      }));
     },
   };
 });

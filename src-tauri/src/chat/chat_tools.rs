@@ -10,7 +10,7 @@ use crate::agents::hook_hub::HookHub;
 use crate::browser::{PageOwner, SessionOwners};
 use crate::team::team_service::TeamService;
 
-use super::chat_sessions::{ChatAgent, ChatSessions};
+use super::chat_sessions::{ChatAgent, ChatSessions, SessionTools};
 
 const IMAGES_CONTEXT: &str = "The person sees images: an image you open with your read tool is \
     shown to them, and `![description](path/inside/the/worktree.png)` in your answer shows that file.\n";
@@ -38,34 +38,6 @@ impl ChatTools {
             executable,
             team_changed,
         }
-    }
-
-    /// The variables the agent's process needs; the session owns pages from here on.
-    pub fn open(&self, session: &str, worktree: &str) -> Vec<(String, String)> {
-        self.owners.set(
-            session,
-            PageOwner::Workspace {
-                worktree_path: worktree.to_owned(),
-            },
-        );
-        // The hub runs tools only for sessions it knows. The hooks the user's agent fires from this
-        // process are accepted and dropped: the protocol already says what the agent does.
-        self.hub.register_sink(session, Arc::new(|_| true));
-        self.hub.session_env(session)
-    }
-
-    /// What the agent is told about Lynx, with the command the tools run by.
-    pub fn context(&self) -> String {
-        let tools = self.executable.as_ref().map(|executable| {
-            format!(
-                "The Lynx tools (workers, browser, Android emulator) run from your shell: \
-                 `\"{executable}\" --cli list` lists them.\n"
-            )
-        });
-        format!(
-            "{LYNX_CONTEXT}{}{IMAGES_CONTEXT}",
-            tools.unwrap_or_default()
-        )
     }
 
     /// Gives a conversation that is about to coordinate its place in the worktree's team.
@@ -96,15 +68,45 @@ impl ChatTools {
             Err(error) => log::error!("a chat could not join the team: {error}"),
         }
     }
+}
+
+impl SessionTools for ChatTools {
+    /// The variables the agent's process needs; the session owns pages from here on.
+    fn open(&self, session: &str, worktree: &str) -> Vec<(String, String)> {
+        self.owners.set(
+            session,
+            PageOwner::Workspace {
+                worktree_path: worktree.to_owned(),
+            },
+        );
+        // The hub runs tools only for sessions it knows. The hooks the user's agent fires from this
+        // process are accepted and dropped: the protocol already says what the agent does.
+        self.hub.register_sink(session, Arc::new(|_| true));
+        self.hub.session_env(session)
+    }
+
+    /// What the agent is told about Lynx, with the command the tools run by.
+    fn context(&self) -> String {
+        let tools = self.executable.as_ref().map(|executable| {
+            format!(
+                "The Lynx tools (workers, browser, Android emulator) run from your shell: \
+                 `\"{executable}\" --cli list` lists them.\n"
+            )
+        });
+        format!(
+            "{LYNX_CONTEXT}{}{IMAGES_CONTEXT}",
+            tools.unwrap_or_default()
+        )
+    }
 
     /// The process of a worker ended: it owns nothing more. Its member stays.
-    pub fn release(&self, session: &str) {
+    fn release(&self, session: &str) {
         self.owners.remove(session);
         self.hub.unregister(session);
     }
 
     /// The conversation was deleted: its member goes, unless workers still answer to it.
-    pub fn forget(&self, session: &str) {
+    fn forget(&self, session: &str) {
         self.owners.remove(session);
         self.hub.unregister(session);
         let members = self.team.members().unwrap_or_default();
@@ -137,7 +139,7 @@ mod tests {
     fn the_hub_runs_tools_for_an_open_chat_and_not_for_a_deleted_one() {
         let home = tempfile::tempdir().expect("temp dir");
         let database = AppDatabase::open(&home.path().join("app.db")).expect("database");
-        let team = Arc::new(TeamService::new(Arc::new(database), Box::new(|_| true)));
+        let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| true)));
         let hub = HookHub::start(home.path());
         let tools = ChatTools::new(
             hub.clone(),

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { useChatStore } from "./chat-store";
 import type { ChatRow } from "./chat-transcript";
 import { TURNS_PER_PAGE, turnStarts } from "./chat-window";
 
@@ -12,13 +13,19 @@ export function useEarlierTurns(
   rows: ChatRow[],
   log: RefObject<HTMLDivElement | null>,
 ) {
+  const history = useChatStore((state) => state.history[chat]);
+  const older = history?.before != null;
+  const added = history?.turnsAbove ?? 0;
   const starts = turnStarts(rows);
   const latest = Math.max(0, starts.length - TURNS_PER_PAGE);
-  // Fixed once known, so turns arriving below never take rows away above.
+  // Fixed once known, so turns arriving below never take rows away above. Counted from the newest
+  // page, as older ones are put above it.
   const [from, setFrom] = useState<{ chat: string; turn: number }>();
-  const turn = from?.chat === chat ? from.turn : latest;
-  if (from?.chat !== chat && starts.length > 0) setFrom({ chat, turn: latest });
+  const turn = from?.chat === chat ? Math.max(0, from.turn + added) : latest;
+  if (from?.chat !== chat && starts.length > 0)
+    setFrom({ chat, turn: latest - added });
   const more = useRef<HTMLDivElement>(null);
+  const above = turn > 0 || older;
 
   // Watched again after each page: a top still in sight asks for the next one.
   useEffect(() => {
@@ -28,13 +35,15 @@ export function useEarlierTurns(
       ([entry]) => {
         if (!entry?.isIntersecting) return;
         observer.disconnect();
-        setFrom({ chat, turn: Math.max(0, turn - TURNS_PER_PAGE) });
+        if (turn > 0)
+          setFrom({ chat, turn: Math.max(0, turn - TURNS_PER_PAGE) - added });
+        else void useChatStore.getState().readEarlier(chat);
       },
       { root: log.current, rootMargin: "600px 0px 0px" },
     );
     observer.observe(mark);
     return () => observer.disconnect();
-  }, [chat, turn, log]);
+  }, [chat, turn, added, above, log]);
 
-  return { first: turn === 0 ? 0 : (starts[turn] ?? 0), more };
+  return { first: turn === 0 ? 0 : (starts[turn] ?? 0), more, above };
 }

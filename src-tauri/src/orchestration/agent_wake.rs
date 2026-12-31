@@ -15,6 +15,8 @@ use crate::terminal::TerminalError;
 use crate::terminal::pasted_text::as_paste;
 use crate::terminal::terminal_manager::TerminalManager;
 
+pub use lynx_core::orchestration::service::free_to_type;
+
 use super::reports::{ReportSource, Reports};
 
 /// The pause between the text and its Enter, the same one the team's own messages use.
@@ -359,11 +361,6 @@ pub(super) fn type_and_submit(
     terminals.write(session, text)?;
     std::thread::sleep(SUBMIT_DELAY);
     terminals.write(session, "\r")
-}
-
-/// Whether a question may be typed into a session now: its agent is idle or done, and the person has no draft.
-pub fn free_to_type(status: Option<AgentStatus>, draft: bool) -> bool {
-    !draft && matches!(status, Some(AgentStatus::Idle | AgentStatus::Done))
 }
 
 /// Whether the input has a draft after the person typed `data`: printable text that was not submitted.

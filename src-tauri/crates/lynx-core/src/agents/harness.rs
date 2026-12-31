@@ -168,6 +168,15 @@ pub fn harness_named(name: &str) -> Option<HarnessId> {
         .map(|spec| spec.id)
 }
 
+/// The settings an unattended agent starts with, as JSON. Nobody answers its first-run prompts, so the ones that
+/// would stop it are turned off: the bypass warning and the renderer choice. Only Claude Code takes these keys.
+pub fn unattended_settings(harness: HarnessId) -> Option<&'static str> {
+    match harness {
+        HarnessId::Claude => Some(r#"{"skipDangerousModePermissionPrompt":true,"tui":"default"}"#),
+        HarnessId::Codex | HarnessId::Opencode | HarnessId::Omp => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

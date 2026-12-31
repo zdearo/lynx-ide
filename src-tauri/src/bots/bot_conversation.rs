@@ -53,6 +53,16 @@ pub struct ChatMessage {
     /// The person stopped this answer: its text is what had been written until then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+    /// A private message with another bot went or came: only that, never its words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<PrivateMark>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateMark {
+    pub peer: String,
+    pub sent: bool,
 }
 
 impl ChatMessage {
@@ -71,6 +81,7 @@ impl ChatMessage {
             request: None,
             image: None,
             stopped: false,
+            private: None,
         }
     }
 
@@ -192,7 +203,7 @@ pub fn lines(history: &[ChatMessage], label: &dyn Fn(&ChatMessage) -> String) ->
     for turn in history
         .iter()
         .rev()
-        .filter(|turn| turn.author != Author::Error)
+        .filter(|turn| turn.author != Author::Error && turn.private.is_none())
     {
         let attachment = if turn.image.is_some() {
             "\n[Imagem anexada antes; os pixels não fazem parte deste turno.]"

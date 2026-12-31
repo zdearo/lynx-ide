@@ -165,9 +165,20 @@ mod tests {
     fn lynx_tools_go_to_the_orchestration_and_the_rest_to_the_browser() {
         let dir = tempfile::tempdir().expect("temp dir");
         let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("database"));
-        let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| true)));
+        let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| true)));
         let orchestration = Arc::new(Orchestration::new(team, Arc::new(Nothing)));
         let router = ToolRouter::new(Arc::new(Browser), orchestration);
+
+        // An automated run reaches only its own tools: nothing that starts an unrestricted worker.
+        let triggered = "bot:ada:auto-102030405060708090a0b0c0d0e0f001";
+        for tool in ["lynx_worker_start", "bot_start_command", "browser_snapshot"] {
+            let refused = router.call(triggered, "claude", tool, json!({}));
+            assert_eq!(refused["isError"], true, "{tool}");
+            assert_eq!(
+                refused["content"][0]["text"],
+                "The trigger runtime is unavailable."
+            );
+        }
 
         let browser = router.call("s", "claude", "browser_snapshot", json!({}));
         assert_eq!(browser["handledBy"], "browser");

@@ -18,6 +18,13 @@ fn main() -> std::process::ExitCode {
             }
         }
         #[cfg(target_os = "linux")]
+        [flag, dir] if flag == "--bot-daemon" => {
+            if let Err(error) = lynx_server::bot_daemon::serve(std::path::Path::new(dir)) {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        #[cfg(target_os = "linux")]
         [flag, dir] if flag == "--pty-daemon" => {
             let options = lynx_pty_daemon::server::Options {
                 idle: std::time::Duration::from_secs(60),

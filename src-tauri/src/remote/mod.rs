@@ -2,6 +2,8 @@
 //! worktree key resolves to an authenticated host before any remote operation.
 
 mod bootstrap;
+#[cfg(all(test, unix))]
+mod bot_tests;
 pub mod host_commands;
 mod host_setup;
 pub mod hosts;
@@ -107,6 +109,35 @@ impl RemoteState {
             preview_pages: Mutex::new(BTreeMap::new()),
             terminals: RemoteTerminals::default(),
         }
+    }
+
+    pub(crate) fn host_label(&self, id: &str) -> Option<String> {
+        self.hosts.get(id).ok().map(|host| host.label)
+    }
+
+    /// The hosts whose connection is up now.
+    pub(crate) fn connected_hosts(&self) -> Vec<String> {
+        let hosts = self.hosts.list().unwrap_or_default();
+        hosts
+            .into_iter()
+            .filter(|host| {
+                self.servers.status(&host.id).state
+                    == server_connection::ConnectionStatus::Connected
+            })
+            .map(|host| host.id)
+            .collect()
+    }
+
+    /// Asks the bot daemon of a registered host, connecting first when needed.
+    pub(crate) fn bot_call<T: serde::de::DeserializeOwned>(
+        &self,
+        host: &str,
+        bot: lynx_server::bot_rpc::BotRequest,
+    ) -> Result<T, String> {
+        let host = self.hosts.get(host)?;
+        self.endpoint(&host)?
+            .call(lynx_server::rpc::Request::Bot { bot: Box::new(bot) })
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn has_host(&self, id: &str) -> Result<bool, crate::error::AppError> {

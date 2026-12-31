@@ -16,6 +16,7 @@ pub mod bot_memory_capture;
 pub mod bot_move;
 pub mod bot_profile;
 pub mod bot_recall;
+pub mod bot_secrets;
 #[cfg(feature = "storage")]
 pub mod bot_team;
 pub mod bot_topics;

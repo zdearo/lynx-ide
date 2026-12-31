@@ -1,5 +1,6 @@
 //! Writes each conversation as it happens, so nothing depends on the screen being there.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -227,6 +228,40 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The longest recap handed to a conversation that starts over, in characters.
 const RECAP_CHARS: usize = 12_000;
 
+/// A reply as others read it again: each `lynx-widget` block is its title, not its HTML.
+pub fn without_widgets(text: &str) -> Cow<'_, str> {
+    if !text.contains("lynx-widget") {
+        return Cow::Borrowed(text);
+    }
+    let mut kept = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        let mark = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
+        let length = mark.map_or(0, |mark| trimmed.chars().take_while(|c| *c == mark).count());
+        if length < 3 || trimmed[length..].trim() != "lynx-widget" {
+            kept.push(line.to_owned());
+            continue;
+        }
+        let mut title = None;
+        for inside in lines.by_ref() {
+            let closing = inside.trim();
+            if closing.len() >= length && closing.chars().all(|c| Some(c) == mark) {
+                break;
+            }
+            title = title.or_else(|| {
+                let (_, rest) = inside.split_once("<title>")?;
+                Some(rest.split_once("</title>")?.0.trim().to_owned())
+            });
+        }
+        kept.push(match title {
+            Some(title) => format!("[card: {title}]"),
+            None => "[card]".to_owned(),
+        });
+    }
+    Cow::Owned(kept.join("\n"))
+}
+
 /// What was said before the newest message, for an agent that lost the conversation.
 pub fn recap(items: &str) -> Option<String> {
     let items: Vec<serde_json::Value> = serde_json::from_str(items).ok()?;
@@ -244,7 +279,7 @@ pub fn recap(items: &str) -> Option<String> {
             Some("assistant") => "You",
             _ => continue,
         };
-        let text = item["text"].as_str().unwrap_or_default();
+        let text = without_widgets(item["text"].as_str().unwrap_or_default());
         let Some(left) = room.checked_sub(text.chars().count()) else {
             break;
         };
@@ -267,6 +302,17 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn a_widget_is_read_again_as_its_title() {
+        let reply = "Hot.\n\n```lynx-widget\n<title>Weather</title><b>30</b>\n```\nDone.";
+        assert_eq!(without_widgets(reply), "Hot.\n\n[card: Weather]\nDone.");
+        assert_eq!(without_widgets("~~~lynx-widget\n<b>cut"), "[card]");
+        assert_eq!(
+            without_widgets("a lynx-widget is HTML"),
+            "a lynx-widget is HTML"
+        );
+    }
 
     #[test]
     fn the_recap_is_what_was_said_before_the_newest_message() {

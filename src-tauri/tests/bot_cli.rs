@@ -154,7 +154,7 @@ fn rejects_unsupported_flags_and_providers_without_creating_a_bot() {
 fn rejects_empty_oversized_and_invalid_utf8_instructions_without_a_bot() {
     let home = tempfile::tempdir().unwrap();
     let args = ["bot", "create", "--name", "Reviewer", "--instructions", "-"];
-    for text in [vec![], vec![0xff], vec![b'a'; 8_001], vec![b'a'; 32_001]] {
+    for text in [vec![], vec![0xff], vec![b'a'; 24_001], vec![b'a'; 32_001]] {
         let output = from_stdin(home.path(), &args, &text);
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());

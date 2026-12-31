@@ -25,8 +25,9 @@ const MARKER: &str = "moving.json";
 const ARRIVED: &str = "moved-in.json";
 /// Never leaves the machine: MCP secrets, run files and the owner mark of triggers.
 /// The old engine's threads stay too: they were copied into the conversations before the move.
-const LEFT_BEHIND: [&str; 5] = [
+const LEFT_BEHIND: [&str; 6] = [
     "mcp.json",
+    "secrets.json",
     ".run",
     "bot-incarnation",
     "threads",

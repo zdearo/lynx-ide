@@ -1,5 +1,6 @@
 //! Chat conversations: a row per conversation, per message and per part of an answer.
 
+use crate::chat::chat_history::without_widgets;
 use crate::chat::{ChatMode, PromptImage};
 use std::collections::HashMap;
 
@@ -432,7 +433,7 @@ impl Database {
             if let Some(text) = part["text"].as_str()
                 && !(kind == "user" && text.starts_with(PRIVATE_NOTE))
             {
-                said.push((kind, text.to_owned()));
+                said.push((kind, without_widgets(text).into_owned()));
             }
         }
         Ok(said)

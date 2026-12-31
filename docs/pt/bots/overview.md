@@ -11,7 +11,7 @@ Um bot é um assistente que você mantém ao longo do tempo: tem nome, instruç�
 
 ## Respostas visuais
 
-Quando isso deixa a resposta melhor, o bot responde com um card na conversa, sobre qualquer assunto. Ele usa peças prontas do Lynx ou desenha o próprio card em HTML, que o Lynx mostra isolado: com imagens e links, mas sem rodar scripts do bot nem acessar o app.
+Quando isso deixa a resposta melhor, o bot responde com um card na conversa, sobre qualquer assunto. Ele usa peças prontas do Lynx ou desenha o próprio card em HTML, que o Lynx mostra isolado: com imagens e links, e pode ser interativo, mas sem acesso ao app nem à rede além das imagens. Se um card travar o app, ele não roda sozinho na próxima abertura.
 
 ## O bot do Lynx
 
@@ -130,3 +130,5 @@ Editar e reenviar uma mensagem, ramificar a partir dela e buscar dentro da conve
 
 - [Permissões](./permissions.md)
 - [Projetos](./projects.md)
+
+**Chaves.** Em **Keys**, nas configurações de um bot Claude, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só neste computador, o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.

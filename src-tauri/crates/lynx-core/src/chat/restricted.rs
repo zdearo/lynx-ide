@@ -9,7 +9,8 @@ use super::chat_sessions::ChatChoice;
 use crate::chat::ChatMode;
 
 /// Files a bot is never let read, even inside a granted repository: keys, tokens and credentials.
-pub const SECRET_READS: [&str; 6] = [
+pub const SECRET_READS: [&str; 7] = [
+    "Read(**/secrets.json)",
     "Read(**/.env)",
     "Read(**/.env.*)",
     "Read(**/*.pem)",

@@ -1055,7 +1055,7 @@ fn self_adjustment_definition() -> Value {
         "inputSchema": {
             "type": "object",
             "oneOf": [
-                input("updateInstructions", json!({ "instructions": { "type": "string", "maxLength": 8000 } }), &["instructions"]),
+                input("updateInstructions", json!({ "instructions": { "type": "string", "maxLength": 24_000 } }), &["instructions"]),
                 input("updateProfile", json!({
                     "name": { "type": "string", "minLength": 1, "maxLength": 40 },
                     "title": { "type": "string", "maxLength": 120, "description": "Use string vazia para remover a descrição curta." },
@@ -1243,6 +1243,21 @@ mod tests {
         assert!(failed, "replacing a skill is a change: {twice}");
         let (failed, seen) = call(&tools, lynx, "bot_inspect", json!({ "bot": "nina" }));
         assert!(!failed && seen.contains("reviewing"), "{seen}");
+        let pack = root.path().join("pack");
+        for name in ["pauta", "roteiro"] {
+            let folder = pack.join(name);
+            std::fs::create_dir_all(folder.join("references")).expect("folder");
+            let text = format!("---\nname: {name}\ndescription: Escreve.\n---\nCorpo.\n");
+            std::fs::write(folder.join("SKILL.md"), text).expect("skill");
+            std::fs::write(folder.join("references/a.md"), "a").expect("reference");
+        }
+        let from_disk = json!({ "bot": "nina", "path": pack.display().to_string() });
+        let (failed, copied) = call(&tools, lynx, "bot_add_skill", from_disk);
+        assert!(!failed && copied.contains("2 skills"), "{copied}");
+        assert!(
+            bots.join("nina/.claude/skills/pauta/references/a.md")
+                .is_file()
+        );
 
         let (failed, asked) = call(
             &tools,

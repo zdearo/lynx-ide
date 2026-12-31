@@ -284,7 +284,7 @@ function InstructionsStep({ draft, onChange }: StepProps) {
         <Textarea
           value={draft.instructions}
           rows={8}
-          maxLength={8000}
+          maxLength={24_000}
           placeholder={text.instructions.placeholder}
           autoFocus
           onChange={(event) => onChange({ instructions: event.target.value })}

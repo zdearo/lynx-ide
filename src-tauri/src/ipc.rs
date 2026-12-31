@@ -192,6 +192,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_mcp_add_reviewed,
             bots::bots_mcp_probe,
             bots::bots_mcp_remove,
+            bots::bots_secrets,
+            bots::bots_secret_set,
             mcp::bots_mcp_rules,
             mcp::bots_mcp_set_rule,
             mcp::bots_mcp_pending,

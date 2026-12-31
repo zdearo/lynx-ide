@@ -14,3 +14,5 @@ Crie com bot_add_skill (bot, name, description, body). Mudar uma que existe: bot
 - Sem datas que vencem, sem segredos.
 
 Antes de criar, pense em três pedidos reais que deveriam acioná-la e confira se a description os cobre. Depois de criar, sugira um deles para a pessoa testar.
+
+**Skills que já existem em arquivos.** Se a skill já está numa pasta (de um repositório, por exemplo), use `bot_add_skill` com `path`: copia a pasta inteira, com scripts e referências. Aponte para a pasta das skills e todas entram de uma vez. Não reescreva o conteúdo à mão.

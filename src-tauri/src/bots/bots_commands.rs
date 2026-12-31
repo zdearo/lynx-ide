@@ -1,6 +1,7 @@
 //! Thin commands for the bots: their folders, their conversations, the ChatGPT sign-in and the Claude
 //! test. The work sits in the domain modules.
 
+use lynx_core::bots::bot_secrets;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -903,6 +904,44 @@ pub async fn bots_mcp_remove(
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
         Ok::<_, AppError>(bot_mcp::remove(&dir, &name)?)
+    })
+    .await
+}
+
+/// The names of the keys the person gave a bot. The values never come back.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_secrets(
+    window: WebviewWindow,
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+) -> Result<Vec<String>, IpcError> {
+    main_window(&window)?;
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(bot_secrets::names(&dir))
+    })
+    .await
+}
+
+/// Saves a key of a bot, or removes it when there is no value. Returns the names it now has.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_secret_set(
+    window: WebviewWindow,
+    root: State<'_, Arc<BotsRoot>>,
+    id: String,
+    name: String,
+    value: Option<String>,
+) -> Result<Vec<String>, IpcError> {
+    main_window(&window)?;
+    let root = Arc::clone(root.inner());
+    run_blocking(move || {
+        let dir = bot_folder::folder_of(&root.0, &id)?;
+        Ok::<_, AppError>(
+            bot_secrets::set(&dir, &name, value.as_deref()).map_err(bot_folder::BotError::from)?,
+        )
     })
     .await
 }

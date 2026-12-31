@@ -4252,6 +4252,10 @@ export function installMockTauri(scenario: string): void {
           return [];
         case "bots_mcp_answer":
           return null;
+        case "bots_secrets":
+          return [];
+        case "bots_secret_set":
+          return args.value === null ? [] : [args.name];
         case "bots_mcp_servers":
           return structuredClone(mockMcp.get(String(args.id)) ?? []);
         case "bots_mcp_probe": {

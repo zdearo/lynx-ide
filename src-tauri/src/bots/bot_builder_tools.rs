@@ -2,6 +2,7 @@
 //! and proposes any change to what already exists on a card.
 
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 
 use lynx_core::bots::lynx_bot;
@@ -117,7 +118,45 @@ impl BotTools {
         .to_string())
     }
 
+    fn copy_skills(&self, bot: &str, source: &Path) -> Result<String, String> {
+        if !source.is_absolute() {
+            return Err("path precisa ser absoluto.".to_owned());
+        }
+        let dir = bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
+        let folders = if source.join("SKILL.md").is_file() {
+            vec![source.to_owned()]
+        } else {
+            let mut found: Vec<_> = std::fs::read_dir(source)
+                .map_err(|error| error.to_string())?
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.join("SKILL.md").is_file())
+                .collect();
+            found.sort();
+            found
+        };
+        if folders.is_empty() {
+            return Err("Nenhuma pasta com SKILL.md nesse caminho.".to_owned());
+        }
+        let mut refused = Vec::new();
+        for folder in &folders {
+            if let Err(error) = bot_skills::add(&dir, folder) {
+                let name = folder.file_name().unwrap_or_default().to_string_lossy();
+                refused.push(format!("{name}: {error}"));
+            }
+        }
+        let added = folders.len() - refused.len();
+        if added == 0 {
+            return Err(refused.join("\n"));
+        }
+        Ok(format!("{added} skills copiadas.\n{}", refused.join("\n"))
+            .trim_end()
+            .to_owned())
+    }
+
     fn add_skill(&self, arguments: &Value) -> Result<String, String> {
+        if let Some(path) = arguments.get("path").and_then(Value::as_str) {
+            return self.copy_skills(text_of(arguments, "bot")?, Path::new(path));
+        }
         let bot = text_of(arguments, "bot")?;
         let dir = bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let name = text_of(arguments, "name")?;
@@ -224,7 +263,7 @@ pub(super) fn definitions() -> Vec<Value> {
     vec![
         tool(
             CREATE,
-            "Create a bot right away. Instructions are Markdown, up to 8000 characters.",
+            "Create a bot right away. Instructions are Markdown, up to 24000 characters.",
             &["name", "instructions"],
             json!({ "name": string, "instructions": string, "model": string, "face": face }),
         ),
@@ -236,9 +275,9 @@ pub(super) fn definitions() -> Vec<Value> {
         ),
         tool(
             ADD_SKILL,
-            "Write a new skill into a bot. Changing an existing one goes through bot_change.",
-            &["bot", "name", "description", "body"],
-            json!({ "bot": string, "name": string, "description": string, "body": string }),
+            "Add skills to a bot. Either write one (name, description, body) or copy from disk with path: an absolute folder that has a SKILL.md, or a folder of such folders; scripts and references come along. Prefer path when the skill already exists as files. Changing an existing skill goes through bot_change.",
+            &["bot"],
+            json!({ "bot": string, "name": string, "description": string, "body": string, "path": string }),
         ),
         tool(
             CREATE_CHANNEL,

@@ -30,7 +30,7 @@ pub const SETTINGS_FILE: &str = "bot.json";
 static SETTINGS_WRITE: Mutex<()> = Mutex::new(());
 const MAX_NAME: usize = 40;
 const MAX_TITLE: usize = 120;
-const MAX_INSTRUCTIONS: usize = 8000;
+const MAX_INSTRUCTIONS: usize = 24_000;
 const MAX_MODEL: usize = 256;
 const MAX_TEAM: usize = 24;
 /// Written once, when the folder is first made. After that the file belongs to the user.
@@ -232,7 +232,7 @@ pub enum BotError {
     InvalidLook(String),
     #[error("that provider is not one Lynx knows")]
     InvalidProvider,
-    #[error("the instructions need 1 to 8000 characters")]
+    #[error("the instructions need 1 to 24000 characters")]
     InvalidInstructions,
     #[error("the bot is answering: change it once its reply is written")]
     Busy,

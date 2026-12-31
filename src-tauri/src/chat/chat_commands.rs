@@ -422,9 +422,22 @@ fn clipboard_image(_app: &AppHandle) -> Option<PromptImage> {
 /// Empty when the agent's CLI cannot say, so the chat keeps the agent's own model.
 #[tauri::command]
 #[specta::specta]
-pub async fn chat_models(agent: ChatAgent) -> Result<Vec<ModelOption>, IpcError> {
+pub async fn chat_models(
+    app: AppHandle,
+    agent: ChatAgent,
+    worktree: Option<String>,
+) -> Result<Vec<ModelOption>, IpcError> {
     run_blocking(move || {
-        Ok::<_, AppError>(chat_models::list(agent).unwrap_or_else(|error| {
+        let listed = match worktree.filter(|path| WorktreeTarget::is_ssh_key(path)) {
+            // What an SSH worktree's host offers, not what this computer does.
+            Some(path) => match WorktreeTarget::for_app(&app, &path) {
+                Ok(WorktreeTarget::Remote(host, ..)) => chat_models::list_on(agent, &host.alias),
+                Ok(WorktreeTarget::Local(_)) => Err("That is not an SSH worktree.".to_owned()),
+                Err(error) => Err(error),
+            },
+            None => chat_models::list(agent),
+        };
+        Ok::<_, AppError>(listed.unwrap_or_else(|error| {
             log::info!("no model list for the chat: {error}");
             Vec::new()
         }))

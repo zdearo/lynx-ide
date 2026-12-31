@@ -29,13 +29,11 @@ import { remoteCopy as copy } from "@/ui-copy/remote";
 
 export function RemoteHostSetup({
   alias,
-  onBack,
   onReady,
   onBusyChange,
   finishLabel,
 }: {
   alias: string;
-  onBack?: () => void;
   onReady: () => Promise<void>;
   onBusyChange: (busy: boolean) => void;
   finishLabel: string;
@@ -304,16 +302,6 @@ export function RemoteHostSetup({
         </DialogFooter>
       ) : (
         <DialogFooter>
-          {onBack && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onBack}
-            >
-              {copy.setup.back}
-            </Button>
-          )}
           {!ready && (
             <Button
               type="button"
@@ -324,7 +312,8 @@ export function RemoteHostSetup({
               {copy.setup.checkAgain}
             </Button>
           )}
-          {!ready && canInstall && (
+          {/* The optional GitHub CLI installs even on a host that is ready. */}
+          {canInstall && (
             <Button
               type="button"
               disabled={busy || !!error}

@@ -7,6 +7,7 @@ import { create } from "zustand";
 import {
   commands,
   type HostSetupPackage,
+  type MachineTask,
   type RemoteTerminalEvent,
 } from "@/bindings";
 import { currentTerminalConfig } from "@/config/config-store";
@@ -318,6 +319,22 @@ export function connectRemoteSetupShell(
     parent,
     (cols, rows, output) =>
       commands.remoteHostSetupOpenInstall(alias, packages, cols, rows, output),
+    { onExit, scrollback: 0 },
+  );
+}
+
+/** A visible terminal that installs or signs in on a machine. */
+export function connectRemoteMachineShell(
+  alias: string,
+  task: MachineTask,
+  parent: HTMLDivElement,
+  onExit: (ok: boolean) => void,
+) {
+  return connectShell(
+    remoteSetupShellId(alias),
+    parent,
+    (cols, rows, output) =>
+      commands.remoteMachineTerminal(alias, task, cols, rows, output),
     { onExit, scrollback: 0 },
   );
 }

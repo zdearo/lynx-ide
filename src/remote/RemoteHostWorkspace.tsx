@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DotsThreeIcon,
   ImageIcon,
@@ -7,8 +7,11 @@ import {
   PlugsConnectedIcon,
   SidebarSimpleIcon,
   TerminalWindowIcon,
-  WrenchIcon,
   TrashIcon,
+  ArrowClockwiseIcon,
+  ClipboardTextIcon,
+  KeyIcon,
+  DesktopIcon,
 } from "@phosphor-icons/react";
 
 import { TopStripContent } from "@/navigation/TopStrip";
@@ -35,13 +38,17 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { useNavigationStore } from "@/navigation/navigation-store";
+import { AddMachineDialog } from "@/remote/AddMachineDialog";
+import { copyDiagnostics } from "@/remote/machine-diagnostics";
+import { MachineChecks } from "@/remote/MachineChecks";
 import {
-  AddHostDialog,
-  ConfirmRemoteAction,
-  EditServerDirectoryDialog,
-  PrepareHostDialog,
-  RemoteProblem,
-} from "@/remote/RemoteForms";
+  CopyAccountsDialog,
+  RemoveMachineDialog,
+  UpdateServerDialog,
+} from "@/remote/MachineDialogs";
+import { MachineProblem } from "@/remote/MachineProblem";
+import { MachineRunning } from "@/remote/MachineRunning";
+import { EditServerDirectoryDialog, RemoteProblem } from "@/remote/RemoteForms";
 import { HostStatus } from "@/remote/RemotePanel";
 import {
   RemotePreviewPane,
@@ -51,11 +58,12 @@ import { RemoteTerminalPane } from "@/remote/RemoteTerminalPane";
 import type { Host } from "@/remote/remote-contract";
 import { useRemoteStore } from "@/remote/remote-ipc";
 import { previewKey } from "@/remote/remote-store";
-import { forgetRemoteShell, remoteHostShellId } from "@/remote/remote-terminal";
 import { SidebarEntityIcon } from "@/sidebar-icons/SidebarEntityIcon";
 import { SidebarIconDialog } from "@/sidebar-icons/SidebarIconDialog";
 import { remoteCopy as copy } from "@/ui-copy/remote";
 import { sidebarIconCopy } from "@/ui-copy/sidebar-icons";
+import { machineCopy } from "@/ui-copy/machines";
+import { toast } from "sonner";
 
 const PREVIEW_REFRESH_MS = 2200;
 
@@ -74,7 +82,7 @@ export function RemoteHostWorkspace({
   );
   const hostList = useRemoteStore((s) => s.hostList);
   const priorBrowserPage = useRef<number | null>(null);
-  const [tab, setTab] = useState("terminal");
+  const [tab, setTab] = useState("machine");
 
   useEffect(() => {
     const remote = useRemoteStore.getState();
@@ -207,6 +215,10 @@ function HostTools({
     >
       <div className="shrink-0 bg-sidebar px-3 pb-2">
         <TabsList aria-label={copy.hostTabs}>
+          <TabsTrigger value="machine">
+            <DesktopIcon aria-hidden="true" />
+            {machineCopy.tab}
+          </TabsTrigger>
           <TabsTrigger value="terminal">
             <TerminalWindowIcon aria-hidden="true" />
             {copy.terminal}
@@ -217,6 +229,9 @@ function HostTools({
           </TabsTrigger>
         </TabsList>
       </div>
+      <TabsContent value="machine" className="min-h-0 overflow-y-auto">
+        <MachineOverview hostId={hostId} />
+      </TabsContent>
       <TabsContent value="terminal" className="min-h-0">
         <RemoteTerminalPane hostId={hostId} />
       </TabsContent>
@@ -231,6 +246,25 @@ function HostTools({
   );
 }
 
+function MachineOverview({ hostId }: { hostId: string }) {
+  const host = useRemoteStore((s) =>
+    s.hosts.find((item) => item.id === hostId),
+  );
+  if (!host) return null;
+  return (
+    <div className="mx-auto grid w-full max-w-2xl grid-cols-1 gap-4 p-3">
+      <section aria-label={machineCopy.running} className="grid gap-2">
+        <h2 className="text-ui font-semibold">{machineCopy.running}</h2>
+        <MachineRunning hostId={hostId} />
+      </section>
+      <section aria-label={machineCopy.health} className="grid gap-2">
+        <h2 className="text-ui font-semibold">{machineCopy.health}</h2>
+        <MachineChecks alias={host.alias} />
+      </section>
+    </div>
+  );
+}
+
 function HostToolbar({
   host,
   hostsVisible,
@@ -238,35 +272,17 @@ function HostToolbar({
 }: HostToolbarProps) {
   const hosts = useRemoteStore((s) => s.hosts);
   const probe = useRemoteStore((s) => host && s.probes[host.id]);
-  const hostHasProjects = useRemoteStore((s) =>
-    s.checkouts.some((item) => item.hostId === host?.id),
-  );
   const [confirm, setConfirm] = useState(false);
   const [editingIcon, setEditingIcon] = useState(false);
   const [editingDirectory, setEditingDirectory] = useState(false);
-  const [preparing, setPreparing] = useState(false);
-  const [removing, setRemoving] = useState(false);
-  const [error, setError] = useState<string>();
+  const [copying, setCopying] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const openingDialog = useRef(false);
-
-  const forgetHost = async () => {
-    if (!host || hostHasProjects || removing) return;
-    setError(undefined);
-    setRemoving(true);
-    try {
-      await useRemoteStore.getState().removeHost(host.id);
-      if (
-        !useRemoteStore.getState().hosts.some((item) => item.id === host.id)
-      ) {
-        forgetRemoteShell(remoteHostShellId(host.id));
-      }
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setRemoving(false);
-    }
-  };
+  const restoreFocus = useCallback((event: Event) => {
+    event.preventDefault();
+    menuTrigger.current?.focus();
+  }, []);
 
   return (
     <>
@@ -317,7 +333,7 @@ function HostToolbar({
             <HostStatus phase={host.status ?? "offline"} />
           )}
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            {!hostsVisible && <AddHostDialog compact={!!host} />}
+            {!hostsVisible && <AddMachineDialog compact={!!host} />}
             {host && (
               <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
@@ -346,16 +362,41 @@ function HostToolbar({
                     }
                   >
                     <PlugsConnectedIcon aria-hidden="true" />
-                    {copy.checkHost}
+                    {machineCopy.reconnect}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() => {
                       openingDialog.current = true;
-                      setPreparing(true);
+                      setCopying(true);
                     }}
                   >
-                    <WrenchIcon aria-hidden="true" />
-                    {copy.setup.title}
+                    <KeyIcon aria-hidden="true" />
+                    {machineCopy.copy}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      openingDialog.current = true;
+                      setUpdating(true);
+                    }}
+                  >
+                    <ArrowClockwiseIcon aria-hidden="true" />
+                    {machineCopy.updateServer}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void copyDiagnostics(
+                        host.alias,
+                        host.status ?? "offline",
+                        host.connectionDetail ?? probe?.detail,
+                      ).then(
+                        () => toast.success(machineCopy.diagnosticsCopied),
+                        (failure: unknown) =>
+                          toast.error(errorMessage(failure)),
+                      )
+                    }
+                  >
+                    <ClipboardTextIcon aria-hidden="true" />
+                    {machineCopy.diagnostics}
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     onSelect={() => {
@@ -378,20 +419,14 @@ function HostToolbar({
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     variant="destructive"
-                    disabled={removing || hostHasProjects}
                     onSelect={() => {
                       openingDialog.current = true;
                       setConfirm(true);
                     }}
                   >
                     <TrashIcon aria-hidden="true" />
-                    {copy.removeHost}
+                    {machineCopy.remove}
                   </DropdownMenuItem>
-                  {hostHasProjects && (
-                    <p className="px-1.5 py-1 text-meta text-muted-foreground">
-                      {copy.hostHasProjects}
-                    </p>
-                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
@@ -421,45 +456,50 @@ function HostToolbar({
         />
       )}
       {host && (
-        <PrepareHostDialog
-          alias={host.alias}
-          control={{
-            open: preparing,
-            onOpenChange: setPreparing,
-            onCloseAutoFocus(event) {
-              event.preventDefault();
-              menuTrigger.current?.focus();
-            },
-          }}
-          onReady={async () => {
-            useRemoteStore.getState().recordHostReachable(host.id);
-            setPreparing(false);
-          }}
-        />
+        <>
+          <CopyAccountsDialog
+            host={host}
+            control={{
+              open: copying,
+              onOpenChange: setCopying,
+              onCloseAutoFocus: restoreFocus,
+            }}
+          />
+          <UpdateServerDialog
+            host={host}
+            control={{
+              open: updating,
+              onOpenChange: setUpdating,
+              onCloseAutoFocus: restoreFocus,
+            }}
+          />
+          <RemoveMachineDialog
+            host={host}
+            control={{
+              open: confirm,
+              onOpenChange: setConfirm,
+              onCloseAutoFocus: restoreFocus,
+            }}
+          />
+        </>
       )}
-      {host && (
-        <ConfirmRemoteAction
-          label={copy.removeHost}
-          title={copy.removeHostTitle}
-          description={copy.removeHostOnlyDescription}
-          disabled={removing || hostHasProjects}
-          onAction={() => void forgetHost()}
-          control={{
-            open: confirm,
-            onOpenChange: setConfirm,
-            onCloseAutoFocus(event) {
-              event.preventDefault();
-              menuTrigger.current?.focus();
-            },
-          }}
-        />
+      {(host?.connectionDetail ?? probe?.detail) && host && (
+        <div className="px-3 pb-2">
+          <MachineProblem
+            alias={host.alias}
+            status={host.status ?? "offline"}
+            message={host.connectionDetail ?? probe?.detail ?? ""}
+          >
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => void useRemoteStore.getState().probe(host.id)}
+            >
+              {machineCopy.reconnect}
+            </Button>
+          </MachineProblem>
+        </div>
       )}
-      {(host?.connectionDetail ?? probe?.detail) && (
-        <RemoteProblem
-          message={host?.connectionDetail ?? probe?.detail ?? ""}
-        />
-      )}
-      {error && <RemoteProblem message={error} />}
     </>
   );
 }

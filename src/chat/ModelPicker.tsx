@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
 import { familyOf, groupBy, providerOf, resolveChoice } from "./chat-models";
-import { useChatStore } from "./chat-store";
+import { modelsKey, useChatStore } from "./chat-store";
 
 /** The composer's picks: nothing drawn until they are pointed at. */
 export const QUIET_TRIGGER =
@@ -50,20 +50,24 @@ const providerName = (id: string) =>
 export function ModelPicker({
   chat,
   agent,
+  worktree,
 }: {
   chat: string;
   agent: ChatAgent;
+  worktree: string;
 }) {
   const [open, setOpen] = useState(false);
   /** The provider or line whose models are listed; `null` is the first step. */
   const [group, setGroup] = useState<string | null>(null);
-  const models = useChatStore((state) => state.models[agent]);
+  const models = useChatStore(
+    (state) => state.models[modelsKey(agent, worktree)],
+  );
   const wanted = useChatStore(
     (state) => state.choices[chat] ?? state.last[agent],
   );
   useEffect(() => {
-    void useChatStore.getState().loadModels(agent);
-  }, [agent]);
+    void useChatStore.getState().loadModels(agent, worktree);
+  }, [agent, worktree]);
 
   const choice = resolveChoice(models ?? [], wanted);
   const picked = models?.find((model) => model.id === choice.model);

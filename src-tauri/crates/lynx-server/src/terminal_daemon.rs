@@ -32,6 +32,13 @@ pub(crate) fn state_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The Claude Code token the desktop copied to this host, for what Lynx starts here.
+pub(crate) fn claude_token_env() -> Option<(String, String)> {
+    let token = std::fs::read_to_string(state_home().join("accounts/claude-token")).ok()?;
+    let token = token.trim();
+    (!token.is_empty()).then(|| ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), token.to_owned()))
+}
+
 /// The account's own shell, as an SSH login would start it.
 pub(crate) fn host_shell() -> String {
     std::env::var("SHELL")

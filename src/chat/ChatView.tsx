@@ -23,6 +23,7 @@ import {
   CircleNotchIcon,
   PlusIcon,
   StopIcon,
+  PencilSimpleIcon,
 } from "@phosphor-icons/react";
 
 import { ChatMarkdown } from "@/bots/BotMarkdown";
@@ -38,6 +39,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { machineCopy } from "@/ui-copy/machines";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 
 import lynxLogo from "../../assets/logo.svg";
 
@@ -45,6 +48,7 @@ import { ModelPicker, QUIET_TRIGGER } from "./ModelPicker";
 import { PermissionCard } from "./PermissionCard";
 import { CHAT_AGENTS, chatKey, toChatAgent, useChatStore } from "./chat-store";
 import { SessionPlace } from "./SessionPlace";
+import { MachineStrip } from "./MachineStrip";
 import { sameRow } from "./chat-window";
 import { useEarlierTurns } from "./use-earlier-turns";
 import { useNow } from "./use-now";
@@ -77,10 +81,10 @@ export function ChatView({ worktree }: { worktree: string }) {
 
   // Both lists are asked for up front, so switching agents does not wait.
   useEffect(() => {
-    void useChatStore.getState().loadModels("opencode");
-    void useChatStore.getState().loadModels("claude");
-    void useChatStore.getState().loadModels("codex");
-  }, []);
+    void useChatStore.getState().loadModels("opencode", worktree);
+    void useChatStore.getState().loadModels("claude", worktree);
+    void useChatStore.getState().loadModels("codex", worktree);
+  }, [worktree]);
 
   return (
     <section
@@ -130,6 +134,9 @@ export function ChatView({ worktree }: { worktree: string }) {
           </p>
         </div>
       </div>
+      {isSshWorktreeKey(worktree) && (
+        <MachineStrip key={worktree} worktree={worktree} />
+      )}
       <WorkersRunning chat={chat} />
       <BackgroundRunning chat={chat} />
       {/* One draft field, so what is typed survives picking where to run it. */}
@@ -352,6 +359,7 @@ const Composer = memo(function Composer({
     (state) => (state.transcripts[chat]?.items.length ?? 0) > 0,
   );
   const waiting = useChatStore((state) => state.queue[chat]);
+  const pending = useChatStore((state) => state.pending[chat]);
   const [images, setImages] = useState<PromptImage[]>([]);
   const [attachFailed, setAttachFailed] = useState(false);
   const [at, setAt] = useState<ReturnType<typeof mentionAt>>(null);
@@ -441,6 +449,44 @@ const Composer = memo(function Composer({
               </TooltipIconButton>
             </li>
           ))}
+        </ul>
+      )}
+      {pending && pending.length > 0 && (
+        <ul
+          aria-label={machineCopy.pendingList}
+          className="grid grid-cols-1 gap-1 pb-1"
+        >
+          {pending.map((message, index) => {
+            const name = message.text.split("\n")[0] || copy.chat.imageTitle;
+            return (
+              <li
+                key={index}
+                className="flex h-7 items-center gap-2 rounded-md bg-muted/40 pr-1 pl-3 text-nested text-muted-foreground"
+              >
+                <span className="font-medium">{machineCopy.pending}</span>
+                <span className="min-w-0 flex-1 truncate">{name}</span>
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={machineCopy.editPending(name)}
+                  onClick={() => {
+                    setText(message.text);
+                    setImages(message.images);
+                    useChatStore.getState().unpend(chat, index);
+                    field.current?.focus();
+                  }}
+                >
+                  <PencilSimpleIcon />
+                </TooltipIconButton>
+                <TooltipIconButton
+                  size="icon-xs"
+                  label={machineCopy.deletePending(name)}
+                  onClick={() => useChatStore.getState().unpend(chat, index)}
+                >
+                  <XIcon />
+                </TooltipIconButton>
+              </li>
+            );
+          })}
         </ul>
       )}
       {attachFailed && (
@@ -587,7 +633,7 @@ const Composer = memo(function Composer({
               ))}
             </SelectContent>
           </Select>
-          <ModelPicker chat={chat} agent={agent} />
+          <ModelPicker chat={chat} agent={agent} worktree={worktree} />
           <span className="flex-1" />
           <Speed chat={chat} />
           {busy && (

@@ -73,6 +73,7 @@ fn launch(dir: &Path) -> Result<(), String> {
         .arg(r#"exec "$0" --chat-host "$1""#)
         .arg(executable)
         .arg(dir)
+        .envs(crate::terminal_daemon::claude_token_env())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

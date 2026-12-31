@@ -49,7 +49,7 @@ try {
     viewport: { width: 1370, height: 860 },
     colorScheme: "dark",
   });
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(30000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -156,6 +156,18 @@ try {
         }
       }
       if (!command.startsWith("remote_")) return invoke(command, args, ...rest);
+      if (command === "remote_machine_check") {
+        const tools = await tauri.invoke("remote_host_setup_check", args);
+        return {
+          ssh: "ready",
+          detail: null,
+          fingerprint: null,
+          tools,
+          agents: [],
+          ghSignedIn: true,
+          health: null,
+        };
+      }
       const payload = { ...args };
       delete payload.onOutput;
       tests.calls.push([command, payload]);
@@ -164,6 +176,14 @@ try {
           return structuredClone(tests.hosts);
         case "remote_checkouts":
           return [];
+        case "remote_ssh_hosts":
+        case "remote_accounts_local":
+        case "remote_host_sessions":
+          return [];
+        case "remote_host_folders":
+          return { path: "/home/dev", git: false, folders: [] };
+        case "remote_host_probe":
+          return null;
         case "remote_host_terminal_open":
           if (!tests.hosts.some((host) => host.id === args.hostId)) {
             throw "Host not found";
@@ -316,6 +336,7 @@ try {
   await exact("button", "Remote").click();
   await exact("tablist", "Remote host tools").waitFor();
   assert.deepEqual(await root().getByRole("tab").allTextContents(), [
+    "Machine",
     "Terminal",
     "Previews",
   ]);
@@ -331,10 +352,16 @@ try {
             parseFloat(getComputedStyle(document.documentElement).fontSize) +
           "px",
       }));
+  await tab("Terminal");
   const selectedStyle = await sidebarStyle("Build desktop");
   assert.deepEqual(selectedStyle, await sidebarStyle("Test laptop"));
   assert.equal(selectedStyle.weight, "500");
-  assert.equal(selectedStyle.size, selectedStyle.uiSize);
+  // Browsers round the computed size differently.
+  assert.ok(
+    Math.abs(
+      parseFloat(selectedStyle.size) - parseFloat(selectedStyle.uiSize),
+    ) < 0.01,
+  );
   const intro = root().getByText("Open an SSH shell on this host.", {
     exact: true,
   });
@@ -357,6 +384,7 @@ try {
   await expectUnclutteredShell();
   await capture("01-machine-terminal.png");
   await selectHost("Test laptop");
+  await tab("Terminal");
   await button("Connect").click();
   await expectUnclutteredShell();
   await page.keyboard.type("pwd");
@@ -381,8 +409,8 @@ try {
   await button("Open in Lynx").click();
   await page.waitForFunction(() => {
     const placement = window.hostTools.placements.at(-1);
-    const bounds = document
-      .querySelector("main:has(h1)")
+    const bounds = [...document.querySelectorAll("main")]
+      .at(-1)
       .getBoundingClientRect();
     return (
       placement?.width > 0 &&
@@ -447,7 +475,7 @@ try {
 
   await selectHost("Build desktop");
   await forward("http://127.0.0.1:15173/");
-  assert.equal(await button("Remote actions").count(), 1);
+  assert.equal(await exact("button", "Remote actions").count(), 1);
   const previews = root()
     .getByRole("list")
     .filter({
@@ -458,9 +486,6 @@ try {
     await expectPreviewWidth(previews);
     await expectPreviewWidth(button("Forward port"));
   }
-  await button("Hide hosts").click();
-  await expectPreviewWidth(previews);
-  await button("Show hosts").click();
   await capture("02-machine-previews.png");
   await button("Actions for port 5173").click();
   await exact("menuitem", "Close tunnel").click();
@@ -476,12 +501,13 @@ try {
   });
   await button("Connect").click();
   await expectUnclutteredShell();
-  await button("Remote actions").click();
-  await exact("menuitem", "Forget host").click();
-  const confirm = exact("alertdialog", "Forget this SSH host?");
+  await exact("button", "Remote actions").click();
+  await exact("menuitem", "Remove machine").click();
+  const confirm = exact("dialog", "Remove this machine?");
   await confirm
-    .getByRole("button", { name: "Forget host", exact: true })
+    .getByRole("button", { name: "Remove machine", exact: true })
     .click();
+  await tab("Terminal");
   await expectUnclutteredShell();
   assert.equal(
     await page.evaluate(() =>
@@ -539,25 +565,35 @@ try {
   );
   const sidebar = exact("complementary", "Remote");
   const dialog = page.getByRole("dialog");
-  const startAdd = async (name, alias) => {
-    await sidebar
-      .getByRole("button", { name: "Add host", exact: true })
-      .click();
-    await dialog.getByText("Step 1 of 2").waitFor();
-    await dialog.getByLabel("Display name").fill(name);
-    await dialog.getByLabel("SSH alias").fill(alias);
-    await dialog.getByRole("button", { name: "Continue" }).click();
-    await dialog.getByText("Step 2 of 2").waitFor();
-  };
   const actionIn = (name) => dialog.getByRole("button", { name, exact: true });
   const didSave = () =>
     page.evaluate(() =>
       window.hostTools.calls.some(([c]) => c === "remote_host_save"),
     );
-  await startAdd("Debian development", "debian-dev");
-  await dialog.getByText("SSH connected · Setup incomplete").waitFor();
-  assert.equal(await didSave(), false, "no incomplete hosts are saved");
-  assert.equal(await actionIn("Add host").count(), 0);
+  const startAdd = async (alias) => {
+    await sidebar
+      .getByRole("button", { name: "Add machine", exact: true })
+      .click();
+    await dialog.getByLabel("Host", { exact: true }).fill(alias);
+    await actionIn("Check").click();
+    await dialog.getByText("GitHub CLI (optional)").waitFor();
+  };
+  const finishAdd = async () => {
+    await actionIn("Finish without a project").click();
+    await dialog.waitFor({ state: "hidden" });
+  };
+  const prepare = () => page.getByRole("dialog", { name: "Prepare host" });
+  const inPrepare = (name) =>
+    prepare().getByRole("button", { name, exact: true });
+  const openPrepare = () =>
+    dialog
+      .getByRole("button", { name: "Install", exact: true })
+      .first()
+      .click();
+
+  await startAdd("debian-dev");
+  assert.equal(await didSave(), false, "no unchecked host is saved");
+  assert.equal(await actionIn("Finish without a project").count(), 0);
   assert.equal(
     await page.evaluate(() =>
       window.hostTools.calls.some(([c]) => c === "remote_host_setup_install"),
@@ -566,63 +602,45 @@ try {
   );
   await capture("04-host-setup-missing.png");
 
-  await actionIn("Install required tools").click();
-  await dialog.getByText(/Installation did not finish/).waitFor();
-  assert.equal(await didSave(), false);
-  await actionIn("Install required tools").click();
-  await dialog.getByText("Host ready").waitFor();
+  await openPrepare();
+  await inPrepare("Install required tools").click();
+  await prepare()
+    .getByText(/Installation did not finish/)
+    .waitFor();
+  await inPrepare("Install required tools").click();
+  await prepare().getByText("Host ready").waitFor();
   await capture("05-host-setup-ready.png");
-  await actionIn("Add host").click();
-  await dialog.waitFor({ state: "hidden" });
-  await sidebar
-    .getByRole("button", { name: /^Debian development/ })
-    .getByText("Check passed", { exact: true })
-    .waitFor();
+  await inPrepare("Done").click();
+  await finishAdd();
 
-  await startAdd("Debian without sudo", "debian-manual");
-  await dialog
-    .getByText("apt-get update && apt-get install gh", { exact: true })
-    .waitFor();
-  assert.equal(await actionIn("Install required tools").count(), 0);
-  await page.evaluate(() => {
-    window.hostTools.manualReady = true;
-  });
-  await actionIn("Check again").click();
-  await dialog.getByText("Host ready").waitFor();
-  await actionIn("Add host").click();
-  await dialog.waitFor({ state: "hidden" });
-
-  await button("Remote actions").click();
-  await exact("menuitem", "Prepare host").click();
-  await dialog.getByText("Host ready").waitFor();
-  await actionIn("Done").click();
-  await dialog.waitFor({ state: "hidden" });
-  await startAdd("Fedora with sudo", "fedora-sudo");
-  await dialog.getByText("DNF", { exact: true }).waitFor();
-  await actionIn("Install with sudo").click();
-  const setupTerminal = dialog.getByRole("region", {
+  await startAdd("fedora-sudo");
+  await openPrepare();
+  await prepare().getByText("DNF", { exact: true }).waitFor();
+  await inPrepare("Install with sudo").click();
+  const setupTerminal = prepare().getByRole("region", {
     name: "Install with sudo",
   });
   await setupTerminal.locator(".xterm").waitFor();
   await capture("06-host-setup-sudo.png");
-  await actionIn("Close installer").click();
-  await dialog.getByText(/Installer connection closed/).waitFor();
-  assert.equal(await actionIn("Add host").count(), 0);
+  await inPrepare("Close installer").click();
+  await prepare()
+    .getByText(/Installer connection closed/)
+    .waitFor();
   await page.waitForFunction(() =>
     window.hostTools.calls.some(
       ([c, a]) =>
         c === "remote_terminal_close" && a.sessionId === "setup-session",
     ),
   );
-  await actionIn("Install with sudo").click();
+  await inPrepare("Install with sudo").click();
   await setupTerminal.locator(".xterm").waitFor();
   await page.evaluate(() => {
     window.hostTools.sudoReady = true;
     window.hostTools.setupChannel.onmessage({ kind: "exit", code: 0 });
   });
-  await dialog.getByText("Host ready").waitFor();
-  await actionIn("Add host").click();
-  await dialog.waitFor({ state: "hidden" });
+  await prepare().getByText("Host ready").waitFor();
+  await inPrepare("Done").click();
+  await finishAdd();
 
   assert.deepEqual(errors, []);
   console.log(

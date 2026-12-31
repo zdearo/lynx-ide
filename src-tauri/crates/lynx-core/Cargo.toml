@@ -21,6 +21,7 @@ tempfile = "3.27.0"
 ignore = "0.4.33"
 notify = "8.2.0"
 thiserror = "2"
+rusqlite = { version = "0.40.2", features = ["bundled"] }
 agent-client-protocol = "5.10.0"
 async-io = "2"
 blocking = "1"

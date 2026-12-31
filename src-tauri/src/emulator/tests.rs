@@ -211,7 +211,7 @@ fn exercise_agent_access(
     use serde_json::json;
     use std::sync::Arc;
     let db = AppDatabase::open(&Path::new(worktree).join("app.db")).unwrap();
-    let team = Arc::new(TeamService::new(Arc::new(db), Box::new(|_| false)));
+    let team = Arc::new(TeamService::new(db.shared(), Box::new(|_| false)));
     let owners = SessionOwners::default();
     let member = |role: &str, session: &str, parent: Option<String>| {
         owners.set(

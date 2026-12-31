@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::agents::harness::{HarnessId, harness_label, harness_name};
 use crate::changes::turn_changes::TurnChanges;
-use crate::persistence::AppDatabase;
+use crate::database::Database;
 
 use super::team_error::TeamError;
 use super::team_model::TeamQuery;
@@ -53,7 +53,7 @@ fn clean_note(name: &str, content: &str) -> Result<String, TeamError> {
 }
 
 pub struct TeamService {
-    database: Arc<AppDatabase>,
+    database: Arc<Database>,
     /// Whether a bot id names a bot that exists. The app gives it the bots folder check.
     bot_exists: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// Held for each read and change, so a change never checks a team another change is writing.
@@ -62,7 +62,7 @@ pub struct TeamService {
 
 impl TeamService {
     pub fn new(
-        database: Arc<AppDatabase>,
+        database: Arc<Database>,
         bot_exists: Box<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Self {
         Self {
@@ -185,7 +185,7 @@ impl TeamService {
         self.add_members_from(inputs, None)
     }
 
-    pub(crate) fn add_members_from(
+    pub fn add_members_from(
         &self,
         inputs: Vec<NewTeamMember>,
         origin: Option<&str>,
@@ -372,7 +372,7 @@ impl TeamService {
     }
 
     /// The questions and answers a member sent or received, oldest first. Reading them does not mark them read.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn exchanges_of(&self, member_id: &str) -> Result<Vec<TeamExchange>, TeamError> {
         let _turn = self.turn();
         Ok(self.database.exchanges_of(member_id)?)
@@ -515,11 +515,7 @@ impl TeamService {
     }
 
     /// Reads current and previously assigned work without consuming reports.
-    pub(crate) fn bot_work(
-        &self,
-        bot: &str,
-        origin: Option<&str>,
-    ) -> Result<Vec<TeamWork>, TeamError> {
+    pub fn bot_work(&self, bot: &str, origin: Option<&str>) -> Result<Vec<TeamWork>, TeamError> {
         let _turn = self.turn();
         Ok(team_work::rows(&self.database.lock(), bot, origin)?)
     }
@@ -548,7 +544,7 @@ impl TeamService {
         Ok(self.database.delete_team_role(name)?)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn note_names(&self, worktree: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.team_note_names(worktree)?)
     }
@@ -661,7 +657,7 @@ impl TeamService {
     }
 
     /// Creates a note, or replaces its text.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn write_note(&self, worktree: &str, name: &str, content: &str) -> Result<(), TeamError> {
         let _turn = self.turn();
         let name = clean_note(name, content)?;
@@ -688,7 +684,7 @@ impl TeamService {
     }
 
     /// Replaces `old` by `new` in a note, when `old` appears exactly once.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn edit_note(
         &self,
         worktree: &str,
@@ -752,13 +748,13 @@ impl TeamService {
     }
 
     /// The ids of the members a note is linked to.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn linked_members(&self, worktree: &str, name: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.team_note_member_ids(worktree, name)?)
     }
 
     /// The names of the notes linked to a member.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn linked_notes(&self, member_id: &str) -> Result<Vec<String>, TeamError> {
         Ok(self.database.member_note_names(member_id)?)
     }
@@ -769,7 +765,7 @@ impl TeamService {
         self.set_session_for_worktree(member_id, session_id, None)
     }
 
-    pub(super) fn set_session_for_worktree(
+    pub fn set_session_for_worktree(
         &self,
         member_id: &str,
         session_id: Option<&str>,
@@ -876,7 +872,7 @@ impl TeamService {
     }
 
     /// An old unread report remains deliverable without allowing release of a newer attempt.
-    pub(crate) fn is_current_report(&self, id: &str) -> Result<bool, TeamError> {
+    pub fn is_current_report(&self, id: &str) -> Result<bool, TeamError> {
         let _turn = self.turn();
         Ok(team_work::is_current_report(&self.database.lock(), id)?)
     }

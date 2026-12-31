@@ -18,6 +18,13 @@ for target in "$@"; do
         *) printf 'Unsupported Lynx Server target: %s\n' "$target" >&2; exit 2 ;;
     esac
     rustup target add "$target"
+    # SQLite is C. Without a named cross compiler, musl-gcc builds for this machine's own architecture.
+    arch="${target%%-*}"
+    cc="CC_${target//-/_}"
+    if [[ -z "${!cc:-}" && "$(uname -m)" == "$arch" ]] &&
+        ! command -v "$arch-linux-musl-gcc" >/dev/null && command -v musl-gcc >/dev/null; then
+        export "$cc=musl-gcc"
+    fi
     cargo build --manifest-path src-tauri/Cargo.toml --locked --release -p lynx-server --target "$target" \
         --config "target.$target.linker=\"rust-lld\""
     file "$target_dir/$target/release/lynx-server" | grep -Eq 'statically linked|static-pie linked'

@@ -1,6 +1,7 @@
 //! Chat sessions with agents over a protocol: ACP, or the agent's own.
 
 mod chat_session;
+pub mod chat_sessions;
 pub mod claude_session;
 pub mod codex_session;
 pub mod opencode_environment;

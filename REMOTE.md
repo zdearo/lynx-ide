@@ -1,0 +1,177 @@
+# Remote do Lynx: especificação
+
+Status: **proposta, aguardando aprovação**. Nada disto está implementado além do que o `AGENTS.md` já descreve.
+
+Regra: **um projeto remoto se usa exatamente como um local; a máquina onde ele roda é só um detalhe.** O produto é entregue inteiro, sem versão parcial para a pessoa.
+
+Decisões: host só Linux (x86-64 e ARM64); dois ou mais computadores podem usar o mesmo host ao mesmo tempo; o host roda muitas coisas ao mesmo tempo (agentes, chats, bots, workers, terminais); celular fica fora, mas o protocolo não pode impedi-lo; o único transporte é SSH (sem relay, conta ou porta exposta).
+
+## 1. Experiência
+
+### 1.1 Adicionar uma máquina
+
+**Add project → On another machine**, numa tela só:
+
+1. Campo de host, com as sugestões do `~/.ssh/config`; aceita também `usuario@endereco`, que o Lynx grava no config como um alias novo, mostrando antes o bloco que vai escrever.
+2. O Lynx confere e resolve na própria tela, um item por linha (Ready / o botão que resolve):
+   - host desconhecido: mostra a impressão digital e pede confirmação;
+   - sem chave: copia a chave num terminal temporário, onde a senha é digitada uma vez e não é guardada;
+   - sem Git ou agente: instala;
+   - agente sem login: abre o terminal de login.
+3. Escolher uma pasta do host (navegador de pastas) ou clonar. Com o projeto aberto localmente, a URL vem preenchida. Mudanças locais nunca são enviadas.
+
+#### 1.1.1 Contas
+
+No setup (e depois em Settings → Machines), **Use my accounts on this machine** lista o que há no desktop; nada é copiado sem a pessoa marcar.
+
+| Conta                    | Como vai para o host                                                                                                                                                                    |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code              | token próprio de `claude setup-token` (longa duração, só inferência), gravado no host e usado pelas sessões do Lynx                                                                     |
+| Codex                    | cópia do `~/.codex/auth.json` (documentado pela OpenAI, só com credencial em arquivo). A OpenAI orienta uma cópia por máquina, então o login por código é a alternativa se o token cair |
+| GitHub CLI               | token do `gh` local, entregue a `gh auth login --with-token` no host                                                                                                                    |
+| OpenCode e chaves de API | cópia do arquivo ou da variável (a confirmar para o OpenCode)                                                                                                                           |
+| ChatGPT dos bots do Lynx | login próprio do host, num clique no navegador do desktop: cada instalação tem identidade própria                                                                                       |
+
+Chaves privadas SSH não são copiadas. As cópias ficam `0600`, vão só pelo SSH, nunca aparecem em log e são apagadas ao remover a máquina. Quem tem root no host pode usar essas contas. Isto abre uma exceção, só para a cópia pedida, à regra do `AGENTS.md` de não ler logins de CLI.
+
+### 1.2 Uso diário
+
+- O projeto aparece na mesma Home, com um selo da máquina e o estado dela. A view Remote sai; máquinas são geridas em Settings → Machines.
+- Funciona igual ao local: chat, workers, terminais, arquivos, editor, Git, PR, notas, bots, browser, emulador, anexos, `@`, Fix with AI, Inbox.
+- Um bot mora na máquina escolhida ao criá-lo (neste computador ou num host). No host ele tem pasta, memória, skills e MCP lá, e conversa, coordena workers e responde a gatilhos com o app fechado.
+- Claude e ChatGPT usam as contas configuradas no host (1.1.1). Um bot do host pode usar os projetos liberados para ele naquele host.
+- Sem o desktop conectado, o browser segue funcionando no host; o emulador responde que está indisponível.
+- Browser: ver 1.2.1. O emulador é o do desktop; o agente remoto o controla e o APK é transferido sozinho.
+- Quando um servidor de desenvolvimento abre uma porta, o projeto oferece **Open preview**.
+- Modelos, limites de plano, logins e argumentos de lançamento refletem o que vale no host.
+
+### 1.2.1 Browser
+
+- A página de um projeto ou bot do host roda **no host**: abre o `localhost` dele sem túnel e continua com o desktop fechado.
+- Ela aparece na mesma aba Browser do desktop, onde a pessoa vê e usa (mouse, teclado, copiar e colar) como uma página local. As páginas pessoais continuam locais.
+- O host só manda imagem, comprimida e só das áreas que mudaram, enquanto alguém está olhando.
+- Logins salvos de um perfil local podem ser copiados para o perfil do host, a pedido.
+- Exige o motor no host (baixado sozinho). Hoje só há motor Linux x64; o de ARM64 precisa ser criado.
+
+### 1.3 Falhas
+
+| Situação                         | Comportamento                                                                                                    |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Rede cai                         | O agente continua. A tela mantém o conteúdo, mostra "Reconnecting" após 2 s e volta sozinha.                     |
+| Envio offline                    | A mensagem fica "Pending", pode ser editada ou apagada, e é entregue uma única vez.                              |
+| App fechado ou notebook dormindo | O trabalho continua. Ao voltar, aparece tudo o que houve, inclusive pedidos esperando.                           |
+| Outro computador                 | Vê as mesmas sessões. Numa permissão, vale a primeira resposta. O terminal usa o tamanho de quem está digitando. |
+| Host reinicia                    | A sessão aparece como interrompida, com **Resume**. Nenhum comando é repetido sozinho.                           |
+| Lynx atualiza                    | Sessões em andamento terminam na versão antiga; as novas usam a nova.                                            |
+
+Com o app fechado não há notificação (exigiria serviço externo). Elas chegam ao abrir.
+
+Todo erro diz o que houve, o que continua intacto e o botão que resolve, com **Copy diagnostics**.
+
+### 1.4 Remover
+
+Remover uma máquina lista o que está rodando e pergunta se deve parar. Arquivos do host nunca são apagados.
+
+## 2. Comunicação
+
+### 2.1 Princípios
+
+1. **Uma fonte da verdade:** o host é dono de sessões, conversas e estado. O desktop guarda cache.
+2. **Uma porta de entrada no host:** um serviço só conhece as sessões, o estado, o watcher e as portas. O `lynx-server` por SSH é apenas a ponte até ele.
+3. **Um jeito de sincronizar:** assinar um recurso entrega snapshot (ou só o que veio depois do último `seq` visto) e depois deltas. Sem polling.
+4. **Um caminho de código:** o desktop fala com uma interface de host. Local é chamada direta, remoto são as mesmas mensagens por SSH. Função nova nasce funcionando nos dois.
+5. **O host empurra o dado, não o aviso:** hoje o watcher avisa que mudou e o desktop pede de novo (uma ida e volta a mais). Passa a mandar o delta do status e das pastas abertas.
+
+### 2.2 Canais
+
+Duas conexões SSH por host, para um fluxo grande não travar o resto (inclusive no nível do TCP):
+
+- **Interativa:** digitação, saída de terminal, chat, permissões, estado.
+- **Volume:** arquivos, imagens, diffs grandes, portas encaminhadas, atualização do servidor.
+
+Dentro de cada uma, canais multiplexados com créditos (como hoje). Mensagem grande vai em pedaços de 64 KiB, e entrada e permissões passam na frente.
+
+### 2.3 Formato
+
+- Cabeçalho JSON e **corpo binário cru** para terminal, arquivo, imagem e túnel. Hoje o quadro inteiro é JSON e `TunnelData.data: Vec<u8>` vira uma lista de números, várias vezes maior que os bytes originais.
+- Compressão na conexão de volume; na interativa, só se a medição mostrar ganho.
+- Saída agrupada como no local (primeiro byte na hora, rajadas a cada poucos ms); deltas de chat juntados antes de enviar.
+- Arquivos e diffs com hash: o que o desktop já tem não é reenviado.
+
+### 2.4 Garantias
+
+- Toda ação que muda algo leva um id; repetir depois de uma queda não executa de novo (o journal atual vira o do daemon).
+- Eventos têm `seq` por sessão; lacuna pede o trecho, e trecho descartado pede snapshot.
+- Heartbeat de 5 s; ao acordar ou mudar de rede, reconecta na hora.
+- Versão negociada por capacidades: desktop novo fala com daemon antigo que ainda tem sessões vivas.
+
+### 2.5 Latência
+
+- A interface nunca espera a rede para responder a um clique: mostra o cache, marca o que está pendente e confirma depois.
+- Conexão aberta em segundo plano ao abrir o app, para as máquinas dos projetos visíveis.
+- Eco preditivo no terminal fica de fora: erra com facilidade em TUIs de agentes. Reavaliar só com medição.
+
+## 3. No host
+
+- Daemon por usuário, socket `0600` em pasta `0700`, com token, como o daemon atual.
+- Cada conversa de chat, turno de bot e worker roda num processo próprio, com o código de chat de `lynx-core` (o mesmo do local). Os terminais seguem no daemon de PTY. Uma falha numa sessão não derruba as outras, e atualizar o serviço não interrompe nenhuma.
+
+### 3.1 Muitas coisas ao mesmo tempo
+
+- Sem limite fixo de sessões e sem trava global: cada sessão tem a sua fila, o seu `seq` e os seus créditos, e uma saída pesada não atrasa as outras.
+- Só o que está na tela recebe o fluxo ao vivo. O resto manda estado (trabalhando, precisa de você, pronto) e é buscado ao abrir.
+- Settings → Machines mostra CPU e memória por sessão e permite encerrar.
+- Dois agentes no mesmo projeto usam worktrees separados, como no local.
+- Conversas em SQLite no host (`0600`), apagadas quando a pessoa apaga a sessão.
+- Versões instaladas lado a lado; a antiga sai quando a última sessão dela termina.
+
+## 4. Segurança
+
+Mantém as opções atuais do SSH (sem forwarding de agente, nada do ambiente local repassado, verificação de chave). As duas exceções do primeiro setup, confirmar a impressão digital e digitar a senha, acontecem num terminal visível, a pedido.
+
+## 5. Critérios de aceite
+
+- A mesma suíte de cada função passa no local e por SSH.
+- Testes com queda no meio de um turno, app fechado, dois clientes, reboot e atualização: nada perdido nem duplicado.
+- Teste de carga: 10 agentes e 3 bots ativos num host, com a digitação dentro da meta.
+- Metas com 100 ms de latência simulada (ainda não medidas):
+  - tecla até o eco: latência da rede + no máximo 10 ms;
+  - abrir projeto já visto: menos de 100 ms, pelo cache;
+  - reconectar depois que a rede volta: menos de 3 s;
+  - digitação sem atraso perceptível durante a transferência de um arquivo grande.
+
+## 6. Validações
+
+Host de referência: `oracle-a1-lynx` (ARM64, Ubuntu 24.04, 4 núcleos, 23 GB). **ARM64 é suportado em tudo, como x86-64.**
+
+### Confirmado (31/12/2026)
+
+- Os 3 testes de `real_host_tests.rs` passam: terminal sobrevive à morte do servidor, watcher e reconexão.
+- Um processo desligado do SSH continua vivo depois do logout (`Linger=no`).
+- Ida e volta pelo SSH desta máquina: mediana de 14 ms, p90 de 16 ms (30 amostras).
+- `lynx-browser-host` compila em ARM64 com o CEF `linuxarm64` e, sob `xvfb-run`, o `probe` entrega 60 frames/s e 44 verificações ok. Sem tela virtual o Chromium não sobe.
+
+### Achados que mudam o trabalho
+
+- Browser no host precisa de: pacote ARM64 no CI e no manifesto, tela virtual (ou `--ozone-platform=headless`, não testado), bibliotecas do sistema e um perfil AppArmor para o sandbox (hoje roda sem).
+- No `probe`, copiar e colar falha em ARM64 sob Xvfb e passa aqui. "profile B loads the isolation page" falha nas duas máquinas.
+- Os bots dependem de `team`, `orchestration`, `workspace`, `persistence`, `browser` e `windows` do app. Levar bots ao host é levar também a Equipe e a orquestração; 44 arquivos fora de `bots/` os usam.
+
+### Ainda sem validar
+
+- Retomada de Claude, Codex e OpenCode depois de reboot (exige login no host).
+- Cópia de contas e sobrevivência delas à renovação.
+- Convivência de duas versões do serviço com sessões vivas (depende do serviço novo).
+- Qualidade e banda das imagens do browser pela rede.
+
+## 7. Plano de construção
+
+Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 passar.
+
+1. **Protocolo:** corpo binário, duas conexões, assinatura com `seq`, capacidades. Uma interface de host com implementação local e SSH.
+2. **Serviço no host:** um processo por sessão e chat de Claude, Codex e OpenCode, com histórico no host.
+3. **Equipe e orquestração** num crate compartilhado; workers e ferramentas `lynx_*` no host.
+4. **Bots** no host: conversas, memória, skills, MCP, gatilhos.
+5. **Browser** no host: motor ARM64, imagem pela rede, entrada remota.
+6. **UX:** adicionar máquina, contas, Settings → Machines, estado, portas; a view Remote sai.
+7. **Falhas e carga** na Oracle: os critérios da seção 5.

@@ -2872,6 +2872,7 @@ dependencies = [
  "log",
  "lynx-pty-daemon",
  "notify",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

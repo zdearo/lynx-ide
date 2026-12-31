@@ -10,9 +10,26 @@ use thiserror::Error;
 /// The label a channel's turns carry, so a session's label can be told from a thread's id.
 const CHANNEL_LABEL: &str = "ch-";
 
+/// Lowercase letters, digits and dashes. A folder name must not reach outside `bots/`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("not a conversation key")]
 pub struct KeyError;
+
+/// The bot a session belongs to, or None when the session is not a bot's.
+pub fn bot_of_session(session: &str) -> Option<String> {
+    session
+        .parse::<SessionKey>()
+        .ok()
+        .map(|key| key.bot().to_owned())
+}
 
 /// A conversation as the screen names it: `bot:<bot>:<thread>` for a thread, `channel:<id>` for a channel.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -107,7 +124,7 @@ impl SessionKey {
     }
 }
 
-pub(super) fn trigger_thread_id(thread: &str) -> bool {
+pub fn trigger_thread_id(thread: &str) -> bool {
     thread.strip_prefix("auto-").is_some_and(|id| {
         id.len() == 32
             && id

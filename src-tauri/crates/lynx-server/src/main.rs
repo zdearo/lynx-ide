@@ -9,10 +9,19 @@ fn main() -> std::process::ExitCode {
     match &args[1..] {
         [version] if version == "--version" => println!("lynx-server {}", lynx_server::RELEASE),
         #[cfg(target_os = "linux")]
-        [stdio, ..] if stdio == "--stdio" && args.len() <= 3 => {
-            if let Err(error) =
-                lynx_server::stdio::serve(std::io::stdin().lock(), args.get(2).map(String::as_str))
-            {
+        [stdio, host @ ..] if stdio == "--stdio" && (host.len() <= 1 || lane_is_bulk(host)) => {
+            if let Err(error) = lynx_server::stdio::serve(
+                std::io::stdin().lock(),
+                host.first().map(String::as_str),
+                lane_is_bulk(host),
+            ) {
+                eprintln!("{error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        [flag, dir] if flag == "--chat-host" => {
+            if let Err(error) = lynx_server::chat_host::serve(std::path::Path::new(dir)) {
                 eprintln!("{error}");
                 return std::process::ExitCode::FAILURE;
             }
@@ -33,12 +42,18 @@ fn main() -> std::process::ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: lynx-server --version | --stdio [host-id] | --cli <tool> | --pty-daemon <dir> (Linux)"
+                "usage: lynx-server --version | --stdio [host-id [bulk]] | --cli <tool> | --pty-daemon <dir> (Linux)"
             );
             return std::process::ExitCode::FAILURE;
         }
     }
     std::process::ExitCode::SUCCESS
+}
+
+/// The second connection of a host, for transfers that must not delay typing.
+#[cfg(target_os = "linux")]
+fn lane_is_bulk(arguments: &[String]) -> bool {
+    matches!(arguments, [_, lane] if lane == "bulk")
 }
 
 /// The daemon runs the host account's own processes as-is; there is no app environment to clean.

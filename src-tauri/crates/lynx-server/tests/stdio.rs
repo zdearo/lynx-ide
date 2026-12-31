@@ -4,12 +4,16 @@ use std::fs;
 use std::io::Cursor;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use lynx_core::changes::change_list::ChangedFile;
+use lynx_core::chat::ChatEvent;
+use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
 use lynx_server::protocol::{
-    self, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent, VERSION,
+    self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
+    VERSION,
 };
 use lynx_server::rpc::{Operation, RemoteCheckout, Request};
 use serde::de::DeserializeOwned;
@@ -135,6 +139,40 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn byte_streams_travel_raw_beside_the_header() {
+    let data: Vec<u8> = (0..=255).collect();
+    let raw = protocol::encode(&Frame {
+        channel: 3,
+        seq: 1,
+        ack: 0,
+        body: Message::TunnelData { data: data.clone() },
+    })
+    .unwrap();
+    assert!(raw.ends_with(&data) && raw.len() < data.len() + 100);
+    let frame = protocol::read(Cursor::new(&raw)).unwrap().unwrap();
+    assert!(matches!(frame.body, Message::TunnelData { data: read } if read == data));
+
+    let text = "\u{1b}[31mação\u{1b}[0m".to_owned();
+    let raw = protocol::encode(&Frame {
+        channel: 3,
+        seq: 2,
+        ack: 0,
+        body: Message::Event(ServerEvent::TerminalOutput {
+            session: "s".into(),
+            seq: 1,
+            data: text.clone(),
+        }),
+    })
+    .unwrap();
+    assert!(raw.ends_with(text.as_bytes()));
+    let frame = protocol::read(Cursor::new(&raw)).unwrap().unwrap();
+    assert!(matches!(
+        frame.body,
+        Message::Event(ServerEvent::TerminalOutput { data, .. }) if data == text
+    ));
 }
 
 #[test]
@@ -1007,5 +1045,262 @@ fn stdio_launches_two_node_contexts_and_hosts_the_reusable_role_file() {
     let daemon = lynx_pty_daemon::server::daemon_dir(&home.path().join(".lynx-server"));
     if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
         let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
+    }
+}
+
+/// Reads conversation records until one carries the wanted event, returning the last `seq`.
+fn chat_until(server: &mut Server, wanted: impl Fn(&ChatEvent) -> bool) -> (u64, Vec<ChatEvent>) {
+    let mut events = Vec::new();
+    loop {
+        let Message::Event(ServerEvent::Chat { record }) = server.reply().body else {
+            continue;
+        };
+        if let Some(event) = record.event {
+            events.push(event);
+            if wanted(events.last().unwrap()) {
+                return (record.seq, events);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_chat_turn_outlives_its_connection_and_a_resent_command_runs_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    fs::write(
+        &claude,
+        r#"#!/bin/sh
+echo started >> "$HOME/starts"
+read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+while read -r prompt; do
+echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"before"}}}'
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"after"}}}'
+echo '{"type":"result","is_error":false}'
+done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        home.path().join(".profile"),
+        format!("PATH=\"{}:$PATH\"\n", bin.display()),
+    )
+    .unwrap();
+    let start = || {
+        let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+            command.env("SHELL", "/bin/sh");
+        });
+        server.hello();
+        server
+    };
+    let attach = |server: &mut Server, after_seq| {
+        server.send(
+            1,
+            Message::ChatAttach {
+                session: "chat-1".into(),
+                after_seq,
+            },
+        );
+    };
+    let send = Message::ChatCommand(Box::new(ChatCommand {
+        target: None,
+        id: uuid::Uuid::new_v4(),
+        action: ChatAction::Send {
+            worktree: home.path().to_string_lossy().into_owned(),
+            agent: ChatAgent::Claude,
+            orchestration: false,
+            choice: ChatChoice::default(),
+            resume: None,
+            text: "go".into(),
+            images: Vec::new(),
+        },
+    }));
+    let resend = |server: &mut Server| {
+        let Message::ChatCommand(command) = &send else {
+            unreachable!()
+        };
+        server.send(1, Message::ChatCommand(command.clone()));
+    };
+    let text = |wanted: &'static str| move |event: &ChatEvent| matches!(event, ChatEvent::Message { text } if text == wanted);
+
+    let mut first = start();
+    attach(&mut first, 0);
+    resend(&mut first);
+    let (seen, _) = chat_until(&mut first, text("before"));
+    drop(first);
+    // The turn goes on with no connection at all.
+    fs::write(home.path().join("go"), "").unwrap();
+    thread::sleep(Duration::from_millis(500));
+
+    let mut second = start();
+    attach(&mut second, seen);
+    resend(&mut second);
+    let (last, events) = chat_until(&mut second, |event| {
+        matches!(event, ChatEvent::TurnEnded { .. })
+    });
+    assert!(last > seen);
+    assert!(events.iter().any(text("after")) && !events.iter().any(text("before")));
+    assert_eq!(
+        fs::read_to_string(home.path().join("starts")).unwrap(),
+        "started\n"
+    );
+
+    // A host that dies mid-turn ends the stream, and the next one says what was lost.
+    fs::remove_file(home.path().join("go")).unwrap();
+    second.send(
+        1,
+        Message::ChatCommand(Box::new(ChatCommand {
+            target: None,
+            id: uuid::Uuid::new_v4(),
+            action: ChatAction::Send {
+                worktree: home.path().to_string_lossy().into_owned(),
+                agent: ChatAgent::Claude,
+                orchestration: false,
+                choice: ChatChoice::default(),
+                resume: None,
+                text: "again".into(),
+                images: Vec::new(),
+            },
+        })),
+    );
+    chat_until(&mut second, text("before"));
+    let dir = home.path().join(".lynx-server/chats/chat-1");
+    let killed = Command::new("pkill")
+        .arg("-9")
+        .arg("-f")
+        .arg(format!("chat-host {}", dir.display()))
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    while !matches!(second.reply().body, Message::StreamFailed) {}
+    second.send(
+        2,
+        Message::ChatAttach {
+            session: "chat-1".into(),
+            after_seq: last,
+        },
+    );
+    chat_until(&mut second, |event| {
+        matches!(event, ChatEvent::Failed { .. })
+    });
+    second.send(
+        2,
+        Message::ChatCommand(Box::new(ChatCommand {
+            target: None,
+            id: uuid::Uuid::new_v4(),
+            action: ChatAction::Close,
+        })),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while home.path().join(".lynx-server/chats/chat-1").exists() {
+        assert!(Instant::now() < deadline, "the closed chat was kept");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_chat_on_the_host_runs_a_worker_and_hands_back_its_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let journal = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let claude = bin.join("claude");
+    // The coordinator runs the Lynx tools as an agent does; any other prompt is a worker's task.
+    fs::write(
+        &claude,
+        format!(
+            r#"#!/bin/sh
+read -r init
+echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"initialize"}}}}'
+while read -r prompt; do
+case "$prompt" in
+*ZZDELEGATE*)
+  "{exe}" --cli lynx_member_add '{{"role":"Counter","task":"count the files"}}' >>"$HOME/tools" 2>&1
+  "{exe}" --cli lynx_worker_start '{{"memberId":"Counter","agent":"claude","worktree":"current"}}' >>"$HOME/tools" 2>&1
+  text=delegated ;;
+*) text="12 files." ;;
+esac
+echo '{{"type":"stream_event","parent_tool_use_id":null,"event":{{"delta":{{"type":"text_delta","text":"'"$text"'"}}}}}}'
+echo '{{"type":"result","is_error":false}}'
+done
+"#,
+            exe = env!("CARGO_BIN_EXE_lynx-server"),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        home.path().join(".profile"),
+        format!("PATH=\"{}:$PATH\"\n", bin.display()),
+    )
+    .unwrap();
+    let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+        command.env("SHELL", "/bin/sh");
+    });
+    server.hello();
+    server.send(
+        1,
+        Message::ChatAttach {
+            session: "chat-2".into(),
+            after_seq: 0,
+        },
+    );
+    server.send(
+        1,
+        Message::ChatCommand(Box::new(ChatCommand {
+            target: None,
+            id: uuid::Uuid::new_v4(),
+            action: ChatAction::Send {
+                worktree: home.path().to_string_lossy().into_owned(),
+                agent: ChatAgent::Claude,
+                orchestration: true,
+                choice: ChatChoice::default(),
+                resume: None,
+                text: "ZZDELEGATE".into(),
+                images: Vec::new(),
+            },
+        })),
+    );
+    let mut started = None;
+    let mut worker_said = false;
+    let report = loop {
+        let Message::Event(ServerEvent::Chat { record }) = server.reply().body else {
+            continue;
+        };
+        if let Some(worker) = record.started {
+            started = Some(worker.session);
+        }
+        if record.worker.is_some() && record.worker == started {
+            worker_said |= matches!(record.event, Some(ChatEvent::Message { .. }));
+        }
+        if let Some(report) = record.report {
+            break report;
+        }
+    };
+    assert!(
+        worker_said && report.contains("12 files."),
+        "{report}\n{}",
+        fs::read_to_string(home.path().join("tools")).unwrap_or_default()
+    );
+    server.send(
+        1,
+        Message::ChatCommand(Box::new(ChatCommand {
+            target: None,
+            id: uuid::Uuid::new_v4(),
+            action: ChatAction::Close,
+        })),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while home.path().join(".lynx-server/chats/chat-2").exists() {
+        assert!(Instant::now() < deadline, "the closed chat was kept");
+        thread::sleep(Duration::from_millis(50));
     }
 }

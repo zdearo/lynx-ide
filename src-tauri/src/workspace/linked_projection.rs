@@ -246,3 +246,15 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod path_id_tests {
+    use super::*;
+
+    #[test]
+    fn the_id_a_scan_derives_is_fixed_for_a_path() {
+        let id = path_id("/code/clients/acme");
+        assert_eq!(id, path_id("/code/clients/acme"));
+        assert_eq!(Uuid::parse_str(&id).expect("uuid").get_version_num(), 5);
+    }
+}

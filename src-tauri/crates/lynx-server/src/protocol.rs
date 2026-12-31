@@ -1,6 +1,10 @@
-//! Two stdio peers exchange length-prefixed frames. Channel zero is reserved for control.
+//! Two stdio peers exchange length-prefixed frames: a JSON header and, for byte streams, a raw
+//! body that is never turned into JSON. Channel zero is reserved for control.
 
 use std::io::{self, Read, Write};
+
+use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
+use lynx_core::chat::{ChatEvent, PromptImage};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +14,7 @@ use crate::rpc::{Request, RpcFailure};
 mod event_credit;
 pub use event_credit::EventCredit;
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// Maximum number of unconsumed events on each terminal or tunnel channel.
 pub const STREAM_WINDOW: usize = 32;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -77,6 +81,7 @@ pub enum Message {
         rows: u16,
     },
     TerminalWrite {
+        #[serde(skip)]
         data: String,
     },
     TerminalResize {
@@ -85,12 +90,20 @@ pub enum Message {
     },
     TerminalKill,
     TerminalDetach,
+    /// Follows one of the host's conversations, starting its process when needed. Records
+    /// after `after_seq` come as events on this channel.
+    ChatAttach {
+        session: String,
+        after_seq: u64,
+    },
+    ChatCommand(Box<ChatCommand>),
     /// Opens a byte stream to this host's loopback `port`; `TunnelData` follows both ways
     /// on the same channel, and `TunnelClose` half-closes the client's side.
     TunnelOpen {
         port: u16,
     },
     TunnelData {
+        #[serde(skip)]
         data: Vec<u8>,
     },
     TunnelClose,
@@ -123,6 +136,7 @@ pub enum ServerEvent {
     },
     TerminalSnapshot {
         session: String,
+        #[serde(skip)]
         data: String,
         last_seq: u32,
         pid: Option<u32>,
@@ -130,6 +144,7 @@ pub enum ServerEvent {
     TerminalOutput {
         session: String,
         seq: u32,
+        #[serde(skip)]
         data: String,
     },
     TerminalExit {
@@ -140,7 +155,14 @@ pub enum ServerEvent {
         session: String,
         message: String,
     },
+    Chat {
+        record: Box<ChatRecord>,
+    },
+    ChatUnavailable {
+        message: String,
+    },
     TunnelData {
+        #[serde(skip)]
         data: Vec<u8>,
     },
     TunnelClosed,
@@ -159,6 +181,8 @@ impl ServerEvent {
             | Self::TerminalExit { session, .. }
             | Self::TerminalError { session, .. } => Some(session),
             Self::WatchChanged { .. }
+            | Self::Chat { .. }
+            | Self::ChatUnavailable { .. }
             | Self::WatchError { .. }
             | Self::TunnelData { .. }
             | Self::TunnelClosed
@@ -206,14 +230,125 @@ impl Frame {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatCommand {
+    /// A worker of the conversation the action is for.
+    #[serde(default)]
+    pub target: Option<String>,
+    /// The host applies a command once, however many times it arrives.
+    pub id: uuid::Uuid,
+    pub action: ChatAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChatAction {
+    Send {
+        /// The folder on the host.
+        worktree: String,
+        agent: ChatAgent,
+        /// Whether the user lets an agent coordinate workers.
+        #[serde(default)]
+        orchestration: bool,
+        choice: ChatChoice,
+        resume: Option<String>,
+        text: String,
+        images: Vec<PromptImage>,
+    },
+    Cancel,
+    Answer {
+        permission: u32,
+        choice: String,
+    },
+    Reply {
+        question: u32,
+        answers: Vec<Vec<String>>,
+    },
+    Close,
+}
+
+/// A worker a conversation on the host started.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerStarted {
+    pub session: String,
+    pub member: String,
+    pub role: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// What it was told, as its first message.
+    pub text: String,
+}
+
+/// One numbered entry of a conversation's log: an event, or that a command arrived.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRecord {
+    /// The worker of this conversation that `event` is about; the conversation itself when none.
+    #[serde(default)]
+    pub worker: Option<String>,
+    #[serde(default)]
+    pub started: Option<Box<WorkerStarted>>,
+    /// What the workers reported, for the next message.
+    #[serde(default)]
+    pub report: Option<String>,
+    pub seq: u64,
+    pub event: Option<ChatEvent>,
+    pub accepted: Option<uuid::Uuid>,
+    /// The agent's own id of the conversation, once it has one.
+    pub agent_session: Option<String>,
+    /// The accepted command started a turn: a restarted host knows one was running.
+    #[serde(default)]
+    pub opens_turn: bool,
+}
+
+/// The bytes a message carries outside its header.
+fn body(message: &Message) -> &[u8] {
+    match message {
+        Message::TerminalWrite { data } => data.as_bytes(),
+        Message::TunnelData { data } | Message::Event(ServerEvent::TunnelData { data }) => data,
+        Message::Event(
+            ServerEvent::TerminalSnapshot { data, .. } | ServerEvent::TerminalOutput { data, .. },
+        ) => data.as_bytes(),
+        _ => &[],
+    }
+}
+
+fn set_body(message: &mut Message, body: Vec<u8>) -> Result<(), ProtocolError> {
+    let text = |bytes| String::from_utf8(bytes).map_err(|_| ProtocolError::InvalidFrame);
+    match message {
+        Message::TerminalWrite { data } => *data = text(body)?,
+        Message::TunnelData { data } | Message::Event(ServerEvent::TunnelData { data }) => {
+            *data = body
+        }
+        Message::Event(
+            ServerEvent::TerminalSnapshot { data, .. } | ServerEvent::TerminalOutput { data, .. },
+        ) => *data = text(body)?,
+        _ if body.is_empty() => {}
+        _ => return Err(ProtocolError::InvalidFrame),
+    }
+    Ok(())
+}
+
+/// `[length][header length][JSON header][raw body]`, lengths big-endian.
 pub fn encode(frame: &Frame) -> Result<Vec<u8>, ProtocolError> {
-    let payload = serde_json::to_vec(frame)?;
-    if payload.len() > MAX_FRAME {
+    let header = serde_json::to_vec(frame)?;
+    let body = body(&frame.body);
+    let length = 4 + header.len() + body.len();
+    if length > MAX_FRAME {
         return Err(ProtocolError::Size);
     }
-    let mut bytes = Vec::with_capacity(4 + payload.len());
-    bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&payload);
+    let mut bytes = Vec::with_capacity(4 + length);
+    bytes.extend_from_slice(&(length as u32).to_be_bytes());
+    bytes.extend_from_slice(&(header.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(body);
     Ok(bytes)
 }
 
@@ -230,10 +365,20 @@ pub fn read(mut input: impl Read) -> Result<Option<Frame>, ProtocolError> {
     }
     input.read_exact(&mut size[1..])?;
     let size = u32::from_be_bytes(size) as usize;
-    if size == 0 || size > MAX_FRAME {
+    if size <= 4 || size > MAX_FRAME {
         return Err(ProtocolError::Size);
     }
-    let mut payload = vec![0; size];
-    input.read_exact(&mut payload)?;
-    Ok(Some(serde_json::from_slice(&payload)?))
+    let mut header_size = [0; 4];
+    input.read_exact(&mut header_size)?;
+    let header_size = u32::from_be_bytes(header_size) as usize;
+    if header_size == 0 || header_size > size - 4 {
+        return Err(ProtocolError::Size);
+    }
+    let mut header = vec![0; header_size];
+    input.read_exact(&mut header)?;
+    let mut bytes = vec![0; size - 4 - header_size];
+    input.read_exact(&mut bytes)?;
+    let mut frame: Frame = serde_json::from_slice(&header)?;
+    set_body(&mut frame.body, bytes)?;
+    Ok(Some(frame))
 }

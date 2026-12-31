@@ -1675,7 +1675,7 @@ mod tests {
     fn team_over(database: &Arc<AppDatabase>, bots: &Path) -> Arc<TeamService> {
         let bots = bots.to_path_buf();
         Arc::new(TeamService::new(
-            Arc::clone(database),
+            database.shared(),
             Box::new(move |bot_id: &str| bot_folder::folder_of(&bots, bot_id).is_ok()),
         ))
     }
@@ -1738,7 +1738,7 @@ mod tests {
             repo_id: Some("repo".into()),
             ..AccessRequest::default()
         };
-        let failing = TeamService::new(Arc::clone(&database), Box::new(|_| false));
+        let failing = TeamService::new(database.shared(), Box::new(|_| false));
         assert!(matches!(
             apply_access(&bots, "docs", "card", &repos, &failing, &request),
             Err(BotError::ProjectTeam(_))

@@ -2,6 +2,7 @@
 //! one turn, and the folders of the repositories the bot was granted. A bot is never a terminal, so
 //! its session exists only while it answers.
 
+pub use lynx_core::conversation_key::bot_of_session;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -158,14 +159,6 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.hub.unregister(&self.session);
     }
-}
-
-/// The bot a session belongs to, or None when the session is not a bot's.
-pub fn bot_of_session(session: &str) -> Option<String> {
-    session
-        .parse::<SessionKey>()
-        .ok()
-        .map(|key| key.bot().to_owned())
 }
 
 #[cfg(test)]

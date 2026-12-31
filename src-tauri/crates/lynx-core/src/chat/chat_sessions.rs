@@ -1,4 +1,5 @@
 //! The live conversations, several per worktree. An agent starts on the first message.
+//! The desktop and a host run this same code.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -6,14 +7,12 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
-use lynx_core::chat::{
+use crate::chat::{
     ChatError, ChatEvent, ChatMode, ChatSession, ClaudeSession, CodexSession, Prompt,
     claude_session, opencode_environment,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-
-use super::chat_tools::ChatTools;
 
 /// What a terminal session of Lynx carries. A chat must not act as the one Lynx was started from.
 const SESSION_VARIABLES: [&str; 4] = [
@@ -125,6 +124,22 @@ impl Session {
     }
 }
 
+/// What makes a chat a session of Lynx, where the app around it can give it tools.
+pub trait SessionTools: Send + Sync {
+    /// The variables the agent's process needs.
+    fn open(&self, session: &str, worktree: &str) -> Vec<(String, String)>;
+    /// What the agent is told about Lynx.
+    fn context(&self) -> String;
+    /// The conversation was deleted.
+    fn forget(&self, session: &str);
+    /// Its process ended and the conversation stays.
+    fn release(&self, session: &str);
+    /// Whether delegating goes through Lynx's workers, so the agent's own subagents are off.
+    fn delegates(&self) -> bool {
+        true
+    }
+}
+
 type Sink = Arc<dyn Fn(&str, ChatEvent) + Send + Sync>;
 
 struct Conversation {
@@ -143,7 +158,7 @@ pub struct ChatSessions {
     sink: Sink,
     slots: Mutex<HashMap<String, Slot>>,
     /// Absent in tests: the agent then runs without the Lynx tools.
-    tools: OnceLock<Arc<ChatTools>>,
+    tools: OnceLock<Arc<dyn SessionTools>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,7 +181,7 @@ impl ChatSessions {
         }
     }
 
-    pub fn connect(&self, tools: Arc<ChatTools>) {
+    pub fn connect(&self, tools: Arc<dyn SessionTools>) {
         let _ = self.tools.set(tools);
     }
 
@@ -216,10 +231,12 @@ impl ChatSessions {
                 let mut command = program("claude");
                 command
                     .args(claude_session::PROTOCOL_ARGUMENTS)
-                    // Delegating is Lynx's job.
-                    .args(["--disallowedTools", "Task,Agent"])
                     .args(["--append-system-prompt", &self.context()])
                     .env_remove("CLAUDECODE");
+                // Delegating is Lynx's job.
+                if self.tools.get().is_none_or(|tools| tools.delegates()) {
+                    command.args(["--disallowedTools", "Task,Agent"]);
+                }
                 if let Some(model) = &choice.model {
                     command.arg(format!("--model={model}"));
                 }

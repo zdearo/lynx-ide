@@ -207,6 +207,12 @@ pub fn run() {
                 lynx_home(app.path().home_dir()?),
                 move |session, event| chat::chat_commands::relay(&chat_events, session, event),
             )));
+            let remote_records = app.handle().clone();
+            app.manage(Arc::new(chat::remote_chats::RemoteChats::new(Arc::new(
+                move |session: &str, record| {
+                    chat::chat_commands::relay_remote(&remote_records, session, record)
+                },
+            ))));
 
             // The ChatGPT sign-in keeps its credentials beside the config, never inside it.
             let chatgpt_login = Arc::new(bots::chatgpt_login::ChatGptLogin::new(
@@ -306,6 +312,7 @@ pub fn run() {
             app.manage(Arc::new(chat::chat_history::ChatHistory::new(
                 AppDatabase::open(&database_file)?,
             )));
+            chat::chat_commands::resume_remote(app.handle());
             let browser_database = Arc::new(AppDatabase::open(&database_file)?);
             let browser_service = Arc::new(
                 browser::BrowserService::new(
@@ -378,7 +385,7 @@ pub fn run() {
             let bot_exists =
                 move |bot_id: &str| bots::bot_folder::folder_of(&team_bots, bot_id).is_ok();
             let team = Arc::new(team::team_service::TeamService::new(
-                team_database,
+                team_database.shared(),
                 Box::new(bot_exists.clone()),
             ));
             app.manage(Arc::clone(&team));
@@ -469,7 +476,7 @@ pub fn run() {
                     let _ = team::team_events::TeamChanged {}.emit(&team_screen);
                 }),
             ));
-            chat_sessions.connect(Arc::clone(&chat_tools));
+            chat_sessions.connect(chat_tools.clone());
             hook_hub.set_tool_handler(Arc::new(
                 orchestration::router::ToolRouter::new(
                     Arc::new(browser::AgentToolBridge::new(

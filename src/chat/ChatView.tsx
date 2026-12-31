@@ -353,6 +353,7 @@ const Composer = memo(function Composer({
   );
   const waiting = useChatStore((state) => state.queue[chat]);
   const [images, setImages] = useState<PromptImage[]>([]);
+  const [attachFailed, setAttachFailed] = useState(false);
   const [at, setAt] = useState<ReturnType<typeof mentionAt>>(null);
   const [result, setResult] = useState<{ query: string; paths: string[] }>();
   const [marked, setMarked] = useState(0);
@@ -393,7 +394,11 @@ const Composer = memo(function Composer({
   const add = (more: PromptImage[]) =>
     setImages((own) => [...own, ...more].slice(0, MAX_IMAGES));
   const attach = async () => {
-    const picked = await unwrap(commands.chatPickAttachments(worktree));
+    setAttachFailed(false);
+    const picked = await unwrap(commands.chatPickAttachments(worktree)).catch(
+      () => null,
+    );
+    if (!picked) return setAttachFailed(true);
     add(picked.images);
     if (picked.files.length > 0) {
       const named = picked.files.map((path) => `@${path} `).join("");
@@ -437,6 +442,11 @@ const Composer = memo(function Composer({
             </li>
           ))}
         </ul>
+      )}
+      {attachFailed && (
+        <p role="alert" className="px-3 text-meta text-destructive">
+          {copy.chat.attachFailed}
+        </p>
       )}
       {/* One box: the field draws nothing of its own, and the caret shows the focus. */}
       {open && (

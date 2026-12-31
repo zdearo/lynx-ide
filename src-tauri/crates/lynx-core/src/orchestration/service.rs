@@ -13,11 +13,11 @@ use thiserror::Error;
 use crate::agents::activity::AgentStatus;
 use crate::agents::harness::{HarnessId, harness_name};
 use crate::agents::launch_line::unattended_settings;
-use crate::bots::bot_access::ProjectTarget;
-use crate::bots::bot_bridge::bot_of_session;
-use crate::bots::conversation_key::SessionKey;
-use crate::config::app_config::{AgentEffort, OrchestrationConfig};
-use crate::persistence::DatabaseError;
+use crate::conversation_key::SessionKey;
+use crate::conversation_key::bot_of_session;
+use crate::database::DatabaseError;
+use crate::launch_settings::{AgentEffort, OrchestrationConfig};
+use crate::project_target::ProjectTarget;
 use crate::team::team_error::TeamError;
 use crate::team::team_model::{
     DispatchState, MessageKind, NewTeamMember, Outcome, TaskState, TeamExchange, TeamMember,
@@ -26,16 +26,16 @@ use crate::team::team_model::{
 use crate::team::team_rules::MAX_EXCHANGE_CHARS;
 use crate::team::team_service::{TeamService, new_id};
 
-use super::agent_wake::free_to_type;
 use super::bot_work::{self, BotWorkItem, WorkSessionState};
 use super::dependency_results::{DependencyResult, compose_results};
+use super::free_to_type;
 use super::member_queries::{self, QueryView, display_of, report_request, typed_question};
 use super::reports::{Line, ReportSource, Reports, compose};
 use super::tools::AGENTS;
 use super::worker_progress::{WorkerFacts, WorkerProgress, progress_of};
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
+use crate::pasted_text::sanitize;
 use crate::team::team_model::{QueryState, TeamQuery};
-use crate::terminal::pasted_text::sanitize;
 
 const MAX_REPORT_CHARS: usize = 4_000;
 const MAX_MODEL_CHARS: usize = 100;
@@ -524,7 +524,7 @@ impl Orchestration {
     /// Adds members under one of the caller's orchestrators as one change: the whole list is checked before any member
     /// is written. A member may wait for another of the list by its key. A member that asks to start starts now when
     /// what it waits for is done; otherwise its agent is kept and its worker starts once it is released.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_members(
         &self,
         caller: &str,
@@ -720,7 +720,7 @@ impl Orchestration {
     }
 
     /// One member under one of the caller's orchestrators, as `add_members` writes it with no start.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_member(
         &self,
         caller: &str,
@@ -1308,7 +1308,7 @@ impl Orchestration {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn note_names(&self, worktree: &str) -> Result<Vec<String>, OrchestrationError> {
         Ok(self.team.note_names(worktree)?)
     }
@@ -1324,7 +1324,7 @@ impl Orchestration {
             .note_names_for(caller, bot_of_session(caller).as_deref(), worktree)?)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read_note(&self, worktree: &str, name: &str) -> Result<String, OrchestrationError> {
         Ok(self.team.note(worktree, name)?)
     }
@@ -1379,7 +1379,7 @@ impl Orchestration {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn write_note(
         &self,
         worktree: &str,
@@ -1392,7 +1392,7 @@ impl Orchestration {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn edit_note(
         &self,
         worktree: &str,

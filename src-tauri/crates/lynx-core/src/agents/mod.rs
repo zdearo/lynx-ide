@@ -19,6 +19,7 @@ pub mod hub_address;
 pub mod hub_file;
 pub mod hub_link;
 pub mod json_hook_file;
+pub mod launch_line;
 pub mod omp_hooks;
 pub mod opencode_hooks;
 pub mod orchestration_tools;

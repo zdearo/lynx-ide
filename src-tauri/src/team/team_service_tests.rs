@@ -24,7 +24,7 @@ fn service_with_bots(bot_exists: fn(&str) -> bool) -> (TeamService, tempfile::Te
     let dir = tempfile::tempdir().expect("temp dir");
     let database = AppDatabase::open(&dir.path().join("app.db")).expect("open");
     (
-        TeamService::new(Arc::new(database), Box::new(bot_exists)),
+        TeamService::new(database.shared(), Box::new(bot_exists)),
         dir,
     )
 }
@@ -939,7 +939,7 @@ fn keyed(key: &str, role: &str, parent: &str, depends_on: &[&str]) -> NewTeamMem
 fn service_with_database() -> (TeamService, Arc<AppDatabase>, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("open"));
-    let service = TeamService::new(Arc::clone(&database), Box::new(|_| true));
+    let service = TeamService::new(database.shared(), Box::new(|_| true));
     (service, database, dir)
 }
 

@@ -4,6 +4,10 @@ pub mod rpc;
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(target_os = "linux")]
+pub mod chat_host;
+#[cfg(unix)]
+mod chat_workers;
+#[cfg(target_os = "linux")]
 mod checkout;
 #[cfg(target_os = "linux")]
 pub mod ports;

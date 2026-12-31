@@ -2,6 +2,7 @@
 //! the user can edit. Their names belong to Lynx, not to one provider, so a bot's files stay the
 //! same when its provider changes.
 
+pub use lynx_core::conversation_key::valid_id;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -807,15 +808,6 @@ fn read_settings(path: &Path) -> io::Result<BotSettings> {
         }
     }
     Ok(settings)
-}
-
-/// Lowercase letters, digits and dashes. A folder name must not reach outside `bots/`.
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 fn write_if_missing(path: &Path, contents: &str) -> io::Result<()> {

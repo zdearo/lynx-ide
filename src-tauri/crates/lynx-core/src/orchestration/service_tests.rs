@@ -9,9 +9,9 @@ use crate::agents::harness::HarnessId;
 use crate::changes::turn_changes::{
     TurnChangeKind, TurnChanges, TurnFile, TurnSnapshot, TurnWindow,
 };
-use crate::config::app_config::{AgentEffort, OrchestrationConfig};
+use crate::database::Database;
+use crate::launch_settings::{AgentEffort, OrchestrationConfig};
 use crate::orchestration::member_queries::QueryDisplay;
-use crate::persistence::AppDatabase;
 use crate::team::team_error::TeamError;
 use crate::team::team_model::QueryState;
 use crate::team::team_model::{
@@ -19,7 +19,7 @@ use crate::team::team_model::{
 };
 use crate::team::team_service::TeamService;
 
-use super::agent_wake::free_to_type;
+use super::free_to_type;
 use super::reports::ReportSource;
 use super::service::{
     Assignment, FirstPrompt, LaunchSetup, NewMember, Orchestration, OrchestrationError, WorkerHost,
@@ -245,7 +245,7 @@ impl WorkerHost for FakeHost {
     fn bot_target(
         &self,
         _caller: &str,
-        target: Option<&crate::bots::bot_access::ProjectTarget>,
+        target: Option<&crate::project_target::ProjectTarget>,
     ) -> Result<Option<String>, String> {
         target
             .map(|target| {
@@ -413,7 +413,7 @@ pub const OTHER_WORKTREE: &str = if cfg!(windows) {
 
 pub fn fixture_with(host: FakeHost) -> Fixture {
     let dir = tempfile::tempdir().expect("temp dir");
-    let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("database"));
+    let database = Arc::new(Database::open(&dir.path().join("app.db")).expect("database"));
     let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| true)));
     let host = Arc::new(host);
     let mut orchestration =
@@ -971,7 +971,7 @@ fn a_finished_worker_closes_once_its_report_is_heard() {
 
 #[test]
 fn one_bot_routes_two_tasks_to_authoritative_teams_and_continues_the_existing_worker() {
-    use crate::bots::bot_access::ProjectTarget;
+    use crate::project_target::ProjectTarget;
     let fixture = fixture_with(FakeHost {
         targeted_worktrees: [
             ("alpha".to_owned(), WORKTREE.to_owned()),

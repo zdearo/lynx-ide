@@ -49,8 +49,8 @@ pub struct RemotePreview {
 
 /// One opened tunnel: bytes written go to the host port, events come back from it.
 pub(crate) struct TunnelStream {
-    to_host: mpsc::SyncSender<Vec<u8>>,
-    from_host: mpsc::Receiver<TunnelEvent>,
+    pub(super) to_host: mpsc::SyncSender<Vec<u8>>,
+    pub(super) from_host: mpsc::Receiver<TunnelEvent>,
 }
 
 #[derive(Debug)]
@@ -84,10 +84,7 @@ impl TunnelOpener for EndpointOpener {
     }
 
     fn open(&self, port: u16) -> Result<TunnelStream, String> {
-        let connection = self
-            .0
-            .connection(false)
-            .map_err(|error| error.to_string())?;
+        let connection = self.0.bulk().map_err(|error| error.to_string())?;
         let (events, incoming) = mpsc::sync_channel(STREAM_WINDOW);
         let (channel, upload_credit) = connection
             .register_tunnel(events)

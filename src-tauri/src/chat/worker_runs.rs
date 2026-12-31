@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::agents::activity::AgentStatus;
-use lynx_core::chat::ChatEvent;
+use lynx_core::chat::{ChatEvent, ChatMode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
@@ -15,7 +15,7 @@ use super::chat_commands::ChatSessionEvent;
 use super::chat_history::{self, ChatHistory};
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
 use crate::orchestration::service::Orchestration;
-use crate::persistence::NewChatMessage;
+use crate::persistence::{DatabaseError, NewChatMessage};
 use crate::team::team_model::Outcome;
 
 /// Every worker session starts with it; a terminal session never does.
@@ -144,38 +144,21 @@ pub fn start(app: &AppHandle, spec: WorkerSpec) -> Result<String, String> {
         |(id, _)| id.clone(),
     );
     let resume = earlier.and_then(|(_, agent_session)| agent_session);
-    let mode = history.mode(spec.parent).map_err(|error| fail(&error))?;
-    let at = chat_history::now();
-    history
-        .sent(&NewChatMessage {
-            chat: &session,
-            worktree: spec.worktree,
-            agent: spec.agent.name(),
-            model: spec.model.as_deref(),
-            effort: spec.effort.as_deref(),
-            mode,
-            text: spec.text,
-            images: &[],
-            at,
-        })
-        .map_err(|error| fail(&error))?;
-    history
-        .worker_started(spec.parent, &session, spec.member, spec.role)
-        .map_err(|error| fail(&error))?;
-    let started = ChatWorkerStarted {
-        parent: spec.parent.to_owned(),
-        session: session.clone(),
-        member: spec.member.to_owned(),
-        role: spec.role.to_owned(),
-        agent: spec.agent.name().to_owned(),
-        worktree: spec.worktree.to_owned(),
-        model: spec.model.clone(),
-        text: spec.text.to_owned(),
-        at: at as f64,
-    };
-    if let Err(error) = started.emit(app) {
-        log::error!("could not show a worker: {error}");
-    }
+    let mode = record_start(
+        app,
+        ChatWorkerStarted {
+            parent: spec.parent.to_owned(),
+            session: session.clone(),
+            member: spec.member.to_owned(),
+            role: spec.role.to_owned(),
+            agent: spec.agent.name().to_owned(),
+            worktree: spec.worktree.to_owned(),
+            model: spec.model.clone(),
+            text: spec.text.to_owned(),
+            at: 0.0,
+        },
+        spec.effort.as_deref(),
+    )?;
     runs.open(&session);
     let choice = ChatChoice {
         model: spec.model,
@@ -204,6 +187,45 @@ pub fn start(app: &AppHandle, spec: WorkerSpec) -> Result<String, String> {
         return Err(message);
     }
     Ok(session)
+}
+
+/// Saves the conversation of a worker that began, here or on a host, and tells the screen. Returns
+/// the permissions it runs with, its coordinator's.
+pub fn record_start(
+    app: &AppHandle,
+    mut started: ChatWorkerStarted,
+    effort: Option<&str>,
+) -> Result<Option<ChatMode>, String> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let fail = |error: DatabaseError| error.to_string();
+    let mode = history.mode(&started.parent).map_err(fail)?;
+    let at = chat_history::now();
+    started.at = at as f64;
+    history
+        .sent(&NewChatMessage {
+            chat: &started.session,
+            worktree: &started.worktree,
+            agent: &started.agent,
+            model: started.model.as_deref(),
+            effort,
+            mode,
+            text: &started.text,
+            images: &[],
+            at,
+        })
+        .map_err(fail)?;
+    history
+        .worker_started(
+            &started.parent,
+            &started.session,
+            &started.member,
+            &started.role,
+        )
+        .map_err(fail)?;
+    if let Err(error) = started.emit(app) {
+        log::error!("could not show a worker: {error}");
+    }
+    Ok(mode)
 }
 
 /// Types into a worker that is still there.

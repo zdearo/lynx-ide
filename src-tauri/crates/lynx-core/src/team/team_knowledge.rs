@@ -3,11 +3,11 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::persistence::{AppDatabase, DatabaseError};
+use crate::database::{Database, DatabaseError};
 
 use super::team_model::{TeamNote, TeamNoteLink};
 
-impl AppDatabase {
+impl Database {
     pub fn approved_role(&self, member: &str) -> Result<Option<(String, String)>, DatabaseError> {
         Ok(self
             .lock()
@@ -95,7 +95,7 @@ impl AppDatabase {
     }
 
     /// The names of the notes a worktree's team shares, by name.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn team_note_names(&self, worktree: &str) -> Result<Vec<String>, DatabaseError> {
         let connection = self.lock();
         let mut statement =

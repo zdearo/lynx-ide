@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::agents::harness::{HarnessId, executable_name, yolo_flag};
-use crate::config::app_config::{AgentEffort, LaunchMode};
+use crate::launch_settings::{AgentEffort, LaunchMode};
 
 /// The line typed into the shell for an agent. Arguments that are blank add nothing.
 pub fn launch_line(

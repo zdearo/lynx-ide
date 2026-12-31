@@ -3,6 +3,7 @@
 pub mod chat_commands;
 pub mod chat_history;
 pub mod chat_models;
-pub mod chat_sessions;
+pub use lynx_core::chat::chat_sessions;
 pub mod chat_tools;
+pub mod remote_chats;
 pub mod worker_runs;

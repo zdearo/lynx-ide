@@ -10,18 +10,8 @@ use crate::workspace::workspace_models::{Repo, WorktreeDestination, WorktreeInfo
 
 use super::{RemoteState, RemoteWorkspace, hosts::RemoteHost};
 
-pub(crate) const WORKTREE_PREFIX: &str = "lynx-ssh://";
+pub(crate) use lynx_core::ssh_worktree::{WORKTREE_PREFIX, worktree_id_for_key};
 pub(crate) const PROJECT_PREFIX: &str = "lynx-ssh-project:";
-
-pub(crate) fn worktree_id_for_key(key: &str) -> Result<Option<&str>, String> {
-    if !key.starts_with("lynx-ssh:") {
-        return Ok(None);
-    }
-    key.strip_prefix(WORKTREE_PREFIX)
-        .filter(|id| Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == *id))
-        .map(Some)
-        .ok_or_else(|| "The SSH worktree identifier is invalid".to_owned())
-}
 
 /// Prevent forgetting the checkout between checking its identity and
 /// registering a terminal. The registry mutex is not held during SSH I/O.

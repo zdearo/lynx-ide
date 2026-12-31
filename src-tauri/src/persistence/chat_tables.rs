@@ -7,7 +7,8 @@ use lynx_core::chat::ToolActivity;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::app_database::{AppDatabase, DatabaseError};
+use super::app_database::AppDatabase;
+use lynx_core::database::DatabaseError;
 
 /// A saved conversation; `items` is its transcript in the shape the screen draws.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -288,6 +289,52 @@ impl AppDatabase {
         let connection = self.lock();
         let mut statement = connection.prepare("SELECT id FROM chats WHERE parent = ?1")?;
         let found = statement.query_map([parent], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// The worktree of a saved conversation and the last record taken from its host.
+    pub fn chat_position(&self, chat: &str) -> Result<Option<(String, u64)>, DatabaseError> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT worktree, remote_seq FROM chats WHERE id = ?1",
+                [chat],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.unsigned_abs())),
+            )
+            .optional()?)
+    }
+
+    /// The conversation that started a worker's.
+    pub fn chat_parent(&self, chat: &str) -> Result<Option<String>, DatabaseError> {
+        Ok(self
+            .lock()
+            .query_row("SELECT parent FROM chats WHERE id = ?1", [chat], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
+    pub fn set_chat_position(&self, chat: &str, seq: u64, busy: bool) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "UPDATE chats SET remote_seq = ?2, remote_busy = ?3 WHERE id = ?1",
+            params![chat, i64::try_from(seq).unwrap_or(i64::MAX), busy],
+        )?;
+        Ok(())
+    }
+
+    /// Conversations whose turn was running on a host, as `(id, worktree, last record)`.
+    pub fn busy_remote_chats(&self) -> Result<Vec<(String, String, u64)>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT id, worktree, remote_seq FROM chats WHERE remote_busy = 1")?;
+        let found = statement.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get::<_, i64>(2)?.unsigned_abs(),
+            ))
+        })?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 

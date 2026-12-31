@@ -54,7 +54,7 @@ pub mod claude_cli;
 pub mod claude_models;
 pub mod command_permissions;
 pub mod confidential_ledger;
-pub mod conversation_key;
+pub use lynx_core::conversation_key;
 pub mod jev_decider;
 pub mod jev_key;
 pub mod mcp_approval_commands;

@@ -6,9 +6,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agents::harness::{HarnessId, harness_name, harness_named};
-use crate::bots::bot_access::ProjectTarget;
-use crate::bots::bot_bridge::bot_of_session;
-use crate::config::app_config::AgentEffort;
+use crate::conversation_key::bot_of_session;
+use crate::launch_settings::AgentEffort;
+use crate::project_target::ProjectTarget;
 use crate::team::team_model::{DispatchState, TaskState, TeamMember, TeamMessage};
 
 use super::service::{
@@ -22,11 +22,11 @@ const DEFAULT_WAIT_SECONDS: u64 = 0;
 const BOT_MAX_WAIT_SECONDS: u64 = 20;
 /// A bot's question waits at most this long, for the same reason as a bot's check.
 const BOT_ASK_MAX_WAIT_SECONDS: u64 = 20;
-pub use lynx_core::agents::orchestration_tools::{AGENTS, INSTRUCTIONS, PREFIX, definitions};
-use lynx_core::agents::orchestration_tools::{ASK_MAX_WAIT_SECONDS, MAX_WAIT_SECONDS};
+pub use crate::agents::orchestration_tools::{AGENTS, INSTRUCTIONS, PREFIX, definitions};
+use crate::agents::orchestration_tools::{ASK_MAX_WAIT_SECONDS, MAX_WAIT_SECONDS};
 
 /// Bot-only tools extend the common team catalog without widening the host CLI's surface.
-pub(crate) fn bot_definitions() -> Vec<Value> {
+pub fn bot_definitions() -> Vec<Value> {
     let mut tools = definitions();
     if let Some(add) = tools
         .iter_mut()
@@ -142,7 +142,7 @@ fn run(
                 arguments.get("argv").cloned().unwrap_or(Value::Null),
             )
             .map_err(|_| "Supply argv as an array of strings.")?;
-            crate::bots::worktree_command::validate_argv(&argv)?;
+            crate::argv::validate_argv(&argv)?;
             let output = orchestration
                 .run_task_command(
                     caller,

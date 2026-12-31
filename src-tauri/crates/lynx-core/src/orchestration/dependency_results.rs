@@ -1,7 +1,7 @@
 //! What a worker starts with from the tasks it waits for: the report each finished one sent, as text for its input.
 //! These are copies. The orchestrator keeps each report and still gets it at its next check.
 
-use crate::terminal::pasted_text::sanitize;
+use crate::pasted_text::sanitize;
 
 /// The longest report of one finished task that a new worker is given, in characters. The orchestrator keeps it whole.
 pub const MAX_RESULT_CHARS: usize = 2_000;

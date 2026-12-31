@@ -1,5 +1,6 @@
 //! The projects a bot may access. Approval includes project context and coordinator membership in its main team.
 
+pub use lynx_core::project_target::ProjectTarget;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -29,15 +30,6 @@ pub trait RegisteredRepos: Send + Sync {
     fn team_worktrees(&self, _repo_id: &str) -> Result<Vec<(String, bool)>, String> {
         Ok(vec![])
     }
-}
-
-/// Placement requested for one delegation. A host and checkout are never matched by display name.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectTarget {
-    pub project_id: String,
-    pub worktree: Option<String>,
-    pub host_id: Option<String>,
 }
 
 pub fn target_worktree<'a>(

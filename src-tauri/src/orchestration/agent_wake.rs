@@ -3,6 +3,7 @@
 //! `Done`) and the person has no draft there; a busy coordinator gets them when its turn ends. One paste carries
 //! every report that waits, so the coordinator reads them as one message.
 
+pub use lynx_core::orchestration::free_to_type;
 use std::collections::{HashMap, HashSet};
 use std::iter::Peekable;
 use std::str::Chars;
@@ -359,11 +360,6 @@ pub(super) fn type_and_submit(
     terminals.write(session, text)?;
     std::thread::sleep(SUBMIT_DELAY);
     terminals.write(session, "\r")
-}
-
-/// Whether a question may be typed into a session now: its agent is idle or done, and the person has no draft.
-pub fn free_to_type(status: Option<AgentStatus>, draft: bool) -> bool {
-    !draft && matches!(status, Some(AgentStatus::Idle | AgentStatus::Done))
 }
 
 /// Whether the input has a draft after the person typed `data`: printable text that was not submitted.

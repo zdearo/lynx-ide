@@ -64,5 +64,5 @@ In the chat's process only, Lynx turns off the agent's native subagents and adds
 
 ## Current limits
 
-- No SSH hosts.
+- In a project on an SSH host the agent runs on the host, with the login there, and the turn goes on if the connection drops or the app closes. The agent delegates to Claude Code, Codex and OpenCode workers on the host itself, in the same folder (no worktree of their own); the browser and the emulator do not work there yet, and attachments are images or text files up to 500 KB.
 - OpenCode asks no multiple-choice questions in the chat.

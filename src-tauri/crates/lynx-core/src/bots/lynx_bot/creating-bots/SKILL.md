@@ -19,7 +19,7 @@ description: Creates and improves Lynx bots - name, instructions, skills, model 
 - Poucos princípios valem mais que uma lista de regras; o modelo já sabe ser educado e claro.
 - Dizem quando agir sozinho e quando perguntar.
 - Nada que o Lynx já injeta: formato do chat, idioma, memória, ferramentas, workers.
-- Nenhum segredo. Até 8000 caracteres; o normal é bem menos de 2000.
+- Nenhum segredo. Até 24000 caracteres; o normal é bem menos de 2000.
 
 ## Melhorar um bot
 

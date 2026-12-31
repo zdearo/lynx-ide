@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use super::base_instructions;
 use super::bot_folder::{BotError, BotFolder};
 use super::bot_recall;
+use super::bot_secrets;
 use super::claude_launch::{
     RUN_DIR, claude_md_excludes, cli_settings_json, external_servers, folder_name, memory_sections,
     with_guide,
@@ -98,11 +99,21 @@ pub fn launch(
     };
     let cli = bridge.map(|bridge| bridge.executable());
     let (context, memory) = prompts(dir, session, &instructions, cli);
-    let prompt = [context.as_str(), memory.as_str()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let secrets = bot_secrets::read(dir);
+    // Names only: the values reach the process as variables, never the prompt.
+    let keys = (!secrets.is_empty()).then(|| {
+        let names = secrets.keys().cloned().collect::<Vec<_>>().join(", ");
+        format!("Chaves que a pessoa te deu, como variáveis de ambiente: {names}. Use quando precisar e nunca mostre o valor.")
+    });
+    let prompt = [
+        context.as_str(),
+        keys.as_deref().unwrap_or_default(),
+        memory.as_str(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join("\n\n");
     let run_dir = dir.join(RUN_DIR).join(folder_name(&session.label()));
     fs::create_dir_all(&run_dir)?;
     let prompt_file = run_dir.join("system-prompt.txt");
@@ -150,9 +161,13 @@ pub fn launch(
         // The files above keep their names, so their content is what restarts a live process.
         .env(
             "LYNX_BOT_PROFILE",
-            format!("{:x}", Sha256::digest(format!("{cli_settings}{servers}"))),
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{cli_settings}{servers}{secrets:?}"))
+            ),
         )
         .current_dir(dir)
+        .envs(&secrets)
         .env_remove("CLAUDECODE");
     if let Some(model) = &settings.model {
         command.arg(format!("--model={model}"));

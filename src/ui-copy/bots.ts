@@ -750,6 +750,14 @@ export const botsCopy = {
       loadFailed: "Could not load the bot's memories",
       saveFailed: "Could not save the bot's memories",
     },
+    secrets: {
+      title: "Keys",
+      name: "NAME_OF_THE_KEY",
+      value: "Value",
+      add: "Add",
+      remove: (name: string) => `Remove ${name}`,
+      failed: "Could not update the keys.",
+    },
     mcp: {
       title: "MCP servers",
       hint: "Give this bot extra tools. Adding a server does not change its approval rules. Authentication values are not shown in the list.",
@@ -1018,6 +1026,8 @@ export const botsCopy = {
     // Generated UI: the bot's own interface inside a reply. The reply text is sent into the chat, so it reads as the person's words.
     generatedUi: {
       widget: "Widget from the bot",
+      widgetPaused: "This widget may have frozen the app.",
+      widgetRun: "Run it",
       sending: "Sending…",
       sent: "Sent.",
       failed: "Could not send. Your choices are kept; try again.",

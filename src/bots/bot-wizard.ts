@@ -43,7 +43,7 @@ export const EMPTY_DRAFT: WizardDraft = {
 // The same limits the backend enforces, so a bot the wizard accepts is one Lynx can make.
 const MAX_NAME = 40;
 const MAX_MODEL = 256;
-const MAX_INSTRUCTIONS = 8000;
+const MAX_INSTRUCTIONS = 24_000;
 const MAX_TEAM = 24;
 
 function nameIsValid(name: string): boolean {

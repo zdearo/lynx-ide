@@ -16,6 +16,7 @@ import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { BotConfigRow } from "@/bots/BotConfigRow";
 import { BotMcpSection } from "@/bots/BotMcpSection";
 import { BotPermissions } from "@/bots/tools/BotPermissions";
+import { BotSecretsSection } from "@/bots/BotSecretsSection";
 import { BotSkillsSection } from "@/bots/BotSkillsSection";
 import type { BotProvider } from "@/bots/bot-colors";
 import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
@@ -63,7 +64,7 @@ import { copy } from "@/ui-copy";
 import { botTriggers } from "@/ui-copy/bot-triggers";
 
 // The same limit the backend enforces on instructions.
-const MAX_INSTRUCTIONS = 8000;
+const MAX_INSTRUCTIONS = 24_000;
 
 /** The right panel's details tab: the picked channel's members, or the picked bot's setup, instructions and folder. */
 export function BotDetailsPanel({
@@ -638,6 +639,9 @@ function BotDetails({
           <BotDefaultProject key={detail.id} botId={detail.id} />
           {detail.provider === "chatgpt" && <BotAccess botId={detail.id} />}
           <BotMcpSection botId={detail.id} />
+          {detail.provider === "claude" && (
+            <BotSecretsSection botId={detail.id} />
+          )}
           {!builtin && <BotPermissions botId={detail.id} />}
         </>
       )}

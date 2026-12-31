@@ -246,6 +246,10 @@ export const commands = {
 	botsMcpProbe: (id: string, name: string) => typedError<BotMcpProbe, IpcError>(__TAURI_INVOKE("bots_mcp_probe", { id, name })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
 	botsMcpRemove: (id: string, name: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_remove", { id, name })),
+	/**  The names of the keys the person gave a bot. The values never come back. */
+	botsSecrets: (id: string) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_secrets", { id })),
+	/**  Saves a key of a bot, or removes it when there is no value. Returns the names it now has. */
+	botsSecretSet: (id: string, name: string, value: string | null) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_secret_set", { id, name, value })),
 	botsMcpRules: (bot: string) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_rules", { bot })),
 	/**
 	 *  Sets one server's rule. `none` leaves its calls to the bot's own permissions, `all` holds every call, and

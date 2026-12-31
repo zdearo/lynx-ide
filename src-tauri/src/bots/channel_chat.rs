@@ -4,6 +4,7 @@
 //! up to that point, so a later one can react to an earlier one. The conversation itself lives in the
 //! chat core; this only decides who speaks and what each one is told.
 
+use lynx_core::chat::chat_history::without_widgets;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -464,7 +465,8 @@ fn briefing(
                         .map_or("que saiu", |member| member.name.as_str())
                 ),
             };
-            let line = serde_json::json!({ "de": from, "texto": turn.text }).to_string();
+            let text = without_widgets(&turn.text);
+            let line = serde_json::json!({ "de": from, "texto": text }).to_string();
             let Some(left) = room.checked_sub(line.chars().count()) else {
                 break;
             };

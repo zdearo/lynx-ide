@@ -1,6 +1,6 @@
 //! The models each chat agent offers, and the effort levels of each.
 
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -10,6 +10,7 @@ use crate::bots::claude_models;
 use crate::bots::model_catalog::ModelOption;
 use crate::process::app_image_environment::clean_command;
 use crate::process::bounded_command::run_bounded;
+use crate::remote::host_script;
 use crate::usage::codex_usage;
 use crate::usage::provider_protocol::{lines_of, send, stop, take_input, wait_for};
 
@@ -20,26 +21,99 @@ const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh",
 pub fn list(agent: ChatAgent) -> Result<Vec<ModelOption>, String> {
     match agent {
         ChatAgent::Claude => claude_models::list().map_err(|error| error.to_string()),
-        ChatAgent::Codex => codex_list(),
+        ChatAgent::Codex => codex_list(
+            codex_usage::installed()
+                .spawn()
+                .map_err(|error| error.to_string())?,
+        ),
         ChatAgent::Opencode => {
             let mut command = Command::new("opencode");
             clean_command(&mut command);
             command.args(["models", "--verbose"]);
-            let output =
-                run_bounded(&mut command, b"", TIMEOUT).map_err(|error| error.to_string())?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-            }
-            Ok(opencode_models(&String::from_utf8_lossy(&output.stdout)))
+            Ok(opencode_models(&stdout_of(&mut command, b"")?))
         }
     }
 }
 
+/// The same lists, asked of the CLIs on an SSH host, with the accounts its sessions use.
+pub fn list_on(agent: ChatAgent, alias: &str) -> Result<Vec<ModelOption>, String> {
+    match agent {
+        ChatAgent::Claude => {
+            let mut command = host_script::command(alias, CLAUDE_CATALOG)?;
+            let output = stdout_of(&mut command, CLAUDE_INITIALIZE)?;
+            claude_catalog(&output)
+        }
+        ChatAgent::Codex => {
+            let mut command = host_script::command(alias, "exec codex app-server")?;
+            let child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|error| error.to_string())?;
+            codex_list(child)
+        }
+        ChatAgent::Opencode => {
+            let mut command = host_script::command(alias, "exec opencode models --verbose")?;
+            Ok(opencode_models(&stdout_of(&mut command, b"")?))
+        }
+    }
+}
+
+/// Signed out, the CLI still lists its built-in defaults, so that is checked first.
+const CLAUDE_CATALOG: &str = r#"claude --setting-sources "" auth status </dev/null | grep -q '"loggedIn": *true' || exit 1
+exec claude -p --input-format stream-json --output-format stream-json --verbose --tools "" --setting-sources "" --settings '{"disableAllHooks":true,"disableBundledSkills":true}' --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --no-session-persistence --no-chrome"#;
+
+// shortcut: repeats the catalog reader of `bots::claude_models`, which this change may not touch;
+// share it once that module is free.
+const CLAUDE_INITIALIZE: &[u8] = br#"{"type":"control_request","request_id":"lynx-models","request":{"subtype":"initialize","hooks":null}}
+"#;
+
+fn claude_catalog(output: &str) -> Result<Vec<ModelOption>, String> {
+    let frame = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|frame| frame["response"]["request_id"] == "lynx-models")
+        .ok_or("Claude Code did not provide a model catalog.")?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    Ok(frame["response"]["response"]["models"]
+        .as_array()
+        .ok_or("Claude Code did not provide a model catalog.")?
+        .iter()
+        .filter_map(|model| {
+            let id = text(&model["value"])
+                .filter(|id| id != "default" && !id.starts_with('-') && !id.contains(' '))?;
+            Some(ModelOption {
+                name: text(&model["displayName"]).unwrap_or_else(|| id.clone()),
+                description: text(&model["description"]),
+                efforts: model["supportedEffortLevels"]
+                    .as_array()
+                    .map(|levels| levels.iter().filter_map(text).collect())
+                    .unwrap_or_default(),
+                id,
+            })
+        })
+        .collect())
+}
+
+fn stdout_of(command: &mut Command, input: &[u8]) -> Result<String, String> {
+    let output = run_bounded(command, input, TIMEOUT).map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(host_script::script_failure(
+            &String::from_utf8_lossy(&output.stderr),
+            &output.status.to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// Codex answers over the same protocol the conversation uses.
-fn codex_list() -> Result<Vec<ModelOption>, String> {
-    let mut child = codex_usage::installed()
-        .spawn()
-        .map_err(|error| error.to_string())?;
+fn codex_list(mut child: Child) -> Result<Vec<ModelOption>, String> {
     let answer = ask_models(&mut child);
     stop(&mut child);
     Ok(codex_models(&answer?))

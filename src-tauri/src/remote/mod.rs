@@ -1,14 +1,19 @@
 //! SSH checkouts share the normal Projects, Team and terminal interfaces. An opaque
 //! worktree key resolves to an authenticated host before any remote operation.
 
+pub mod accounts;
 mod bootstrap;
 #[cfg(all(test, unix))]
 mod bot_tests;
 #[cfg(test)]
 mod browser_real_host_test;
 pub mod host_commands;
+pub(crate) mod host_script;
+pub mod host_sessions;
 mod host_setup;
 pub mod hosts;
+pub mod machine_check;
+pub mod machine_commands;
 pub mod preview;
 #[cfg(all(test, unix))]
 mod real_host_tests;
@@ -18,6 +23,7 @@ pub(crate) mod server_connection;
 mod server_fixture;
 mod server_install;
 pub mod ssh;
+pub mod ssh_config;
 mod ssh_io;
 pub mod terminal;
 #[cfg(all(test, unix))]
@@ -35,6 +41,7 @@ use tauri::{State, ipc::Channel};
 use uuid::Uuid;
 
 use crate::browser::{BrowserService, PageOwner};
+use crate::terminal::terminal_manager::TerminalManager;
 use crate::workspace::workspace_service::WorkspaceService;
 
 use crate::persistence::AppDatabase;
@@ -373,29 +380,52 @@ pub async fn remote_host_save(
     .await
 }
 
+/// Forgets a machine. Its copied accounts are deleted first; with `stop`, what runs there ends.
+/// `force` removes it even when the machine cannot be reached. Files there are never deleted.
 #[tauri::command]
 #[specta::specta]
 pub async fn remote_host_remove(
     state: State<'_, Arc<RemoteState>>,
     browser: State<'_, Arc<BrowserService>>,
     service: State<'_, WorkspaceService>,
+    terminals: State<'_, Arc<TerminalManager>>,
     id: String,
+    stop: bool,
+    force: bool,
 ) -> Result<bool, String> {
     let state = Arc::clone(state.inner());
     let browser = Arc::clone(browser.inner());
     let service = service.inner().clone();
+    let terminals = Arc::clone(terminals.inner());
     work(move || {
+        let host = state.hosts.get(&id)?;
+        let cleaned = if stop {
+            host_sessions::stop_all(&host.alias)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| accounts::remove(&host.alias));
+        if let Err(error) = cleaned
+            && !force
+        {
+            return Err(error);
+        }
         let _gate = state
             .registry
             .lock()
             .map_err(|_| "Remote registry is unavailable")?;
-        if state
-            .checkouts()?
+        let mut checkouts = state.checkouts()?;
+        let gone: Vec<String> = checkouts
             .iter()
-            .any(|workspace| workspace.host_id == id)
-        {
-            return Err("Remove this host's saved checkouts first".to_owned());
+            .filter(|workspace| workspace.host_id == id)
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        for checkout in &gone {
+            terminals.forget_ssh_in(&format!("{}{checkout}", workspace_view::WORKTREE_PREFIX));
+            state.terminals.close_workspace(checkout);
         }
+        checkouts.retain(|workspace| workspace.host_id != id);
+        state.store_checkouts(checkouts)?;
         let removed = state.hosts.remove(&id)?;
         if removed {
             state.servers.remove(&id);

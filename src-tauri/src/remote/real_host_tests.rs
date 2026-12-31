@@ -323,3 +323,64 @@ fn real_host_chat_turn_survives_the_connection() {
         ),
     );
 }
+
+#[test]
+#[ignore = "needs LYNX_REMOTE_REAL_HOST, an SSH alias of a disposable Linux host with git"]
+fn real_host_machine_screen_reads_and_stops() {
+    use super::{host_sessions, machine_check};
+
+    let (alias, host) = real_host();
+    let check = machine_check::check(&alias).unwrap();
+    println!("{check:#?}");
+    assert_eq!(check.ssh, machine_check::SshState::Ready);
+    assert!(check.health.as_ref().unwrap().disk_mib > 0);
+    let folders = host_sessions::folders(&alias, "").unwrap();
+    assert!(folders.path.starts_with('/'));
+    for agent in [ChatAgent::Claude, ChatAgent::Codex, ChatAgent::Opencode] {
+        let models = crate::chat::chat_models::list_on(agent, &alias);
+        println!("{agent:?}: {:?}", models.map(|models| models.len()));
+    }
+
+    let endpoint = server_fixture::endpoint(&host).unwrap();
+    let id = format!("real-host-{}", uuid::Uuid::new_v4().simple());
+    let mut process = remote_pty::spawn(
+        &endpoint,
+        &id,
+        "/tmp",
+        (80, 24),
+        &crate::agents::hook_hub::HookHub::disabled(),
+        None,
+    )
+    .unwrap();
+    process.writer.write_all(b"echo up-$((40+2))\n").unwrap();
+    process.writer.flush().unwrap();
+    read_until(process.reader.as_mut(), "up-42").unwrap();
+    let listed = host_sessions::list(&alias).unwrap();
+    println!("{listed:?}");
+    let found = listed.iter().any(|session| session.id == id);
+    host_sessions::stop(&alias, &id).unwrap();
+    let left = host_sessions::list(&alias).unwrap();
+    let _ = process.killer.kill();
+    assert!(found, "the terminal was not listed");
+    assert!(left.iter().all(|session| session.id != id));
+}
+
+#[test]
+#[ignore = "needs LYNX_REMOTE_REAL_HOST, an SSH alias of a disposable Linux host with git"]
+fn real_host_keeps_a_copied_token_private_and_removes_it() {
+    use super::accounts::{self, Account, AccountCopy};
+
+    let (alias, _) = real_host();
+    let file = "$HOME/.lynx-server/accounts/claude-token";
+    // Never over a token someone really uses there.
+    on_host(&alias, &format!("test ! -e \"{file}\""));
+    let fake = AccountCopy {
+        account: Account::Claude,
+        token: Some("sk-ant-lynx-test-not-a-token".into()),
+    };
+    assert!(accounts::copy(&alias, vec![fake]).unwrap().is_empty());
+    let mode = on_host(&alias, &format!("stat -c %a \"{file}\""));
+    accounts::remove(&alias).unwrap();
+    assert_eq!(mode, "600");
+    on_host(&alias, &format!("test ! -e \"{file}\""));
+}

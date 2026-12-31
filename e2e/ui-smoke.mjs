@@ -6292,6 +6292,20 @@ await session("?mock=full", 1400, 800, async (p) => {
       (await p.getByRole("heading", { name: "Remote" }).count()) >= 1,
   );
 
+  await p.getByText("Claude Code", { exact: true }).waitFor();
+  await p.evaluate(axeSource);
+  const axeMachine = await p.evaluate(async () => {
+    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
+    return r.violations.map(
+      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
+    );
+  });
+  check(
+    "axe: no WCAG A/AA violations on the machine screen",
+    axeMachine.length === 0,
+    axeMachine.join(" || "),
+  );
+
   await p.getByRole("tab", { name: "Previews" }).click();
   await settle(p, 400);
   await p.getByLabel("Remote port").fill("5173");

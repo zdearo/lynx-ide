@@ -5004,6 +5004,77 @@ export function installMockTauri(scenario: string): void {
         }
         case "remote_hosts":
           return structuredClone(mockRemoteHosts);
+        case "remote_ssh_hosts":
+          return ["build-pc", "gaming-pc"];
+        case "remote_ssh_alias_draft":
+        case "remote_ssh_alias_add": {
+          const [user, address] = String(args.target).split("@");
+          return command === "remote_ssh_alias_add"
+            ? address
+            : {
+                alias: address,
+                block: `Host ${address}\n  HostName ${address}\n  User ${user}\n`,
+              };
+        }
+        case "remote_machine_check":
+          return {
+            ssh: "ready",
+            detail: null,
+            fingerprint: null,
+            tools: {
+              git: "ready",
+              gh: "ready",
+              packageManager: "apt",
+              privilege: "sudoPrompt",
+              result: "checked",
+            },
+            agents: [
+              { agent: "claude", installed: true, signedIn: true },
+              { agent: "codex", installed: true, signedIn: false },
+              { agent: "opencode", installed: false, signedIn: false },
+            ],
+            ghSignedIn: true,
+            health: {
+              diskFreeMib: 82000,
+              diskMib: 196000,
+              memoryFreeMib: 9100,
+              memoryMib: 16000,
+              serverOutdated: false,
+            },
+          };
+        case "remote_accounts_local":
+          return ["claude", "codex", "github"];
+        case "remote_accounts_copy":
+          return [];
+        case "remote_host_sessions":
+          return args.id === MOCK_HOST_ID
+            ? [
+                {
+                  id: "host-shell",
+                  cwd: "/home/dev/web-app",
+                  pid: 4242,
+                  memoryMib: 186,
+                  cpuPercent: 3,
+                },
+              ]
+            : [];
+        case "remote_host_session_stop":
+        case "remote_host_server_update":
+        case "remote_host_probe":
+          return null;
+        case "remote_host_folders": {
+          const path = String(args.path) || "/home/dev";
+          return {
+            path,
+            git: path.endsWith("web-app"),
+            folders: [
+              { name: "web-app", git: true },
+              { name: "notes", git: false },
+            ],
+          };
+        }
+        case "remote_repo_origin":
+          return "git@github.com:dev/web-app.git";
         case "remote_checkouts":
           return structuredClone(mockRemoteCheckouts);
         case "remote_previews":

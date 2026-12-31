@@ -15,8 +15,11 @@ import {
 import { useConfigStore } from "@/config/config-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
+import { isMachineConnected } from "@/remote/machine-connection";
+import { isSshWorktreeKey } from "@/remote/worktree-key";
 import { copy } from "@/ui-copy";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
+import { useWindowStore } from "@/windows/window-store";
 
 import {
   pairOf,
@@ -152,9 +155,9 @@ interface ChatState {
   choose: (key: string, agent: ChatAgent) => void;
   choices: Record<string, ModelChoice | undefined>;
   pick: (key: string, choice: ModelChoice) => void;
-  /** What each agent offers, read once. */
-  models: Partial<Record<ChatAgent, ModelOption[]>>;
-  loadModels: (agent: ChatAgent) => Promise<ModelOption[]>;
+  /** What each agent offers where it runs, read once; keyed by `modelsKey`. */
+  models: Partial<Record<string, ModelOption[]>>;
+  loadModels: (agent: ChatAgent, worktree?: string) => Promise<ModelOption[]>;
   /** The last pick of each agent, which a new conversation starts with. */
   last: Partial<Record<ChatAgent, ModelChoice>>;
   /** Conversations that finished while not on screen. */
@@ -167,6 +170,9 @@ interface ChatState {
   /** Messages waiting for the turn to end, per conversation. */
   queue: Record<string, QueuedMessage[] | undefined>;
   unqueue: (id: string, message: number) => void;
+  /** Messages for a machine that is not connected, kept on disk until it is. */
+  pending: Record<string, Message[] | undefined>;
+  unpend: (id: string, index: number) => void;
   answer: (id: string, permission: number, choice: string) => void;
   reply: (id: string, question: number, answers: string[][]) => void;
   stop: (id: string) => void;
@@ -191,8 +197,20 @@ const LAST_KEY = "lynx.chat.choice";
 
 const MODELS_KEY = "lynx.chat.models";
 
-/** Each agent's list is read from its CLI once per run. */
-const reading: Partial<Record<ChatAgent, Promise<ModelOption[]>>> = {};
+/** Each list is read from its CLI once per run. */
+const reading: Partial<Record<string, Promise<ModelOption[]>>> = {};
+
+/** An SSH worktree has the CLIs of its host, so its own lists. */
+export const modelsKey = (agent: ChatAgent, worktree?: string) =>
+  worktree && isSshWorktreeKey(worktree) ? `${agent} ${worktree}` : agent;
+
+const PENDING_KEY = "lynx.chat.pending";
+const RETRY_MS = 5000;
+
+type Pending = Record<
+  string,
+  { chat: Chat; agent?: ChatAgent; messages: Message[] } | undefined
+>;
 
 function remembered<T extends object>(key: string): T {
   try {
@@ -244,14 +262,73 @@ export const useChatStore = create<ChatState>((set, get) => {
       Object.entries(current).filter(([, open]) => open !== id),
     );
 
+  // shortcut: images too large for localStorage are lost if the app closes while they wait.
+  const setPending = (id: string, next: (waiting: Message[]) => Message[]) => {
+    set(({ pending }) => ({
+      pending: { ...pending, [id]: next(pending[id] ?? []) },
+    }));
+    const { pending, chats, agents } = get();
+    remember(
+      PENDING_KEY,
+      Object.fromEntries(
+        chats.flatMap((chat) => {
+          const messages = pending[chat.id];
+          return messages?.length
+            ? [[chat.id, { chat, agent: agents[chat.id], messages }]]
+            : [];
+        }),
+      ),
+    );
+  };
+
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let flushing = false;
+  /** Sends what waited, one message a turn, to machines that answer again. */
+  const flush = async () => {
+    if (flushing) return;
+    flushing = true;
+    clearTimeout(retry);
+    try {
+      for (const chat of get().chats) {
+        if (!get().pending[chat.id]?.length) continue;
+        if (get().transcripts[chat.id]?.busy) continue;
+        if (!(await isMachineConnected(chat.worktree, true))) continue;
+        const [first, ...rest] = get().pending[chat.id] ?? [];
+        if (!first) continue;
+        // Taken out before it is sent, so it goes once.
+        setPending(chat.id, () => rest);
+        await deliver(chat.id, first, true);
+      }
+    } finally {
+      flushing = false;
+      if (Object.values(get().pending).some((waiting) => waiting?.length))
+        retry = setTimeout(() => void flush(), RETRY_MS);
+    }
+  };
+
   /** Hands a message to the backend, which sends it now or when the conversation is free. */
-  const deliver = async (session: string, message: Message) => {
+  const deliver = async (
+    session: string,
+    message: Message,
+    reached = false,
+  ) => {
     const { text, images } = message;
     // A bot's and a channel's agent and model are not picked here.
     const bot = botOfChat(session) ?? channelOfChat(session);
     const chat = get().chats.find((entry) => entry.id === session);
     const worker = get().workers[session];
     if (!chat && !bot && !worker) return;
+    if (
+      !reached &&
+      chat &&
+      isSshWorktreeKey(chat.worktree) &&
+      (get().pending[session]?.length ||
+        !(await isMachineConnected(chat.worktree)))
+    ) {
+      setPending(session, (waiting) => [...waiting, message]);
+      void flush();
+      return;
+    }
     try {
       await listen();
       let agent: ChatAgent = "claude";
@@ -264,7 +341,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (!bot) {
         agent = get().agents[session] ?? "opencode";
         const picked = resolveChoice(
-          await get().loadModels(agent),
+          await get().loadModels(agent, chat?.worktree),
           get().choices[session] ?? get().last[agent],
         );
         // A bot's worker is as autonomous as the bot.
@@ -569,6 +646,20 @@ export const useChatStore = create<ChatState>((set, get) => {
           },
         };
       });
+      // One window sends what was left, or it would go twice.
+      if (useWindowStore.getState().label !== "main") return;
+      for (const entry of Object.values(remembered<Pending>(PENDING_KEY))) {
+        if (!entry) continue;
+        const { chat, agent, messages } = entry;
+        set(({ chats, agents, pending }) => ({
+          chats: chats.some((known) => known.id === chat.id)
+            ? chats
+            : [...chats, chat],
+          agents: { ...agents, [chat.id]: agents[chat.id] ?? agent },
+          pending: { ...pending, [chat.id]: messages },
+        }));
+      }
+      void flush();
     },
 
     open({ id, worktree }) {
@@ -626,6 +717,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     close(id) {
+      setPending(id, () => []);
       unwrap(commands.chatClose(id))
         .then(() =>
           set(({ chats, current, workers }) => ({
@@ -662,30 +754,40 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     models: remembered(MODELS_KEY),
-    loadModels(agent) {
-      reading[agent] ??= unwrap(commands.chatModels(agent))
+    loadModels(agent, worktree) {
+      const key = modelsKey(agent, worktree);
+      reading[key] ??= unwrap(
+        commands.chatModels(
+          agent,
+          worktree && isSshWorktreeKey(worktree) ? worktree : null,
+        ),
+      )
         .then((list) => {
           // Nothing listed keeps what was known, and asks again next time.
           if (list.length === 0) {
-            delete reading[agent];
-            return get().models[agent] ?? list;
+            delete reading[key];
+            return get().models[key] ?? list;
           }
-          const models = { ...get().models, [agent]: list };
+          const models = { ...get().models, [key]: list };
           set({ models });
           remember(MODELS_KEY, models);
           return list;
         })
         .catch((error: unknown) => {
-          delete reading[agent];
+          delete reading[key];
           report(copy.chat.sendFailed)(error);
-          return get().models[agent] ?? [];
+          return get().models[key] ?? [];
         });
       // The last run's list answers at once, while the CLI is asked again.
-      const known = get().models[agent];
-      return known ? Promise.resolve(known) : reading[agent];
+      const known = get().models[key];
+      return known ? Promise.resolve(known) : reading[key];
     },
 
     queue: {},
+    pending: {},
+    unpend(id, index) {
+      setPending(id, (waiting) => waiting.filter((_, at) => at !== index));
+    },
     unseen: {},
     unqueue(id, message) {
       void unwrap(commands.chatUnqueue(id, message)).catch(

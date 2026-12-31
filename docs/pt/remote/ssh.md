@@ -1,6 +1,6 @@
 ---
 title: Hosts SSH
-description: "Desenvolva em outra máquina Linux por SSH: cadastre o host, prepare-o, abra projetos, use terminais que sobrevivem à queda da conexão e faça preview de portas."
+description: "Desenvolva em outra máquina Linux por SSH: adicione a máquina, copie contas, abra projetos, use terminais que sobrevivem à queda da conexão e faça preview de portas."
 order: 1
 icon: server
 ---
@@ -16,19 +16,31 @@ Com um host SSH, o código, o Git e os agentes rodam na outra máquina, e o Lynx
 - Git 2.25 ou mais novo no host (obrigatório). O GitHub CLI (`gh`) é opcional.
 - Git, `gh` e as CLIs dos agentes usam o login do **host**, não o do seu computador.
 
-## Cadastrar um host
+## Adicionar uma máquina
 
-1. Abra a view **Remote** na barra primária e use **Add host**.
-2. **Passo 1 de 2:** preencha **Display name** (por exemplo `Gaming PC`) e **SSH alias** (por exemplo `gaming-pc`) e clique em **Continue**.
-3. **Passo 2 de 2, Prepare host:** o Lynx confere o SSH e as ferramentas. Cada requisito aparece como Ready, Missing, Update needed ou Could not run.
-4. Se faltar algo, use **Install required tools**. O Lynx instala só o que falta com o gerenciador do host (APT, DNF, YUM, Pacman, Zypper ou APK). Se precisar de sudo, use **Install with sudo**: a senha é digitada num terminal SSH temporário e o Lynx **não a salva**. Aguarde o prompt do host antes de digitar; a senha não aparece na tela.
-5. Sem instalação automática, o Lynx mostra o comando para rodar como administrador (**Copy command**). Depois use **Check again** até aparecer **Host ready**.
+Abra a view **Remote** na barra primária e use **Add machine**. Tudo é feito numa tela só:
 
-No Arch Linux o Lynx nunca faz atualização parcial ou completa do sistema: se o Pacman não baixar os pacotes, atualize o Arch manualmente antes.
+1. **Host:** um alias do seu `~/.ssh/config` (com sugestões) ou `usuario@endereco`. No segundo caso o Lynx mostra o bloco que vai acrescentar ao config e só grava quando você clica em **Add and check**.
+2. **Checagens:** cada linha aparece como **Ready** ou com o botão que resolve.
+   - Primeiro acesso: o Lynx mostra a impressão digital do host; confira e use **Trust this host**. Se a chave de um host conhecido mudou, o Lynx não conecta.
+   - Sem chave: **Copy my key** abre um terminal onde a senha é digitada uma vez e não é guardada. Se você não tiver chave, o Lynx cria `~/.ssh/id_ed25519` sem senha.
+   - Git ou `gh` faltando: **Install** usa o gerenciador de pacotes do host (APT, DNF, YUM, Pacman, Zypper ou APK). Com sudo, a senha é digitada num terminal temporário e não é salva. No Arch o Lynx nunca faz atualização parcial ou completa do sistema.
+   - Claude Code, Codex e OpenCode: **Install** roda o instalador oficial de cada um e **Sign in** abre o login num terminal visível.
+3. **Contas (opcional):** em **Use my accounts on this machine**, marque o que copiar deste computador. Nada vem marcado. Claude Code usa um token de `claude setup-token` que você cola; Codex e OpenCode copiam o arquivo de login; o GitHub CLI usa o token do `gh` local. Só vai por SSH, em arquivos `0600`, nunca em log, e é apagado ao remover a máquina (o login que o host já tinha é restaurado). Quem tem root no host pode usar essas contas. Chaves privadas SSH nunca são copiadas.
+4. **Projeto:** navegue até um repositório do host e use **Use this folder**, ou **Clone**. Com um projeto local aberto, a URL dele vem preenchida; mudanças locais nunca são enviadas. **Finish without a project** só cadastra a máquina.
+
+## A tela da máquina
+
+A lista da view Remote mostra o estado de cada máquina e quantas conversas rodam ou esperam você. Ao selecionar uma, a aba **Machine** tem:
+
+- **Running now:** conversas, workers, terminais (com memória e CPU) e portas abertas, com abrir e parar.
+- **Health:** agentes instalados e logados, Git, `gh`, disco e memória.
+
+No menu `⋯`: **Reconnect**, **Copy accounts**, **Update server** (mostra quantos terminais e conversas serão interrompidos antes de confirmar), **Copy diagnostics** (versão, host, estado e erro, sem segredos), ícone, **Edit server directory** e **Remove machine**.
 
 ## O servidor do Lynx no host
 
-Na primeira conexão o Lynx instala o `lynx-server` no host, conferindo o SHA-256 e rodando `lynx-server --version`. Ele tenta, em ordem, `~/.lynx-server/<versão>/`, `$XDG_RUNTIME_DIR/lynx-server/<versão>/` e o caminho absoluto que você definir em **Server directory** (opcional; útil quando a home e o diretório de runtime não permitem executar). Use **Check connection** para testar.
+Na primeira conexão o Lynx instala o `lynx-server` no host, conferindo o SHA-256 e rodando `lynx-server --version`. Ele tenta, em ordem, `~/.lynx-server/<versão>/`, `$XDG_RUNTIME_DIR/lynx-server/<versão>/` e o caminho absoluto que você definir em **Server directory** (opcional; útil quando a home e o diretório de runtime não permitem executar). Use **Reconnect** para testar.
 
 A fase da conexão aparece como **Connecting**, **Connected**, **Reconnecting**, **Offline** ou **Unsupported**.
 
@@ -60,14 +72,19 @@ Na [Equipe](../agents/team.md), um worker remoto sem conexão aparece como **SSH
 
 Para ver um servidor de desenvolvimento do host (por exemplo, Vite na porta 5173) no seu computador:
 
+- Quando um processo do worktree abre uma porta, o chat dele mostra **Open preview**.
 - Na aba **Previews** do host, informe **Remote port** (1 a 65535) e use **Forward port**. Inicie antes o servidor no host.
 - Ou, num worktree remoto, abra `⋯` do projeto → **Worktrees** → o worktree → **Preview…**: o Lynx lista as portas abertas pelos processos desse worktree, e **Open** abre a página num [browser que roda no host](../workspace/browser.md), sem túnel.
 
 No encaminhamento, a porta chega só a este computador (loopback). Para cada preview há **Open in Lynx** (abre um browser do worktree com a página veja a aba **Browser** da área de trabalho e [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** e **Reconnect**. Se o SSH cair, o preview fica **Disconnected**, reconecta sozinho e o endereço aberto não muda. Se aparecer "The preview page didn't load", confira se o servidor está rodando na porta remota.
 
-## Esquecer um host
+## Sem conexão
 
-**Forget host** desconecta o shell e os túneis e remove o cadastro; arquivos e sessões do host não são apagados. Se ainda há projetos do host em Projects, remova primeiro esses atalhos, e feche os terminais abertos antes de remover um atalho.
+Se a máquina cai, o chat avisa depois de dois segundos e oferece **Reconnect** e **Copy diagnostics**; o agente continua trabalhando no host. O que você enviar fica como **Pending**, pode ser editado ou apagado, e é entregue uma única vez quando a máquina voltar (mesmo que o app tenha sido fechado; imagens grandes podem se perder ao fechar).
+
+## Remover uma máquina
+
+**Remove machine** lista o que está rodando e oferece **Stop and remove** ou **Remove, leave running**. O Lynx esquece a máquina e os projetos dela e apaga as contas que copiou; arquivos do host nunca são apagados. Se o host não responder, **Remove anyway** esquece a máquina mesmo assim (as cópias ficam lá).
 
 ## Problemas comuns
 

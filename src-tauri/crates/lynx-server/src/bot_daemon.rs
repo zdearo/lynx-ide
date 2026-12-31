@@ -30,6 +30,7 @@ use lynx_core::storage::Database;
 use lynx_core::team::team_service::TeamService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::Digest;
 
 use crate::bot_rpc::{
     BotChange, BotRequest, HostBot, HostHistory, HostPreview, HostSetup, HostThread,
@@ -86,7 +87,11 @@ fn version() -> String {
         .and_then(|found| {
             let built = found.modified().ok()?;
             let built = built.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some(format!("{}-{}", found.len(), built.as_nanos()))
+            let token = terminal_daemon::claude_token_env()
+                .map_or_else(String::new, |(_, token)| {
+                    format!("-{:x}", sha2::Sha256::digest(token.as_bytes()))
+                });
+            Some(format!("{}-{}{token}", found.len(), built.as_nanos()))
         })
         .unwrap_or_default()
 }
@@ -159,6 +164,7 @@ fn ensure(dir: &Path) -> Result<(), String> {
         .arg(r#"exec "$0" --bot-daemon "$1""#)
         .arg(executable)
         .arg(dir)
+        .envs(terminal_daemon::claude_token_env())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

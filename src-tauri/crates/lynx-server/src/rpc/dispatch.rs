@@ -71,6 +71,7 @@ pub(crate) fn dispatch(request: Request, hub: &HookHub) -> Result<Value, RpcFail
                 )
             });
             env.extend(hub.session_env(&session));
+            env.extend(terminal_daemon::claude_token_env());
             env.push((
                 lynx_pty_daemon::client::DIR_ENV.to_owned(),
                 terminal_daemon::dir().to_string_lossy().into_owned(),

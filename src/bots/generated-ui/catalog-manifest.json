@@ -1,6 +1,337 @@
 {
   "components": [
     {
+      "name": "Grid",
+      "description": "Blocks in equal columns.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "columns": {
+            "default": 2,
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 4
+          },
+          "gap": {
+            "default": "md",
+            "type": "string",
+            "enum": ["sm", "md", "lg"]
+          }
+        },
+        "required": ["columns", "gap"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Icon",
+      "description": "A decorative icon from the fixed list.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "sun",
+              "moon",
+              "cloud",
+              "cloud-sun",
+              "rain",
+              "storm",
+              "drop",
+              "wind",
+              "thermometer",
+              "check",
+              "error",
+              "warning",
+              "info",
+              "clock",
+              "calendar",
+              "pin",
+              "trend-up",
+              "trend-down",
+              "money",
+              "branch",
+              "star",
+              "lightning",
+              "rocket",
+              "user"
+            ]
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          },
+          "size": {
+            "default": "md",
+            "type": "string",
+            "enum": ["sm", "md", "lg"]
+          }
+        },
+        "required": ["name", "tone", "size"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Stat",
+      "description": "One big number or word with a label.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 24
+              }
+            ]
+          },
+          "hint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "icon": {
+            "type": "string",
+            "enum": [
+              "sun",
+              "moon",
+              "cloud",
+              "cloud-sun",
+              "rain",
+              "storm",
+              "drop",
+              "wind",
+              "thermometer",
+              "check",
+              "error",
+              "warning",
+              "info",
+              "clock",
+              "calendar",
+              "pin",
+              "trend-up",
+              "trend-down",
+              "money",
+              "branch",
+              "star",
+              "lightning",
+              "rocket",
+              "user"
+            ]
+          },
+          "tone": {
+            "default": "default",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          }
+        },
+        "required": ["label", "value", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Badge",
+      "description": "A small coloured tag.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "tone": {
+            "default": "muted",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          }
+        },
+        "required": ["text", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Progress",
+      "description": "A labelled bar from 0 to 100.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "tone": {
+            "default": "agent",
+            "type": "string",
+            "enum": [
+              "default",
+              "muted",
+              "added",
+              "modified",
+              "removed",
+              "agent",
+              "grid"
+            ]
+          }
+        },
+        "required": ["label", "value", "tone"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "LinkCards",
+      "description": "Clickable cards with an optional image, for pages the person may open.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {
+            "minItems": 1,
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "url": {
+                  "type": "string",
+                  "maxLength": 2000,
+                  "pattern": "^https:\\/\\/[^\\s]+$"
+                },
+                "image": {
+                  "type": "string",
+                  "maxLength": 2000,
+                  "pattern": "^https:\\/\\/[^\\s]+$"
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 60
+                },
+                "summary": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": ["title", "url"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "Timeline",
+      "description": "Ordered events or steps.",
+      "source": "Lynx",
+      "props": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "items": {
+            "minItems": 1,
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120
+                },
+                "time": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                },
+                "detail": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "tone": {
+                  "default": "muted",
+                  "type": "string",
+                  "enum": [
+                    "default",
+                    "muted",
+                    "added",
+                    "modified",
+                    "removed",
+                    "agent",
+                    "grid"
+                  ]
+                }
+              },
+              "required": ["title", "tone"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "Stack",
       "description": "Vertical list of blocks.",
       "source": "Lynx",

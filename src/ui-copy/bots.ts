@@ -395,6 +395,11 @@ export const botsCopy = {
     loadFailed: "Could not load the bots",
     none: "No bots yet.",
     actions: (name: string) => `Actions for ${name}`,
+    lynx: {
+      hint: "Lynx's own bot. It helps with anything and builds bots, skills and channels for you.",
+      turnOff: "Turn off",
+      turnOffFailed: "Could not turn the Lynx bot off",
+    },
     pinned: {
       title: "Pinned",
       add: "Pin a bot or channel",
@@ -495,6 +500,11 @@ export const botsCopy = {
         workers: "Wants to coordinate workers in an approved project",
       },
       configuration: {
+        updateProfile: "Change the bot's profile",
+        updateSkill: "Change a skill",
+        removeSkill: "Remove a skill",
+        deleteBot: "Delete the bot",
+        setSetting: "Change a setting",
         updateInstructions: "Replace its instructions",
         addSkill: "Install a local skill",
         addMcpUrl: "Connect to this MCP server",
@@ -504,6 +514,12 @@ export const botsCopy = {
         createHint:
           "Starts as a Claude bot with its own instructions and permissions.",
         fields: {
+          bot: "Bot",
+          title: "Title",
+          model: "Model",
+          face: "Avatar",
+          description: "Description",
+          body: "Contents",
           instructions: "Instructions",
           name: "Name",
           folder: "Folder",
@@ -1001,6 +1017,7 @@ export const botsCopy = {
     },
     // Generated UI: the bot's own interface inside a reply. The reply text is sent into the chat, so it reads as the person's words.
     generatedUi: {
+      widget: "Widget from the bot",
       sending: "Sending…",
       sent: "Sent.",
       failed: "Could not send. Your choices are kept; try again.",

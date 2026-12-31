@@ -24,6 +24,8 @@ use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
 
+#[path = "bot_builder_tools.rs"]
+mod builder;
 #[path = "bot_tool_image_file.rs"]
 mod image_file;
 
@@ -108,6 +110,8 @@ pub struct BotTools {
     bots_dir: PathBuf,
     catalog: Option<Arc<BotCatalog>>,
     private: Option<Private>,
+    /// Tells the screen that bots or channels were made.
+    changed: Box<dyn Fn() + Send + Sync>,
 }
 
 impl BotTools {
@@ -126,7 +130,13 @@ impl BotTools {
             bots_dir,
             catalog: None,
             private: None,
+            changed: Box::new(|| {}),
         }
+    }
+
+    pub fn on_changed(mut self, changed: Box<dyn Fn() + Send + Sync>) -> Self {
+        self.changed = changed;
+        self
     }
 
     pub fn with_private(mut self, private: Private) -> Self {
@@ -740,6 +750,7 @@ impl ToolHandler for BotTools {
                     Err("O catálogo de UI pertence ao chat direto.".into())
                 }
             },
+            other if builder::NAMES.contains(&other) => self.build(&session, other, &arguments),
             other => Err(format!("A ferramenta {other} não existe para bots.")),
         };
         match outcome {
@@ -826,6 +837,9 @@ pub fn browser_tools_allowed(session: &SessionKey) -> bool {
 /// trigger or a bad label is never shown browser tools it cannot use.
 pub fn definitions_for(session: Option<&SessionKey>) -> Vec<Value> {
     let mut all = definitions();
+    if session.is_some_and(builder::allowed) {
+        all.extend(builder::definitions());
+    }
     if !session.is_some_and(browser_tools_allowed) {
         all.retain(|tool| {
             !tool["name"]
@@ -1206,6 +1220,55 @@ mod tests {
         );
         let text = answer["content"][0]["text"].as_str().unwrap_or_default();
         (answer["isError"].as_bool().unwrap_or(true), text.to_owned())
+    }
+
+    #[test]
+    fn only_the_lynx_bot_makes_bots_on_its_own_and_asks_before_changing_one() {
+        let (root, tools, ada, announced) = setup(Vec::new());
+        let bots = root.path().join("bots");
+        lynx_core::bots::lynx_bot::ensure(&bots).expect("lynx");
+        let lynx = lynx_core::bots::lynx_bot::ID;
+        let new = json!({ "name": "Nina", "instructions": "Revise textos.",
+            "face": { "shape": "book", "color": "teal" } });
+
+        let (failed, refused) = call(&tools, &ada, "bot_create", new.clone());
+        assert!(failed, "{refused}");
+        let (failed, made) = call(&tools, lynx, "bot_create", new);
+        assert!(!failed, "{made}");
+        let skill = json!({ "bot": "nina", "name": "reviewing", "description": "Revisa.\nUse ao revisar.",
+            "body": "Leia duas vezes." });
+        let (failed, added) = call(&tools, lynx, "bot_add_skill", skill.clone());
+        assert!(!failed, "{added}");
+        let (failed, twice) = call(&tools, lynx, "bot_add_skill", skill);
+        assert!(failed, "replacing a skill is a change: {twice}");
+        let (failed, seen) = call(&tools, lynx, "bot_inspect", json!({ "bot": "nina" }));
+        assert!(!failed && seen.contains("reviewing"), "{seen}");
+
+        let (failed, asked) = call(
+            &tools,
+            lynx,
+            "bot_change",
+            json!({ "bot": "nina", "reason": "pedido", "change": { "operation": "deleteBot" } }),
+        );
+        assert!(!failed, "{asked}");
+        assert_eq!(announced.lock().expect("lock").len(), 1);
+        assert!(
+            bots.join("nina").is_dir(),
+            "nothing changes before the card"
+        );
+        for key in [
+            "agents.launchMode",
+            "browser.agentAccess",
+            "bots.lynx.enabled",
+        ] {
+            let (failed, answer) = call(
+                &tools,
+                lynx,
+                "bot_setting",
+                json!({ "key": key, "value": "yolo", "reason": "r" }),
+            );
+            assert!(failed, "{key}: {answer}");
+        }
     }
 
     #[test]

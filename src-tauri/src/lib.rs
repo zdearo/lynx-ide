@@ -565,6 +565,12 @@ pub fn run() {
                     bots_dir.clone(),
                 )
                 .with_catalog(bot_catalog)
+                .on_changed(Box::new({
+                    let screen = app.handle().clone();
+                    move || {
+                        let _ = bots::bots_events::BotsChanged {}.emit(&screen);
+                    }
+                }))
                 .with_private(bots::bot_private::Private {
                     messages: Arc::clone(&app.state::<Arc<bots::bot_private::PrivateMessages>>()),
                     host: Arc::new(bots::bot_private_app::AppPrivate(app.handle().clone())),

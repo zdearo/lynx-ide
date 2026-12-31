@@ -27,7 +27,11 @@ export function AccessRequestCard({
   const kind = request.kind ?? "project";
   const state = request.state ?? "pending";
   const change = request.configuration ?? null;
-  const operation = change?.operation;
+  // A change to another bot is titled by what it does to it.
+  const operation =
+    change?.operation === "forBot"
+      ? change.change.operation
+      : change?.operation;
   const review = kind === "githubReview" ? request.githubReview : null;
   const rows = review
     ? [
@@ -48,9 +52,10 @@ export function AccessRequestCard({
     : change
       ? configurationRows(change)
       : null;
-  const title = operation
-    ? text.configuration[operation]
-    : (text.kinds[kind] ?? text.kindFallback);
+  const title =
+    operation && operation !== "forBot"
+      ? text.configuration[operation]
+      : (text.kinds[kind] ?? text.kindFallback);
   const applied = change !== null && state === "approved";
 
   return (

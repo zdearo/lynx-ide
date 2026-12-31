@@ -261,6 +261,7 @@ function PickedBotDetails({ onOpenTriggers }: { onOpenTriggers: () => void }) {
       key={detail.id}
       hostLabel={isHostBot(detail.id) ? (bot.team ?? "") : null}
       detail={detail}
+      builtin={bot.builtin ?? false}
       answering={answering}
       onOpenTriggers={onOpenTriggers}
       onSaved={(saved) => setLoaded({ id: saved.id, detail: saved })}
@@ -271,6 +272,7 @@ function PickedBotDetails({ onOpenTriggers }: { onOpenTriggers: () => void }) {
 function BotDetails({
   hostLabel,
   detail,
+  builtin,
   answering,
   onOpenTriggers,
   onSaved,
@@ -278,6 +280,8 @@ function BotDetails({
   /** The SSH host the bot lives on; null for a bot of this computer. */
   hostLabel: string | null;
   detail: BotDetail;
+  /** Lynx's own bot: only its model and what it keeps can change. */
+  builtin: boolean;
   answering: boolean;
   onOpenTriggers: () => void;
   onSaved: (saved: BotDetail) => void;
@@ -413,113 +417,127 @@ function BotDetails({
             {text.hostHint(hostLabel)}
           </p>
         )}
-        <label className="grid gap-1.5 text-meta text-muted-foreground">
-          {text.name}
-          <Input
-            value={draftName}
-            maxLength={40}
-            aria-label={text.name}
-            onChange={(event) => setDraftName(event.target.value)}
-          />
-        </label>
-        <label className="grid gap-1.5 text-meta text-muted-foreground">
-          {text.title}
-          <Input
-            value={draftTitle}
-            maxLength={120}
-            placeholder={text.titlePlaceholder}
-            aria-label={text.title}
-            onChange={(event) => setDraftTitle(event.target.value)}
-          />
-        </label>
-        <label className="grid gap-1.5 text-meta text-muted-foreground">
-          {text.instructions}
-          <Textarea
-            value={draft}
-            rows={5}
-            maxLength={MAX_INSTRUCTIONS}
-            aria-label={text.instructions}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-        </label>
-        {(draftName.trim() !== detail.name ||
-          draftTitle.trim() !== (detail.title ?? "")) && (
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={savingProfile}
-              onClick={() => {
-                setDraftName(detail.name);
-                setDraftTitle(detail.title ?? "");
-              }}
-            >
-              {text.cancel}
-            </Button>
-            <Button
-              size="sm"
-              disabled={!draftName.trim() || savingProfile}
-              onClick={() => void saveProfile()}
-            >
-              {text.save}
-            </Button>
-          </div>
-        )}
-        {draft.trim() !== detail.instructions.trim() && (
-          <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setDraft(detail.instructions)}
-            >
-              {text.cancel}
-            </Button>
-            <Button
-              size="sm"
-              disabled={!draft.trim() || saving}
-              onClick={() => void save()}
-            >
-              {text.save}
-            </Button>
-          </div>
+        {builtin ? (
+          <p className="text-meta text-muted-foreground">
+            {copy.bots.lynx.hint}
+          </p>
+        ) : (
+          <>
+            <label className="grid gap-1.5 text-meta text-muted-foreground">
+              {text.name}
+              <Input
+                value={draftName}
+                maxLength={40}
+                aria-label={text.name}
+                onChange={(event) => setDraftName(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1.5 text-meta text-muted-foreground">
+              {text.title}
+              <Input
+                value={draftTitle}
+                maxLength={120}
+                placeholder={text.titlePlaceholder}
+                aria-label={text.title}
+                onChange={(event) => setDraftTitle(event.target.value)}
+              />
+            </label>
+            <label className="grid gap-1.5 text-meta text-muted-foreground">
+              {text.instructions}
+              <Textarea
+                value={draft}
+                rows={5}
+                maxLength={MAX_INSTRUCTIONS}
+                aria-label={text.instructions}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+            </label>
+            {(draftName.trim() !== detail.name ||
+              draftTitle.trim() !== (detail.title ?? "")) && (
+              <div className="flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={savingProfile}
+                  onClick={() => {
+                    setDraftName(detail.name);
+                    setDraftTitle(detail.title ?? "");
+                  }}
+                >
+                  {text.cancel}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!draftName.trim() || savingProfile}
+                  onClick={() => void saveProfile()}
+                >
+                  {text.save}
+                </Button>
+              </div>
+            )}
+            {draft.trim() !== detail.instructions.trim() && (
+              <div className="flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDraft(detail.instructions)}
+                >
+                  {text.cancel}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!draft.trim() || saving}
+                  onClick={() => void save()}
+                >
+                  {text.save}
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      <BotConfigRow
-        label={copy.bots.face.title}
-        summary={
-          faceLook(detail.id, detail.color, detail.face, library).definition
-            .name
-        }
-        onClick={() => setEditingFace(detail.face ?? EMPTY_FACE)}
-      />
-      <Dialog
-        open={editingFace !== null}
-        onOpenChange={(open) => !open && setEditingFace(null)}
-      >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>{copy.bots.face.title}</DialogTitle>
-          </DialogHeader>
-          {editingFace && (
-            <AvatarStudio
-              name={detail.name}
-              seed={detail.id}
-              color={detail.color}
-              face={editingFace}
-              onChange={setEditingFace}
-            />
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditingFace(null)}>
-              {text.cancel}
-            </Button>
-            <Button onClick={() => editingFace && void saveFace(editingFace)}>
-              {text.save}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {!builtin && (
+        <>
+          <BotConfigRow
+            label={copy.bots.face.title}
+            summary={
+              faceLook(detail.id, detail.color, detail.face, library).definition
+                .name
+            }
+            onClick={() => setEditingFace(detail.face ?? EMPTY_FACE)}
+          />
+          <Dialog
+            open={editingFace !== null}
+            onOpenChange={(open) => !open && setEditingFace(null)}
+          >
+            <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl">
+              <DialogHeader>
+                <DialogTitle>{copy.bots.face.title}</DialogTitle>
+              </DialogHeader>
+              {editingFace && (
+                <AvatarStudio
+                  name={detail.name}
+                  seed={detail.id}
+                  color={detail.color}
+                  face={editingFace}
+                  onChange={setEditingFace}
+                />
+              )}
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setEditingFace(null)}>
+                  {text.cancel}
+                </Button>
+                <Button
+                  onClick={() => editingFace && void saveFace(editingFace)}
+                >
+                  {text.save}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
       <BotConfigRow
         label={text.usage}
         summary={`${providerName} · ${detail.model ?? text.modelDefault}`}
@@ -532,7 +550,7 @@ function BotDetails({
             <DialogDescription>{text.usageHint}</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
-            {hostLabel === null && (
+            {hostLabel === null && !builtin && (
               <EnginePicker
                 value={provider}
                 onChange={(next) => {
@@ -560,15 +578,17 @@ function BotDetails({
                 {text.providerChangeNote}
               </p>
             )}
-            <label className="grid gap-1.5 text-meta text-muted-foreground">
-              {wizard.name.team}
-              <Input
-                value={team}
-                maxLength={24}
-                placeholder={wizard.name.teamPlaceholder}
-                onChange={(event) => setTeam(event.target.value)}
-              />
-            </label>
+            {!builtin && (
+              <label className="grid gap-1.5 text-meta text-muted-foreground">
+                {wizard.name.team}
+                <Input
+                  value={team}
+                  maxLength={24}
+                  placeholder={wizard.name.teamPlaceholder}
+                  onChange={(event) => setTeam(event.target.value)}
+                />
+              </label>
+            )}
             {threadEngine && <BotApproval botId={detail.id} />}
             <p
               className="truncate text-meta text-muted-foreground"
@@ -595,7 +615,7 @@ function BotDetails({
       </Dialog>
 
       <BotMemorySection botId={detail.id} />
-      {detail.provider === "claude" && (
+      {detail.provider === "claude" && !builtin && (
         <BotMoveSection
           botId={detail.id}
           name={detail.name}
@@ -603,36 +623,40 @@ function BotDetails({
         />
       )}
       {hostLabel !== null && <HostWebhooks botId={detail.id} />}
-      <div data-bot-trigger-entry>
-        <BotConfigRow
-          label={botTriggers.title}
-          summary={botTriggers.summary}
-          onClick={onOpenTriggers}
-        />
-      </div>
+      {!builtin && (
+        <div data-bot-trigger-entry>
+          <BotConfigRow
+            label={botTriggers.title}
+            summary={botTriggers.summary}
+            onClick={onOpenTriggers}
+          />
+        </div>
+      )}
       {hostLabel === null && (
         <>
           <BotSkillsSection botId={detail.id} />
           <BotDefaultProject key={detail.id} botId={detail.id} />
           {detail.provider === "chatgpt" && <BotAccess botId={detail.id} />}
           <BotMcpSection botId={detail.id} />
-          <BotPermissions botId={detail.id} />
+          {!builtin && <BotPermissions botId={detail.id} />}
         </>
       )}
 
-      <div className="mt-auto grid gap-2 border-t border-border pt-4">
-        {answering && (
-          <p className="text-meta text-muted-foreground">{text.deleteBusy}</p>
-        )}
-        <Button
-          variant="destructive"
-          size="sm"
-          disabled={answering}
-          onClick={() => setAsking(true)}
-        >
-          {text.delete}
-        </Button>
-      </div>
+      {!builtin && (
+        <div className="mt-auto grid gap-2 border-t border-border pt-4">
+          {answering && (
+            <p className="text-meta text-muted-foreground">{text.deleteBusy}</p>
+          )}
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={answering}
+            onClick={() => setAsking(true)}
+          >
+            {text.delete}
+          </Button>
+        </div>
+      )}
 
       <AlertDialog open={asking} onOpenChange={setAsking}>
         <AlertDialogContent>

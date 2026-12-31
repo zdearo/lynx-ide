@@ -252,6 +252,20 @@ pub struct BotsConfig {
     pub chatgpt: ChatGptBotsConfig,
     pub decider: DeciderBotsConfig,
     pub memory: MemoryBotsConfig,
+    pub lynx: LynxBotsConfig,
+}
+
+/// The bot that comes with Lynx. On until the user turns it off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LynxBotsConfig {
+    pub enabled: bool,
+}
+
+impl Default for LynxBotsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Whether channels ask the Jev decision model who answers a message that names nobody. Off until the
@@ -433,6 +447,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     flag("bots.chatgpt.enabled"),
     flag("bots.decider.enabled"),
     flag("bots.memory.capture"),
+    flag("bots.lynx.enabled"),
     flag("performance.enabled"),
     named::<AgentBrowserAccess>("browser.agentAccess", "must be off, readOnly or full"),
     Setting {
@@ -838,6 +853,7 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("bots.chatgpt.enabled", "true", r#""yes""#),
     ("bots.decider.enabled", "true", "1"),
     ("bots.memory.capture", "false", "1"),
+    ("bots.lynx.enabled", "false", "1"),
     ("performance.enabled", "true", r#""yes""#),
     ("browser.agentAccess", r#""readOnly""#, r#""sometimes""#),
     (

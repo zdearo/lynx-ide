@@ -36,6 +36,13 @@ const BLOCK: readonly ComponentName[] = [
   "Value",
   "Copy",
   "Divider",
+  "Grid",
+  "Icon",
+  "Stat",
+  "Badge",
+  "Progress",
+  "Timeline",
+  "LinkCards",
 ];
 const FIELD: readonly ComponentName[] = ["ChoiceField", "TextField"];
 const GRAPHIC: readonly ComponentName[] = ["Line", "Rect", "Circle", "Label"];
@@ -43,6 +50,7 @@ const GRAPHIC: readonly ComponentName[] = ["Line", "Rect", "Circle", "Label"];
 /** Which component may hold which. Leaves hold nothing. */
 const CHILDREN: Partial<Record<ComponentName, readonly ComponentName[]>> = {
   Stack: [...BLOCK, ...FIELD],
+  Grid: [...BLOCK, ...FIELD],
   Row: [...BLOCK, ...FIELD],
   Card: [...BLOCK, ...FIELD],
   Collapsible: [...BLOCK, ...FIELD],

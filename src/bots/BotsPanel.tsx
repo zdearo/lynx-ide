@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
   DotsThreeIcon,
   MagnifyingGlassIcon,
+  PowerIcon,
   PushPinIcon,
   PushPinSlashIcon,
 } from "@phosphor-icons/react";
@@ -35,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarSearch } from "@/components/SidebarSearch";
+import { useConfigStore } from "@/config/config-store";
 import { useDialogStore } from "@/dialog-store";
 import { errorMessage } from "@/lib/error-message";
 import { cn } from "@/lib/utils";
@@ -58,11 +60,14 @@ function PinMenu({
   pin,
   name,
   extra,
+  turnOff,
   children,
 }: {
   pin: PinKey;
   name: string;
   extra?: ReactNode;
+  /** Only the Lynx bot can be turned off. */
+  turnOff?: () => void;
   children: (more: ReactNode) => ReactNode;
 }) {
   const pins = usePins();
@@ -102,6 +107,12 @@ function PinMenu({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-44">
                 <DropdownMenuItem {...entry} />
+                {turnOff && (
+                  <DropdownMenuItem onSelect={turnOff}>
+                    <PowerIcon aria-hidden />
+                    {copy.bots.lynx.turnOff}
+                  </DropdownMenuItem>
+                )}
                 {extra && (
                   <WindowMenu claim={{ kind: "bot", id: pin.slice(4) }} />
                 )}
@@ -112,10 +123,33 @@ function PinMenu({
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-44">
         <ContextMenuItem {...entry} />
+        {turnOff && (
+          <ContextMenuItem onSelect={turnOff}>
+            <PowerIcon aria-hidden />
+            {copy.bots.lynx.turnOff}
+          </ContextMenuItem>
+        )}
         {extra}
       </ContextMenuContent>
     </ContextMenu>
   );
+}
+
+async function turnLynxOff() {
+  const { snapshot, save } = useConfigStore.getState();
+  const config = snapshot?.config;
+  if (!config) return;
+  try {
+    await save({
+      ...config,
+      bots: { ...config.bots, lynx: { enabled: false } },
+    });
+    await useBotsStore.getState().load();
+  } catch (error) {
+    toast.error(copy.bots.lynx.turnOffFailed, {
+      description: errorMessage(error),
+    });
+  }
 }
 
 /** The Bots view: picking a bot or a channel puts its chat in the centre. */
@@ -155,10 +189,14 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   const wanted = (query ?? "").trim().toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(wanted);
-  // Bots of one team sit together; a bot with no team comes first.
-  const sorted = bots
+  const shown = bots
     ?.filter((bot) => botFilter === null || botFilter.has(bot.id))
-    .filter((bot) => matches(bot.name))
+    .filter((bot) => matches(bot.name));
+  // Lynx's own bot stands apart, above everything.
+  const lynx = shown?.find((bot) => bot.builtin);
+  // Bots of one team sit together; a bot with no team comes first.
+  const sorted = shown
+    ?.filter((bot) => !bot.builtin)
     .sort(
       (a, b) =>
         (a.team ?? "").localeCompare(b.team ?? "") ||
@@ -170,6 +208,19 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <ScrollArea className="h-full bg-sidebar text-sidebar-foreground">
+      {lynx && (
+        // Its own filled card, so it does not read as one more bot of the list.
+        <div className="m-2 mb-1 rounded-lg bg-muted/40">
+          <BotRow
+            bot={lynx}
+            selected={lynx.id === selectedId}
+            onSelect={() => openBot(lynx.id, onNavigate)}
+            saved={previews?.find((preview) => preview.bot === lynx.id)}
+            previewsLoaded={previews !== null}
+          />
+        </div>
+      )}
+
       <Section
         id="bots"
         title={text.title}
@@ -210,7 +261,7 @@ export function BotsPanel({ onNavigate }: { onNavigate?: () => void }) {
             />
           )}
         </div>
-        {bots !== null && bots.length === 0 && (
+        {bots?.every((bot) => bot.builtin) && (
           <p className="px-3 pb-2 text-meta text-muted-foreground">
             {text.none}
           </p>
@@ -358,6 +409,7 @@ function BotRow({
     <PinMenu
       pin={`bot:${bot.id}`}
       name={bot.name}
+      turnOff={bot.builtin ? () => void turnLynxOff() : undefined}
       extra={
         <WindowMenu claim={{ kind: "bot", id: bot.id }} variant="context" />
       }
@@ -377,6 +429,7 @@ function BotRow({
             <LiveBotAvatar
               name={bot.name}
               seed={bot.id}
+              face={bot.face}
               color={bot.color}
               size="md"
             />

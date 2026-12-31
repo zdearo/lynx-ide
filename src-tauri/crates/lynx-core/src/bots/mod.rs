@@ -25,6 +25,7 @@ pub mod bot_trigger_admission;
 pub mod bot_triggers;
 pub mod claude_launch;
 pub mod claude_models;
+pub mod lynx_bot;
 pub mod mcp_policy;
 pub mod mcp_policy_store;
 pub mod model_catalog;

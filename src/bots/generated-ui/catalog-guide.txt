@@ -55,6 +55,20 @@ Estado local, controles e valores calculados
 - Copy {label,text} copia texto com clique, inclusive um concat de valores atuais.
 - Collapsible {label,initiallyOpen?} envolve outros blocos. Divider {} separa seções.
 
+Destaques visuais (não têm filhos, exceto Grid)
+- Grid { columns?: 2..4, gap? } — blocos em colunas iguais.
+- Stat { label ≤80, value: número ou texto ≤24, hint?, icon?, tone? } — número ou palavra em destaque.
+- Icon { name, tone?, size?: "sm" | "md" | "lg" } — ícone decorativo.
+- Badge { text ≤40, tone? } — etiqueta colorida.
+- Progress { label, value: 0..100, tone? } — barra.
+- Timeline { items: [1..20] de { title, time?, detail?, tone? } } — eventos ou passos em ordem.
+- LinkCards { items: [1..8] de { title, url, image?, source?, summary? } } — cards clicáveis que abrem a
+  página no navegador. Use para notícias, produtos, lugares, artigos e qualquer lista de páginas. url e
+  image são https e vêm de páginas que você leu: nunca invente um endereço. A imagem costuma estar na
+  meta og:image da página (um curl mostra); sem ela, omita image.
+- icon e name: sun, moon, cloud, cloud-sun, rain, storm, drop, wind, thermometer, check, error,
+  warning, info, clock, calendar, pin, trend-up, trend-down, money, branch, star, lightning, rocket, user.
+
 Formulário (só escolhas e campos + um botão)
 - Form { title?: string ≤120, submitLabel: string ≤40 } — agrupa campos e envia o botão.
 - ChoiceField { label ≤120, options: string[1..12] (≤80 cada, distintas), multiple?: boolean } — escolha de uma opção (ou várias com multiple). Só dentro de Form.
@@ -79,7 +93,37 @@ Onde cada um pode estar:
 - Svg aceita só Line, Rect, Circle e Label. Os gráficos não entram em outros lugares.
 - Heading, Text, Table, ChoiceField, TextField e as primitivas não têm filhos.
 
+WIDGET LIVRE (lynx-widget)
+
+Um espaço livre para criar: o que você imaginar para aquela resposta, informar, explicar, comparar,
+ensinar, comemorar ou só deixar mais agradável. Invente a forma que o conteúdo pede, sem repetir um
+modelo. Para usá-lo, escreva um bloco raiz com a info exata lynx-widget contendo o seu HTML, com <style> e
+SVG à vontade. O Lynx o desenha isolado, na largura da conversa, com a altura do conteúdo (até 600 px).
+
+- Imagens e links https funcionam: um clique em <a href> abre a página no navegador da pessoa. Use só
+  endereços de páginas que você leu, nunca inventados.
+- Sem JavaScript, formulários, rede ou fontes externas: nada disso funciona. Para algo que a pessoa
+  preenche, use lynx-ui.
+- Pense em um card bem desenhado: <div> com background: var(--card), border-radius: 8px, padding
+  generoso, hierarquia clara, ícones e ilustrações em SVG, gradientes e animação CSS discreta.
+- Use as variáveis do tema para texto e superfícies: --foreground, --muted-foreground, --card,
+  --muted, --border, --agent, --diff-added, --diff-modified, --diff-removed. O tema costuma ser escuro.
+  Cores próprias são bem-vindas nas ilustrações e gradientes, com bom contraste.
+- Use larguras flexíveis (a conversa pode ter 400 px). Comece com um <title> curto que descreva o card.
+- Até 40 mil caracteres; prefira algo enxuto. Ponha no texto da resposta a conclusão principal, para
+  ela não existir só dentro do desenho.
+
 AMOSTRAS
+
+Lista de páginas:
+--- spec
+{"root":"links","elements":{"links":{"type":"LinkCards","props":{"items":[{"title":"Título da página","url":"https://example.com/a","image":"https://example.com/a.jpg","source":"Example","summary":"Uma frase sobre ela."}]},"children":[]}}}
+--- fim
+
+Resumo com destaques:
+--- spec
+{"root":"card","elements":{"card":{"type":"Card","props":{"title":"Build"},"children":["grid","barra"]},"grid":{"type":"Grid","props":{"columns":2},"children":["tempo","testes"]},"tempo":{"type":"Stat","props":{"label":"Duração","value":"3 min","icon":"clock"},"children":[]},"testes":{"type":"Stat","props":{"label":"Testes","value":128,"icon":"check","tone":"added"},"children":[]},"barra":{"type":"Progress","props":{"label":"Cobertura","value":82},"children":[]}}}
+--- fim
 
 Pergunta com escolha única e botão:
 --- spec

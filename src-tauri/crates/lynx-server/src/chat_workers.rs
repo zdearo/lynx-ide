@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 
+use lynx_browser_protocol::remote::HostTool;
 use lynx_core::agents::activity::AgentStatus;
 use lynx_core::agents::agent_prompt_file;
 use lynx_core::agents::harness::{HarnessId, harness_name};
@@ -21,10 +22,12 @@ use lynx_core::team::team_model::Outcome;
 use lynx_core::team::team_service::TeamService;
 use serde_json::{Value, json};
 
+use crate::browser_tools;
 use crate::protocol::WorkerStarted;
 
 /// The same mark the desktop gives a worker's conversation.
 const PREFIX: &str = "worker-";
+const BROWSER: &str = "browser_";
 /// The longest final answer kept as the report, in characters.
 const MAX_REPORT: usize = 4_000;
 
@@ -329,8 +332,24 @@ impl ToolHandler for Tools {
         let Some(workers) = self.0.upgrade() else {
             return refuse("The chat is closing.");
         };
+        if tool.starts_with(BROWSER) {
+            let origin = workers.sessions.get().and_then(Weak::upgrade);
+            let Some((worktree, agent)) = origin.and_then(|sessions| sessions.origin(session_id))
+            else {
+                return refuse("The chat is starting.");
+            };
+            return browser_tools::call(HostTool {
+                worktree,
+                session: session_id.to_owned(),
+                agent: agent.name().to_owned(),
+                name: tool.to_owned(),
+                arguments,
+            });
+        }
         if !tool.starts_with(tools::PREFIX) {
-            return refuse("Only the lynx_* tools work on a remote machine for now.");
+            return refuse(
+                "Only the lynx_* and browser_* tools work in a chat on a remote machine.",
+            );
         }
         let Some(orchestration) = workers.orchestration.get() else {
             return refuse("The chat is starting.");
@@ -354,11 +373,16 @@ impl SessionTools for HostTools {
     fn context(&self) -> String {
         let base = "You are running inside Lynx, on the person's remote machine.\n";
         match std::env::current_exe() {
-            Ok(executable) if *lock(&self.0.enabled) => format!(
-                "{base}The Lynx worker tools run from your shell: `\"{}\" --cli list` lists them.\n",
+            Ok(executable) => format!(
+                "{base}The Lynx browser{} tools run from your shell: `\"{}\" --cli list` lists them.\n",
+                if *lock(&self.0.enabled) {
+                    " and worker"
+                } else {
+                    ""
+                },
                 executable.display()
             ),
-            _ => base.to_owned(),
+            Err(_) => base.to_owned(),
         }
     }
 

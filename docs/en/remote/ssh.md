@@ -61,9 +61,9 @@ In the [Team](../agents/team.md), a remote worker with no connection shows as **
 To see a development server from the host (for example Vite on port 5173) on your computer:
 
 - On the host's **Previews** tab, enter the **Remote port** (1 to 65535) and use **Forward port**. Start the server on the host first.
-- Or, on a remote worktree, open the project's `⋯` → **Worktrees** → the worktree → **Preview…**: Lynx lists the ports opened by that worktree's processes, and **Open** creates the tunnel.
+- Or, on a remote worktree, open the project's `⋯` → **Worktrees** → the worktree → **Preview…**: Lynx lists the ports opened by that worktree's processes, and **Open** shows the page in a [browser running on the host](../workspace/browser.md), with no tunnel.
 
-The port is forwarded to this computer only (loopback). Each preview offers **Open in Lynx** (opens a worktree browser with the page; see the work area's **Browser** tab and [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** and **Reconnect**. If SSH drops, the preview becomes **Disconnected**, reconnects on its own and the open address does not change. If you see "The preview page didn't load", check that the server is running on the remote port.
+A forwarded port reaches this computer only (loopback). Each preview offers **Open in Lynx** (opens a worktree browser with the page; see the work area's **Browser** tab and [Browser](../workspace/browser.md)), **Open in browser**, **Close tunnel**, **Retry tunnel** and **Reconnect**. If SSH drops, the preview becomes **Disconnected**, reconnects on its own and the open address does not change. If you see "The preview page didn't load", check that the server is running on the remote port.
 
 ## Forget a host
 

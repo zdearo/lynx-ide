@@ -5024,13 +5024,12 @@ export function installMockTauri(scenario: string): void {
             ? [5173]
             : [];
         case "remote_worktree_preview_open": {
-          const preview = mockStartPreview(MOCK_HOST_ID, Number(args.port));
           return mockBrowser.createBackgroundPage(
             {
               kind: "workspace",
               worktreePath: String(args.worktreePath),
             },
-            preview.url,
+            `http://localhost:${args.port}/`,
             `localhost:${args.port}`,
           );
         }
@@ -5203,6 +5202,12 @@ export function installMockTauri(scenario: string): void {
           return engineStatus();
         case "browser_engine_install":
           return await installMockEngine();
+        case "browser_host_engine":
+          return String(args.worktreePath).startsWith("lynx-ssh:")
+            ? { host: "devbox", status: engineStatus() }
+            : null;
+        case "browser_host_engine_install":
+          return { host: "devbox", status: await installMockEngine() };
         case "browser_engine_remove":
           engineInstalled = false;
           return engineStatus();

@@ -6,19 +6,29 @@
 use std::time::{Duration, Instant};
 
 use lynx_browser_protocol::message::PageCommand;
+use lynx_browser_protocol::remote::{ClientMessage, DaemonMessage};
 use serde_json::Value;
 
 #[path = "agent_files/download_folder.rs"]
 mod download_folder;
-#[path = "agent_files/file_name.rs"]
-mod file_name;
-#[path = "agent_files/upload_guard.rs"]
-mod upload_guard;
+#[path = "agent_files/remote_transfer.rs"]
+mod remote_transfer;
+use lynx_browser_protocol::upload_guard;
 
 use super::*;
 use download_folder::{PreparedDownload, WaitInterrupt, WaitOutcome, WaitResult};
 
 const FILE_INPUT_ORIGIN: &str = "function() { if (!(this instanceof HTMLInputElement) || this.type !== 'file') return null; const doc = this.ownerDocument; if (!doc) return null; let url = ''; let origin = ''; try { if (doc.location) { url = doc.location.href || ''; origin = doc.location.origin || ''; } } catch (error) { url = ''; origin = ''; } return { url: url, origin: origin }; }";
+
+/// A checked file, on whichever machine the page is.
+struct Upload {
+    path: String,
+    name: String,
+    relative: String,
+    bytes: u64,
+    digest: String,
+    local: Option<upload_guard::UploadFile>,
+}
 
 impl PageCall {
     /// Runs one of the file transfer tools. The router only sends it `browser_upload` and
@@ -72,10 +82,7 @@ impl PageCall {
                 ));
             }
         };
-        self.service
-            .workspace_root_of(&owner)
-            .map_err(|error| ToolFailure::Failed(error.to_string()))?;
-        let file = upload_guard::resolve(&worktree, &path).map_err(ToolFailure::Failed)?;
+        let file = self.upload_file(&owner, &worktree, &path)?;
         let node = self.node_of(&reference)?;
         self.require_file_input_frame(&reference, node)?;
         if let Ok((x, y)) = self.centre_of(node) {
@@ -84,17 +91,12 @@ impl PageCall {
         }
         self.revalidate_transfer(caller, &owner, true, true)?;
         self.require_file_input_frame(&reference, node)?;
-        file.revalidate().map_err(ToolFailure::Failed)?;
+        self.revalidate_upload(&owner, &worktree, &path, &file)?;
         self.require_file_input_frame(&reference, node)?;
         self.revalidate_transfer(caller, &owner, true, true)?;
-        let Some(path_text) = file.path.to_str() else {
-            return Err(ToolFailure::Failed(
-                "the file path is not valid text".to_owned(),
-            ));
-        };
         self.cdp(
             "DOM.setFileInputFiles",
-            json!({ "files": [path_text], "backendNodeId": node }),
+            json!({ "files": [file.path], "backendNodeId": node }),
         )
         .map_err(|error| {
             ToolFailure::Failed(format!("the page did not accept the file: {error}"))
@@ -103,6 +105,80 @@ impl PageCall {
             "Attached \"{}\" ({}, {} bytes) to {reference}.",
             file.name, file.relative, file.bytes
         )))
+    }
+
+    /// Checks the file where the page is: on this computer, or on its host.
+    fn upload_file(
+        &self,
+        owner: &PageOwner,
+        worktree: &str,
+        path: &str,
+    ) -> Result<Upload, ToolFailure> {
+        if let Some((host, root)) = self.service.host_of(owner)? {
+            let answer = host
+                .request(
+                    |request| ClientMessage::CheckUpload {
+                        request,
+                        worktree: root,
+                        path: path.to_owned(),
+                    },
+                    Duration::ZERO,
+                )
+                .map_err(ToolFailure::Failed)?;
+            let DaemonMessage::Upload { file, .. } = answer else {
+                return Err(ToolFailure::Failed(
+                    "the host answered something else".into(),
+                ));
+            };
+            let file = file.map_err(ToolFailure::Failed)?;
+            return Ok(Upload {
+                path: file.path,
+                name: file.name,
+                relative: file.relative,
+                bytes: file.bytes,
+                digest: file.digest,
+                local: None,
+            });
+        }
+        self.service
+            .workspace_root_of(owner)
+            .map_err(|error| ToolFailure::Failed(error.to_string()))?;
+        let file = upload_guard::resolve(worktree, path).map_err(ToolFailure::Failed)?;
+        let Some(text) = file.path.to_str() else {
+            return Err(ToolFailure::Failed(
+                "the file path is not valid text".to_owned(),
+            ));
+        };
+        Ok(Upload {
+            path: text.to_owned(),
+            name: file.name.clone(),
+            relative: file.relative.clone(),
+            bytes: file.bytes,
+            digest: file.digest(),
+            local: Some(file),
+        })
+    }
+
+    /// The file is still the one that was checked.
+    fn revalidate_upload(
+        &self,
+        owner: &PageOwner,
+        worktree: &str,
+        path: &str,
+        file: &Upload,
+    ) -> Result<(), ToolFailure> {
+        match &file.local {
+            Some(local) => local.revalidate().map_err(ToolFailure::Failed),
+            None => {
+                let again = self.upload_file(owner, worktree, path)?;
+                if again.path != file.path || again.digest != file.digest {
+                    return Err(ToolFailure::Failed(
+                        "the file changed before it could be attached".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+        }
     }
 
     fn download(&self, arguments: &Value, caller: &Caller) -> Result<ToolOutput, ToolFailure> {
@@ -122,9 +198,12 @@ impl PageCall {
             .service
             .owner_of(self.page)
             .ok_or(BrowserError::NotRunning)?;
-        let prepared =
-            download_folder::prepare(self.service.lynx_home(), &owner, &file_name, caller)
-                .map_err(ToolFailure::Failed)?;
+        let remote = self.service.remote_page(self.page);
+        let prepared = match &remote {
+            Some(host) => remote_transfer::prepare(host, &owner, &file_name),
+            None => download_folder::prepare(self.service.lynx_home(), &owner, &file_name, caller),
+        }
+        .map_err(ToolFailure::Failed)?;
         let Some(directory_text) = prepared.directory.to_str() else {
             download_folder::cleanup(&prepared);
             return Err(ToolFailure::Failed(
@@ -171,7 +250,10 @@ impl PageCall {
             return Err(failure);
         }
         let mut last_access_check: Option<Instant> = None;
-        let outcome = download_folder::wait_until(&prepared, || {
+        let mut arrived = remote
+            .as_ref()
+            .map(|host| remote_transfer::watch(host, &prepared));
+        let outcome = download_folder::wait_until(&prepared, arrived.as_mut(), || {
             let check_access =
                 last_access_check.is_none_or(|at| at.elapsed() >= Duration::from_millis(150));
             if check_access {
@@ -185,7 +267,10 @@ impl PageCall {
                 match result {
                     Ok(downloaded) => {
                         if let Err(block) = self.transfer_block(caller, &owner, false, true) {
-                            let _ = std::fs::remove_file(&downloaded.path);
+                            // A host keeps its file in the account's private folder.
+                            if remote.is_none() {
+                                let _ = std::fs::remove_file(&downloaded.path);
+                            }
                             return Err(self.block_failure(block, false));
                         }
                         Ok(ToolOutput::text(format!(
@@ -498,7 +583,7 @@ mod tests {
         let prepared = download_folder::prepare(dir.path(), &owner, "report.csv", &caller).unwrap();
         std::fs::write(&prepared.temp_path, "partial").unwrap();
         let result =
-            download_folder::wait_until(&prepared, || Err(WaitInterrupt::PermissionRevoked));
+            download_folder::wait_until(&prepared, None, || Err(WaitInterrupt::PermissionRevoked));
         assert!(matches!(
             result,
             WaitResult::Interrupted(WaitInterrupt::PermissionRevoked)

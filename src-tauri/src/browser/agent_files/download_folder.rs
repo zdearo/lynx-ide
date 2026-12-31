@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::super::page_owner::PageOwner;
 use super::super::Caller;
-use super::file_name::valid_file_name;
+use lynx_browser_protocol::file_name::valid_file_name;
 
 pub(super) const MAX_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 pub(super) const HOST_TIMEOUT_MS: u64 = 30_000;
@@ -102,14 +102,29 @@ pub(super) fn prepare(
     })
 }
 
+/// A host's answer about a download, once it has one.
+pub(super) type Arrival = Box<dyn FnMut() -> Option<Result<Downloaded, String>>>;
+
+/// Waits for this computer's result file, or for `arrival` when the page is on a host.
 pub(super) fn wait_until(
     prepared: &PreparedDownload,
+    mut arrival: Option<&mut Arrival>,
     mut check: impl FnMut() -> Result<(), WaitInterrupt>,
 ) -> WaitResult {
     let started = Instant::now();
     loop {
         if let Err(reason) = check() {
             return WaitResult::Interrupted(reason);
+        }
+        if let Some(arrival) = arrival.as_mut() {
+            if let Some(result) = arrival() {
+                return WaitResult::Outcome(WaitOutcome::Done(result));
+            }
+            if started.elapsed() >= WAIT_TIMEOUT {
+                return WaitResult::Outcome(WaitOutcome::TimedOut);
+            }
+            std::thread::sleep(POLL);
+            continue;
         }
         match fs::read(&prepared.result_path) {
             Ok(bytes) => {
@@ -170,7 +185,7 @@ fn parse_result(bytes: &[u8], prepared: &PreparedDownload) -> Result<Downloaded,
     })
 }
 
-fn owner_key(owner: &PageOwner) -> String {
+pub(super) fn owner_key(owner: &PageOwner) -> String {
     let mut hash = Sha256::new();
     hash.update(b"lynx-browser-transfer-owner-v1\0");
     match owner {

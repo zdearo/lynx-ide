@@ -279,6 +279,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             emulator::emulator_set_link,
             engine::browser_engine_status,
             engine::browser_engine_install,
+            engine::browser_host_engine,
+            engine::browser_host_engine_install,
             engine::browser_engine_remove,
             workspace::list_repos,
             workspace::add_repo,

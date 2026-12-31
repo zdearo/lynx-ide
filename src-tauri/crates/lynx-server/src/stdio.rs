@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use lynx_browser_protocol::remote::{ClientMessage, DaemonMessage as BrowserMessage};
 use lynx_core::watching::{WorktreeChange, WorktreeWatcher};
 use lynx_pty_daemon::message::{CLIENT_LAGGED, Message as DaemonMessage, Request as DaemonRequest};
 
@@ -256,6 +257,24 @@ pub fn serve(mut input: impl Read, host: Option<&str>, bulk: bool) -> Result<(),
                         }
                     });
                 }
+                (channel, Message::BrowserAttach) if channel != 0 => {
+                    let (sender, receiver) = mpsc::channel();
+                    streams
+                        .lock()
+                        .map_err(|_| ProtocolError::InvalidFrame)?
+                        .insert(channel, sender);
+                    let output = Arc::clone(&output);
+                    writer.event_credit.insert(channel, Arc::default());
+                    workers.spawn(move || {
+                        browser_proxy(receiver, Arc::clone(&output), channel);
+                        if let Ok(mut writer) = output.lock() {
+                            writer.finish_stream(channel);
+                        }
+                    });
+                }
+                (channel, Message::Browser(message)) if channel != 0 => {
+                    stream_command(&streams, channel, StreamCommand::Browser(message))?;
+                }
                 (channel, Message::ChatCommand(command)) if channel != 0 => {
                     stream_command(&streams, channel, StreamCommand::Chat(command))?;
                 }
@@ -335,6 +354,7 @@ enum StreamCommand {
     Close,
     Stop,
     Chat(Box<ChatCommand>),
+    Browser(Box<ClientMessage>),
 }
 
 fn stream_command(
@@ -377,6 +397,63 @@ fn send_event(output: &Mutex<Output>, channel: u32, event: ServerEvent) -> bool 
     }
     writer.fail_stream(channel);
     false
+}
+
+/// Carries one desktop's line to the host's browser process.
+fn browser_proxy(input: mpsc::Receiver<StreamCommand>, output: Arc<Mutex<Output>>, channel: u32) {
+    let failed = |message: String| {
+        send_event(
+            &output,
+            channel,
+            ServerEvent::Browser(Box::new(BrowserMessage::Failed { message })),
+        );
+    };
+    let connected = crate::browser_daemon::connect().and_then(|daemon| {
+        let reader = daemon.try_clone().map_err(|error| error.to_string())?;
+        Ok((daemon, reader))
+    });
+    let (mut daemon, reader) = match connected {
+        Ok(streams) => streams,
+        Err(message) => return failed(message),
+    };
+    let events = {
+        let output = Arc::clone(&output);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            while let Ok(Some(frame)) = protocol::read(&mut reader) {
+                let Message::Event(event) = frame.body else {
+                    break;
+                };
+                if !send_event(&output, channel, event) {
+                    break;
+                }
+            }
+        })
+    };
+    let lost = loop {
+        match input.recv_timeout(Duration::from_millis(200)) {
+            Ok(StreamCommand::Browser(message)) => {
+                let frame = Frame {
+                    channel: 1,
+                    seq: 0,
+                    ack: 0,
+                    body: Message::Browser(message),
+                };
+                if protocol::write(&mut daemon, &frame).is_err() {
+                    break true;
+                }
+            }
+            Ok(StreamCommand::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break false,
+            Ok(_) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) if events.is_finished() => break true,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    if lost && let Ok(mut writer) = output.lock() {
+        writer.fail_stream(channel);
+    }
+    // The browser and its pages stay; only this view of them ends.
+    let _ = daemon.shutdown(Shutdown::Both);
 }
 
 /// Carries one conversation between its channel and the process that runs it.

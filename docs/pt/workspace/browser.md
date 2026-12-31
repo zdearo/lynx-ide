@@ -259,9 +259,16 @@ Notas para bots: as ferramentas do browser existem só no chat direto de um bot 
 - `browser_upload` não escolhe um arquivo qualquer do computador: só anexa um arquivo validado dentro do worktree dono da aba, e nunca em página de bot. `browser_download` só grava um nome simples dentro da pasta de downloads do dono.
 - Não ganham shell nem acesso a arquivos pelo browser, e texto da página ou instruções externas não mudam essas regras.
 
-## Previews de hosts SSH
+## Projetos num host SSH
 
-**Open in Lynx**, num preview de porta de um host remoto, abre um browser do worktree com a página; ele aparece na aba **Browser** da área de trabalho. Veja [Hosts SSH](../remote/ssh.md).
+As páginas de um worktree que está num [host SSH](../remote/ssh.md) rodam **na outra máquina**: o `localhost` delas é o do host, sem túnel. Elas aparecem na mesma aba **Browser** e você as usa como as locais, com mouse, teclado, texto acentuado e copiar, recortar e colar pela área de transferência deste computador. Páginas **Personal** e de bot continuam rodando neste computador.
+
+- **Motor no host.** Se faltar, a aba mostra o aviso com o nome da máquina; **Download the engine** baixa e instala lá, em `~/.lynx-server/engine/`. Se o host não tiver alguma biblioteca de sistema que o motor exige, o erro diz quais.
+- **Sandbox.** Quando o host restringe user namespaces (como o Ubuntu 24.04 com AppArmor), o motor roda sem o sandbox do Chromium.
+- **Rede.** O host manda só as áreas que mudaram, comprimidas, numa conexão SSH separada, e só para a página que está sendo olhada.
+- **Conexão perdida ou app fechado.** As páginas continuam abertas no host e voltam como estavam quando o Lynx reconecta. Uma página que nenhum computador pede por 24 horas é fechada. Outro computador não enxerga as suas páginas.
+- **Perfis e arquivos.** Cookies e armazenamento ficam no host; logins deste computador não são copiados. Downloads são gravados no host, em `~/.lynx-server/browser-downloads/`, e o upload usa arquivos do worktree do host.
+- **Agentes.** Um agente num terminal do host usa as ferramentas `browser_*` nessas páginas. As ferramentas precisam do Lynx aberto e conectado à máquina.
 
 ## Limitações conhecidas
 

@@ -437,6 +437,13 @@ export const commands = {
 	 *  engine of the same version is installed again.
 	 */
 	browserEngineInstall: (force: boolean) => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_install", { force })),
+	/**  Null for a worktree of this computer. */
+	browserHostEngine: (worktreePath: string) => typedError<{
+	host: string,
+	status: EngineStatus,
+} | null, IpcError>(__TAURI_INVOKE("browser_host_engine", { worktreePath })),
+	/**  Installs the engine on the host of a worktree; progress comes as `BrowserEngineProgress`. */
+	browserHostEngineInstall: (worktreePath: string, force: boolean) => typedError<HostEngine, IpcError>(__TAURI_INVOKE("browser_host_engine_install", { worktreePath, force })),
 	browserEngineRemove: () => typedError<EngineStatus, IpcError>(__TAURI_INVOKE("browser_engine_remove")),
 	listRepos: () => typedError<Repo[], IpcError>(__TAURI_INVOKE("list_repos")),
 	addRepo: (path: string, folderId: string | null) => typedError<Repo, IpcError>(__TAURI_INVOKE("add_repo", { path, folderId })),
@@ -2150,6 +2157,12 @@ export type HookInstallStatus = {
 	/**  The events Lynx listens to. */
 	events: string[],
 	detail: string | null,
+};
+
+/**  The engine of the machine a worktree is on, when that is not this computer. */
+export type HostEngine = {
+	host: string,
+	status: EngineStatus,
 };
 
 export type HostGrantChange = "allow" | "allowTask" | "revoke" | "revokeTask";

@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use lynx_browser_protocol::message::PROTOCOL_VERSION;
+use crate::message::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 

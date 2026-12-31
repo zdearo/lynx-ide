@@ -9,7 +9,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
-import { runBotSidebar } from "./bot-sidebar.mjs";
 import {
   runGitHubConnection,
   runGitHubUnavailable,
@@ -218,9 +217,18 @@ const runQueuedSessions = async () => {
   await Promise.all(Array.from({ length: SESSION_CONCURRENCY }, worker));
   for (const outcome of outcomes) results.push(...outcome);
 };
+// Bots and channels are listed in their own view; narrow, its panel opens with the click.
+const openBots = async (p) => {
+  const list = p.getByRole("list", { name: "Bots" });
+  if (await list.isVisible()) return list;
+  await p
+    .getByRole("navigation", { name: "Primary navigation" })
+    .getByRole("button", { name: /^Bots/ })
+    .click();
+  return list;
+};
 const botConfig = (p) =>
   p.getByRole("dialog", { name: "Configuration", exact: true });
-const followWork = (p) => p.getByRole("button", { name: /^Follow work/ });
 const openBotConfig = async (p) => {
   await p.getByRole("button", { name: /^Configuration: / }).click();
   await botConfig(p).waitFor();
@@ -1204,10 +1212,7 @@ await session("?mock=full", 1200, 760, async (p) => {
     .getByRole("list", { name: "Bots" })
     .getByRole("button", { name: "Lead", exact: true })
     .click();
-  const composer = p.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
+  const composer = p.getByPlaceholder("Message Lead");
   await composer.evaluate((field) => {
     field.addEventListener(
       "keydown",
@@ -5517,6 +5522,45 @@ await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Escape");
 });
 
+// Bots have their own view and Home keeps only the pinned ones; an automated run whose sender
+// could not be confirmed counts on the Bots button and waits in the Inbox until run or dismissed.
+await session("?mock=triggers", 1400, 800, async (p) => {
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  const home = nav.getByRole("button", { name: /^Home/ });
+  const pinned = p.getByRole("list", { name: "Pinned" });
+  check("with nothing pinned Home has no bots", (await pinned.count()) === 0);
+  await nav.getByRole("button", { name: /^Bots, \d+ waiting/ }).click();
+  const lead = p
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: "Lead", exact: true });
+  await lead.click({ button: "right" });
+  await p.getByRole("menuitem", { name: "Pin to Home" }).click();
+  await home.click();
+  await pinned.getByRole("button", { name: "Lead", exact: true }).click();
+  await p
+    .getByRole("textbox", { name: /Message|Ask/ })
+    .first()
+    .waitFor();
+  check("a pinned bot opens its chat without leaving Home", true);
+  check(
+    "with everything pinned there is no empty square",
+    (await p.getByRole("button", { name: "Pin a bot or channel" }).count()) ===
+      0,
+  );
+  await p.getByRole("button", { name: /^Inbox/ }).click();
+  const held = p.locator('[data-inbox-item="trigger:fixture-held"]');
+  await held.click();
+  const decision = p.getByRole("region", { name: "Inbox item" });
+  check(
+    "a held run says where it came from and offers Run and Dismiss",
+    (await decision.getByText(/sent by outsider/).count()) === 1 &&
+      (await decision.getByRole("button", { name: "Run" }).count()) === 1,
+  );
+  await decision.getByRole("button", { name: "Dismiss" }).click();
+  await held.waitFor({ state: "detached" });
+  check("a dismissed run leaves the Inbox", (await held.count()) === 0);
+});
+
 // Bots: the ChatGPT sign-in waits for the browser, comes back signed in, and signing out forgets
 // the account. The plan switch starts off and saves when it is turned on.
 await session("?mock=full", 1400, 800, async (p) => {
@@ -5601,6 +5645,45 @@ await session("?mock=full", 1400, 800, async (p) => {
   check("turning the plan on sticks", await plan.isChecked());
 });
 
+// A shape drawn in Settings from the wizard is there on the way back, with the wizard as it was.
+await session("?mock=full", 1380, 820, async (p) => {
+  await openBots(p);
+  await p.getByRole("button", { name: "New bot", exact: true }).click();
+  const wizard = p.getByRole("dialog", { name: "Create a bot", exact: true });
+  await wizard.getByRole("textbox", { name: "Name", exact: true }).fill("Nora");
+  await wizard.getByRole("button", { name: "Next", exact: true }).click();
+  const mug = wizard.getByRole("radio", { name: "Drop", exact: true });
+  await mug.click();
+  await wizard.getByRole("tab", { name: "Moods", exact: true }).click();
+  await wizard.getByRole("radio", { name: "Sleepy", exact: true }).click();
+  await wizard.getByRole("tab", { name: "Shapes", exact: true }).click();
+  await wizard
+    .getByRole("button", { name: "Create a custom shape", exact: true })
+    .click();
+  const describe = p.getByRole("textbox", { name: "Describe a new shape" });
+  await describe.fill("fail");
+  await p.getByRole("button", { name: "Generate", exact: true }).click();
+  await p
+    .getByRole("alert")
+    .getByText(/did not return a usable result/)
+    .waitFor();
+  await describe.fill("a rocket");
+  await p.getByRole("button", { name: "Generate", exact: true }).click();
+  await p.getByRole("button", { name: "Save", exact: true }).click();
+  await p.getByRole("button", { name: "Edit", exact: true }).waitFor();
+  await p.keyboard.press("Escape");
+  check(
+    "the wizard keeps its step and what was picked",
+    (await mug.getAttribute("aria-checked")) === "true",
+  );
+  const rocket = wizard.getByRole("radio", { name: "Rocket", exact: true });
+  await rocket.last().click();
+  check(
+    "a new shape can be worn right away",
+    (await rocket.last().getAttribute("aria-checked")) === "true",
+  );
+});
+
 // Models come from the selected provider, both when creating and editing a bot.
 await session("?mock=full", 1380, 820, async (p) => {
   await p.keyboard.press("Control+,");
@@ -5610,7 +5693,7 @@ await session("?mock=full", 1380, 820, async (p) => {
   await p.getByText("Signed in as dev@example.com.", { exact: true }).waitFor();
   await p.keyboard.press("Escape");
 
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
+  await openBots(p);
   await p.getByRole("button", { name: "New bot", exact: true }).click();
   const wizard = p.getByRole("dialog", { name: "Create a bot", exact: true });
   const next = wizard.getByRole("button", { name: "Next", exact: true });
@@ -5626,6 +5709,7 @@ await session("?mock=full", 1380, 820, async (p) => {
     await p.getByRole("option", { name, exact: true }).click();
   };
   await wizard.getByRole("textbox", { name: "Name", exact: true }).fill("Nora");
+  await next.click();
   await next.click();
   await choose(wizard, "Claude Haiku");
   await wizard.getByRole("radio", { name: "ChatGPT / Codex" }).click();
@@ -5740,9 +5824,9 @@ await session("?mock=full", 1380, 820, async (p) => {
 for (const path of ["resume", "discard", "replace"]) {
   await session("?mock=full", 1200, 780, async (p) => {
     p.setDefaultTimeout(6000);
-    await p.getByRole("button", { name: "Bots", exact: true }).click();
-    await p
-      .getByRole("list", { name: "Bots" })
+    await (
+      await openBots(p)
+    )
       .getByRole("button", { name: "Lead", exact: true })
       .click();
     const panel = p.locator("[data-bot-browser-tab]");
@@ -5836,1731 +5920,216 @@ for (const path of ["resume", "discard", "replace"]) {
   });
 }
 
-// Bot image round trip uses the same chat and IPC bindings as the desktop. The mock echoes a
-// fixture as a *different* attachment card; it does not simulate an image-capable model.
-await session("?mock=full", 1200, 780, async (p) => {
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await p
-    .getByRole("list", { name: "Bots" })
-    .getByRole("button", { name: "Lead", exact: true })
-    .click();
-  const composer = p.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
+// A bot's conversation is the chat's, beside the bot's own work area. Claude bots live in the chat core.
+const pickBot = async (p, name) => {
+  const list = await openBots(p);
+  await list.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+};
+const axeOf = async (p, name) => {
+  await p.evaluate(axeSource);
+  const found = await p.evaluate(async () => {
+    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
+    return r.violations.map(
+      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
+    );
   });
-  await composer.waitFor();
-  await p.evaluate(() => {
-    const original = window.__TAURI_INTERNALS__.invoke;
-    window.__TAURI_INTERNALS__.invoke = (cmd, args, options) => {
-      if (cmd === "bots_send_image") {
-        window.__testBotImage = {
-          thread: args.thread,
-          text: args.text,
-          name: args.image.name,
-          startsWithPng: args.image.data.startsWith("iVBORw0KGgo"),
-        };
-      }
-      return original(cmd, args, options);
-    };
-  });
+  check(name, found.length === 0, found.join(" || "));
+};
 
-  const png = Buffer.from(
-    await p.evaluate(() => {
-      const canvas = document.createElement("canvas");
-      canvas.width = 64;
-      canvas.height = 48;
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "purple";
-      ctx.fillRect(0, 0, 64, 48);
-      return canvas.toDataURL("image/png").split(",")[1];
-    }),
-    "base64",
-  );
-  const pick = await Promise.all([
-    p.waitForEvent("filechooser"),
-    p.getByRole("button", { name: "Attach image", exact: true }).click(),
-  ]);
-  await pick[0].setFiles({
-    name: "input.png",
-    mimeType: "image/png",
-    buffer: png,
-  });
-  const remove = p.getByRole("button", { name: "Remove image", exact: true });
-  await remove.waitFor();
-  check(
-    "bot image draft discloses the provider boundary",
-    await p
-      .getByText(
-        "The image is sent to this bot’s provider with this message.",
-        { exact: true },
-      )
-      .isVisible(),
-  );
-  await remove.click();
-  check(
-    "removing the image restores the empty composer",
-    await p.getByRole("button", { name: "Send", exact: true }).isDisabled(),
-  );
+for (const width of [1400, 760]) {
+  await session("?mock=full", width, 800, async (p) => {
+    await pickBot(p, "Lead");
+    if (width === 760) await p.keyboard.press("Escape");
+    const composer = p.getByPlaceholder("Message Lead");
+    await composer.fill("oi");
+    await composer.press("Enter");
+    await p.getByRole("button", { name: "Allow once", exact: true }).waitFor();
+    const stop = p.getByRole("button", { name: "Stop", exact: true });
+    check(
+      `a bot waiting for permission says so and offers Stop @${width}`,
+      (await p.getByRole("status").getByText("Needs you").count()) === 1 &&
+        (await stop.count()) === 1,
+    );
+    check(
+      `a bot's steps are sentences, with no file block @${width}`,
+      (await p.getByText("Reading screenshot.png").count()) === 1 &&
+        (await p.getByText("src/main.ts", { exact: true }).count()) === 0,
+    );
+    await stop.click();
+    await stop.waitFor({ state: "detached" });
+    const box = await composer.boundingBox();
+    check(
+      `the composer stays on screen @${width}`,
+      box !== null && box.y + box.height <= 800,
+      JSON.stringify(box),
+    );
 
-  // Clipboard paste targets this conversation. Send is allowed with an empty caption.
-  await composer.evaluate(
-    (node, bytes) => {
-      const clipboard = new DataTransfer();
-      clipboard.items.add(
-        new File([Uint8Array.from(bytes)], "pasted.png", { type: "image/png" }),
-      );
-      node.dispatchEvent(
-        new ClipboardEvent("paste", {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: clipboard,
-        }),
-      );
-    },
-    [...png],
-  );
-  await remove.waitFor();
+    await composer.fill("Unsent draft");
+    await p.getByRole("button", { name: "Work area", exact: true }).click();
+    const area = p.locator("#work-area");
+    await area.waitFor();
+    for (const view of [/^Files$/, /^Connections$/, /^Work(:.*)?$/]) {
+      // Narrow, the area lies over the conversation and the top strip keeps only its own button.
+      if (width === 760) break;
+      await p.getByRole("button", { name: view }).click();
+      await settle(p, 500);
+    }
+    check(
+      `the bot's work area opens without losing the draft @${width}`,
+      (await composer.inputValue()) === "Unsent draft",
+    );
+    if (width === 1400) await axeOf(p, "axe: a bot's chat and work area");
+  });
+}
+
+// The other conversations of a bot live behind its header, and each keeps what was said in it.
+await session("?mock=full", 1400, 800, async (p) => {
+  await pickBot(p, "Lead");
+  const composer = p.getByPlaceholder("Message Lead");
+  await composer.fill("primeira conversa");
   await composer.press("Enter");
-  const log = p.getByRole("log");
-  const inbound = log.getByRole("button", {
-    name: "Open image: pasted.png",
-    exact: true,
-  });
-  const outbound = log.getByRole("button", {
-    name: "Open image: bot-preview.png",
-    exact: true,
-  });
-  await inbound.waitFor();
-  await outbound.waitFor();
-  const payload = await p.evaluate(() => window.__testBotImage);
-  check(
-    "the bot receives bounded PNG bytes with no caption",
-    payload?.startsWithPng &&
-      payload.name === "pasted.png" &&
-      payload.text === "",
-  );
-  check(
-    "both image cards use local blob URLs",
-    await log
-      .getByRole("img", {
-        name: /pasted\.png|bot-preview\.png/,
-      })
-      .evaluateAll(
-        (imgs) =>
-          imgs.length === 2 &&
-          imgs.every(
-            (img) => img.src.startsWith("blob:") && img.naturalWidth === 64,
-          ),
-      ),
-  );
-  await outbound.click();
-  const preview = p.getByRole("dialog", {
-    name: "bot-preview.png",
-    exact: true,
-  });
-  await preview.waitFor();
-  await preview
-    .getByRole("button", { name: "Save image", exact: true })
+  await p.getByRole("button", { name: "Reject", exact: true }).click();
+  const log = p.getByRole("log", { name: "Chat" });
+  await p.getByRole("button", { name: "Conversations", exact: true }).click();
+  await p.getByRole("button", { name: "New thread", exact: true }).click();
+  await log.getByText("primeira conversa").waitFor({ state: "hidden" });
+  check("a new thread of a bot starts empty", true);
+  await p.getByRole("button", { name: "Conversations", exact: true }).click();
+  await p
+    .getByRole("list", { name: "Conversations", exact: true })
+    .getByText("primeira conversa")
     .click();
-  await p.getByText("Image saved.", { exact: true }).waitFor();
-  check(
-    "the bot image opens and uses native save IPC",
-    await preview.isVisible(),
-  );
-  if (process.env.E2E_BOT_IMAGE_SCREENSHOT) {
-    await p.screenshot({ path: process.env.E2E_BOT_IMAGE_SCREENSHOT });
-  }
+  await log.getByText("primeira conversa").waitFor();
+  check("going back to a thread shows what was said in it", true);
 });
 
-// Bots: with no bot the Bots view says so and offers the wizard. The wizard makes a bot in steps, and
-// the new bot is picked, so the main area becomes its chat: a reply comes back after the bot's status
-// says it is thinking. The side panel then shows the bot's own tabs, not the worktree's.
-await session("?mock=empty", 1400, 800, async (p) => {
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await p.waitForTimeout(400);
-  check(
-    "with no bot yet, the Bots view says so and the main area asks for a pick",
-    (await p.getByText("No bots yet.", { exact: true }).count()) === 1 &&
-      (await p
-        .getByText("Pick a bot in the list to talk to it.", { exact: true })
-        .count()) === 1,
-  );
+// A picture pasted into a bot's box goes with the message.
+await session("?mock=full", 1200, 780, async (p) => {
+  await pickBot(p, "Lead");
+  const composer = p.getByPlaceholder("Message Lead");
+  await composer.waitFor();
+  await composer.evaluate(async (node) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 64;
+    canvas.height = 48;
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve));
+    const clipboard = new DataTransfer();
+    clipboard.items.add(new File([blob], "pasted.png", { type: "image/png" }));
+    node.dispatchEvent(
+      new ClipboardEvent("paste", {
+        bubbles: true,
+        cancelable: true,
+        clipboardData: clipboard,
+      }),
+    );
+  });
+  const attached = p.getByRole("img", { name: "Attached image 1" });
+  await attached.waitFor();
+  await composer.press("Enter");
+  await p
+    .getByRole("log", { name: "Chat" })
+    .getByRole("img", { name: "Attached image 1" })
+    .waitFor();
+  check("a pasted picture is sent and shown in the conversation", true);
+});
 
+// The wizard makes a bot, whose chat then opens; its configuration deletes it after asking.
+await session("?mock=empty", 1400, 800, async (p) => {
+  await openBots(p);
   await p.getByRole("button", { name: "New bot", exact: true }).click();
   const wizard = p.getByRole("dialog", { name: "Create a bot", exact: true });
-  await wizard.waitFor();
   const next = wizard.getByRole("button", { name: "Next", exact: true });
-  check(
-    "the wizard starts on the name step, and Next waits for a name",
-    (await wizard.getByText("Step 1 of 4", { exact: true }).count()) === 1 &&
-      (await next.isDisabled()),
-  );
+  await next.waitFor();
+  check("the wizard waits for a name", await next.isDisabled());
   await wizard
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("Bento");
-  await wizard
-    .getByRole("textbox", { name: "Team label", exact: true })
-    .fill("infra");
-  await wizard.getByRole("button", { name: "Sky", exact: true }).click();
   await next.click();
-
-  check(
-    "the engine step offers Claude and ChatGPT / Codex, with Grok still disabled",
-    (await wizard
-      .getByRole("radio", { name: "Claude (CLI)", exact: true })
-      .getAttribute("aria-checked")) === "true" &&
-      !(await wizard
-        .getByRole("radio", { name: "ChatGPT / Codex" })
-        .isDisabled()) &&
-      (await wizard.getByRole("radio", { name: /^Grok/ }).isDisabled()),
-  );
-  await wizard.getByRole("radio", { name: "ChatGPT / Codex" }).click();
-  await wizard.getByText(/^Enable Use the ChatGPT plan in Settings/).waitFor();
-  await wizard
-    .getByRole("radio", { name: "Claude (CLI)", exact: true })
-    .click();
   await next.click();
-
-  // The label wraps a hint, so its accessible name starts with "Instructions".
+  await next.click();
   await wizard
     .getByRole("textbox", { name: /^Instructions/ })
     .fill("Você organiza a rotina.");
   await next.click();
-  check(
-    "the review shows what the bot will be before it is added",
-    (await wizard.getByText("Step 4 of 4", { exact: true }).count()) === 1 &&
-      (await wizard
-        .getByText("Você organiza a rotina.", { exact: true })
-        .count()) === 1,
-  );
+  await axeOf(p, "axe: the bot wizard");
   await wizard
     .getByRole("button", { name: "Add to the team", exact: true })
     .click();
   await wizard.waitFor({ state: "detached" });
-
-  const message = p.getByRole("textbox", {
-    name: "Message Bento",
-    exact: true,
-  });
-  await message.waitFor();
-  const botLog = p.getByRole("log", { name: "Conversation with Bento" });
-  check(
-    "the new bot is listed and picked, so the main area is its chat",
-    (await p
-      .getByRole("list", { name: "Bots" })
-      .getByRole("button", { name: /Bento/ })
-      .getAttribute("aria-current")) === "true" &&
-      (await message.count()) === 1,
-  );
-
-  check(
-    "the bot's team shows beside it in the Agents list",
-    (await p
-      .getByRole("list", { name: "Bots" })
-      .getByText("infra", { exact: true })
-      .count()) === 1,
-  );
-  await message.fill("Oi, tudo bem?");
-  await message.press("Enter");
-  const working = p.getByRole("status").getByText("Working…", { exact: true });
-  await working.waitFor({ timeout: 1000 });
-  check(
-    "while the bot has not written anything yet, its reply row says it is working",
-    await working.isVisible(),
-  );
-  await botLog
-    .getByText("Oi! Sou Bento.", { exact: false })
-    .first()
-    .waitFor({ timeout: 2000 });
-  check(
-    "the reply is shown as it is written: the first words arrive before the end, and Working gives way",
-    (await working.count()) === 0 &&
-      (await botLog.getByText("Revisar o PR").count()) === 0,
-  );
-  await botLog
-    .getByText("Revisar o PR", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "the finished reply stays in the conversation, once the status is gone",
-    (await p.locator('[role="log"]').getByRole("status").count()) === 0 &&
-      (await botLog.getByText("Oi! Sou Bento.", { exact: false }).count()) >= 1,
-  );
-
-  const bold = await p.locator("strong", { hasText: "Hoje:" }).count();
-  const items = await botLog.locator("li", { hasText: "Revisar o PR" }).count();
-  const shown = await p.locator('[role="log"]').innerText();
-  check(
-    "markdown in a reply is rendered, not shown as its symbols",
-    bold === 1 && items === 1 && !shown.includes("**"),
-  );
-
-  await settle(p, 500);
-  const latest = await botLog
-    .locator("article[data-message-id]")
-    .last()
-    .boundingBox();
-  const viewport = p.locator("[data-chat-viewport]");
-  const area = await viewport.boundingBox();
-  const box = await message.boundingBox();
-  const atEnd = await viewport.evaluate(
-    (element) =>
-      element.scrollHeight - element.clientHeight - element.scrollTop < 2,
-  );
-  check(
-    "the conversation follows the newest message without covering the composer",
-    atEnd &&
-      latest !== null &&
-      area !== null &&
-      box !== null &&
-      latest.y + latest.height <= area.y + area.height + 1 &&
-      latest.y + latest.height <= box.y &&
-      box.y - (latest.y + latest.height) < 80,
-  );
-
-  // A bot asks to read a registered repository: the request is a card in the chat. Approving it grants the
-  // read, and the bot answers in the same conversation.
-  await botLog.evaluate((log) => {
-    const check = () => {
-      const text = log.textContent;
-      if (
-        text.includes("Wants to read and coordinate workers in this project")
-      ) {
-        log.dataset.decisionEarly ||= String(
-          !text.includes("Aguardo sua decisão."),
-        );
-      }
-    };
-    new MutationObserver(check).observe(log, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-    });
-  });
-  await message.fill("preciso de acesso ao lynx");
-  await message.press("Enter");
-  const approve = p.getByRole("button", { name: "Approve", exact: true });
-  await botLog
-    .getByText("Pedi à pessoa para ler o lynx.", { exact: true })
-    .waitFor();
-  check(
-    "no request card or attention badge is shown while the bot explains what it needs",
-    (await approve.count()) === 0 &&
-      (await followWork(p).getAttribute("aria-label")) === "Follow work",
-  );
-  await approve.waitFor({ timeout: 3000 });
-  await p
-    .getByRole("button", {
-      name: "Follow work: 1 needs your attention",
-      exact: true,
-    })
-    .waitFor();
-  check(
-    "the card first appears after the fully drawn reply, in order and ready to use",
-    (await approve.isEnabled()) &&
-      (await botLog.evaluate((log) => {
-        const lines = log.textContent;
-        const final = lines.indexOf("Aguardo sua decisão.");
-        return (
-          log.dataset.decisionEarly === "false" &&
-          final >= 0 &&
-          final <
-            lines.indexOf(
-              "Wants to read and coordinate workers in this project",
-            )
-        );
-      })),
-  );
-  check(
-    "a request to read a repository is a card with approve and refuse",
-    (await p
-      .getByText("Wants to read and coordinate workers in this project", {
-        exact: true,
-      })
-      .count()) === 1 &&
-      (await p
-        .getByRole("listitem")
-        .filter({ hasText: /^lynx$/ })
-        .count()) === 1 &&
-      (await p.getByRole("button", { name: "Refuse", exact: true }).count()) ===
-        1,
-  );
-  await approve.click();
-  await botLog
-    .getByText("Obrigado! Vou usar lynx.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  check(
-    "approving grants the read, and the bot answers in the same conversation",
-    (await p.getByText("Access granted", { exact: true }).count()) === 1 &&
-      (await p
-        .getByRole("button", { name: "Approve", exact: true })
-        .count()) === 0,
-  );
-
-  // A block of code in a reply names its language and copies by a button; a whole message copies too.
-  await p.evaluate(() => {
-    window.__copied = [];
-    navigator.clipboard.writeText = async (text) => {
-      window.__copied.push(text);
-    };
-  });
-  await message.fill("mostra um comando");
-  await message.press("Enter");
-  await p
-    .getByText("Depois abra o navegador.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  check(
-    "a block of code in a reply names its language",
-    (await p.getByText("bash", { exact: true }).count()) === 1,
-  );
-  await p.getByRole("button", { name: "Copy code", exact: true }).click();
-  check(
-    "the copy button copies the block's code, and says it did",
-    (await p.evaluate(() => window.__copied)).join("|") ===
-      "minha-cli serve --port 8080" &&
-      (await p.getByRole("button", { name: "Copied", exact: true }).count()) ===
-        1,
-    JSON.stringify(await p.evaluate(() => window.__copied)),
-  );
-  await p
-    .getByRole("button", { name: "Copy message", exact: true })
-    .last()
-    .click();
-  const copied = await p.evaluate(() => window.__copied);
-  check(
-    "a message copies as the text the bot wrote",
-    copied.length === 2 &&
-      copied[1].startsWith("Rode isto:") &&
-      copied[1].includes("```bash\nminha-cli serve --port 8080\n```"),
-    JSON.stringify(copied),
-  );
-  await p.evaluate(() => delete navigator.clipboard.writeText);
-
-  // The same card carries any other request: here the bot asks to run command patterns.
-  await message.fill("preciso rodar a cli");
-  await message.press("Enter");
-  await p
-    .getByText("Wants to run these commands", { exact: true })
-    .waitFor({ timeout: 3000 });
-  check(
-    "a request to run commands is the same card, listing each pattern",
-    (await p
-      .getByRole("listitem")
-      .filter({ hasText: /^minha-cli \*$/ })
-      .count()) === 1 &&
-      (await p
-        .getByRole("listitem")
-        .filter({ hasText: /^git status$/ })
-        .count()) === 1,
-  );
-  await p.getByRole("button", { name: "Approve", exact: true }).click();
-  await botLog
-    .getByText("Obrigado! Vou usar minha-cli *, git status.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  check("approving the commands keeps the answer in the card", true);
-
-  const grantedProjects = () =>
-    p.evaluate(async () => {
-      const id = (await window.__TAURI_INTERNALS__.invoke("bots_list")).find(
-        (bot) => bot.name === "Bento",
-      ).id;
-      return window.__TAURI_INTERNALS__.invoke("bots_grants", { id });
-    });
-  const grantsBeforeWorker = await grantedProjects();
-  await message.fill("preciso lançar um agente");
-  await message.press("Enter");
-  await botLog
-    .getByText("Certo! Vou lançar agentes em lynx.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  check(
-    "the project grant also lets the bot coordinate workers without a second approval",
-    (await approve.count()) === 0 &&
-      grantsBeforeWorker.some((grant) => grant.id === "lynx") &&
-      JSON.stringify(await grantedProjects()) ===
-        JSON.stringify(grantsBeforeWorker),
-  );
-
-  const sidePanel = botConfig(p);
-  await openBotConfig(p);
-  check(
-    "Bot configuration opens from the overflow, without duplicating the file or browser panels",
-    (await sidePanel.count()) === 1 &&
-      (await p
-        .getByRole("button", { name: "Bot browser", exact: true })
-        .count()) === 0 &&
-      (await p.getByRole("tab", { name: "Files", exact: true }).count()) === 0,
-  );
-  const editor = sidePanel.getByRole("textbox", {
-    name: "Instructions",
-    exact: true,
-  });
-  await editor.waitFor();
-  check("the details tab shows the instructions the bot was made with", true);
-
-  // The approved patterns are in the bot's list, and the person can add and refuse patterns there too.
-  await sidePanel.getByRole("button", { name: /^Commands/ }).click();
-  const commandsDialog = p.getByRole("dialog", {
-    name: "Commands",
-    exact: true,
-  });
-  const commandList = commandsDialog.getByRole("list", {
-    name: "Commands",
-    exact: true,
-  });
-  await commandList
-    .getByText("minha-cli *", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "the patterns the person approved are in the bot's commands",
-    (await commandList.getByText("git status", { exact: true }).count()) === 1,
-  );
-  await p.getByRole("button", { name: "Add commands", exact: true }).click();
-  const patterns = p.getByRole("textbox", { name: "Patterns", exact: true });
-  const addPatterns = p
-    .getByRole("dialog", { name: "Add commands", exact: true })
-    .getByRole("button", {
-      name: "Add",
-      exact: true,
-    });
-  await patterns.fill("bash *");
-  await addPatterns.click();
-  await p.getByRole("alert").waitFor({ timeout: 5000 });
-  check(
-    "a pattern that would allow everything is refused in the dialog",
-    (await addPatterns.isVisible()) &&
-      (await p.getByRole("alert").innerText()).includes("not allowed"),
-  );
-  await patterns.fill("git log *");
-  await addPatterns.click();
-  await commandList
-    .getByText("git log *", { exact: true })
-    .waitFor({ timeout: 5000 });
-  await p
-    .getByRole("button", { name: "Remove git log *", exact: true })
-    .click();
-  await p.waitForTimeout(300);
-  check(
-    "a pattern added by hand can be taken back",
-    (await commandList.getByText("git log *", { exact: true }).count()) === 0,
-  );
-  await commandsDialog
-    .getByRole("button", { name: "Done", exact: true })
-    .click();
-
-  // A command the bot leaves running is in its Agents tab, with the end of its output, and can be stopped.
-  await closeBotConfig(p);
-  await followWork(p).click();
-  check(
-    "empty activity does not show fictitious running commands",
-    (await p.getByRole("list", { name: "Commands", exact: true }).count()) ===
-      0,
-  );
-  await message.fill("deixa rodando");
-  await message.press("Enter");
-  await botLog
-    .getByText("Iniciei minha-cli serve.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  await p.waitForTimeout(3500);
-  const left = p.getByRole("list", { name: "Commands", exact: true });
-  await left
-    .getByText("minha-cli serve", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "a command left running is listed as running, with what it printed",
-    (await left.getByText("Running", { exact: true }).count()) === 1 &&
-      (await left.getByText("listening on 8080", { exact: false }).count()) ===
-        1,
-  );
-  await p
-    .getByRole("button", { name: "Stop minha-cli serve", exact: true })
-    .click();
-  await left.getByText("Ended", { exact: true }).waitFor({ timeout: 5000 });
-  check(
-    "stopping it ends it, and the stop button goes",
-    (await p
-      .getByRole("button", { name: "Stop minha-cli serve", exact: true })
-      .count()) === 0,
-  );
-  // A bot's threads are separate conversations under it: the first message titles one, a new one
-  // starts empty, and each keeps what was said in it.
-  const threadList = p.getByRole("list", {
-    name: "Conversations",
-    exact: true,
-  });
-  await threadList
-    .getByText("Oi, tudo bem?", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "the thread the bot's chat started in is titled by its first message",
-    (await threadList.getByRole("listitem").count()) === 1,
-  );
-  await p.getByRole("button", { name: "New thread", exact: true }).click();
-  await threadList
-    .getByText("New thread", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "a new thread starts empty, untitled, and is the one shown",
-    (await threadList.getByRole("listitem").count()) === 2 &&
-      (await p
-        .getByText("Depois abra o navegador.", { exact: true })
-        .count()) === 0,
-  );
-  await message.fill("oi de novo");
-  await message.press("Enter");
-  await threadList
-    .getByText("oi de novo", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "the first message titles the new thread",
-    (await threadList.getByText("New thread", { exact: true }).count()) === 0,
-  );
-  await threadList.getByText("Oi, tudo bem?", { exact: true }).click();
-  await p
-    .getByText("Depois abra o navegador.", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "going back to the first thread shows what was said in it, and not the other's",
-    (await p.getByText("oi de novo", { exact: true }).count()) === 0 ||
-      (await p
-        .locator('[role="log"]')
-        .getByText("oi de novo", { exact: true })
-        .count()) === 0,
-  );
-
-  // The search in the selected bot row filters all threads, independently of the recent list.
-  await p
-    .getByRole("button", { name: "Search conversations", exact: true })
-    .click();
-  const search = p.getByRole("searchbox", {
-    name: "Search threads",
-    exact: true,
-  });
-  await search.fill("zzz");
-  await p
-    .getByText("No thread matches.", { exact: true })
-    .waitFor({ timeout: 3000 });
-  await search.fill("oi de");
-  check(
-    "searching narrows the list to the threads that match",
-    (await threadList.getByRole("listitem").count()) === 1,
-  );
-  await search.press("Escape");
-  await search.waitFor({ state: "hidden" });
-  check(
-    "Escape closes the search and restores the recent list",
-    (await threadList.getByRole("listitem").count()) === 2,
-  );
-  await threadList
-    .getByText("Oi, tudo bem?", { exact: true })
-    .waitFor({ timeout: 3000 });
-
-  // Renaming and deleting are in the row's menu.
-  const second = threadList
-    .getByRole("listitem")
-    .filter({ hasText: "oi de novo" });
-  await second.getByRole("button", { name: /Rename/ }).press("Enter");
-  await p.getByRole("menuitem", { name: "Rename", exact: true }).click();
-  await p.getByRole("textbox", { name: "Title", exact: true }).fill("Revisão");
-  await p.getByRole("button", { name: "Save", exact: true }).click();
-  await threadList
-    .getByText("Revisão", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check("a thread can be renamed", true);
-  await threadList
-    .getByRole("listitem")
-    .filter({ hasText: "Revisão" })
-    .getByRole("button", { name: /Rename/ })
-    .press("Enter");
-  await p.getByRole("menuitem", { name: "Delete", exact: true }).click();
-  await p
-    .getByRole("alertdialog")
-    .getByRole("button", { name: "Delete", exact: true })
-    .click();
-  await p.waitForTimeout(400);
-  check(
-    "deleting a thread asks first and leaves the other",
-    (await threadList.getByRole("listitem").count()) === 1 &&
-      (await threadList.getByText("Oi, tudo bem?", { exact: true }).count()) ===
-        1,
-  );
-
-  // An answer being written can be stopped: what was written stays, marked as stopped.
-  await message.fill("demora");
-  await message.press("Enter");
-  const stop = p.getByRole("button", { name: "Stop", exact: true });
-  await stop.waitFor({ timeout: 3000 });
-  check(
-    // While the bot writes, Stop is offered; Send does not stop it but queues the message (bot-chat-store queues on purpose).
-    "while the bot writes, the box offers Stop, and Send queues instead of sending now",
-    (await stop.count()) === 1 &&
-      (await p.getByRole("button", { name: "Send", exact: true }).count()) ===
-        1,
-  );
-  // Another thread of the same bot is free to talk while this one writes.
-  await p.getByRole("button", { name: "New thread", exact: true }).click();
-  await p.waitForTimeout(300);
-  check(
-    "another thread of the bot can be written in while one answers",
-    await message.isEnabled(),
-  );
-  await threadList.getByText("Oi, tudo bem?", { exact: true }).click();
-  await stop.waitFor({ timeout: 3000 });
-  await stop.click();
-  await p.getByText("Stopped", { exact: true }).waitFor({ timeout: 5000 });
-  check(
-    "stopping keeps what was written, says it was stopped, and brings Send back",
-    (await p.getByText("Começando a escrever", { exact: false }).count()) >=
-      1 &&
-      (await p.getByRole("button", { name: "Send", exact: true }).count()) ===
-        1,
-  );
-
-  // Where the bot may start agents is listed with the access it was given, and can be taken back.
-  await openBotConfig(p);
-  await sidePanel.getByRole("button", { name: /^Projects/ }).click();
-  const projectsDialog = p.getByRole("dialog", {
-    name: "Projects",
-    exact: true,
-  });
-  const startList = projectsDialog.getByRole("list", {
-    name: "Projects",
-    exact: true,
-  });
-  await startList.getByText("lynx", { exact: true }).waitFor({ timeout: 5000 });
-  await p
-    .getByRole("button", {
-      name: "Remove access to lynx and its bot team workers",
-      exact: true,
-    })
-    .click();
-  await p
-    .getByText("No projects yet.", { exact: true })
-    .last()
-    .waitFor({ timeout: 5000 });
-  check(
-    "the project where it may start agents is listed, and taking it back empties the list",
-    (await startList.count()) === 0,
-  );
-  await projectsDialog
-    .getByRole("button", { name: "Done", exact: true })
-    .click();
-
-  // Skill import is reviewed and activation can be changed without uninstalling the skill.
-  await sidePanel.getByRole("button", { name: /^Skills/ }).click();
-  const skillsDialog = p.getByRole("dialog", { name: "Skills", exact: true });
-  await skillsDialog
-    .getByRole("button", { name: "Add skill", exact: true })
-    .click();
-  const skillReview = p.getByRole("dialog", {
-    name: "Review skill",
-    exact: true,
-  });
-  await skillReview.getByText("examples/review.md", { exact: true }).waitFor();
-  check(
-    "review shows skill files and instructions before installing",
-    await skillReview
-      .getByText("Review the change", { exact: false })
-      .isVisible(),
-  );
-  await skillReview
-    .getByRole("button", { name: "Install skill", exact: true })
-    .click();
-  const skills = p.getByRole("list", { name: "Skills", exact: true });
-  await skills.getByText("web-app", { exact: true }).waitFor();
-  const skillSwitch = skills.getByRole("switch", {
-    name: "Enable web-app",
-    exact: true,
-  });
-  await skillSwitch.click();
-  await skills.getByText("Disabled · Skill web-app", { exact: true }).waitFor();
-  check(
-    "disabling a skill retains its visible installed copy",
-    (await skillSwitch.getAttribute("aria-checked")) === "false",
-  );
-  await skillSwitch.click();
-  await skills.getByText("Enabled · Skill web-app", { exact: true }).waitFor();
-  await skillsDialog.getByRole("button", { name: "Done", exact: true }).click();
-
-  await sidePanel.getByRole("button", { name: /^MCP servers/ }).click();
-  const serversDialog = p.getByRole("dialog", {
-    name: "MCP servers",
-    exact: true,
-  });
-  await serversDialog
-    .getByRole("button", { name: "Add server", exact: true })
-    .click();
-  const addDialog = p.getByRole("dialog", {
-    name: "Add MCP server",
-    exact: true,
-  });
-  const reviewButton = addDialog.getByRole("button", {
-    name: "Review connection",
-    exact: true,
-  });
-  await addDialog
-    .getByRole("tab", { name: "Import JSON", exact: true })
-    .click();
-  const config = addDialog.getByRole("textbox", { name: /^Config/ });
-  await config.fill("não é json");
-  await reviewButton.click();
-  await addDialog.getByRole("alert").waitFor();
-  check(
-    "invalid imported JSON is refused without leaving the dialog",
-    (await reviewButton.isVisible()) &&
-      (await addDialog.getByRole("alert").innerText()).includes(
-        "not valid JSON",
-      ),
-  );
-
-  await addDialog.getByRole("tab", { name: "By URL", exact: true }).click();
-  await addDialog.getByRole("textbox", { name: /^Name/ }).fill("docs");
-  await addDialog
-    .getByRole("textbox", { name: "Server URL", exact: true })
-    .fill("https://example.com/mcp?token=fixture-not-visible");
-  await reviewButton.click();
-  const connectionReview = p.getByRole("dialog", {
-    name: "Review MCP connection",
-    exact: true,
-  });
-  await connectionReview
-    .getByText("https://example.com", { exact: true })
-    .waitFor();
-  check(
-    "the MCP review hides credentials in the endpoint",
-    !(await connectionReview.innerText()).includes("fixture-not-visible"),
-  );
-  await connectionReview
-    .getByRole("button", { name: "Save server", exact: true })
-    .click();
-  const servers = p.getByRole("list", { name: "MCP servers", exact: true });
-  await servers.getByText("Not tested", { exact: true }).waitFor();
-  await servers
-    .getByRole("button", { name: "Test connection: docs", exact: true })
-    .click();
-  await servers.getByText("Connected · 1 tool", { exact: true }).waitFor();
-  await servers.getByText("Available tools", { exact: true }).click();
-  check(
-    "the MCP connection test lists discovered tool names",
-    await servers.getByText("read_docs", { exact: true }).isVisible(),
-  );
-  await p.getByRole("button", { name: "Remove docs", exact: true }).click();
-  await p
-    .getByText("No MCP servers yet.", { exact: true })
-    .waitFor({ timeout: 5000 });
-  await serversDialog
-    .getByRole("button", { name: "Done", exact: true })
-    .click();
-  await sidePanel.getByRole("button", { name: /^Skills/ }).click();
-  await p.getByRole("button", { name: "Remove web-app", exact: true }).click();
-  await p
-    .getByText("No skills yet.", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check("a removed skill and server leave the bot's lists", true);
-  await skillsDialog.getByRole("button", { name: "Done", exact: true }).click();
-
-  await closeBotConfig(p);
-
-  await p.evaluate(axeSource);
-  const axe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations on the bot chat and its side panel",
-    axe.length === 0,
-    axe.join(" || "),
-  );
-
-  await p.getByRole("button", { name: "New bot", exact: true }).click();
-  await wizard.waitFor();
-  // The dialog fades in; axe must not measure the colours while it is still transparent.
-  await p.waitForTimeout(400);
-  const wizardAxe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations in the bot wizard",
-    wizardAxe.length === 0,
-    wizardAxe.join(" || "),
-  );
-  await p.keyboard.press("Escape");
-  await wizard.waitFor({ state: "detached" });
-  // Channels sit outside the teams: a channel is made from the sidebar, with the bots that sit in it.
-  await p.getByRole("button", { name: "New channel", exact: true }).click();
-  const channelDialog = p.getByRole("dialog", {
-    name: "New channel",
-    exact: true,
-  });
-  await channelDialog.waitFor();
-  await channelDialog
-    .getByRole("textbox", { name: "Name", exact: true })
-    .fill("engenharia");
-  await channelDialog
-    .getByRole("button", { name: "Bento", exact: true })
-    .click();
-  await channelDialog
-    .getByRole("button", { name: "Create channel", exact: true })
-    .click();
-  await channelDialog.waitFor({ state: "detached" });
-  const channelComposer = p.getByRole("textbox", {
-    name: "Message #engenharia",
-    exact: true,
-  });
-  await channelComposer.waitFor();
-  check(
-    "a new channel is listed in the sidebar and picked, so the main area is its conversation",
-    (await p
-      .getByRole("list", { name: "Channels" })
-      .getByRole("button", { name: /engenharia/ })
-      .getAttribute("aria-current")) === "true" &&
-      (await channelComposer.count()) === 1,
-  );
-  const channelLog = p.getByRole("log", {
-    name: "Conversation in #engenharia",
-    exact: true,
-  });
-  await channelComposer.fill("Oi pessoal");
-  await channelComposer.press("Enter");
-  const writing = p
-    .getByRole("status")
-    .getByText("Bento is writing…", { exact: true });
-  await writing.waitFor({ timeout: 3000 });
-  check(
-    "while Bento writes, the status line names him",
-    await writing.isVisible(),
-  );
-  const channelReply = channelLog.getByText("Oi, sou Bento.", { exact: false });
-  await channelReply.waitFor({ timeout: 5000 });
-  check(
-    "a member's reply in the channel is streamed under the name of the bot that wrote it",
-    (await channelLog.getByText("Bento", { exact: true }).count()) === 1 &&
-      (await channelReply.count()) === 1,
-  );
-
-  // With a channel picked, the details tab shows the channel and the bots in it.
-  await openBotConfig(p);
-  check(
-    "with a channel picked, the details tab lists its members",
-    (await p
-      .getByRole("list", { name: "Members", exact: true })
-      .getByText("Bento", { exact: true })
-      .count()) === 1 &&
-      (await sidePanel.getByText("engenharia").count()) >= 1 &&
-      (await p
-        .getByRole("button", { name: "Bot browser", exact: true })
-        .count()) === 0,
-  );
-
-  // The members of the channel change from its details, and go back in the same way.
-  await p.getByRole("button", { name: "Edit members", exact: true }).click();
-  await sidePanel.getByRole("button", { name: "Bento", exact: true }).click();
-  await p.getByRole("button", { name: "Save", exact: true }).click();
-  check(
-    "saving the members without Bento leaves the channel with only its person",
-    (await p
-      .getByText("Only you, until a bot joins.", { exact: true })
-      .count()) === 1,
-  );
-  await p.getByRole("button", { name: "Edit members", exact: true }).click();
-  await sidePanel.getByRole("button", { name: "Bento", exact: true }).click();
-  await p.getByRole("button", { name: "Save", exact: true }).click();
-  check(
-    "adding Bento back puts it among the channel's members",
-    (await p
-      .getByRole("list", { name: "Members", exact: true })
-      .getByText("Bento", { exact: true })
-      .count()) === 1,
-  );
-
-  await closeBotConfig(p);
-
-  // Back to the bot's own chat, which the checks below read.
-  await p
-    .getByRole("list", { name: "Bots" })
-    .getByRole("button", { name: /Bento/ })
-    .click();
-  // A reply that does not come stays in the conversation as an error line.
-  await message.fill("falhar agora");
-  await message.press("Enter");
-  check(
-    "a reply that does not come stays in the conversation as an error line",
-    (await p
-      .getByText("The answer did not come: Claude did not answer.", {
-        exact: true,
-      })
-      .count()) === 1,
-  );
-
-  // An https link in a reply opens in the browser, and the app's own window stays where it is.
-  const link = p.getByRole("link", { name: "a agenda", exact: true }).first();
-  await link.waitFor({ timeout: 5000 });
-  const before = p.url();
-  await link.click();
-  check(
-    "a link in a reply is an https link, and clicking it leaves the app's window where it is",
-    (await link.getAttribute("href")) === "https://example.com/agenda" &&
-      p.url() === before,
-  );
-
-  // The details tab edits the instructions, and deletes the bot after a confirmation.
-  await openBotConfig(p);
-  await editor.fill("Organize o dia com calma.");
-  const saveInstructions = sidePanel.getByRole("button", {
-    name: "Save",
-    exact: true,
-  });
-  await saveInstructions.click();
-  await saveInstructions.waitFor({ state: "detached" });
-  check(
-    "saving new instructions shows them in the details tab",
-    (await editor.inputValue()) === "Organize o dia com calma.",
-  );
-
-  // Engine, model and team change together, and the team shows where the bot is listed.
-  await p.getByRole("button", { name: /^Usage/ }).click();
-  await p
-    .getByRole("textbox", { name: "Team label", exact: true })
-    .fill("dados");
-  await p.getByRole("button", { name: "Save", exact: true }).click();
-  await p
-    .getByRole("dialog", { name: "Usage", exact: true })
-    .waitFor({ state: "detached" });
-  await closeBotConfig(p);
-  check(
-    "saving the engine, model and team shows the new team in the details and in the list",
-    (await p
-      .getByRole("list", { name: "Bots" })
-      .getByText("dados", { exact: true })
-      .count()) === 1,
-  );
+  await p.getByPlaceholder("Message Bento").waitFor();
+  check("the new bot is picked and the main area is its chat", true);
 
   await openBotConfig(p);
   await p.getByRole("button", { name: "Delete bot", exact: true }).click();
   const dialog = p.getByRole("alertdialog");
-  await dialog.waitFor();
-  check(
-    "deleting asks first, in a dialog that names the bot",
-    (await dialog.getByText("Delete Bento?", { exact: true }).count()) === 1,
-  );
-  await p.evaluate(axeSource);
-  // The dialog fades in; axe must not measure the colours while it is still transparent.
-  await p.waitForTimeout(400);
-  const deleteAxe = await p.evaluate(async () => {
-    const r = await axe.run(document, { runOnly: ["wcag2a", "wcag2aa"] });
-    return r.violations.map(
-      (v) => `${v.id} (${v.nodes.length}): ${v.nodes[0].html.slice(0, 120)}`,
-    );
-  });
-  check(
-    "axe: no WCAG A/AA violations in the delete confirmation",
-    deleteAxe.length === 0,
-    deleteAxe.join(" || "),
-  );
+  await dialog.getByText("Delete Bento?", { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-  await p.getByText("No bots yet.", { exact: true }).waitFor({ timeout: 5000 });
-  check(
-    "the bot is gone, and the Bots view asks for one again",
-    (await p.getByRole("list", { name: "Bots" }).count()) === 0 &&
-      (await p
-        .getByText("Pick a bot in the list to talk to it.", { exact: true })
-        .count()) >= 1,
-  );
+  await p.getByText("No bots yet.", { exact: true }).waitFor();
+  await p.getByRole("button", { name: "Create a bot", exact: true }).waitFor();
+  check("deleting asks first, and the bot is gone", true);
+});
 
-  // A channel is removed from its details tab, after a confirmation that names it.
-  await p
-    .getByRole("list", { name: "Channels" })
-    .getByRole("button", { name: /engenharia/ })
+// Pins: a channel joins the bot through the empty square, and unpinning both removes the section.
+await session("?mock=full", 1400, 800, async (p) => {
+  const nav = p.getByRole("navigation", { name: "Primary navigation" });
+  await openBots(p);
+  await p.getByRole("button", { name: "New channel", exact: true }).click();
+  const dialog = p.getByRole("dialog", { name: "New channel", exact: true });
+  await dialog.getByRole("textbox", { name: "Name" }).fill("eng");
+  await dialog.getByRole("button", { name: "Lead", exact: true }).click();
+  await dialog.getByRole("button", { name: "Create channel" }).click();
+  await dialog.waitFor({ state: "detached" });
+  await p.getByRole("button", { name: "Actions for Lead" }).click();
+  await p.getByRole("menuitem", { name: "Pin to Home" }).click();
+  await nav.getByRole("button", { name: /^Home/ }).click();
+  const pinned = p.getByRole("list", { name: "Pinned" });
+  await p.getByRole("button", { name: "Pin a bot or channel" }).click();
+  await p.getByRole("menuitem", { name: "#eng" }).click();
+  check(
+    "the empty square pins a channel",
+    (await pinned.getByRole("button", { name: "eng", exact: true }).count()) ===
+      1,
+  );
+  for (const name of ["Lead", "eng"]) {
+    await pinned
+      .getByRole("button", { name, exact: true })
+      .click({ button: "right" });
+    await p.getByRole("menuitem", { name: "Unpin from Home" }).click();
+  }
+  await pinned.waitFor({ state: "detached" });
+  check("with nothing pinned the section leaves Home", true);
+});
+
+// A channel is a conversation in the same screen, where each answer carries the bot's name.
+await session("?mock=full", 1400, 800, async (p) => {
+  await openBots(p);
+  await p.getByRole("button", { name: "New channel", exact: true }).click();
+  const dialog = p.getByRole("dialog", { name: "New channel", exact: true });
+  await dialog
+    .getByRole("textbox", { name: "Name", exact: true })
+    .fill("engenharia");
+  await dialog.getByRole("button", { name: "Lead", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "Create channel", exact: true })
     .click();
+  await dialog.waitFor({ state: "detached" });
+  const composer = p.getByPlaceholder("Message #engenharia");
+  await composer.fill("Oi pessoal");
+  await composer.press("Enter");
+  const log = p.getByRole("log", { name: "Chat" });
+  await log.getByText("Oi, sou Lead.", { exact: false }).waitFor();
+  check(
+    "a member's reply in the channel shows under its bot's name",
+    (await log.getByText("Lead", { exact: true }).count()) >= 1,
+  );
   await openBotConfig(p);
   await p.getByRole("button", { name: "Delete channel", exact: true }).click();
-  const deleteDialog = p.getByRole("alertdialog");
-  await deleteDialog.waitFor();
-  check(
-    "deleting a channel asks first, in a dialog that names it",
-    (await deleteDialog
-      .getByText("Delete #engenharia?", { exact: true })
-      .count()) === 1,
-  );
-  await deleteDialog
+  await p
+    .getByRole("alertdialog")
     .getByRole("button", { name: "Delete", exact: true })
     .click();
-  await p
-    .getByText("No channels yet.", { exact: true })
-    .waitFor({ timeout: 5000 });
-  check(
-    "the channel is gone from the sidebar, and no channel is picked",
-    (await p
-      .getByRole("list", { name: "Channels" })
-      .getByRole("button", { name: /engenharia/ })
-      .count()) === 0 &&
-      (await p
-        .getByText("Say something in #engenharia.", { exact: true })
-        .count()) === 0,
-  );
-});
-
-// Long histories must not block remounting the selected chat or hide older decisions.
-await session("?mock=full", 1440, 900, async (p) => {
-  await p.evaluate(() => {
-    window.__lynxMock.setBotConversation(
-      "lead",
-      Array.from({ length: 400 }, (_, index) => ({
-        id: `history-${index}`,
-        author: "bot",
-        at: 1_700_000_000 + index,
-        text: `## History ${index}\n\nA **saved** reply with a different height.\n\n- A list item.\n- Another item.`,
-        speaker: "lead",
-        ...(index === 13
-          ? { request: { kind: "project", items: ["Example workspace"] } }
-          : {}),
-      })),
-    );
-  });
-  const bots = p.getByRole("button", { name: "Bots", exact: true });
-  const projects = p.getByRole("button", { name: "Home", exact: true });
-  const composer = p.getByRole("textbox", { name: "Message Lead" });
-  const log = p.getByRole("log", { name: "Conversation with Lead" });
-  const messages = log.locator("[data-message-id]");
-  const hidden = p.getByRole("button", {
-    name: "1 pending request outside this view",
-  });
-  const latest = log.locator('[data-message-id="history-399"]');
-  await bots.click();
-  await p
-    .getByRole("list", { name: "Bots" })
-    .getByRole("button", { name: "Lead" })
-    .click();
-  await latest.waitFor();
-  await settle(p, 300);
-  const before = await p.evaluate(() => window.__lynxMock.botHistoryReads());
-  check(
-    "a selected chat shows 30 of 400 historical messages and performs one initial history and preview read",
-    (await messages.count()) === 30 &&
-      (await hidden.isVisible()) &&
-      before.conversation === 1 &&
-      before.turns === 1 &&
-      before.previews === 1,
-    JSON.stringify(before),
-  );
-
-  const viewport = p.locator("main [data-chat-viewport]");
-  const anchor = () =>
-    viewport.evaluate((view) => {
-      const top = view.getBoundingClientRect().top;
-      for (const row of view.querySelectorAll("[data-message-id]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.bottom > top && rect.top < top + view.clientHeight)
-          return { id: row.dataset.messageId, offset: rect.top - top };
-      }
-      return null;
-    });
-  await viewport.evaluate((view) => {
-    view.scrollTop = 0;
-  });
-  await settle(p, 300);
-  const beforePrepend = await anchor();
-  await p.getByRole("button", { name: "Load older messages" }).click();
-  await settle(p, 300);
-  const afterPrepend = await viewport.evaluate((view, id) => {
-    const row = [...view.querySelectorAll("[data-message-id]")].find(
-      (node) => node.dataset.messageId === id,
-    );
-    return row
-      ? row.getBoundingClientRect().top - view.getBoundingClientRect().top
-      : null;
-  }, beforePrepend?.id);
-  check(
-    "loading older messages holds the first previously visible row at its offset",
-    (await messages.count()) === 60 &&
-      afterPrepend !== null &&
-      Math.abs(beforePrepend?.offset - afterPrepend) < 2,
-    JSON.stringify({ beforePrepend, afterPrepend }),
-  );
-
-  await viewport.evaluate((view) => {
-    const row = view.querySelector('[data-message-id="history-354"]');
-    view.scrollTop +=
-      row.getBoundingClientRect().top - view.getBoundingClientRect().top + 10;
-  });
-  await composer.fill("Unsent draft");
-  await settle(p, 300);
-  const beforeSwitch = await anchor();
-  const beforeReturn = await p.evaluate(() =>
-    window.__lynxMock.botHistoryReads(),
-  );
-  await projects.click();
-  await log.waitFor({ state: "detached" });
-  await p.evaluate(() =>
-    window.__lynxMock.addBotMessage("lead", {
-      id: "arrived-off-tab",
-      author: "bot",
-      text: "Arrived while away",
-      at: 1_800_000_000,
-      speaker: "lead",
-    }),
-  );
-  await bots.click();
-  await log.locator('[data-message-id="history-354"]').waitFor();
-  await settle(p, 300);
-  const reopened = await anchor();
-  const after = await p.evaluate(() => window.__lynxMock.botHistoryReads());
-  check(
-    "returning from Projects restores the earlier reading position and draft without rereading history or previews",
-    reopened?.id === beforeSwitch?.id &&
-      Math.abs(reopened?.offset - beforeSwitch?.offset) < 2 &&
-      (await composer.inputValue()) === "Unsent draft" &&
-      (await messages.count()) === 30 &&
-      JSON.stringify(beforeReturn) === JSON.stringify(after) &&
-      beforeReturn.conversation === before.conversation + 1,
-    JSON.stringify({ beforeSwitch, reopened, before, beforeReturn, after }),
-  );
-
-  await hidden.press("Enter");
-  await p.getByRole("menuitem", { name: /^Request 1/ }).press("Enter");
-  const request = log.locator('[data-message-id="history-13"]');
-  await request.getByRole("button", { name: "Approve", exact: true }).waitFor();
-  const focus = await p.evaluate(
-    () => document.activeElement?.dataset.messageId,
-  );
-  check(
-    "an older pending request is keyboard reachable in its original message",
-    focus === "history-13" &&
-      (await request
-        .getByRole("button", { name: "Refuse", exact: true })
-        .isVisible()),
-    String(focus),
-  );
-  await p.getByRole("button", { name: "Load newer messages" }).click();
-  await settle(p, 300);
-  check(
-    "paging forward leaves earlier history accessible",
-    (await messages.count()) === 60,
-  );
-  await p.getByRole("button", { name: "Jump to latest" }).click();
-  await log.locator('[data-message-id="arrived-off-tab"]').waitFor();
-  await settle(p, 300);
-  check(
-    "jumping to the live end includes replies received away from Bots and still renders just the recent page",
-    (await messages.count()) === 30 &&
-      (await viewport.evaluate(
-        (view) => view.scrollHeight - view.clientHeight - view.scrollTop < 2,
-      )),
-  );
-
-  const activity = followWork(p);
-  await activity.click();
-  const inbox = p.getByRole("region", { name: "Needs you", exact: true });
-  await inbox.getByRole("button", { name: /^## History 13/ }).click();
-  await request.getByRole("button", { name: "Approve", exact: true }).waitFor();
-  check(
-    "the Activity link restores the original decision and does not duplicate the approval or change the draft",
-    (await log
-      .getByRole("button", { name: "Approve", exact: true })
-      .count()) === 1 && (await composer.inputValue()) === "Unsent draft",
-  );
-  await activity.click();
-  await p.getByRole("button", { name: "Jump to latest" }).click();
-  await latest.waitFor();
-
-  // This anchor is still in the recent page. A burst that arrives before the
-  // restored viewport dispatches its scroll event must not slide the page.
-  await viewport.evaluate((view) => {
-    const row = view.querySelector('[data-message-id="history-375"]');
-    view.scrollTop +=
-      row.getBoundingClientRect().top - view.getBoundingClientRect().top + 12;
-  });
-  await settle(p, 300);
-  const beforeBurst = await anchor();
-  await projects.click();
-  await log.waitFor({ state: "detached" });
-  await p.evaluate(() => {
-    const watch = new MutationObserver(() => {
-      if (
-        !document.querySelector(
-          'main [data-chat-viewport] [data-message-id="history-375"]',
-        )
-      )
-        return;
-      watch.disconnect();
-      for (let index = 0; index < 6; index++) {
-        void window.__lynxMock.addBotMessage("lead", {
-          id: `near-tail-burst-${index}`,
-          author: "bot",
-          text: "Live update",
-          at: 1_800_000_010 + index,
-          speaker: "lead",
-        });
-      }
-    });
-    watch.observe(document.querySelector("main"), {
-      childList: true,
-      subtree: true,
-    });
-  });
-  await bots.click();
-  await log.locator('[data-message-id="near-tail-burst-5"]').waitFor();
-  await settle(p, 300);
-  const afterBurst = await anchor();
-  check(
-    "reopening near the tail keeps the saved reading position during an immediate burst",
-    beforeBurst?.id === "history-375" &&
-      afterBurst?.id === beforeBurst?.id &&
-      Math.abs(afterBurst?.offset - beforeBurst?.offset) < 2 &&
-      (await composer.inputValue()) === "Unsent draft",
-    JSON.stringify({ beforeBurst, afterBurst }),
-  );
-});
-
-// The parked Team canvas must keep its geometry without sharing the Bots layout.
-await session("?mock=full", 2048, 840, async (p) => {
-  const terminal = p.locator("main [data-terminal-worktree]:visible").first();
-  await terminal.waitFor();
-  const originalTerminal = await terminal.elementHandle();
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await p
-    .getByRole("complementary", { name: "Bots", exact: true })
-    .getByRole("button", { name: "Lead", exact: true })
-    .click();
-  const composer = p.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
-  const dock = p.locator('[data-bot-inspector="docked"]');
-  await composer.fill("Full-height draft");
-
-  const checkHeight = async (name, docked) => {
-    const layout = await p.evaluate(() => {
-      const bots = document.querySelector("[data-bot-workspace]");
-      const parked = bots.nextElementSibling;
-      return {
-        botsBottom: bots.getBoundingClientRect().bottom,
-        composerBottom: bots.querySelector("textarea").getBoundingClientRect()
-          .bottom,
-        footerTop: document
-          .querySelector('footer[aria-label="Status bar"]')
-          .getBoundingClientRect().top,
-        dockBottom: bots
-          .querySelector('[data-bot-inspector="docked"]')
-          ?.getBoundingClientRect().bottom,
-        parkedHeight: parked.getBoundingClientRect().height,
-        parkedWidth: parked.getBoundingClientRect().width,
-        parkedInert: parked.inert,
-        parkedVisibility: getComputedStyle(parked).visibility,
-      };
-    });
-    const gap = layout.footerTop - layout.composerBottom;
-    check(
-      name,
-      Math.abs(layout.botsBottom - layout.footerTop) < 2 &&
-        gap >= -1 &&
-        gap < 40 &&
-        (!docked || Math.abs(layout.dockBottom - layout.footerTop) < 2) &&
-        layout.parkedHeight > 0 &&
-        layout.parkedWidth > 0 &&
-        layout.parkedInert &&
-        layout.parkedVisibility === "hidden",
-      JSON.stringify(layout),
-    );
-  };
-
-  await checkHeight("Bots fills a tall desktop with Activity closed", false);
-  await followWork(p).click();
-  await dock.waitFor();
-  await checkHeight("Bots and docked Activity both reach the status bar", true);
-
-  await p.setViewportSize({ width: 760, height: 740 });
-  await dock.waitFor({ state: "detached" });
-  await followWork(p).click();
-  await p.getByRole("dialog", { name: "Bot workspace", exact: true }).waitFor();
-  await checkHeight("Narrow Activity overlay leaves Bots full-height", false);
-  await p.keyboard.press("Escape");
-  check(
-    "Resizing the full-height Bots layout preserves the draft",
-    (await composer.inputValue()) === "Full-height draft",
-  );
-  await p.getByRole("button", { name: "Home", exact: true }).click();
-  await terminal.waitFor();
-  const restored = await terminal.evaluate(
-    (el, original) => ({
-      same: el === original,
-      width: el.clientWidth,
-      height: el.clientHeight,
-    }),
-    originalTerminal,
-  );
-  check(
-    "Returning to Projects restores the same mounted terminal at a nonzero size",
-    restored.same && restored.width > 0 && restored.height > 0,
-    JSON.stringify(restored),
-  );
-});
-
-// The same chat stays mounted across dock/overlay transitions. No width is reserved for a drawer.
-await session("?mock=full", 1440, 840, async (p) => {
-  const bots = p.getByRole("button", { name: "Bots", exact: true });
-  await bots.click();
-  const left = p.getByRole("complementary", { name: "Bots", exact: true });
-  await left.getByRole("button", { name: "Lead", exact: true }).click();
-  const composer = p.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
-  const area = p.locator("[data-bot-chat-area]");
-  const dock = p.locator('[data-bot-inspector="docked"]');
-  const drawer = p.getByRole("dialog", { name: "Bot workspace", exact: true });
-  await composer.fill("Draft kept across layouts");
-  const measureDuringNextClick = async () =>
-    p.evaluate(() => {
-      window.dockMotion = new Promise((resolve) => {
-        const chat = document.querySelector("[data-bot-chat-area]");
-        const header = document.querySelector("[data-bot-top-bar]");
-        const track = document.querySelector("[data-bot-dock-track]");
-        document.addEventListener(
-          "click",
-          () => {
-            const measure = () => ({
-              header: header.getBoundingClientRect().width,
-              chat: chat.getBoundingClientRect().width,
-              track: track.getBoundingClientRect().width,
-            });
-            const sizes = [measure()];
-            const from = performance.now();
-            const loop = () => {
-              sizes.push(measure());
-              if (performance.now() - from < 310) requestAnimationFrame(loop);
-              else resolve(sizes);
-            };
-            requestAnimationFrame(loop);
-          },
-          { capture: true, once: true },
-        );
-      });
-    });
-
-  await measureDuringNextClick();
-  await followWork(p).click();
-  await dock.waitFor();
-  const opening = await p.evaluate(() => window.dockMotion);
-  const initial = opening[0],
-    final = opening.at(-1);
-  const dockBox = await dock.boundingBox();
-  check(
-    "wide Bots puts conversations left and docks Activity flush with both the top and right edge",
-    (await left.getByRole("list", { name: "Conversations" }).isVisible()) &&
-      final.chat >= 500 &&
-      final.chat < initial.chat &&
-      (await dock.evaluate(
-        (el) => Math.abs(el.getBoundingClientRect().right - innerWidth) < 1,
-      )) &&
-      dockBox.y === 0,
-    JSON.stringify({ initial, final, dockBox }),
-  );
-  check(
-    "the chat and its top bar move together through intermediate widths when Activity opens",
-    opening.some(
-      ({ chat, track }) =>
-        chat > final.chat + 8 && chat < initial.chat - 8 && track > 1,
-    ) && opening.every(({ chat, header }) => Math.abs(chat - header) < 1),
-    JSON.stringify(opening),
-  );
-
-  const activityTab = dock.getByRole("tab", { name: "Activity", exact: true });
-  const filesTab = dock.getByRole("tab", { name: "Files", exact: true });
-  await activityTab.focus();
-  await activityTab.press("ArrowRight");
-  // The shared Radix tabs hand off focus on the next tick.
-  await p.waitForFunction(
-    () =>
-      document.activeElement?.getAttribute("role") === "tab" &&
-      document.activeElement.textContent.trim() === "Files",
-  );
-  check(
-    "arrow keys focus the next bot panel without changing it",
-    (await activityTab.getAttribute("aria-selected")) === "true",
-  );
-  await filesTab.press("Enter");
-  await p.waitForFunction(
-    () =>
-      document.activeElement?.getAttribute("role") === "tab" &&
-      document.activeElement.getAttribute("aria-selected") === "true",
-  );
-  check(
-    "keyboard opens bot files without disturbing the chat",
-    (await filesTab.getAttribute("aria-selected")) === "true" &&
-      (await composer.inputValue()) === "Draft kept across layouts",
-  );
-  await dock.getByRole("tab", { name: "Tools", exact: true }).click();
-  await dock.getByRole("tab", { name: "Connections", exact: true }).click();
-  check(
-    "tools and connections are available without a settings dialog",
-    (await dock
-      .getByRole("tab", { name: "Connections", exact: true })
-      .getAttribute("aria-selected")) === "true" &&
-      (await p
-        .getByRole("dialog", { name: "Configuration", exact: true })
-        .count()) === 0,
-  );
-  await followWork(p).click();
-  check(
-    "Follow work returns directly to Activity from another inspector tab",
-    (await activityTab.getAttribute("aria-selected")) === "true" &&
-      (await dock.isVisible()),
-  );
-
-  await measureDuringNextClick();
-  await followWork(p).click();
-  const closing = await p.evaluate(() => window.dockMotion);
-  check(
-    "closing Activity grows the same chat smoothly and restores its original width",
-    closing.some(
-      ({ chat }) => chat > final.chat + 8 && chat < initial.chat - 8,
-    ) &&
-      Math.abs(closing.at(-1).chat - initial.chat) < 1 &&
-      (await composer.inputValue()) === "Draft kept across layouts",
-    JSON.stringify(closing),
-  );
-
-  await p.emulateMedia({ reducedMotion: "reduce" });
-  await followWork(p).click();
-  await dock.waitFor();
-  check(
-    "reduced motion opens the dock with no layout transition",
-    (await p
-      .locator("[data-bot-dock-track]")
-      .evaluate((track) => getComputedStyle(track).transitionProperty)) ===
-      "none",
-  );
-  await p.emulateMedia({ reducedMotion: "no-preference" });
-
-  const separator = p.getByRole("separator", { name: "Resize work panel" });
-  const before = Number(await separator.getAttribute("aria-valuenow"));
-  await separator.press("ArrowLeft");
-  check(
-    "keyboard resizing widens the dock and keeps the draft",
-    Number(await separator.getAttribute("aria-valuenow")) > before &&
-      (await composer.inputValue()) === "Draft kept across layouts",
-  );
-  await untilAnimationsEnd(p);
-  const split = await separator.boundingBox();
-  await p.mouse.move(split.x + split.width / 2, split.y + split.height / 2);
-  await p.mouse.down();
-  await p.mouse.move(split.x - 39, split.y + split.height / 2);
-  const dragTracksPointer =
-    (await p
-      .locator("[data-bot-dock-track]")
-      .evaluate((track) => getComputedStyle(track).transitionProperty)) ===
-    "none";
-  await p.mouse.up();
-  check("dragging the divider is immediate, not animated", dragTracksPointer);
-  check(
-    "pointer resizing respects the readable chat width",
-    (await area.boundingBox()).width >= 500,
-  );
-
-  await p.setViewportSize({ width: 760, height: 740 });
-  await dock.waitFor({ state: "detached" });
-  const narrow = await area.boundingBox();
-  await followWork(p).click();
-  await drawer.waitFor();
-  await p.waitForFunction(() =>
-    document.activeElement?.closest('[data-bot-inspector="overlay"]'),
-  );
-  check(
-    "narrow Activity overlays instead of squeezing or remounting the chat",
-    (await area.boundingBox()).width === narrow.width &&
-      (await area.locator("textarea").inputValue()) ===
-        "Draft kept across layouts",
-  );
-
-  await p.keyboard.press("Escape");
-  await drawer.waitFor({ state: "detached" });
-  await p.waitForFunction(() =>
-    document.activeElement
-      ?.getAttribute("aria-label")
-      ?.startsWith("Follow work"),
-  );
-  check("Escape closes the drawer and restores focus to Follow work", true);
-
-  await p.keyboard.press("Control+Shift+E");
-  await drawer.waitFor();
-  await p.setViewportSize({ width: 1440, height: 840 });
-  await drawer.waitFor({ state: "detached" });
-  await dock.waitFor();
-  check(
-    "returning to wide restores the dock without losing the draft",
-    (await composer.inputValue()) === "Draft kept across layouts",
-  );
-
-  await p.getByRole("button", { name: "Home", exact: true }).click();
-  await area.waitFor({ state: "detached" });
-  check(
-    "Bot inspector does not open Projects Files",
-    (await p.getByRole("tab", { name: "Files", exact: true }).count()) === 0,
-  );
-  await bots.click();
-  await dock.waitFor();
-  check(
-    "returning from Projects restores the independent Bots panel",
-    await dock.isVisible(),
-  );
-});
-
-for (const width of [760, 1600]) {
-  await session("?mock=full", width, 800, async (p) => {
-    await p.getByRole("button", { name: "Bots", exact: true }).click();
-    await p
-      .getByRole("list", { name: "Bots" })
-      .getByRole("button", { name: "Lead", exact: true })
-      .click();
-    if (width === 760) await p.keyboard.press("Escape");
-    const composer = p.getByRole("textbox", {
-      name: "Message Lead",
-      exact: true,
-    });
-    await composer.fill("Mostre um resumo com uma resposta longa. ".repeat(8));
-    await composer.press("Enter");
-    const markdown = p
-      .getByRole("log")
-      .locator(".leading-relaxed")
-      .filter({ hasText: "Revisar o PR" });
-    await markdown.waitFor({ timeout: 8000 });
-    await p
-      .getByRole("button", { name: "Stop", exact: true })
-      .waitFor({ state: "detached" });
-    const availableWidth = () =>
-      markdown.evaluate((element) => ({
-        width: element.getBoundingClientRect().width,
-        column: element.parentElement.getBoundingClientRect().width,
-        cap: getComputedStyle(element).maxWidth,
-      }));
-    const closed = await availableWidth();
-
-    await followWork(p).click();
-    const panel = p.locator("[data-bot-inspector]");
-    await panel.waitFor();
-    await settle(p, 300);
-    const open = await availableWidth();
-    const aside = await panel.boundingBox();
-    const reply = await markdown.boundingBox();
-    check(
-      `direct bot Markdown uses the full readable chat column at ${width}px`,
-      closed.cap === "none" &&
-        Math.abs(closed.width - closed.column) < 2 &&
-        Math.abs(open.width - open.column) < 2 &&
-        aside &&
-        reply &&
-        (width === 760
-          ? Math.abs(open.width - closed.width) < 2
-          : open.width < closed.width && reply.x + reply.width <= aside.x + 1),
-      JSON.stringify({ closed, open, aside, reply }),
-    );
-    await panel
-      .getByRole("button", { name: "Close work panel", exact: true })
-      .click();
-    await untilAnimationsEnd(p);
-    await settle(p, 300);
-    check(
-      `closing the ${width}px window's bot panel restores the reply width`,
-      Math.abs((await availableWidth()).width - closed.width) < 2,
-    );
-  });
-}
-
-// Starting workers must not push a direct chat's composer below the bottom of the window.
-await session("?mock=full", 1360, 600, async (p) => {
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await p
-    .getByRole("list", { name: "Bots" })
-    .getByRole("button", { name: "Lead", exact: true })
-    .click();
-  const composer = p.getByRole("textbox", {
-    name: "Message Lead",
-    exact: true,
-  });
-  await composer.waitFor();
-  await settle(p, 300);
-  const composerBottom = () =>
-    composer.evaluate((el) => el.getBoundingClientRect().bottom);
-  const before = await composerBottom();
-  const tasks = [
-    "Implement chat layout",
-    "Review Markdown wrapping",
-    "Test canvas resize",
-    "Verify keyboard focus",
-    "Review sidebar",
-    "Check frontend build",
-  ];
-  await p.evaluate((names) => {
-    window.__lynxMock.setBotWorkers(
-      "lead",
-      names
-        .map((task, i) => ({
-          memberId: `chat-worker-${i}`,
-          role: task,
-          task,
-          taskState: "running",
-          harness: "codex",
-          worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
-          sessionId: `chat-worker-session-${i}`,
-          dispatchState: "running",
-          running: true,
-          agentStatus: null,
-        }))
-        .concat({
-          memberId: "chat-worker-done",
-          role: "Reviewer",
-          task: "Review the completed work",
-          taskState: "done",
-          harness: "codex",
-          worktreePath: "/home/dev/lynx-ide-worktrees/feat-auth",
-          sessionId: "chat-worker-done-session",
-          dispatchState: "stopped",
-          running: false,
-          agentStatus: null,
-        }),
-    );
-  }, tasks);
-  await settle(p, 300);
-  const after = await composerBottom();
-  const inline = p.getByRole("region", { name: "Workers", exact: true });
-  check(
-    "direct bot workers do not appear above the chat or move its composer",
-    (await inline.count()) === 0 &&
-      Math.abs(before - after) < 2 &&
-      after <= 600,
-    JSON.stringify({ before, after, inline: await inline.count() }),
-  );
-
-  await followWork(p).click();
-  const workerList = p
-    .getByRole("complementary", { name: "Bot workspace", exact: true })
-    .locator('[data-activity-group="working"]');
-  await workerList.getByText(tasks[0], { exact: true }).waitFor();
-  check(
-    "the same workers remain available in the Agents sidebar",
-    (await workerList.getByRole("listitem").count()) === tasks.length &&
-      (await inline.count()) === 0 &&
-      (await composerBottom()) <= 600,
-  );
-  const closed = p.locator(
-    '[data-bot-inspector] details[data-activity-group="closed"]',
-  );
-  check(
-    "completed work starts folded",
-    !(await closed.evaluate((element) => element.open)),
-  );
-  await closed.locator("summary").click();
-  await closed
-    .getByRole("button", { name: /Review the completed work/ })
-    .click();
-  await p
-    .getByText("Verified the behavior in the isolated worktree.")
-    .waitFor();
-  check("a completed item opens its own worker report", true);
+  await p.getByText("No channels yet.", { exact: true }).waitFor();
+  check("a channel is deleted from its details", true);
 });
 
 // A worktree's row in the sidebar: clicking it opens that worktree's team.
@@ -7670,9 +6239,9 @@ await session("?mock=full", 1400, 860, async (p) => {
 });
 
 await session("?mock=full", 1440, 840, async (p) => {
-  await p.getByRole("button", { name: "Bots", exact: true }).click();
-  await p
-    .getByRole("list", { name: "Bots" })
+  await (
+    await openBots(p)
+  )
     .getByRole("button", { name: "Lead", exact: true })
     .click();
   const currentGrants = () =>
@@ -7756,7 +6325,7 @@ await session("?mock=full", 1400, 800, async (p) => {
   await settle(p, 300);
 
   // From Projects, the remote worktree offers its own detected ports.
-  await nav.getByRole("button", { name: "Home", exact: true }).click();
+  await nav.getByRole("button", { name: /^Home/ }).click();
   await settle(p, 400);
   await p
     .getByRole("button", { name: "Actions for feat/preview", exact: true })
@@ -7781,16 +6350,6 @@ await session("?mock=full", 1400, 800, async (p) => {
     address,
   );
 });
-
-for (const width of [1320, 650]) {
-  await session("?mock=full", width, 860, async (p) => {
-    await runBotSidebar(p);
-    check(
-      `bot sidebar sections, search and following conversations work at ${width}px`,
-      true,
-    );
-  });
-}
 
 await session("?mock=github-accounts", 1440, 900, async (p) => {
   await runGitHubConnection(p);

@@ -1,18 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  CaretRightIcon,
-  GlobeSimpleIcon,
-  TerminalWindowIcon,
-} from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { CaretRightIcon } from "@phosphor-icons/react";
 import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
 import { commands, type BotMcpServer } from "@/bindings";
 import { BotConfigRow } from "@/bots/BotConfigRow";
-import { McpRulesSection } from "@/bots/mcp-approval/McpRulesSection";
 import { McpServerDialog } from "@/bots/McpServerDialog";
 import { botToolsIpc, type McpProbe } from "@/bots/tools/bot-tools-ipc";
-import { ToolShelf, ToolShelfRow } from "@/bots/tools/ToolShelf";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,22 +21,11 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
-export function BotMcpSection({
-  botId,
-  inline = false,
-}: {
-  botId: string;
-  inline?: boolean;
-}) {
-  // A different bot never inherits connection results from this one.
-  return <Connections key={botId} botId={botId} inline={inline} />;
+export function BotMcpSection({ botId }: { botId: string }) {
+  return <Connections key={botId} botId={botId} />;
 }
 
-function serverTools(probe: McpProbe | undefined) {
-  return probe?.status === "connected" ? probe.tools : undefined;
-}
-
-function Connections({ botId, inline }: { botId: string; inline: boolean }) {
+function Connections({ botId }: { botId: string }) {
   const [servers, setServers] = useState<BotMcpServer[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(false);
@@ -51,9 +34,6 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
     {},
   );
   const [pending, setPending] = useState<string | null>(null);
-  const [selected, setSelected] = useState<BotMcpServer | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-  const detailTrigger = useRef<HTMLButtonElement>(null);
   const text = copy.bots.mcp;
 
   useEffect(() => {
@@ -83,8 +63,6 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
     setPending(name);
     try {
       changed(await unwrap(commands.botsMcpRemove(botId, name)));
-      setSelected(null);
-      setConfirmRemove(false);
     } catch (error) {
       toast.error(text.removeFailed, { description: errorMessage(error) });
     } finally {
@@ -170,11 +148,7 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
     loadError || servers === null || servers.length === 0 ? (
       <p
         role={loadError ? "alert" : "status"}
-        className={
-          inline
-            ? "rounded-md bg-muted/40 px-3 py-2 text-nested text-muted-foreground"
-            : "text-ui text-muted-foreground"
-        }
+        className="text-ui text-muted-foreground"
       >
         {loadError
           ? text.loadFailed
@@ -182,37 +156,6 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
             ? text.loading
             : text.none}
       </p>
-    ) : inline ? (
-      <ul
-        aria-label={text.title}
-        className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md bg-muted/40"
-      >
-        {servers.map((server) => (
-          <ToolShelfRow
-            key={server.name}
-            icon={
-              server.kind === "command" ? (
-                <TerminalWindowIcon />
-              ) : (
-                <GlobeSimpleIcon />
-              )
-            }
-            label={server.name}
-            info={
-              results[server.name]?.status === "connected"
-                ? text.tested
-                : results[server.name]?.status === "failed"
-                  ? text.needsAttention
-                  : text.transportLabel[server.kind]
-            }
-            onOpen={(button) => {
-              detailTrigger.current = button;
-              setConfirmRemove(false);
-              setSelected(server);
-            }}
-          />
-        ))}
-      </ul>
     ) : (
       <ul aria-label={text.title} className="grid min-w-0 gap-1.5">
         {servers.map((server) => (
@@ -243,111 +186,28 @@ function Connections({ botId, inline }: { botId: string; inline: boolean }) {
 
   return (
     <>
-      {inline ? (
-        <ToolShelf
-          title={text.title}
-          add={text.add}
-          count={servers?.length}
-          disabled={pending !== null}
-          onAdd={() => setAdding(true)}
-        >
+      <BotConfigRow
+        label={text.title}
+        summary={
+          servers === null ? text.loading : text.configured(servers.length)
+        }
+        onClick={() => setOpen(true)}
+      />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{text.title}</DialogTitle>
+            <DialogDescription>{text.hint}</DialogDescription>
+          </DialogHeader>
           {list}
-        </ToolShelf>
-      ) : (
-        <>
-          <BotConfigRow
-            label={text.title}
-            summary={
-              servers === null ? text.loading : text.configured(servers.length)
-            }
-            onClick={() => setOpen(true)}
-          />
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-              <DialogHeader>
-                <DialogTitle>{text.title}</DialogTitle>
-                <DialogDescription>{text.hint}</DialogDescription>
-              </DialogHeader>
-              {list}
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setOpen(false)}>
-                  {text.close}
-                </Button>
-                {addButton}
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </>
-      )}
-      {selected && (
-        <Dialog open onOpenChange={(value) => !value && setSelected(null)}>
-          <DialogContent
-            className="max-h-[90dvh] overflow-y-auto sm:max-w-md"
-            onCloseAutoFocus={(event) => {
-              if (detailTrigger.current?.isConnected) {
-                event.preventDefault();
-                detailTrigger.current.focus();
-              }
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>{selected.name}</DialogTitle>
-              <DialogDescription>
-                {selected.kind === "command"
-                  ? text.detailCommandHint
-                  : text.detailHint}
-              </DialogDescription>
-            </DialogHeader>
-            <p className="break-all rounded-md bg-muted/40 p-2.5 font-mono text-meta text-muted-foreground">
-              {selected.target}
-            </p>
-            {testActions(selected)}
-            <McpRulesSection
-              key={`${botId}:${selected.name}`}
-              botId={botId}
-              server={selected.name}
-              discoveredTools={serverTools(results[selected.name])}
-            />
-            <DialogFooter>
-              {confirmRemove ? (
-                <>
-                  <p
-                    role="status"
-                    className="flex-1 text-meta text-muted-foreground"
-                  >
-                    {text.removeHint(selected.name)}
-                  </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={pending !== null}
-                    onClick={() => setConfirmRemove(false)}
-                  >
-                    {text.dialog.cancel}
-                  </Button>
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={pending !== null}
-                    onClick={() => void remove(selected.name)}
-                  >
-                    {text.remove}
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={pending !== null}
-                  onClick={() => setConfirmRemove(true)}
-                >
-                  {text.remove}
-                </Button>
-              )}
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              {text.close}
+            </Button>
+            {addButton}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {adding && (
         <McpServerDialog
           botId={botId}

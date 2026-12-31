@@ -1,8 +1,9 @@
 import { lazy, Suspense, useState } from "react";
 import { GearIcon, QuestionIcon } from "@phosphor-icons/react";
 
+import { botOnScreen, useHomeBotsStore } from "@/bots/home-bots-store";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
-import { waiting } from "@/inbox/inbox-items";
+import { waiting, waitingOnBots } from "@/inbox/inbox-items";
 import { useInboxItems } from "@/inbox/use-inbox-items";
 import { cn } from "@/lib/utils";
 import { NAVIGATION_VIEWS } from "@/navigation/navigation-views";
@@ -23,7 +24,10 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
   const [helpOpen, setHelpOpen] = useState(false);
   const activeView = useNavigationStore((state) => state.activeView);
   const selectView = useNavigationStore((state) => state.selectView);
-  const count = waiting(useInboxItems()).length;
+  const botShown = useHomeBotsStore((state) => state.open);
+  const items = useInboxItems();
+  const count = waiting(items).length;
+  const botCount = waitingOnBots(items).length;
   const setDrawerOpen = useNavigationStore((state) => state.setDrawerOpen);
   const openSettings = useNavigationStore((state) => state.openSettings);
 
@@ -41,7 +45,8 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
           const pressed =
             (view.id === activeView || holds) && (fullScreen || panelVisible);
           // The inbox lives in Home, so its count is shown there.
-          const badge = view.id === "projects" ? count : 0;
+          const badge =
+            view.id === "projects" ? count : view.id === "bots" ? botCount : 0;
           return (
             <li
               key={view.id}
@@ -101,7 +106,11 @@ export function ActivityBar({ wide, panelVisible }: ActivityBarProps) {
       </TooltipIconButton>
       {helpOpen && (
         <Suspense fallback={null}>
-          <HelpCenter onOpenChange={setHelpOpen} view={activeView} />
+          <HelpCenter
+            onOpenChange={setHelpOpen}
+            view={activeView}
+            bot={botOnScreen(activeView, botShown)}
+          />
         </Suspense>
       )}
       <TooltipIconButton

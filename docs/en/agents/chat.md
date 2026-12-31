@@ -18,11 +18,16 @@ Pick the agent next to the message box: [OpenCode](https://opencode.ai), [Claude
 The sidebar shows each project with its **sessions**: conversations and terminals, with the branch beside those outside the original worktree. Several can work at once.
 
 - **New session**, at the top of Home, opens one in the current worktree. Below the box you change the project and worktree, or create one, before sending.
-- **Search sessions** looks through every session by title, project or branch.
+- **Search sessions** is the history of every workspace: opened without typing, it lists sessions by date (Today, Yesterday, This week, Older), narrowed by the project filter and the **Archived** tab. Typing searches by title, project or branch, archived ones included.
+- On the new session screen, below the box, are the chosen project's four latest sessions, to carry on with one.
+- The sidebar shows only active sessions: those running or waiting for you, those you have not seen, the one on screen and those you opened since the app started. Reopening the app does not bring the opened ones back to the list. Open terminals are always listed. A project with nothing active shows only its name.
 - Click the project's **+** to start a new session. Clicking its name folds it; the project of the session on screen stays open.
 - The project's **⋯** has **Worktrees**, a submenu to create, remove and start sessions in each.
 - Conversations are saved: after the app is closed they come back and the agent carries on. What it was doing when the app closed is interrupted.
-- A conversation's **×** deletes it, after you confirm.
+- A conversation's **×** only takes it out of the sidebar: nothing is stopped, archived or deleted. It is not there while the conversation works or waits for you.
+- **Archive**, in the row's **⋯** or right-click menu, stops the agent and puts the conversation away: it leaves the sidebar and the Inbox, and its workers are not deleted. Open or restore it from **Search sessions**; a message in it, such as a worker's report, also brings it back.
+- To delete a conversation for good, use **Delete…** in its row's **⋯** or right-click menu, and confirm.
+- A worker a bot started leaves the sidebar once it is done; it still opens from its card in the conversation that asked for it.
 
 The list's filter icon groups sessions by **project**, **status** or **nothing**, sorts them **Manual** (drag, or Alt+↑/↓) or **Recent**, and shows **only active** ones.
 

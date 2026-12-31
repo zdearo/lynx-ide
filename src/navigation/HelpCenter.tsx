@@ -31,21 +31,24 @@ const start: Record<NavigationViewId, string> = {
   inbox: "agents/overview",
   projects: "getting-started/first-project",
   browsers: "workspace/browser",
-  bots: "bots/connectors",
+  bots: "bots/overview",
   remote: "remote/ssh",
 };
 export default function HelpCenter({
   onOpenChange,
   view,
+  bot = false,
 }: {
   onOpenChange: (open: boolean) => void;
   view: NavigationViewId;
+  /** A bot's chat is on screen, so help starts at the bots. */
+  bot?: boolean;
 }) {
   const [lang, setLang] = useState(
     navigator.language.startsWith("pt") ? "pt" : "en",
   );
   const [query, setQuery] = useState("");
-  const [slug, setSlug] = useState(start[view]);
+  const [slug, setSlug] = useState(bot ? "bots/overview" : start[view]);
   const page = pages.find((p) => p.key === lang + "/" + slug);
   const pt = lang === "pt";
   function navigate(href: string) {

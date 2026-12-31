@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
-import { BookOpenTextIcon } from "@phosphor-icons/react";
 import { PlusIcon, XIcon } from "@/components/icons/line-icons";
 import { toast } from "sonner";
 
@@ -12,7 +11,6 @@ import {
   type ManagedSkill,
   type SkillPreview,
 } from "@/bots/tools/bot-tools-ipc";
-import { ToolShelf, ToolShelfRow } from "@/bots/tools/ToolShelf";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,17 +26,11 @@ import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
-export function BotSkillsSection({
-  botId,
-  inline = false,
-}: {
-  botId: string;
-  inline?: boolean;
-}) {
-  return <Skills key={botId} botId={botId} inline={inline} />;
+export function BotSkillsSection({ botId }: { botId: string }) {
+  return <Skills key={botId} botId={botId} />;
 }
 
-function Skills({ botId, inline }: { botId: string; inline: boolean }) {
+function Skills({ botId }: { botId: string }) {
   const [skills, setSkills] = useState<ManagedSkill[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [open, setOpen] = useState(false);
@@ -48,7 +40,6 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
     source?: string;
   } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const detailTrigger = useRef<HTMLButtonElement>(null);
   const text = copy.bots.skills;
 
   useEffect(() => {
@@ -162,30 +153,6 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
     <p className="rounded-md bg-muted/40 px-3 py-2 text-nested text-muted-foreground">
       {text.none}
     </p>
-  ) : inline ? (
-    <ul
-      aria-label={text.title}
-      className="grid min-w-0 divide-y divide-sidebar-border overflow-hidden rounded-md bg-muted/40"
-    >
-      {skills.map((skill) => (
-        <ToolShelfRow
-          key={skill.name}
-          icon={<BookOpenTextIcon />}
-          label={skill.name}
-          info={skill.enabled ? text.enabled : text.disabled}
-          onOpen={() => void inspect(skill.name)}
-          action={
-            <Switch
-              size="sm"
-              checked={skill.enabled}
-              disabled={pending}
-              aria-label={text.activeLabel(skill.name)}
-              onCheckedChange={(enabled) => void toggle(skill.name, enabled)}
-            />
-          }
-        />
-      ))}
-    </ul>
   ) : (
     <ul aria-label={text.title} className="grid min-w-0 gap-1.5">
       {skills.map((skill) => (
@@ -227,58 +194,36 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
 
   return (
     <>
-      {inline ? (
-        <ToolShelf
-          title={text.title}
-          add={text.add}
-          count={skills?.length}
-          disabled={pending}
-          onAdd={() => void choose()}
-        >
+      <BotConfigRow
+        label={text.title}
+        summary={
+          skills === null
+            ? text.loading
+            : text.assigned(skills.filter((skill) => skill.enabled).length)
+        }
+        onClick={() => setOpen(true)}
+      />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{text.title}</DialogTitle>
+            <DialogDescription>{text.hint}</DialogDescription>
+          </DialogHeader>
           {list}
-        </ToolShelf>
-      ) : (
-        <>
-          <BotConfigRow
-            label={text.title}
-            summary={
-              skills === null
-                ? text.loading
-                : text.assigned(skills.filter((skill) => skill.enabled).length)
-            }
-            onClick={() => setOpen(true)}
-          />
-          <Dialog open={open} onOpenChange={setOpen}>
-            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-              <DialogHeader>
-                <DialogTitle>{text.title}</DialogTitle>
-                <DialogDescription>{text.hint}</DialogDescription>
-              </DialogHeader>
-              {list}
-              <DialogFooter>
-                <Button variant="outline" onClick={() => setOpen(false)}>
-                  {text.close}
-                </Button>
-                {addButton}
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        </>
-      )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>
+              {text.close}
+            </Button>
+            {addButton}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {preview && (
         <Dialog
           open
           onOpenChange={(value) => !value && !pending && setPreview(null)}
         >
-          <DialogContent
-            className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
-            onCloseAutoFocus={(event) => {
-              if (!preview.source && detailTrigger.current?.isConnected) {
-                event.preventDefault();
-                detailTrigger.current.focus();
-              }
-            }}
-          >
+          <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
             <DialogHeader>
               <DialogTitle>
                 {preview.source ? text.reviewTitle : preview.skill.name}
@@ -315,16 +260,6 @@ function Skills({ botId, inline }: { botId: string; inline: boolean }) {
               </p>
             )}
             <DialogFooter>
-              {inline && !preview.source && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={pending}
-                  onClick={() => void remove(preview.skill.name)}
-                >
-                  {text.remove}
-                </Button>
-              )}
               <Button
                 variant="outline"
                 disabled={pending}

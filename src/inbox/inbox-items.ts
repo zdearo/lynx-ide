@@ -1,4 +1,11 @@
-import type { HarnessId, Repo, TerminalInfo, WorktreeInfo } from "@/bindings";
+import type {
+  HarnessId,
+  HeldTrigger,
+  Repo,
+  TerminalInfo,
+  WorktreeInfo,
+} from "@/bindings";
+import { botOfChat, channelOfChat } from "@/chat/chat-store";
 import type { ChatItem, Transcript } from "@/chat/chat-transcript";
 
 export type InboxPermission = Extract<ChatItem, { kind: "permission" }>;
@@ -18,6 +25,14 @@ export interface InboxItem {
   title: string | null;
   sessionId?: string;
   chatId?: string;
+  /** The conversation it shows in, when `chatId` is one of its workers'. */
+  origin?: string;
+  /** A card of a `bot_*` tool waits in this conversation. */
+  decisions?: boolean;
+  /** An automated run that waits for the person to start it. */
+  held?: HeldTrigger;
+  /** Two bots reached the limit of their private conversation. */
+  limit?: boolean;
   permission?: InboxPermission;
   question?: InboxQuestion;
 }
@@ -34,6 +49,9 @@ export function inboxItems(
     transcript?: Transcript;
     unseen?: boolean;
     title?: string;
+    /** Names it instead of the worktree, for a bot's conversation. */
+    place?: string;
+    origin?: string;
   }[],
   repos: readonly Repo[],
   worktrees: Readonly<Record<string, readonly WorktreeInfo[] | undefined>>,
@@ -46,13 +64,15 @@ export function inboxItems(
     places.get(path) ?? path.split(/[/\\]/).pop() ?? path;
 
   const items: InboxItem[] = [];
-  for (const { id, worktree, agent, transcript, unseen, title } of chats) {
+  for (const chat of chats) {
+    const { id, worktree, agent, transcript, unseen, title, origin } = chat;
+    const place = chat.place ?? placeOf(worktree);
     if (unseen && !transcript?.busy)
       items.push({
         key: `chat:${id}:done`,
         kind: "done",
         worktree,
-        place: placeOf(worktree),
+        place,
         harness: agent,
         title: title ?? null,
         chatId: id,
@@ -63,10 +83,11 @@ export function inboxItems(
           key: `chat:${id}:q${item.id}`,
           kind: "needsYou",
           worktree,
-          place: placeOf(worktree),
+          place,
           harness: agent,
           title: item.questions[0]?.question ?? null,
           chatId: id,
+          origin,
           question: item,
         });
       else if (item.kind === "permission")
@@ -74,10 +95,11 @@ export function inboxItems(
           key: `chat:${id}:${item.id}`,
           kind: "permission",
           worktree,
-          place: placeOf(worktree),
+          place,
           harness: agent,
           title: item.tool.title,
           chatId: id,
+          origin,
           permission: item,
         });
   }
@@ -106,3 +128,18 @@ export function inboxItems(
 /** What the badge counts: things that wait on the user, not work in progress. */
 export const waiting = (items: readonly InboxItem[]) =>
   items.filter((item) => item.kind !== "working");
+
+/** The bot or channel an item belongs to, as `bot:<id>` or `channel:<id>`. */
+export function botOfItem({ held, chatId, origin }: InboxItem) {
+  if (held) return `bot:${held.bot}` as const;
+  const chat = origin ?? chatId;
+  if (!chat) return undefined;
+  const bot = botOfChat(chat);
+  if (bot) return `bot:${bot}` as const;
+  const channel = channelOfChat(chat);
+  return channel ? (`channel:${channel}` as const) : undefined;
+}
+
+/** What waits on the person in bots and channels. */
+export const waitingOnBots = (items: readonly InboxItem[]) =>
+  waiting(items).filter((item) => botOfItem(item) !== undefined);

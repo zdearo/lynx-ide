@@ -8,7 +8,7 @@ import {
   UsersThreeIcon,
   XCircleIcon,
 } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { ChatMarkdown } from "@/bots/BotMarkdown";
@@ -16,6 +16,7 @@ import { AgentBrandIcon } from "@/components/icons/brands/AgentBrandIcon";
 import { TooltipIconButton } from "@/components/TooltipIconButton";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
+import { useWorkspaceStore } from "@/workspace/workspace-store";
 
 import { useChatStore, type Worker } from "./chat-store";
 import {
@@ -23,6 +24,7 @@ import {
   plainLine,
   workedFor,
   type ChatItem,
+  type StepItem,
   type Transcript,
 } from "./chat-transcript";
 import { PermissionCard } from "./PermissionCard";
@@ -30,6 +32,20 @@ import { QuestionCard } from "./QuestionCard";
 import { ENTER, Reveal } from "./Reveal";
 import { StepLine } from "./Steps";
 import { useNow } from "./use-now";
+
+/** The project a worker's folder belongs to, or the folder's own name. */
+function projectOf(
+  { repos, worktrees }: ReturnType<typeof useWorkspaceStore.getState>,
+  folder: string | undefined,
+) {
+  if (!folder) return null;
+  const repo = repos.find(
+    (entry) =>
+      entry.path === folder ||
+      worktrees[entry.id]?.some((tree) => tree.path === folder),
+  );
+  return repo?.name ?? folder.split(/[/\\]/).pop() ?? null;
+}
 
 /** How many of its latest steps a working worker shows. */
 const LIVE_STEPS = 3;
@@ -104,7 +120,14 @@ function Branch({
 }
 
 /** The workers an answer started, each with what it is doing. */
-export function WorkersBlock({ sessions }: { sessions: string[] }) {
+export function WorkersBlock({
+  sessions,
+  plain = false,
+}: {
+  sessions: string[];
+  /** A bot's cards: task, project, state and result; the steps only when opened. */
+  plain?: boolean;
+}) {
   const workers = useChatStore((state) => state.workers);
   // Only its own workers': the conversation around it streams all the time.
   const transcripts = useChatStore(
@@ -112,6 +135,9 @@ export function WorkersBlock({ sessions }: { sessions: string[] }) {
       sessions.map((session) => state.transcripts[session]),
     ),
   );
+  useEffect(() => {
+    for (const session of sessions) void useChatStore.getState().read(session);
+  }, [sessions, workers]);
   const shown = sessions.flatMap((session, index) => {
     const worker = workers[session];
     const transcript = transcripts[index] ?? emptyTranscript;
@@ -153,6 +179,7 @@ export function WorkersBlock({ sessions }: { sessions: string[] }) {
           <WorkerRow
             key={entry.session}
             last={index === shown.length - 1}
+            plain={plain}
             {...entry}
           />
         ))}
@@ -195,7 +222,9 @@ function WorkerRow({
   worker,
   transcript,
   last,
+  plain,
 }: {
+  plain: boolean;
   session: string;
   worker: Worker;
   transcript: Transcript;
@@ -203,6 +232,9 @@ function WorkerRow({
 }) {
   const [open, setOpen] = useState(false);
   const { items, busy } = transcript;
+  const project = useWorkspaceStore((state) =>
+    plain ? projectOf(state, worker.worktree) : null,
+  );
   const state = stateOf(transcript);
   const { icon: Icon, tone, line } = ICONS[state];
   // A restored worker has a turn per task; the block shows the latest.
@@ -221,7 +253,8 @@ function WorkerRow({
     )
     .at(-1);
   const steps = taken.filter(
-    (item) => item.kind === "tool" || item.kind === "thought",
+    (item): item is StepItem =>
+      item.kind === "tool" || (!plain && item.kind === "thought"),
   );
   const asked = taken.filter(
     (item) => item.kind === "permission" || item.kind === "question",
@@ -249,6 +282,26 @@ function WorkerRow({
             <AgentBrandIcon harness={worker.agent} className="size-3.5" />
             {worker.role}
           </span>
+          {project && (
+            <span className="shrink-0 truncate text-meta text-muted-foreground">
+              {project}
+            </span>
+          )}
+          {plain && (
+            <span
+              aria-hidden
+              className={cn(
+                "shrink-0 text-meta",
+                state === "working" || state === "needsYou"
+                  ? "text-agent"
+                  : state === "failed"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+              )}
+            >
+              {copy.chat.workers[state]}
+            </span>
+          )}
           <span className="ml-auto shrink-0 font-mono text-meta text-muted-foreground tabular-nums">
             {time}
           </span>
@@ -271,7 +324,7 @@ function WorkerRow({
         )}
       </div>
       <div className="pl-1">
-        <Reveal open={busy || open}>
+        <Reveal open={open || (busy && !plain)}>
           <ul className="grid grid-cols-1">
             {steps.slice(hidden).map((step, index, visible) => (
               <Branch
@@ -281,6 +334,7 @@ function WorkerRow({
               >
                 <span className="flex min-h-7 min-w-0 items-center">
                   <StepLine
+                    plain={plain}
                     step={step}
                     running={busy && index === visible.length - 1}
                   />
@@ -291,7 +345,12 @@ function WorkerRow({
         </Reveal>
         {asked.map((item) =>
           item.kind === "permission" ? (
-            <PermissionCard key={item.id} chat={session} item={item} />
+            <PermissionCard
+              key={item.id}
+              chat={session}
+              item={item}
+              plain={plain}
+            />
           ) : (
             <QuestionCard key={item.id} chat={session} item={item} />
           ),

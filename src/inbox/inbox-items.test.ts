@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { Repo, TerminalInfo, WorktreeInfo } from "@/bindings";
 
-import { inboxItems, waiting } from "./inbox-items";
+import {
+  inboxItems,
+  waiting,
+  botOfItem,
+  waitingOnBots,
+  type InboxItem,
+  type InboxKind,
+} from "./inbox-items";
 
 const session = (id: string, patch: Partial<TerminalInfo>) =>
   ({
@@ -69,4 +76,58 @@ describe("inboxItems", () => {
     expect(items[1].place).toBe("app / main");
     expect(waiting(items)).toHaveLength(3);
   });
+
+  it("opens a worker's permission on the conversation that asked for it", () => {
+    const items = inboxItems(
+      [],
+      [
+        {
+          id: "worker-1",
+          worktree: "/code/app",
+          agent: "claude",
+          place: "Ada / Tester",
+          origin: "bot:ada:main",
+          transcript: {
+            busy: true,
+            items: [
+              {
+                kind: "permission",
+                id: 1,
+                tool: { title: "Bash" },
+                choices: [],
+                answer: null,
+              },
+            ],
+          } as never,
+        },
+      ],
+      repos,
+      worktrees,
+    );
+    expect(items[0]).toMatchObject({
+      chatId: "worker-1",
+      origin: "bot:ada:main",
+      place: "Ada / Tester",
+    });
+  });
+});
+
+it("only what waits in a bot or a channel counts for the Bots button", () => {
+  const item = (kind: InboxKind, more: Partial<InboxItem>): InboxItem => ({
+    key: kind,
+    kind,
+    worktree: "",
+    place: "",
+    harness: null,
+    title: null,
+    ...more,
+  });
+  const found = waitingOnBots([
+    item("permission", { chatId: "bot:lead:main" }),
+    item("needsYou", { chatId: "worker-1", origin: "channel:eng" }),
+    item("needsYou", { held: { bot: "ops" } as InboxItem["held"] }),
+    item("working", { chatId: "bot:lead:main" }),
+    item("done", { chatId: "chat-1" }),
+  ]);
+  expect(found.map(botOfItem)).toEqual(["bot:lead", "channel:eng", "bot:ops"]);
 });

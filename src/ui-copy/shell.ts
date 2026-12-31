@@ -2,8 +2,8 @@ export const shellCopy = {
   navigation: {
     label: "Primary navigation",
     projects: "Home",
-    remote: "Remote",
     bots: "Bots",
+    remote: "Remote",
     settings: "Settings",
   },
 

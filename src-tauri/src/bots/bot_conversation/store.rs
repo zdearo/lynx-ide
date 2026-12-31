@@ -381,6 +381,19 @@ mod tests {
     }
 
     #[test]
+    fn a_private_mark_is_never_the_preview() {
+        let dir = TempDir::new().expect("dir");
+        let said = ChatMessage::new(Author::Bot, "Uma resposta.");
+        let mut mark = ChatMessage::new(Author::Bot, "");
+        mark.private = Some(crate::bots::bot_conversation::PrivateMark {
+            peer: "scout".to_owned(),
+            sent: true,
+        });
+        append(dir.path(), &[said.clone(), mark]).expect("saved");
+        assert_eq!(latest_visible(dir.path()).expect("preview"), Some(said));
+    }
+
+    #[test]
     fn a_repeated_id_in_the_legacy_json_is_skipped_not_fatal() {
         let dir = TempDir::new().expect("dir");
         let first = chat(1);

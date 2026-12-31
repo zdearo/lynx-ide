@@ -14,6 +14,46 @@ use crate::private_file;
 
 const SETTINGS_FILE: &str = "channel.json";
 const MAX_NAME: usize = 40;
+/// The private conversation of two bots is a channel nobody lists. No name slugs into a ".".
+const PAIR: &str = "dm.";
+
+/// The id of the private conversation of two bots, the same from either side.
+pub fn pair_id(a: &str, b: &str) -> String {
+    let (first, second) = if a < b { (a, b) } else { (b, a) };
+    format!("{PAIR}{first}.{second}")
+}
+
+/// The two bots of a private conversation; none for a channel's id.
+pub fn pair_members(id: &str) -> Option<(&str, &str)> {
+    let (a, b) = id.strip_prefix(PAIR)?.split_once('.')?;
+    (bot_folder::valid_id(a) && bot_folder::valid_id(b)).then_some((a, b))
+}
+
+/// Makes the folder of two bots' private conversation, the first time one writes to the other.
+pub fn open_pair(channels_dir: &Path, a: &str, b: &str) -> Result<String, BotError> {
+    let id = pair_id(a, b);
+    let dir = channels_dir.join(&id);
+    if !dir.join(SETTINGS_FILE).is_file() {
+        fs::create_dir_all(&dir)?;
+        write_settings(
+            &dir,
+            &ChannelSettings {
+                name: id.clone(),
+                members: vec![a.to_owned(), b.to_owned()],
+            },
+        )?;
+    }
+    Ok(id)
+}
+
+/// The private conversations that exist, of every pair.
+pub fn pairs(channels_dir: &Path) -> Vec<String> {
+    let entries = fs::read_dir(channels_dir).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| pair_members(id).is_some())
+        .collect()
+}
 
 /// What `channel.json` says. A file that lacks a field gets the default for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +97,9 @@ pub fn list(channels_dir: &Path) -> Result<Vec<ChannelSummary>, BotError> {
         else {
             continue;
         };
+        if pair_members(&id).is_some() {
+            continue;
+        }
         match read_settings(&dir) {
             Ok(settings) => channels.push(summary(id, settings)),
             Err(BotError::Io(error)) if error.kind() == ErrorKind::NotFound => {}
@@ -143,7 +186,7 @@ fn write_settings(dir: &Path, settings: &ChannelSettings) -> Result<(), BotError
 
 /// A channel's folder and settings, for a channel that exists.
 pub fn open(channels_dir: &Path, id: &str) -> Result<(PathBuf, ChannelSettings), BotError> {
-    if !bot_folder::valid_id(id) {
+    if !bot_folder::valid_id(id) && pair_members(id).is_none() {
         return Err(BotError::UnknownChannel);
     }
     let dir = channels_dir.join(id);
@@ -178,6 +221,7 @@ mod tests {
             NewBot {
                 name: name.to_owned(),
                 color: "sky".to_owned(),
+                face: None,
                 provider: "claude".to_owned(),
                 model: None,
                 instructions: "Ajude.".to_owned(),

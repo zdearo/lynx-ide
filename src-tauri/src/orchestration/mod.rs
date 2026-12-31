@@ -1,16 +1,12 @@
-//! Orchestration: an orchestrator in the team starts workers for the tasks of its members. Each worker is the
-//! member it was started for, so the team holds the work; this module holds the rules and the tools that act on it.
+//! The app's side of the orchestration: its terminals, waking agents and routing tool calls. The rules
+//! and the tools are in `lynx_core::orchestration`.
 
 pub mod agent_wake;
-pub mod bot_work;
-pub mod dependency_results;
 pub mod host;
-pub mod member_queries;
-pub mod reports;
 pub mod router;
-pub mod service;
-pub mod tools;
-pub mod worker_progress;
 
 #[cfg(test)]
-pub(crate) mod service_tests;
+pub use lynx_core::orchestration::service_tests;
+pub use lynx_core::orchestration::{
+    bot_work, member_queries, reports, service, tools, worker_progress,
+};

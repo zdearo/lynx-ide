@@ -8,6 +8,7 @@ use specta::Type;
 use super::bot_catalog::PreparedGitHubReview;
 use super::bot_configuration::ConfigurationChange;
 use crate::workspace::workspace_models::WorktreeInfo;
+pub use lynx_core::bots::bot_folder::Grant;
 
 /// A repository registered in Lynx, as a bot may name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,14 +32,7 @@ pub trait RegisteredRepos: Send + Sync {
     }
 }
 
-/// Placement requested for one delegation. A host and checkout are never matched by display name.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectTarget {
-    pub project_id: String,
-    pub worktree: Option<String>,
-    pub host_id: Option<String>,
-}
+pub use lynx_core::orchestration::ProjectTarget;
 
 pub fn target_worktree<'a>(
     trees: &'a [WorktreeInfo],
@@ -60,14 +54,6 @@ pub fn target_worktree<'a>(
         (Some(tree), None) => Ok(tree),
         _ => Err("This project/host/worktree does not resolve to exactly one registered checkout. Use bot_list_workspaces and select an exact worktree key; no fallback was used.".into()),
     }
-}
-
-/// A project the person let a bot read and coordinate workers in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct Grant {
-    pub id: String,
-    pub name: String,
 }
 
 /// Where an access request stands. A request is answered once: pending becomes approved or denied.

@@ -2,12 +2,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import type { ChannelSummary } from "@/bindings";
-import { BotAvatar } from "@/bots/BotAvatar";
-import {
-  channelThread,
-  threadOf,
-  useBotChatStore,
-} from "@/bots/bot-chat-store";
+import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
+import { channelThread } from "@/bots/bot-chat-store";
 import { DetailRow, DetailSection } from "@/bots/DetailSection";
 import { MemberPicker } from "@/bots/MemberPicker";
 import { useBotsStore } from "@/bots/bots-store";
@@ -22,6 +18,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { useChatStore } from "@/chat/chat-store";
 import { errorMessage } from "@/lib/error-message";
 import { copy } from "@/ui-copy";
 
@@ -35,8 +32,8 @@ export function ChannelDetails({ channel }: { channel: ChannelSummary }) {
   const [saving, setSaving] = useState(false);
   const [asking, setAsking] = useState(false);
   // A channel that is answering cannot be deleted, so the panel says so instead of failing.
-  const answering = useBotChatStore(
-    (state) => threadOf(state, channelThread(channel.id)).thinking,
+  const answering = useChatStore(
+    (state) => state.transcripts[channelThread(channel.id)]?.busy ?? false,
   );
   const text = copy.bots.channels;
   const details = copy.bots.details;
@@ -128,7 +125,11 @@ export function ChannelDetails({ channel }: { channel: ChannelSummary }) {
                 title={bot.name}
                 subtitle={bot.team ?? undefined}
                 leading={
-                  <BotAvatar name={bot.name} seed={bot.id} color={bot.color} />
+                  <LiveBotAvatar
+                    name={bot.name}
+                    seed={bot.id}
+                    color={bot.color}
+                  />
                 }
               />
             ))}

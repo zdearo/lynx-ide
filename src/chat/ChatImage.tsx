@@ -23,15 +23,17 @@ export function ChatImage({ src, alt }: { src: string; alt: string }) {
       >
         <img src={src} alt={alt} className="max-h-48 max-w-full rounded-md" />
       </DialogTrigger>
+      {/* The picture alone: no frame, and a click outside or Esc closes it. */}
       <DialogContent
         aria-describedby={undefined}
-        className="max-h-[90vh] w-auto max-w-[90vw] sm:max-w-[90vw]"
+        showCloseButton={false}
+        className="max-h-[90vh] w-fit max-w-[90vw] bg-transparent p-0 shadow-none sm:max-w-[90vw]"
       >
         <DialogTitle className="sr-only">{alt}</DialogTitle>
         <img
           src={src}
           alt={alt}
-          className="max-h-[80vh] max-w-full object-contain"
+          className="max-h-[85vh] max-w-full rounded-lg object-contain"
         />
       </DialogContent>
     </Dialog>

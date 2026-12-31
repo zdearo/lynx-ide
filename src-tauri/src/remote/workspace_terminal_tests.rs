@@ -110,7 +110,7 @@ fn team_terminal_shell_and_agent_use_ssh_and_rejoin_same_remote_process() {
     let fallback = tempfile::tempdir().unwrap();
     let remote = Arc::new(server_fixture::state(&fallback.path().join("profile")));
     let database = Arc::new(AppDatabase::open(&fallback.path().join("pty.sqlite")).unwrap());
-    let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
+    let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| false)));
 
     let alpha = register(&remote, &fixture, "alpha");
     let beta = register(&remote, &fixture, "beta");
@@ -322,7 +322,7 @@ fn an_expired_one_task_worker_is_closed_without_reattaching() {
     let profile = tempfile::tempdir().unwrap();
     let remote = Arc::new(server_fixture::state(&profile.path().join("profile")));
     let database = Arc::new(AppDatabase::open(&profile.path().join("pty.sqlite")).unwrap());
-    let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| false)));
+    let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| false)));
     let checkout = register(&remote, &fixture, "alpha");
     let terminals = manager(&remote, &database, &team);
     let ordinary = terminals

@@ -1,15 +1,14 @@
-import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import {
   commands,
-  events,
   type BotSummary,
   type ChannelSummary,
   type ChatMessage,
-  type RunningCommand,
 } from "@/bindings";
 import { useDecisionNavigation } from "@/bots/activity/decision-navigation";
+import { useChatAsks } from "@/bots/activity/use-chat-asks";
+import { useRunningCommands } from "@/bots/activity/use-running-commands";
 import { BotWorkList } from "@/bots/activity/BotWorkList";
 import { channelWorkOrigin } from "@/bots/activity/activity-model";
 import { CommandsList } from "@/bots/activity/BackgroundCommandList";
@@ -98,7 +97,8 @@ function DecisionInbox({
   onReveal: () => void;
   onToolApproval: (id: string) => void;
 }) {
-  const count = decisions.length + toolApprovals.length;
+  const asks = useChatAsks(thread);
+  const count = decisions.length + toolApprovals.length + asks.length;
   if (!count) return null;
   const copyText = copy.bots.activity;
   const rowClass =
@@ -138,6 +138,29 @@ function DecisionInbox({
             </button>
           </li>
         ))}
+        {asks.map((ask) => (
+          <li key={`${ask.chat}:${ask.id}`}>
+            <button
+              type="button"
+              className={rowClass}
+              onClick={() => {
+                onReveal();
+                // After a drawer has closed.
+                requestAnimationFrame(() =>
+                  document
+                    .querySelector(`[data-chat-ask="${ask.id}"]`)
+                    ?.scrollIntoView({ block: "nearest" }),
+                );
+              }}
+            >
+              <span className="truncate">{ask.label}</span>
+              <ArrowUpRightIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            </button>
+          </li>
+        ))}
         {toolApprovals.map((approval) => (
           <li key={approval.id}>
             <button
@@ -162,30 +185,7 @@ function DecisionInbox({
 
 /** The explicit stop control for background commands remains available without worker polling. */
 function BackgroundCommands({ botId }: { botId: string }) {
-  const [rows, setRows] = useState<RunningCommand[]>([]);
-  useEffect(() => {
-    let live = true;
-    let revision = 0;
-    const refresh = () => {
-      const next = ++revision;
-      void unwrap(commands.botsRunningCommands(botId)).then(
-        (found) => {
-          if (live && revision === next) setRows(found);
-        },
-        () => {},
-      );
-    };
-    refresh();
-    const exits = events.terminalExit.listen(refresh);
-    const activity = events.botCommandsChanged.listen(({ payload }) => {
-      if (payload.bot === botId) refresh();
-    });
-    return () => {
-      live = false;
-      void exits.then((dispose) => dispose());
-      void activity.then((dispose) => dispose());
-    };
-  }, [botId]);
+  const rows = useRunningCommands(botId);
 
   if (!rows.length) return null;
   return (

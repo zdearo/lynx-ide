@@ -57,6 +57,9 @@ pub enum Request {
         session: String,
     },
     TerminalList,
+    Bot {
+        bot: Box<crate::bot_rpc::BotRequest>,
+    },
     EnsureAgent {
         harness: HarnessId,
     },
@@ -226,6 +229,7 @@ impl Request {
     pub(crate) fn mutates(&self) -> bool {
         match self {
             Self::Inspect { .. } | Self::TerminalList => false,
+            Self::Bot { bot } => bot.mutates(),
             Self::Clone { .. } | Self::Bootstrap { .. } => true,
             Self::TerminalCreate { .. }
             | Self::TerminalKill { .. }
@@ -262,14 +266,14 @@ impl Request {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, thiserror::Error)]
+#[derive(Debug, PartialEq, Deserialize, Serialize, thiserror::Error)]
 #[error("{message}")]
 pub struct RpcFailure {
     pub kind: FailureKind,
     pub message: String,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FailureKind {
     Git,

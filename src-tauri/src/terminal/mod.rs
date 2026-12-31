@@ -8,7 +8,7 @@ pub mod daemon_host;
 pub mod daemon_pty;
 pub mod foreground_job;
 pub mod output_channels;
-pub mod pasted_text;
+pub use lynx_core::agents::pasted_text;
 pub(crate) mod remote_pty;
 pub mod session_members;
 pub mod session_records;

@@ -39,7 +39,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().expect("temp dir");
     let database = Arc::new(AppDatabase::open(&dir.path().join("app.db")).expect("open"));
-    let team = Arc::new(TeamService::new(Arc::clone(&database), Box::new(|_| true)));
+    let team = Arc::new(TeamService::new(database.shared(), Box::new(|_| true)));
     let terminals = TerminalManager::new(
         Arc::new(|| Shell {
             program: "/bin/sh".to_owned(),

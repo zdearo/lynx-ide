@@ -10,6 +10,7 @@ import {
   PaletteIcon,
   PlugsConnectedIcon,
   RobotIcon,
+  ShapesIcon,
   SlidersIcon,
   SparkleIcon,
   TagIcon,
@@ -78,6 +79,7 @@ export const SETTINGS_SECTIONS: Record<SettingsSectionId, SettingsSection> = {
     ],
   },
   bots: { icon: RobotIcon },
+  shapes: { icon: ShapesIcon },
   connections: { icon: PlugsConnectedIcon },
   browser: {
     icon: GlobeIcon,
@@ -107,6 +109,7 @@ export const SETTINGS_GROUPS: readonly {
       "projects",
       "agents",
       "bots",
+      "shapes",
       "connections",
       "browser",
     ],
@@ -368,6 +371,13 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
     "usage-critical-at",
     u.criticalAt.label,
     "critical threshold limite crítico",
+  ),
+  target(
+    "shapes",
+    undefined,
+    "settings-avatar-studio",
+    page.sections.shapes.label,
+    "bot avatar face shape mood color studio formas humor cores rosto aparência",
   ),
   target(
     "bots",

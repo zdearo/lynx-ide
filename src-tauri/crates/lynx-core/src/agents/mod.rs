@@ -22,6 +22,7 @@ pub mod json_hook_file;
 pub mod omp_hooks;
 pub mod opencode_hooks;
 pub mod orchestration_tools;
+pub mod pasted_text;
 pub mod plugin_file;
 pub mod role_profile;
 pub mod skill_file;

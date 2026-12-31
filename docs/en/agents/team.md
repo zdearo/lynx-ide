@@ -7,7 +7,7 @@ icon: users
 
 # Team
 
-A worktree's Team is who works in it and who orchestrates whom. A coordinator (a [Chat](chat.md) conversation or a bot) splits work into tasks and starts a worker for each one. A worker lives for one task: once it has reported, its process ends. A Chat conversation's workers show inside it; those of a bot, of OMP or of an SSH host are terminals, with a session in the sidebar.
+A worktree's Team is who works in it and who orchestrates whom. A coordinator (a [Chat](chat.md) conversation or a bot) splits work into tasks and starts a worker for each one. A worker lives for one task: once it has reported, its process ends. The workers of a Chat conversation or of a Claude bot show inside it; those of OMP or of an SSH project are terminals, with a session in the sidebar. Those of a bot that lives on an SSH host run there, with no screen of their own.
 
 ## Startup context and roles
 
@@ -27,7 +27,7 @@ Only an orchestrator can use the tools. A chat conversation joins the Team as or
 
 Typical flow:
 
-1. The coordinator asks which agent, model and effort each worker should use, and whether the worker runs in the current worktree or a new one.
+1. The coordinator asks which agent, model and effort each worker should use, and whether the worker runs in the current worktree or a new one. A bot does not ask: it uses the project's last agent and model.
 2. It creates members with a role, a task, an acceptance line and dependencies (a member starts only when everything it waits for is done).
 3. It starts the workers and ends its turn. Reports arrive later, pasted into its session when it is idle.
 4. When you ask, it merges the work of a worker that had its own worktree into the team's worktree (a conflict is undone and reported).

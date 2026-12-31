@@ -1,0 +1,120 @@
+---
+title: Conversar com um bot
+description: Um assistente com identidade e memória próprias, que conversa com você e delega código a agentes.
+order: 0
+icon: bot
+---
+
+# Conversar com um bot
+
+Um bot é um assistente que você mantém ao longo do tempo: tem nome, instruções, memória, skills, servidores MCP, conexões e gatilhos, e não pertence a um worktree. Para mudar código, ele delega a agentes (workers).
+
+## Criar
+
+Os bots e canais ficam na view **Bots**, na barra lateral, com busca, a última mensagem e o estado de cada um. O número no botão conta o que espera por você em bots e canais. Sem bot ou canal escolhido, o centro lista o que espera por você e o que os bots estão fazendo; clique para abrir a conversa.
+
+Para ter um bot ou canal à mão na **Home**, use o **⋯** ou o clique direito na view Bots e escolha **Pin to Home**. Os fixados (até 6) aparecem como quadrados acima dos projetos, com o estado (trabalhando ou esperando você), e abrem a conversa sem sair da Home. O quadrado **+** fixa outro; o clique direito no quadrado desafixa. Sem nada fixado, a Home não mostra essa parte.
+
+Use o **+** de **Bots**, escolha nome, aparência, motor (Claude Code instalado ou a sua conta ChatGPT), modelo e instruções.
+
+## Aparência e estados
+
+Cada bot tem uma forma, um humor, uma cor e olhos escuros ou claros. Escolha no passo **Appearance** da criação ou depois, em **Appearance** nas configurações do bot. A prévia grande acompanha o ponteiro, mostra qualquer estado (parado, pensando, trabalhando, esperando, precisa de você, pronto, falhou, dormindo) e como o bot fica na lista e fixado. Sem escolha, o Lynx deriva a forma do próprio bot e mantém a cor dele.
+
+- **Shapes:** as clássicas (círculo, seixo, cápsula...), as do Lynx (lince, terminal, commit, inseto...) e as suas.
+- **Moods:** neutro, feliz, sonolento, surpreso, desconfiado, curioso, orgulhoso, emburrado e os seus. O humor vale por baixo dos estados.
+- **Colors:** as 12 cores e as que você salvar. Uma cor sem contraste com o fundo ganha um contorno.
+
+O avatar mostra a situação na hora:
+
+| Situação                  | Avatar                                    |
+| ------------------------- | ----------------------------------------- |
+| Precisa de você           | Olha de frente, se estica, pula e balança |
+| Usando uma ferramenta     | Debruçado no trabalho                     |
+| Pensando                  | Cabeça inclinada, olhos para cima         |
+| Esperando um worker       | Inclinado, olhos apertados                |
+| Falhou                    | Tombado, olhos meio fechados              |
+| Resposta que você não viu | Comemora uma vez e fica de olhos felizes  |
+| Pronto                    | Parado                                    |
+| Quieto há 12 horas        | Olhos fechados                            |
+
+Ele pisca ao receber uma mensagem e ao terminar. Só se mexe o avatar visível e com algo acontecendo; com a redução de movimento do sistema ligada, fica parado.
+
+### Formas, humores e cores próprios
+
+**Settings > Bot avatars** é o estúdio. **Create a custom shape**, na aparência do bot, abre essa página.
+
+- **Forma:** descreva ("um foguete") e um agente instalado (Claude Code, Codex ou OpenCode) desenha, no plano dele; ou use **Duplicate** em qualquer forma. No editor, arraste os olhos (ou use as setas), ajuste posição, espaçamento e tamanho, mude a largura e a altura do corpo e espelhe. O que sairia dos limites não é aplicado.
+- **Humor:** **New mood**, **Duplicate** ou uma descrição. Parta de um modelo e ajuste cada olho, o formato dos olhos, o olhar, a inclinação, o giro, a altura e o achatamento.
+- **Cor:** **New color**, pelo seletor ou pelo código `#rrggbb`, salva com um nome.
+
+**Save** grava e **Discard** descarta. As criações são deste computador e qualquer bot pode usá-las. O bot leva junto a definição do que usa, então ela vale em um bot de host e depois de movê-lo. Apagar uma criação devolve ao padrão os bots deste computador que a usavam.
+
+Um agente de IA externo pode editar essas três bibliotecas por qualquer terminal, mesmo com o Lynx fechado:
+
+```sh
+lynx-ide config list
+lynx-ide config avatar-shapes save forma.json   # ou - para ler da entrada padrão; --replace grava por cima do mesmo id
+lynx-ide config avatar-moods list
+lynx-ide config avatar-colors delete lime
+```
+
+`config list` descreve o formato de cada área e traz um exemplo. Cada item é um arquivo em `avatar-shapes/`, `avatar-moods/` ou `avatar-colors/` da pasta do Lynx (`~/.lynx`, ou `LYNX_HOME`); um arquivo inválido é ignorado.
+
+O motor dos avatares e o prompt de desenho vêm do [Open Bot Avatar](https://github.com/DominikScholz/open-bot-avatar) (MIT).
+
+## Conversar
+
+Clicar no bot abre a **conversa principal** dele, no ponto em que parou. À direita, a área de trabalho tem **Work**, **Files**, **Connections** e **Browser**; instruções, memória e acessos ficam nas configurações do bot (a engrenagem no topo).
+
+Com Claude, a conversa usa a mesma tela do [chat](../agents/chat.md): o que o bot faz aparece em frases, os workers em cartões e os pedidos de permissão na própria conversa. Enquanto ele responde, o que você enviar fica na fila.
+
+- O estado aparece na lista da view Bots e nos fixados: trabalhando, esperando você, esperando um worker, pronto ou falhou. Conta também uma thread que você ainda não abriu.
+- Outras conversas são opcionais e ficam dentro do bot, no botão **Conversations** do topo. A que já era a mais recente vira a principal. Uma conversa que espera você marca o bot e entra no **Inbox**.
+- O bot delega sem perguntar qual agente ou modelo usar (vale o último usado no projeto, ou o que você pedir) e confere o relatório, pedindo correção no máximo duas vezes. O worker aparece no bloco da conversa e na sidebar do projeto, com o nome do bot; dá para abrir, falar com ele e parar. Ao terminar, sai da sidebar e abre pelo cartão.
+- **Try again** repete a última mensagem quando ela ficou sem resposta; **Stop and send** interrompe e manda a nova.
+
+Na primeira abertura, cada thread antiga é copiada para o novo histórico, e os arquivos originais ficam como estão. O que estava na fila continua nela e vai junto com o seu próximo envio; uma resposta que estava sendo escrita aparece como interrompida e não se repete sozinha.
+
+Bots com ChatGPT e gatilhos continuam na tela e no motor anteriores.
+
+## Bot num host SSH
+
+Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o Claude Code instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**.
+
+Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. Ele usa sempre o Claude do host. A lista mostra a última mensagem de cada um.
+
+Os bots criados por outro computador aparecem quando este se conecta ao mesmo host.
+
+**Workers no host.** Peça uma mudança e o bot delega a um worker do Claude Code na própria máquina, num worktree separado ou no checkout do projeto, e responde quando o relatório chega, mesmo com o Lynx fechado. Os projetos são os que você registrou naquele host (o app os informa a cada mensagem), e a opção **Settings, Orchestration** deste computador precisa estar ligada. O worker roda sem pedir confirmação; uma pergunta dele é respondida automaticamente com "ninguém pode responder". A tela ainda não mostra os workers do host: a conversa só diz quais rodam em segundo plano. Para acompanhar um, pergunte ao bot; **Stop** interrompe os da conversa, e apagar a conversa ou o bot também. O worktree novo fica em `~/.lynx-server/bots/worktrees`.
+
+Por enquanto um bot no host não tem: workers de Codex ou OpenCode, comandos em segundo plano (`bot_start_command`), pedidos de acesso, canais, Work, Files, Connections, Browser, envio de imagem pelo bot, skills, servidores MCP e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+
+### Mover um bot
+
+Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
+
+## Canais
+
+Um canal é uma conversa entre você e alguns bots. Responde quem você citar com `@`; sem citação, o Lynx escolhe. Cada resposta aparece com o nome e o avatar do bot, e um bot pode passar a vez citando outro. **Stop** interrompe a fila inteira. O histórico antigo é copiado na primeira abertura, e os arquivos originais ficam como estão. Canais não aceitam imagens.
+
+## Mensagens entre bots
+
+Os bots deste computador podem chamar uns aos outros e conversar em privado, um par por vez, com Claude ou ChatGPT. Quem enviou não espera: segue o que estava fazendo, e a resposta volta para a mesma conversa (ou canal) depois.
+
+Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
+
+Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro, e bots de um host SSH ainda não participam.
+
+## Memória
+
+O bot grava o que importa em `MEMORY.md` e em tópicos, na pasta dele, e usa isso em qualquer thread. A cada poucas respostas o Lynx também anota fatos novos (desligue em **Settings → Bots**).
+
+## Não disponível nesta conversa
+
+Editar e reenviar uma mensagem, ramificar a partir dela e buscar dentro da conversa.
+
+## Veja também
+
+- [Permissões](./permissions.md)
+- [Projetos](./projects.md)

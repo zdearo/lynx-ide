@@ -622,7 +622,7 @@ mod restart_report_probe {
             Some(Arc::clone(db)),
         );
         terminals.set_session_members(Arc::new(AcceptingTeam));
-        let team = Arc::new(TeamService::new(Arc::clone(db), Box::new(|_| true)));
+        let team = Arc::new(TeamService::new(db.shared(), Box::new(|_| true)));
         let orchestration = Arc::new(Orchestration::new(
             Arc::clone(&team),
             Arc::new(FakeHost::default()),

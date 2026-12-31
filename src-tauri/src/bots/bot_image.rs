@@ -48,6 +48,16 @@ pub(super) struct PreparedImage {
 }
 
 impl PreparedImage {
+    /// For the chat core, which keeps the picture in its own history.
+    pub(super) fn into_shown(self) -> (String, lynx_core::chat::PromptImage) {
+        let data = STANDARD.encode(self.data);
+        let image = lynx_core::chat::PromptImage {
+            mime: MIME.to_owned(),
+            data,
+        };
+        (self.name, image)
+    }
+
     pub(super) fn upload(upload: ImageUpload) -> Result<Self, BotError> {
         if upload.data.len() > MAX_BASE64 {
             return Err(BotError::InvalidImage);

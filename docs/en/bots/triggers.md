@@ -7,7 +7,7 @@ icon: zap
 
 # Triggers
 
-A trigger receives an event from a [connection](./connectors.md) and the bot decides how to carry out the instruction you wrote. It is not a PR review workflow. Every run shows up in **Activity**, with the conversation the bot opened, and an event never becomes a Team task on its own.
+A trigger receives an event from a [connection](./connectors.md) and the bot decides how to carry out the instruction you wrote. It is not a PR review workflow. Every run shows up in **Work**, with the conversation the bot opened, and an event never becomes a Team task on its own.
 
 With the official GitHub app, the normal repository grant already lets an active PR trigger post a comment following your instructions, with no key on the runner. The publisher setup further down is only for legacy installs.
 
@@ -16,13 +16,30 @@ With the official GitHub app, the normal repository grant already lets an active
 1. In **Connections**, create the source: **Pull requests and failed workflows**, **Failed workflow alerts** or **Signed custom webhook**. Test and enable it.
 2. In **Bot → Configuration → Triggers → New trigger**, choose the connection type and, if there is more than one source, which one. Select at least one event, set filters and write the instructions.
 3. Save, then enable the trigger. A new trigger starts paused; **editing pauses it again** until you enable it. Enabling does not reprocess earlier events.
-4. Follow the queue, progress and conversation in **Activity**.
+4. Follow the queue, progress and conversation in **Work**.
 
 GitHub events: PR opened, reopened, updated, ready for review, and workflow failed. Filters: branch, label and ignore drafts. Type `/` or `skill://` in the instructions to cite up to four skills enabled on the bot; this grants no new permissions.
 
 Limits: 24 rules per bot. If a rule's queue is full, the delivery gets `503` with no receipt and no partial jobs written, and the sender should retry.
 
-Example: a PR to `main` with the `review` label: “Read the changed files. If there is a behavior problem, explain the impact and propose a line comment. Do not invent test results.” A second trigger can take only CI failures and ask for a summary in Activity.
+Example: a PR to `main` with the `review` label: “Read the changed files. If there is a behavior problem, explain the impact and propose a line comment. Do not invent test results.” A second trigger can take only CI failures and ask for a summary in Work.
+
+## What starts by itself
+
+A trigger only starts by itself when whoever caused the event (the `sender` of the payload GitHub signed) has write access to the repository, checked through your `gh`. Everything else waits in the **Inbox** until you choose **Run** or **Dismiss**: a sender without write access or one `gh` cannot confirm, **fork** events, and generic webhooks, which do not say who sent them. Running a fork event from the Inbox still allows no tests and no code change.
+
+When there is nothing new, the run leaves no conversation and no notice.
+
+## Code changes
+
+On a GitHub event, the bot may ask for **one** code change per run. Lynx makes a new worktree and branch in the project whose `origin` is the event's repository and opens a Claude Code conversation there, which shows in the project and never runs in YOLO, even if your launch mode is that:
+
+- editing files of the worktree is free;
+- every command, every network access and reading `.env` or other secrets asks, and the request waits in the Inbox;
+- your Claude settings, hooks, skills and MCP servers, and the repository's, are not loaded, so they allow nothing;
+- the restriction lasts as long as the conversation, your own messages included, and it cannot switch agents.
+
+That conversation does not use Lynx's tools and its result does not go back to the bot. The question is Claude Code's: approve only what you read.
 
 ## Local receiver
 
@@ -102,6 +119,10 @@ The process reads `bot-trigger-authority.json`, next to the profile's `bots` fol
 
 Publishing needs a GitHub App installed on the repository with **Pull requests: write** and **Contents: read**. The test profile runs the fixed `argv` in a throwaway copy of the exact commit's tracked files, on Linux with Bubblewrap, without `.git`, untracked files, personal config or credentials. The runner refuses forks, a missing SHA, a checkout from another scope and missing isolation. The Git object must **already be** in the registered checkout (no automatic fetch), and there are no CPU, RAM or disk limits: use code and a host you control.
 
+## Triggers of a bot on a host
+
+A [bot on an SSH host](overview.md) receives and runs its triggers on the host itself, with Lynx closed. In its settings, **Webhooks on this host** creates the receiver (GitHub, typing `owner/repository`, or generic) and **Triggers** creates the rule. The receiver listens on the host's loopback only: point your own tunnel at it. The same rules decide what starts by itself; the rest waits in the **Inbox** (refreshed every minute, with the host connected). Each run stays outside the conversations, with the host's Claude and no tools, and **only reports**: it does not read the PR, run tests, publish or change code, and a rule that links skills fails. After the host reboots, the service returns only when a Lynx connects.
+
 ## Linux service without a desktop
 
 ```sh
@@ -110,7 +131,7 @@ lynx-ide --bot-host serve --profile /absolute/path/private-profile --claude /abs
 
 It uses a separate profile, provisioned by the host administrator and owned by an unprivileged account, with `bots`, `provider-home/.claude`, `headless-profile.json` (version 1) and the signed connection with its rule. The Claude account must be set up on that machine. Do not use the same profile on the desktop while the service runs.
 
-**Current limit:** it only runs generic report triggers with Claude, without tool calls: no GitHub review, publishing, tests or Team.
+**Current limit:** the service has no Inbox and checks no sender; it only runs generic report triggers with Claude, without tool calls: no GitHub review, publishing, tests or Team.
 
 To add a webhook to a bot already enrolled, stop the service and create a private file (`0600`):
 

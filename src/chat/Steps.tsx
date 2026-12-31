@@ -17,6 +17,7 @@ import { imageUrl } from "@/chat/prompt-images";
 import { cn } from "@/lib/utils";
 import { copy } from "@/ui-copy";
 
+import { activityPhrase } from "./activity-phrase";
 import type { StepItem } from "./chat-transcript";
 import { ENTER, Reveal } from "./Reveal";
 
@@ -37,9 +38,12 @@ const unfinished = (step: StepItem) =>
 export function StepLine({
   step,
   running = false,
+  plain = false,
 }: {
   step: StepItem;
   running?: boolean;
+  /** Says what it does in a sentence instead of showing the call. */
+  plain?: boolean;
 }) {
   const failed = step.kind === "tool" && step.tool.status === "failed";
   const Icon = running
@@ -52,7 +56,9 @@ export function StepLine({
   const text =
     step.kind === "thought"
       ? (step.text.trim().split("\n").at(-1) ?? "")
-      : (step.tool.title ?? step.tool.kind ?? copy.chat.tool);
+      : plain
+        ? activityPhrase(step.tool)
+        : (step.tool.title ?? step.tool.kind ?? copy.chat.tool);
   return (
     <span
       className={cn(
@@ -74,7 +80,7 @@ export function StepLine({
       <span
         className={cn(
           "truncate",
-          step.kind === "tool" && "font-mono",
+          step.kind === "tool" && !plain && "font-mono",
           running && "animate-pulse motion-reduce:animate-none",
         )}
       >
@@ -88,7 +94,15 @@ export function StepLine({
  * The steps taken in a row, folded into the one in course; opening it lists them all.
  * `live` says the agent is still at these.
  */
-export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
+export function Steps({
+  steps,
+  live,
+  plain = false,
+}: {
+  steps: StepItem[];
+  live: boolean;
+  plain?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   // The list is only built once asked for, and then kept so closing has something to fold.
   const [listed, setListed] = useState(false);
@@ -113,6 +127,7 @@ export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
         {/* Keyed, so each new step comes in. */}
         <span key={steps.length} className={cn("min-w-0 flex-1", ENTER)}>
           <StepLine
+            plain={plain}
             step={current}
             running={
               live && (unfinished(current) || current.kind === "thought")
@@ -136,7 +151,9 @@ export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
         <ul className="grid grid-cols-1 gap-1 py-1 pl-2">
           {(listed ? steps : []).map((step, index) => (
             <li key={index} className="min-w-0">
-              {step.kind === "tool" ? (
+              {step.kind === "tool" && plain ? (
+                <PlainStep step={step} />
+              ) : step.kind === "tool" ? (
                 <StepLine step={step} />
               ) : (
                 <p className="text-nested whitespace-pre-wrap text-muted-foreground">
@@ -160,5 +177,28 @@ export function Steps({ steps, live }: { steps: StepItem[]; live: boolean }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** A sentence that opens into the call behind it. */
+function PlainStep({ step }: { step: Extract<StepItem, { kind: "tool" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={copy.chat.technical(activityPhrase(step.tool))}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-6 w-full min-w-0 items-center rounded-sm text-left outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <StepLine step={step} plain />
+      </button>
+      {open && (
+        <p className="max-h-40 overflow-auto pl-5 font-mono text-meta break-all whitespace-pre-wrap text-muted-foreground">
+          {step.tool.title ?? step.tool.kind ?? copy.chat.tool}
+        </p>
+      )}
+    </>
   );
 }

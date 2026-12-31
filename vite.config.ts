@@ -55,9 +55,8 @@ export default defineConfig(() => ({
       "@codemirror/view",
       "@lezer/common",
       "@lezer/highlight",
-      "@norbert_bodziony/bloub",
-      "@solidjs/web",
-      "solid-js",
+      "open-bot-avatar",
+      "open-bot-avatar/dom",
     ],
   },
 

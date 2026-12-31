@@ -117,6 +117,7 @@ mod tests {
             NewBot {
                 name: "Ada".to_owned(),
                 color: "rose".to_owned(),
+                face: None,
                 provider: "claude".to_owned(),
                 model: None,
                 instructions: "Ajude.".to_owned(),

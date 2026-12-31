@@ -63,6 +63,8 @@ struct Started {
     stopped: Arc<AtomicBool>,
 }
 
+pub type Unrestricted = Box<dyn Fn(&SessionKey) -> bool + Send + Sync>;
+
 /// What happens when a command ends by itself: the turn it was started from, and a note
 /// for it. The app wakes the bot.
 pub type Ended = Arc<dyn Fn(&SessionKey, &str) + Send + Sync>;
@@ -70,6 +72,7 @@ pub type Ended = Arc<dyn Fn(&SessionKey, &str) + Send + Sync>;
 type Changed = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub struct BotProcesses {
+    unrestricted: OnceLock<Unrestricted>,
     host: Arc<dyn CommandHost>,
     bots_dir: std::path::PathBuf,
     started: Mutex<HashMap<String, Vec<Started>>>,
@@ -81,6 +84,7 @@ pub struct BotProcesses {
 impl BotProcesses {
     pub fn new(host: Arc<dyn CommandHost>, bots_dir: std::path::PathBuf) -> Self {
         Self {
+            unrestricted: OnceLock::new(),
             host,
             bots_dir,
             started: Mutex::new(HashMap::new()),
@@ -127,6 +131,11 @@ impl BotProcesses {
         });
     }
 
+    /// Who may run any command, without a pattern allowed by the person.
+    pub fn attach_unrestricted(&self, free: Unrestricted) {
+        let _ = self.unrestricted.set(free);
+    }
+
     /// Starts a command for a bot, in the bot's folder, on behalf of the turn `owner`. Returns the id
     /// to look at it or stop it by.
     pub fn start(&self, owner: &SessionKey, command: &str) -> Result<String, String> {
@@ -136,7 +145,14 @@ impl BotProcesses {
         let patterns =
             command_permissions::allowed(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let command = command.trim();
-        permits(&patterns, command)?;
+        if self.unrestricted.get().is_some_and(|free| free(owner)) {
+            // An autonomous bot runs what it wants; a second line would still be typed as another command.
+            if command.is_empty() || command.chars().any(char::is_control) {
+                return Err("The command is empty or has control characters".to_owned());
+            }
+        } else {
+            permits(&patterns, command)?;
+        }
         let mut started = self.lock();
         let list = started.entry(bot.to_owned()).or_default();
         let running = list
@@ -353,6 +369,7 @@ mod tests {
             NewBot {
                 name: "Ada".to_owned(),
                 color: "rose".to_owned(),
+                face: None,
                 provider: "claude".to_owned(),
                 model: None,
                 instructions: "Ajude.".to_owned(),
@@ -433,6 +450,18 @@ mod tests {
 
         assert!(refused.contains("bot_request"), "{refused}");
         assert!(fake.started().is_empty());
+    }
+
+    #[test]
+    fn an_autonomous_bot_needs_no_pattern_but_still_one_line() {
+        let (_dir, bot, fake, processes) = setup(&["minha-cli *"]);
+        processes.attach_unrestricted(Box::new(|_| true));
+        let owner = SessionKey::of(&bot, "t1");
+
+        processes.start(&owner, "a | b").expect("started");
+        assert!(processes.start(&owner, "a\nrm -rf x").is_err());
+
+        assert_eq!(fake.started(), ["a | b; exit"]);
     }
 
     #[test]

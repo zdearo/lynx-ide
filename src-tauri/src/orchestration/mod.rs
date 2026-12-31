@@ -1,5 +1,5 @@
-//! Orchestration's part of the app: how workers reach terminals, worktrees and conversations. The rules
-//! and the tools are shared with a host, in `lynx_core::orchestration`.
+//! The app's side of the orchestration: its terminals, waking agents and routing tool calls. The rules
+//! and the tools are in `lynx_core::orchestration`.
 
 pub mod agent_wake;
 pub mod host;

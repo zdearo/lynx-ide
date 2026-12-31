@@ -14,7 +14,7 @@ use crate::rpc::{Request, RpcFailure};
 mod event_credit;
 pub use event_credit::EventCredit;
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 8;
 /// Maximum number of unconsumed events on each terminal or tunnel channel.
 pub const STREAM_WINDOW: usize = 32;
 const MAX_FRAME: usize = 32 * 1024 * 1024;

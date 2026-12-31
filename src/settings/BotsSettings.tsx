@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 
 import type { ChatGptStatus } from "@/bindings";
+import { useBotsStore } from "@/bots/bots-store";
 import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { Button } from "@/components/ui/button";
 import { errorMessage } from "@/lib/error-message";
@@ -45,6 +46,20 @@ export function BotsSettings() {
   return (
     <>
       <p className="text-nested text-muted-foreground">{text.intro}</p>
+      <SwitchSetting
+        id="bots-lynx-enabled"
+        label={text.lynx.label}
+        hint={text.lynx.hint}
+        checked={config.bots.lynx.enabled}
+        disabled={disabled}
+        onCommit={async (enabled) => {
+          await save({
+            ...config,
+            bots: { ...config.bots, lynx: { enabled } },
+          });
+          await useBotsStore.getState().load();
+        }}
+      />
       <SwitchSetting
         id="bots-chatgpt-enabled"
         label={text.enabled.label}

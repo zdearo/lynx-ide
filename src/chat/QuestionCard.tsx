@@ -46,6 +46,7 @@ export function QuestionCard({
 
   return (
     <form
+      data-chat-ask={item.id}
       className="grid grid-cols-1 gap-3 rounded-lg bg-card p-3"
       onSubmit={(event) => {
         event.preventDefault();

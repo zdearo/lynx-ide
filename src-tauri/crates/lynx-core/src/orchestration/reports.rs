@@ -1,7 +1,7 @@
 //! What a coordinator is handed: the reports its workers sent, as text for its input. The reports stay in the team
 //! until one hand-over reads them, and a hand-over that does not go through puts them back.
 
-use crate::pasted_text::sanitize;
+use crate::agents::pasted_text::sanitize;
 use crate::team::team_model::{MessageKind, TeamMessage};
 
 const SEPARATOR: &str = "\n\n---\n\n";

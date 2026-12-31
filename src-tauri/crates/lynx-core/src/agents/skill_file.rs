@@ -18,7 +18,7 @@ const WORKFLOW: &str = r#"## Building a team
 
 Add a plan in one `lynx_member_add` call with `members`, a list. Each member takes `role` and `task` (both required), `acceptance`, `key` (a name inside this list) and `dependsOn` (ids of members already in the team, or keys of members of this list). A member that should start by itself also takes `start: true` and `agent`. The whole list is checked before any member is written: if one is wrong, none is added. Use `parentId` only when you orchestrate in several worktrees.
 
-- `agent` is `claude`, `codex`, `opencode` or `omp`. Ask the person which agent to use, and which model and effort if they care, unless they already said.
+- `agent` is `claude`, `codex`, `opencode` or `omp`. Ask the person which agent to use, and which model and effort if they care, unless they already said. A bot does not ask: it leaves `agent` and `model` out of `lynx_worker_start` to use the project's last ones.
 - `start: true` starts the worker in the team's worktree as soon as every member it waits for reports done, or at once if they are done. A `failed` report releases nothing. It launches with the agent's own model and effort: to choose them, leave `start` out and call `lynx_worker_start`.
 - Without `start` the member stays pending until you call `lynx_worker_start`.
 
@@ -114,7 +114,16 @@ Pass Markdown in a file, or use `--instructions -` and send the Markdown on stdi
 
 This is a separate command, not a `--cli` tool. It works in a regular terminal with Lynx closed and writes to the local user's Lynx profile (`LYNX_HOME` if set). It does not start the bot or grant it project access. Follow the shell's normal permission rules.
 
-Check the exit status and report the `id` from the JSON on stdout. If the executable does not recognize `bot create --help`, tell the person their build does not support it. Do not edit Lynx's bot files as a fallback."#
+Check the exit status and report the `id` from the JSON on stdout. If the executable does not recognize `bot create --help`, tell the person their build does not support it. Do not edit Lynx's bot files as a fallback.
+
+## Editing Lynx settings
+
+To change a Lynx setting the person asks for, use the local command. It works in a regular terminal with Lynx closed and never touches secrets:
+
+    "{exe}" config list
+    "{exe}" config avatar-shapes save shape.json
+
+`config list` describes each area and the exact format it accepts; the areas are the looks of the bots' avatars: `avatar-shapes`, `avatar-moods` (eyes and posture) and `avatar-colors`, each with `list`, `save` and `delete`. Do not edit Lynx's files by hand."#
     )
 }
 
@@ -263,6 +272,7 @@ mod tests {
         assert!(text.contains("regular terminal with Lynx closed"));
         assert!(text.contains("normal permission rules"));
         assert!(!text.contains("--cli bot create"));
+        assert!(text.contains(r#""/opt/Lynx IDE/lynx-ide" config list"#));
     }
 
     #[test]
@@ -270,6 +280,7 @@ mod tests {
         let text = render(Path::new("/opt/lynx/lynx-ide"), BOT_PURPOSE, &[], "");
         assert!(!text.contains("Creating a local Lynx bot"));
         assert!(!text.contains("bot create"));
+        assert!(!text.contains("config list"));
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { defineCatalog } from "@json-render/core";
 import { schema } from "@json-render/react/schema";
 import { z } from "zod";
 
+import { ICON_NAMES } from "@/bots/generated-ui/icon-names";
 import { StatePath } from "@/bots/generated-ui/local-state";
 
 /** Colour choices for graphics and text. The names map to Lynx tokens, never to raw colours. */
@@ -37,7 +38,84 @@ function distinct(values: string[]) {
  * The components a bot may use. Every prop is listed; anything else is refused.
  * The schemas validate plain values after any local state references are resolved.
  */
+const ICON = z.enum(ICON_NAMES);
+const HTTPS = z
+  .string()
+  .max(2000)
+  .regex(/^https:\/\/[^\s]+$/);
+
 export const COMPONENTS = {
+  Grid: {
+    props: z.strictObject({
+      columns: z.number().int().min(2).max(4).default(2),
+      gap: GAP.default("md"),
+    }),
+    description: "Blocks in equal columns.",
+  },
+  Icon: {
+    props: z.strictObject({
+      name: ICON,
+      tone: TONE.default("default"),
+      size: z.enum(["sm", "md", "lg"]).default("md"),
+    }),
+    description: "A decorative icon from the fixed list.",
+  },
+  Stat: {
+    props: z.strictObject({
+      label: SHORT(80),
+      value: z.union([z.number().finite(), SHORT(24)]),
+      hint: SHORT(120).optional(),
+      icon: ICON.optional(),
+      tone: TONE.default("default"),
+    }),
+    description: "One big number or word with a label.",
+  },
+  Badge: {
+    props: z.strictObject({ text: SHORT(40), tone: TONE.default("muted") }),
+    description: "A small coloured tag.",
+  },
+  Progress: {
+    props: z.strictObject({
+      label: SHORT(120),
+      value: z.number().min(0).max(100),
+      tone: TONE.default("agent"),
+    }),
+    description: "A labelled bar from 0 to 100.",
+  },
+  LinkCards: {
+    props: z.strictObject({
+      items: z
+        .array(
+          z.strictObject({
+            title: SHORT(200),
+            url: HTTPS,
+            image: HTTPS.optional(),
+            source: SHORT(60).optional(),
+            summary: SHORT(300).optional(),
+          }),
+        )
+        .min(1)
+        .max(8),
+    }),
+    description:
+      "Clickable cards with an optional image, for pages the person may open.",
+  },
+  Timeline: {
+    props: z.strictObject({
+      items: z
+        .array(
+          z.strictObject({
+            title: SHORT(120),
+            time: SHORT(40).optional(),
+            detail: SHORT(300).optional(),
+            tone: TONE.default("muted"),
+          }),
+        )
+        .min(1)
+        .max(20),
+    }),
+    description: "Ordered events or steps.",
+  },
   Stack: {
     props: z.strictObject({ gap: GAP.default("md") }),
     description: "Vertical list of blocks.",

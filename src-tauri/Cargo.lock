@@ -2868,10 +2868,14 @@ dependencies = [
  "base64 0.22.1",
  "blocking",
  "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ignore",
  "log",
  "lynx-pty-daemon",
  "notify",
+ "ring",
  "rusqlite",
  "rustix",
  "serde",
@@ -2880,7 +2884,10 @@ dependencies = [
  "specta",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "toml_edit 0.25.17+spec-1.1.0",
+ "ureq",
+ "url",
  "uuid",
 ]
 
@@ -2993,6 +3000,7 @@ dependencies = [
 name = "lynx-server"
 version = "0.9.13"
 dependencies = [
+ "chrono",
  "lynx-core",
  "lynx-pty-daemon",
  "portable-pty",

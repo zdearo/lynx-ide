@@ -1,3 +1,6 @@
+import { createElement } from "react";
+import { copy } from "@/ui-copy";
+import { pairOf } from "@/chat/chat-transcript";
 import { create } from "zustand";
 
 import {
@@ -16,7 +19,10 @@ import {
   useBotChatStore,
 } from "@/bots/bot-chat-store";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
+import { botHost, useChatStore } from "@/chat/chat-store";
+import { BotAvatar } from "@/bots/BotAvatar";
 import { unwrap } from "@/lib/ipc-result";
+import { useRemoteStore } from "@/remote/remote-ipc";
 
 interface BotsState {
   /** Null until the backend has listed the bots once. */
@@ -32,11 +38,15 @@ interface BotsState {
   /** The thread each bot's chat shows. A bot with none picked shows its first. */
   selectedThreadByBot: Record<string, string>;
   load: () => Promise<void>;
+  /** Asks the hosts what bots they have, so one made on another computer shows up. */
+  syncHosts: () => Promise<void>;
   loadChannels: () => Promise<void>;
   select: (id: string) => void;
   selectChannel: (id: string) => void;
   /** Makes a bot, reloads the list, and picks the new bot. */
   create: (bot: NewBot) => Promise<BotSummary>;
+  /** The same, for a bot that lives on an SSH host. */
+  createOnHost: (host: string, bot: NewBot) => Promise<BotSummary>;
   /** Makes a channel, reloads the list, and picks it. */
   createChannel: (channel: NewChannel) => Promise<ChannelSummary>;
   /** Replaces a bot's instructions, and returns the bot as it now is. */
@@ -47,6 +57,8 @@ interface BotsState {
   updateMembers: (id: string, members: string[]) => Promise<ChannelSummary>;
   /** Removes a bot with its conversation. If it was picked, nothing is picked any more. */
   remove: (id: string) => Promise<void>;
+  /** Moves a bot to a host or, with null, to this computer, and picks it where it arrives. */
+  move: (id: string, host: string | null) => Promise<void>;
   /** Removes a channel with its conversation. The bots in it stay. If it was picked, nothing is picked any more. */
   removeChannel: (id: string) => Promise<void>;
   /** Reads a bot's threads. A bot with none gets its first, so there is always one to talk in. */
@@ -59,7 +71,35 @@ interface BotsState {
   deleteThread: (bot: string, thread: string) => Promise<void>;
 }
 
-/** The thread a bot's chat shows: the picked one if it still exists, else the first. Null until loaded. */
+/** A bot that lives on an SSH host, listed as `<bot>@<host>`. Its conversation is all it has here. */
+export const isHostBot = (bot: string) => bot.includes("@");
+
+let syncedHosts = false;
+
+/**
+ * Whether the chat core answers this bot's direct conversations, which the chat screen shows. An
+ * automated thread stays on the triggers' engine.
+ */
+export function inChatCore(
+  state: Pick<BotsState, "bots">,
+  bot: string,
+  thread?: string | null,
+) {
+  return (
+    !thread?.startsWith("auto-") &&
+    state.bots?.find((one) => one.id === bot)?.provider === "claude"
+  );
+}
+
+/**
+ * Whether the older engine answers this bot (ChatGPT), which is where what the person allows one by
+ * one still counts.
+ */
+export function usesThreadEngine(state: Pick<BotsState, "bots">, bot: string) {
+  return !inChatCore(state, bot);
+}
+
+/** The thread a bot's chat shows: the picked one if it still exists, else its main one. Null until loaded. */
 export function shownThreadOf(
   state: Pick<BotsState, "threadsByBot" | "selectedThreadByBot">,
   bot: string,
@@ -69,7 +109,7 @@ export function shownThreadOf(
   const picked = state.selectedThreadByBot[bot];
   return threads.some((thread) => thread.id === picked)
     ? picked
-    : threads[0].id;
+    : (threads.find((thread) => thread.main) ?? threads[0]).id;
 }
 
 const LAST_THREAD_KEY = "lynx.bots.lastThreadByBot";
@@ -143,6 +183,27 @@ export const useBotsStore = create<BotsState>((set, get) => ({
       bots,
       selectedId: bots.some((bot) => bot.id === selectedId) ? selectedId : null,
     });
+    if (syncedHosts) return;
+    syncedHosts = true;
+    // Not waited for: a host may be slow.
+    void get()
+      .syncHosts()
+      .catch(() => {
+        syncedHosts = false;
+      });
+  },
+
+  async syncHosts() {
+    const waiting = await unwrap(commands.botsSyncHosts());
+    const bots = await unwrap(commands.botsList());
+    set({ bots });
+    // Their sidebar lines came with the answer.
+    useBotPreviewStore.getState().invalidate("");
+    // What waits on a host is read, so it reaches the Inbox.
+    for (const session of waiting) {
+      const [, bot, thread] = session.split(":");
+      if (bot && thread) void useChatStore.getState().openBot(bot, thread);
+    }
   },
 
   async loadChannels() {
@@ -159,7 +220,15 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   },
 
   select(id) {
-    set({ selectedId: id, selectedChannelId: null });
+    // Picking a bot always opens its main conversation.
+    const picked = { ...get().selectedThreadByBot };
+    delete picked[id];
+    set({
+      selectedId: id,
+      selectedChannelId: null,
+      selectedThreadByBot: picked,
+    });
+    saveLastThreads(picked);
   },
 
   selectChannel(id) {
@@ -168,6 +237,13 @@ export const useBotsStore = create<BotsState>((set, get) => ({
 
   async create(bot) {
     const created = await unwrap(commands.botsCreate(bot));
+    await get().load();
+    set({ selectedId: created.id, selectedChannelId: null });
+    return created;
+  },
+
+  async createOnHost(host, bot) {
+    const created = await unwrap(commands.botsCreateOnHost(host, bot));
     await get().load();
     set({ selectedId: created.id, selectedChannelId: null });
     return created;
@@ -199,6 +275,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   async remove(id) {
     await unwrap(commands.botsDelete(id));
     useBotChatStore.getState().forgetBot(id);
+    useChatStore.getState().forget(`bot:${id}:`);
     useBotPreviewStore.getState().invalidate(id);
     set((state) => {
       const threadsByBot = { ...state.threadsByBot };
@@ -209,6 +286,15 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     });
     saveLastThreads(get().selectedThreadByBot);
     await get().load();
+  },
+
+  async move(id, host) {
+    const moved = await unwrap(commands.botsMove(id, host));
+    if (moved === id) return;
+    useBotChatStore.getState().forgetBot(id);
+    useChatStore.getState().forget(`bot:${id}:`);
+    await get().load();
+    get().select(moved);
   },
 
   async loadThreads(bot) {
@@ -248,6 +334,7 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   async deleteThread(bot, thread) {
     await unwrap(commands.botsThreadDelete(bot, thread));
     useBotChatStore.getState().forget(botThread(bot, thread));
+    useChatStore.getState().forget(botThread(bot, thread));
     const known = get().threadsByBot[bot]?.some(({ id }) => id === thread);
     try {
       await get().loadThreads(bot);
@@ -263,9 +350,56 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   async removeChannel(id) {
     await unwrap(commands.channelsDelete(id));
     useBotChatStore.getState().forget(channelThread(id));
+    useChatStore.getState().forget(channelThread(id));
     await get().loadChannels();
   },
 }));
+
+// A host that just connected may have bots this computer has not seen.
+useRemoteStore.subscribe((state, before) => {
+  const connected = state.hosts.some(
+    (host) =>
+      host.status === "connected" &&
+      before.hosts.find((one) => one.id === host.id)?.status !== "connected",
+  );
+  if (connected)
+    void useBotsStore
+      .getState()
+      .syncHosts()
+      .catch(() => {});
+});
+
+botHost.subscribe = (listener) => useBotsStore.subscribe(listener);
+botHost.bots = () => useBotsStore.getState().bots;
+botHost.name = (id) =>
+  useBotsStore.getState().bots?.find((bot) => bot.id === id)?.name ?? id;
+botHost.face = (id) => {
+  const bot = useBotsStore.getState().bots?.find((entry) => entry.id === id);
+  return createElement(BotAvatar, {
+    name: bot?.name ?? id,
+    seed: id,
+    color: bot?.color ?? "graphite",
+    face: bot?.face,
+    size: "sm",
+  });
+};
+botHost.channelName = (id) => {
+  const pair = pairOf(id);
+  if (pair)
+    return copy.bots.private.title(...(pair.map(botHost.name) as typeof pair));
+  return (
+    useBotsStore.getState().channels?.find((channel) => channel.id === id)
+      ?.name ?? id
+  );
+};
+botHost.changed = (bot) => {
+  useBotPreviewStore.getState().invalidate(bot);
+  if (useBotsStore.getState().threadsByBot[bot])
+    void useBotsStore
+      .getState()
+      .loadThreads(bot)
+      .catch(() => undefined);
+};
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {

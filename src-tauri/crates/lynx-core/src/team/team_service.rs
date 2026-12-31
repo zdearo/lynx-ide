@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::agents::harness::{HarnessId, harness_label, harness_name};
 use crate::changes::turn_changes::TurnChanges;
-use crate::database::Database;
+use crate::storage::Database;
 
 use super::team_error::TeamError;
 use super::team_model::TeamQuery;

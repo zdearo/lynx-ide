@@ -1,14 +1,14 @@
-//! One process per conversation on this host, so a turn outlives the SSH connection and the
-//! desktop. It runs the same chat registry as the app, numbers every event into a log a client
-//! can resume from, and applies each command once.
+//! The project conversations of this host, kept by its daemon so a turn outlives the SSH
+//! connection and the desktop. Each runs the same chat registry as the app, numbers every event
+//! into a log a client can resume from, and applies each command once.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,11 +20,9 @@ use uuid::Uuid;
 use crate::chat_workers::{HostTools, Note, Workers};
 use crate::protocol::{ChatAction, ChatCommand, ChatRecord};
 
-const SOCKET: &str = "sock";
 const LOG: &str = "events.jsonl";
 /// How long a finished conversation with nobody watching keeps its agent process.
 const IDLE: Duration = Duration::from_secs(30 * 60);
-const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 const INTERRUPTED: &str = "The host stopped this conversation's process during a turn. \
     Send a message to resume it.";
 
@@ -42,53 +40,10 @@ pub fn dir(session: &str) -> Option<PathBuf> {
     })
 }
 
-/// Connects to the conversation's process, starting it detached when it is not running.
+/// Connects to the conversation in the host's daemon, starting the daemon when it is not running.
 pub fn connect(session: &str) -> Result<UnixStream, String> {
-    let dir = dir(session).ok_or("That conversation id is not valid.")?;
-    let socket = dir.join(SOCKET);
-    if let Ok(stream) = UnixStream::connect(&socket) {
-        return Ok(stream);
-    }
-    crate::stdio::private_directory(&dir).map_err(|error| error.to_string())?;
-    launch(&dir)?;
-    let deadline = Instant::now() + LAUNCH_WAIT;
-    loop {
-        match UnixStream::connect(&socket) {
-            Ok(stream) => return Ok(stream),
-            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            Err(error) => return Err(format!("The chat process did not start: {error}")),
-        }
-    }
-}
-
-/// Through the account's shell, so the agents are found where its terminals find them.
-fn launch(dir: &Path) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let shell = crate::terminal_daemon::host_shell();
-    let posix = ["/bash", "/zsh"].iter().any(|name| shell.ends_with(name));
-    let mut command = Command::new(if posix { shell.as_str() } else { "/bin/sh" });
-    command
-        .arg(if posix { "-lic" } else { "-lc" })
-        .arg(r#"exec "$0" --chat-host "$1""#)
-        .arg(executable)
-        .arg(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    // SAFETY: setsid only affects the child being exec'd.
-    unsafe {
-        command.pre_exec(|| {
-            rustix::process::setsid()
-                .map(drop)
-                .map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))
-        });
-    }
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    dir(session).ok_or("That conversation id is not valid.")?;
+    crate::bot_daemon::attach(session)
 }
 
 struct Log {
@@ -99,6 +54,8 @@ struct Log {
     /// A turn or a background task is running.
     busy: bool,
     clients: Vec<mpsc::Sender<String>>,
+    /// Connections now open, which `clients` only learns of at the next event.
+    attached: usize,
     changed: Instant,
 }
 
@@ -116,6 +73,7 @@ impl Log {
             accepted: HashSet::new(),
             busy: false,
             clients: Vec::new(),
+            attached: 0,
             changed: Instant::now(),
         };
         for record in log.after(0)? {
@@ -193,117 +151,151 @@ struct Host {
     workers: Arc<Workers>,
 }
 
-/// Runs the conversation kept in `dir` until it is closed or left idle.
-pub fn serve(dir: &Path) -> io::Result<()> {
-    let session = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .to_owned();
-    crate::stdio::private_directory(dir)?;
-    let guard = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .open(dir.join("lock"))?;
-    if rustix::fs::flock(&guard, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
-        return Ok(());
+/// The conversations in memory. One leaves when closed or left idle; its log stays on disk.
+#[derive(Default)]
+pub(crate) struct ProjectChats(Mutex<HashMap<String, Arc<Host>>>);
+
+impl ProjectChats {
+    fn hosts(&self) -> MutexGuard<'_, HashMap<String, Arc<Host>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    let socket = dir.join(SOCKET);
-    let _ = std::fs::remove_file(&socket);
-    let log = Arc::new(Mutex::new(Log::open(dir)?));
-    let registry: Arc<OnceLock<Weak<ChatSessions>>> = Arc::default();
-    let published = Arc::clone(&log);
-    let workers = Workers::start(
-        &session,
-        dir.to_path_buf(),
-        &crate::terminal_daemon::state_home().join("team.db"),
-        Arc::clone(&registry),
-        Box::new(move |note| {
-            let record = match note {
-                Note::Started(started) => ChatRecord {
-                    started: Some(started),
-                    ..ChatRecord::default()
-                },
-                Note::Event {
-                    worker,
-                    event,
-                    agent_session,
-                } => ChatRecord {
-                    worker: Some(worker),
-                    event: Some(event),
-                    agent_session,
-                    ..ChatRecord::default()
-                },
-                Note::Report(report) => ChatRecord {
-                    report: Some(report),
-                    ..ChatRecord::default()
-                },
-            };
-            lock(&published).publish(record);
-        }),
-    )
-    .map_err(io::Error::other)?;
-    let (events, seen, id, team) = (
-        Arc::clone(&log),
-        Arc::clone(&registry),
-        session.clone(),
-        Arc::clone(&workers),
-    );
-    let sessions = Arc::new(ChatSessions::new(dir.to_path_buf(), move |from, event| {
-        if from != id {
-            return team.observe(from, event);
-        }
-        let agent_session = seen
-            .get()
-            .and_then(Weak::upgrade)
-            .and_then(|sessions| sessions.agent_session(&id));
-        lock(&events).publish(ChatRecord {
-            agent_session,
-            ..said(event)
-        });
-    }));
-    let _ = registry.set(Arc::downgrade(&sessions));
-    sessions.connect(Arc::new(HostTools(Arc::clone(&workers))));
-    let listener = UnixListener::bind(&socket)?;
-    let host = Arc::new(Host {
-        dir: dir.to_path_buf(),
-        session,
-        log: Arc::clone(&log),
-        sessions: Arc::clone(&sessions),
-        workers: Arc::clone(&workers),
-    });
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let host = Arc::clone(&host);
-            thread::spawn(move || {
-                if let Err(error) = host.client(stream) {
-                    eprintln!("chat client: {error}");
+
+    /// Serves one client of `session` until it leaves.
+    pub(crate) fn serve(
+        &self,
+        session: &str,
+        stream: UnixStream,
+        reader: BufReader<UnixStream>,
+    ) -> io::Result<()> {
+        let dir = dir(session).ok_or(io::ErrorKind::InvalidInput)?;
+        let host = {
+            let mut hosts = self.hosts();
+            match hosts.get(session) {
+                Some(host) => Arc::clone(host),
+                None => {
+                    let host = Host::open(&dir, session)?;
+                    hosts.insert(session.to_owned(), Arc::clone(&host));
+                    host
                 }
-            });
-        }
-    });
-    loop {
-        thread::sleep(Duration::from_secs(30));
-        let log = lock(&log);
-        if log.clients.is_empty()
-            && !log.busy
-            && !workers.any_running()
-            && log.changed.elapsed() >= IDLE
-        {
-            break;
+            }
+        };
+        lock(&host.log).attached += 1;
+        let served = host.client(stream, reader, self);
+        lock(&host.log).attached -= 1;
+        served
+    }
+
+    /// A turn, a background task or a worker is running.
+    pub(crate) fn busy(&self) -> bool {
+        self.hosts()
+            .values()
+            .any(|host| lock(&host.log).busy || host.workers.any_running())
+    }
+
+    pub(crate) fn attached(&self) -> bool {
+        self.hosts()
+            .values()
+            .any(|host| lock(&host.log).attached > 0)
+    }
+
+    pub(crate) fn end_idle(&self) {
+        self.hosts().retain(|_, host| {
+            let log = lock(&host.log);
+            let idle = log.attached == 0
+                && !log.busy
+                && !host.workers.any_running()
+                && log.changed.elapsed() >= IDLE;
+            if idle {
+                host.sessions.shutdown();
+            }
+            !idle
+        });
+    }
+
+    pub(crate) fn shutdown(&self) {
+        for host in self.hosts().values() {
+            host.sessions.shutdown();
         }
     }
-    let _ = std::fs::remove_file(socket);
-    sessions.shutdown();
-    Ok(())
+}
+
+impl Host {
+    fn open(dir: &Path, session: &str) -> io::Result<Arc<Self>> {
+        let session = session.to_owned();
+        crate::stdio::private_directory(dir)?;
+        let log = Arc::new(Mutex::new(Log::open(dir)?));
+        let registry: Arc<OnceLock<Weak<ChatSessions>>> = Arc::default();
+        let published = Arc::clone(&log);
+        let workers = Workers::start(
+            &session,
+            dir.to_path_buf(),
+            &crate::terminal_daemon::state_home().join("team.db"),
+            Arc::clone(&registry),
+            Box::new(move |note| {
+                let record = match note {
+                    Note::Started(started) => ChatRecord {
+                        started: Some(started),
+                        ..ChatRecord::default()
+                    },
+                    Note::Event {
+                        worker,
+                        event,
+                        agent_session,
+                    } => ChatRecord {
+                        worker: Some(worker),
+                        event: Some(event),
+                        agent_session,
+                        ..ChatRecord::default()
+                    },
+                    Note::Report(report) => ChatRecord {
+                        report: Some(report),
+                        ..ChatRecord::default()
+                    },
+                };
+                lock(&published).publish(record);
+            }),
+        )
+        .map_err(io::Error::other)?;
+        let (events, seen, id, team) = (
+            Arc::clone(&log),
+            Arc::clone(&registry),
+            session.clone(),
+            Arc::clone(&workers),
+        );
+        let sessions = Arc::new(ChatSessions::new(dir.to_path_buf(), move |from, event| {
+            if from != id {
+                return team.observe(from, event);
+            }
+            let agent_session = seen
+                .get()
+                .and_then(Weak::upgrade)
+                .and_then(|sessions| sessions.agent_session(&id));
+            lock(&events).publish(ChatRecord {
+                agent_session,
+                ..said(event)
+            });
+        }));
+        let _ = registry.set(Arc::downgrade(&sessions));
+        sessions.connect(Arc::new(HostTools(Arc::clone(&workers))));
+        Ok(Arc::new(Self {
+            dir: dir.to_path_buf(),
+            session,
+            log,
+            sessions,
+            workers,
+        }))
+    }
 }
 
 impl Host {
     /// The first line is the last `seq` the client saw; every line after it is a command.
-    fn client(&self, stream: UnixStream) -> io::Result<()> {
-        let mut lines = BufReader::new(stream.try_clone()?).lines();
+    fn client(
+        &self,
+        stream: UnixStream,
+        reader: BufReader<UnixStream>,
+        chats: &ProjectChats,
+    ) -> io::Result<()> {
+        let mut lines = reader.lines();
         let Some(first) = lines.next() else {
             return Ok(());
         };
@@ -324,15 +316,16 @@ impl Host {
                     break;
                 }
             }
+            let _ = writer.shutdown(Shutdown::Both);
         });
         for line in lines {
             let command: ChatCommand = serde_json::from_str(&line?)?;
-            self.apply(command);
+            self.apply(command, chats);
         }
         Ok(())
     }
 
-    fn apply(&self, command: ChatCommand) {
+    fn apply(&self, command: ChatCommand, chats: &ProjectChats) {
         {
             // Kept before it runs: a crash in between loses the command, never repeats it.
             let mut log = lock(&self.log);
@@ -395,7 +388,10 @@ impl Host {
                 if let Err(error) = std::fs::remove_dir_all(&self.dir) {
                     eprintln!("could not remove a closed chat: {error}");
                 }
-                std::process::exit(0);
+                chats.hosts().remove(&self.session);
+                // The writers end once they have sent what was published, and hang up.
+                lock(&self.log).clients.clear();
+                return;
             }
         };
         if let Err(message) = outcome {

@@ -2,7 +2,6 @@
 //! one turn, and the folders of the repositories the bot was granted. A bot is never a terminal, so
 //! its session exists only while it answers.
 
-pub use lynx_core::conversation_key::bot_of_session;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -13,14 +12,15 @@ use serde_json::{Value, json};
 use crate::agents::hook_hub::{GateHandler, HookHub};
 
 use super::bot_access::RegisteredRepos;
+use super::bot_profile::BotTools;
 use super::bot_tools;
+use super::claude_cli::bot_instructions;
 use super::conversation_key::SessionKey;
 use super::mcp_gate::{GatedServer, McpGate, TurnGuard};
+use crate::agents::skill_file;
+use crate::chat::chat_sessions::Opener;
 
-/// The name of the bot's MCP server. Its tools are named `mcp__lynx-bot__<tool>`, apart from the
-/// agents' `lynx` server, so the bot's permissions and the logs say which one a call came from.
-pub const SERVER_NAME: &str = "lynx-bot";
-
+#[derive(Clone)]
 pub struct BotBridge {
     hub: HookHub,
     /// The app's own executable, started in MCP mode for the bot.
@@ -158,6 +158,32 @@ pub struct SessionGuard {
 impl Drop for SessionGuard {
     fn drop(&mut self) {
         self.hub.unregister(&self.session);
+    }
+}
+
+pub use lynx_core::chat::conversation_key::bot_of_session;
+
+impl BotTools for BotBridge {
+    fn executable(&self) -> &Path {
+        BotBridge::executable(self)
+    }
+
+    fn session_env(&self, session: &str) -> Vec<(String, String)> {
+        BotBridge::session_env(self, session)
+    }
+
+    fn opener(&self, session: &str) -> Opener {
+        let (bridge, session) = (self.clone(), session.to_owned());
+        Box::new(move || Box::new(bridge.open_session(&session)))
+    }
+
+    fn skill(&self, session: &SessionKey) -> String {
+        skill_file::render(
+            &self.executable,
+            skill_file::BOT_PURPOSE,
+            &bot_tools::definitions_for(Some(session)),
+            &bot_instructions(false),
+        )
     }
 }
 

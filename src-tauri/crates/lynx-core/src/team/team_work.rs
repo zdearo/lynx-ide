@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, params};
 
-use crate::database::DatabaseError;
+use crate::storage::DatabaseError;
 use crate::unix_secs::UnixSecs;
 
 use super::team_model::{DispatchState, MessageKind, TaskState};
@@ -39,7 +39,7 @@ pub struct WorkReport {
     pub current_attempt: bool,
 }
 
-pub fn set_initial_origin(
+pub(super) fn set_initial_origin(
     connection: &Connection,
     member_id: &str,
     origin: &str,
@@ -51,7 +51,10 @@ pub fn set_initial_origin(
     Ok(())
 }
 
-pub fn archive_assignment(connection: &Connection, member_id: &str) -> Result<(), DatabaseError> {
+pub(super) fn archive_assignment(
+    connection: &Connection,
+    member_id: &str,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "INSERT INTO team_work_history
             (id, member_id, owner_id, origin, role, task, acceptance, team_worktree, execution_worktree, task_state)
@@ -68,7 +71,7 @@ pub fn archive_assignment(connection: &Connection, member_id: &str) -> Result<()
 
 /// A terminal closed by the user dismisses its holder, taking the Team messages with it. Keep
 /// only bounded previews already stamped with each archived assignment's own exact origin.
-pub fn preserve_dismissed_work(
+pub(super) fn preserve_dismissed_work(
     connection: &Connection,
     member_id: &str,
 ) -> Result<(), DatabaseError> {
@@ -88,7 +91,7 @@ pub fn preserve_dismissed_work(
     Ok(())
 }
 
-pub fn rotate_assignment(
+pub(super) fn rotate_assignment(
     connection: &Connection,
     member_id: &str,
     id: &str,
@@ -112,7 +115,7 @@ fn report_preview(body: &str) -> String {
     preview
 }
 
-pub fn rows(
+pub(super) fn rows(
     connection: &Connection,
     bot: &str,
     origin: Option<&str>,
@@ -193,7 +196,7 @@ pub fn rows(
         // cannot be safely assigned to a particular conversation or generation.
         if let Some(origin) = item.origin.as_ref().filter(|origin| {
             origin
-                .parse::<crate::conversation_key::SessionKey>()
+                .parse::<crate::chat::conversation_key::SessionKey>()
                 .is_ok_and(|key| key.bot() == bot)
         }) {
             let decode_report = |row: &rusqlite::Row<'_>| {
@@ -245,7 +248,7 @@ pub fn rows(
     Ok(work)
 }
 
-pub fn is_current_report(connection: &Connection, id: &str) -> Result<bool, DatabaseError> {
+pub(super) fn is_current_report(connection: &Connection, id: &str) -> Result<bool, DatabaseError> {
     Ok(connection.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM team_messages m JOIN team_members t ON t.id = m.member_id

@@ -3,7 +3,7 @@
 
 use std::path::{Component, Path};
 
-use crate::conversation_key::valid_id;
+use crate::bots::bot_folder::valid_id;
 
 use super::team_error::TeamError;
 use super::team_model::{
@@ -75,7 +75,7 @@ pub fn check_bot_id(bot_id: &str) -> Result<(), TeamError> {
 
 /// A worktree a member joins: an absolute path with no `..` step, so it names one place.
 pub fn clean_worktree(worktree: &str) -> Result<String, TeamError> {
-    match crate::ssh_worktree::worktree_id_for_key(worktree) {
+    match crate::orchestration::worktree_id_for_key(worktree) {
         Ok(Some(_)) => return Ok(worktree.to_owned()),
         Err(_) => return Err(TeamError::InvalidWorktree),
         Ok(None) => {}

@@ -59,6 +59,9 @@ pub struct BotWorkItem {
     pub status: BotWorkStatus,
     pub depends_on: Vec<String>,
     pub reports: Vec<BotWorkReport>,
+    /// The agent and model of the member's latest worker conversation, filled by who reads the chats.
+    pub agent: Option<String>,
+    pub model: Option<String>,
 }
 
 pub(super) fn project(work: TeamWork, session: WorkSessionState) -> BotWorkItem {
@@ -113,6 +116,8 @@ pub(super) fn project(work: TeamWork, session: WorkSessionState) -> BotWorkItem 
         origin: work.origin,
         status,
         depends_on: work.depends_on,
+        agent: None,
+        model: None,
         reports: work
             .reports
             .into_iter()

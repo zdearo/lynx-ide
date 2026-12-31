@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use crate::database::DatabaseError;
+use crate::storage::DatabaseError;
 
 #[derive(Debug, Error)]
 pub enum TeamError {

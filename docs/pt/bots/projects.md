@@ -11,11 +11,11 @@ icon: folder-git-2
 
 Em **Bot → Configuration → Default project**, escolha um projeto ou **No default project**.
 
-O padrão é só contexto para pedidos sem projeto explícito. Ele **não dá acesso**, não muda a pasta do bot e não cria worktrees. O acesso continua em [Permissões](./permissions.md#acesso-a-projetos). Se o projeto padrão deixar de estar registrado, o bot avisa e pede que você escolha outro.
+O padrão é só contexto para pedidos sem projeto explícito. Ele não muda a pasta do bot nem cria worktrees, e não dá acesso: um bot com Claude já vê todos os projetos, e para ChatGPT o acesso está em [Permissões](./permissions.md#acesso-a-projetos). Se o projeto padrão deixar de estar registrado, o bot avisa e pede que você escolha outro.
 
 ## Trabalhar em mais de um projeto
 
-No mesmo chat você pode pedir trabalho em projetos diferentes, desde que tenham sido liberados.
+No mesmo chat você pode pedir trabalho em projetos diferentes. Um bot com Claude vê todos os registrados; um com ChatGPT, só os liberados.
 
 1. `bot_list_workspaces` lista os projetos registrados, o padrão e os que o bot pode acessar.
 2. `bot_list_workspaces` com `projectId` devolve as worktrees e os hosts exatos (`worktree`, `hostId`) do projeto autorizado. Um projeto sem acesso liberado é recusado.
@@ -31,7 +31,7 @@ O Lynx confere o registro e a autorização antes de montar o Team. Não adivinh
 
 ## Acompanhar
 
-Em **Activity**, cada item mostra projeto, checkout e host. **Open in Team** abre a equipe que originou a tarefa.
+Em **Work**, cada item mostra projeto, checkout e host. Abrindo um item você lê o relatório, e **Open** leva à conversa do worker.
 
 ## Veja também
 

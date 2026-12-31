@@ -35,7 +35,8 @@ describe("nextPacedText", () => {
     let shown = "";
     while (shown !== target) {
       const next = nextPacedText(shown, target, []);
-      expect(count(next)).toBe(count(shown) + 1);
+      // Count only what was added: recounting the whole text each step timed out under load.
+      expect(count(next.slice(shown.length))).toBe(1);
       shown = next;
     }
   });

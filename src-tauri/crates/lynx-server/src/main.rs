@@ -20,8 +20,8 @@ fn main() -> std::process::ExitCode {
             }
         }
         #[cfg(target_os = "linux")]
-        [flag, dir] if flag == "--chat-host" => {
-            if let Err(error) = lynx_server::chat_host::serve(std::path::Path::new(dir)) {
+        [flag, dir] if flag == "--bot-daemon" => {
+            if let Err(error) = lynx_server::bot_daemon::serve(std::path::Path::new(dir)) {
                 eprintln!("{error}");
                 return std::process::ExitCode::FAILURE;
             }

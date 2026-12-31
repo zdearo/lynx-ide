@@ -9,7 +9,7 @@ use rusqlite::{Connection, Row, params, params_from_iter};
 use crate::unix_secs::UnixSecs;
 
 use crate::agents::harness::{harness_name, harness_named};
-use crate::database::{Database, DatabaseError};
+use crate::storage::{Database, DatabaseError};
 
 use super::team_model::{
     DispatchState, MessageKind, QueryState, TaskState, TeamExchange, TeamLastMessage, TeamMember,
@@ -197,7 +197,10 @@ impl Database {
 }
 
 /// Writes for `team_transaction`. They take the connection the transaction gives them.
-pub fn insert_member(connection: &Connection, member: &TeamMember) -> Result<(), DatabaseError> {
+pub(super) fn insert_member(
+    connection: &Connection,
+    member: &TeamMember,
+) -> Result<(), DatabaseError> {
     connection.execute(
         &format!(
             "INSERT INTO team_members ({MEMBER_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
@@ -225,7 +228,7 @@ pub fn insert_member(connection: &Connection, member: &TeamMember) -> Result<(),
 }
 
 /// Writes whether a member's branch is open. Nothing else of the member moves.
-pub fn update_expanded(
+pub(super) fn update_expanded(
     connection: &Connection,
     member_id: &str,
     expanded: bool,
@@ -238,7 +241,10 @@ pub fn update_expanded(
 }
 
 /// Writes the terminal session of an agent. The worktree stays, and so do the other fields.
-pub fn update_session(connection: &Connection, member: &TeamMember) -> Result<(), DatabaseError> {
+pub(super) fn update_session(
+    connection: &Connection,
+    member: &TeamMember,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "UPDATE team_members SET session_id = ?2 WHERE id = ?1",
         params![member.id, member.session_id],
@@ -247,7 +253,10 @@ pub fn update_session(connection: &Connection, member: &TeamMember) -> Result<()
 }
 
 /// Writes the fields a change can move. The kind, the worktree and the bot never change.
-pub fn update_member(connection: &Connection, member: &TeamMember) -> Result<(), DatabaseError> {
+pub(super) fn update_member(
+    connection: &Connection,
+    member: &TeamMember,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "UPDATE team_members
          SET role = ?2, parent_id = ?3, orchestrator = ?4, task = ?5, acceptance = ?6, task_state = ?7
@@ -267,7 +276,7 @@ pub fn update_member(connection: &Connection, member: &TeamMember) -> Result<(),
 
 /// Gives the member a worker: its agent, its session, the worktree it works in, and a running task that reports
 /// to `notify_session`. Its team worktree and place in the tree stay.
-pub fn start_worker_row(
+pub(super) fn start_worker_row(
     connection: &Connection,
     member_id: &str,
     harness: &str,
@@ -291,7 +300,7 @@ pub fn start_worker_row(
     Ok(())
 }
 
-pub fn set_task_state_row(
+pub(super) fn set_task_state_row(
     connection: &Connection,
     member_id: &str,
     state: TaskState,
@@ -303,7 +312,7 @@ pub fn set_task_state_row(
     Ok(())
 }
 
-pub fn set_dispatch_state_row(
+pub(super) fn set_dispatch_state_row(
     connection: &Connection,
     member_id: &str,
     state: DispatchState,
@@ -316,7 +325,7 @@ pub fn set_dispatch_state_row(
 }
 
 /// Replaces what a member waits for. The ids are checked by the rules before they get here.
-pub fn replace_dependencies(
+pub(super) fn replace_dependencies(
     connection: &Connection,
     member_id: &str,
     depends_on: &[String],
@@ -334,7 +343,10 @@ pub fn replace_dependencies(
     Ok(())
 }
 
-pub fn insert_message(connection: &Connection, message: &TeamMessage) -> Result<(), DatabaseError> {
+pub(super) fn insert_message(
+    connection: &Connection,
+    message: &TeamMessage,
+) -> Result<(), DatabaseError> {
     let written = connection.execute(
         "INSERT INTO team_messages
             (id, member_id, kind, body, unread, created_at, work_item_id, report_origin, report_session)
@@ -367,7 +379,7 @@ pub fn insert_message(connection: &Connection, message: &TeamMessage) -> Result<
 
 /// Keeps a question or an answer, and carries both members. It is filed under the asker, who sent the question and
 /// receives its answer, so the asker's orchestrator hears both at its next check, whoever answered.
-pub fn insert_exchange(
+pub(super) fn insert_exchange(
     connection: &Connection,
     exchange: &TeamExchange,
 ) -> Result<(), DatabaseError> {
@@ -393,7 +405,10 @@ pub fn insert_exchange(
 }
 
 /// Marks one message read, so the next check does not say it again.
-pub fn mark_message_read(connection: &Connection, message_id: &str) -> Result<(), DatabaseError> {
+pub(super) fn mark_message_read(
+    connection: &Connection,
+    message_id: &str,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "UPDATE team_messages SET unread = 0 WHERE id = ?1",
         [message_id],
@@ -403,7 +418,7 @@ pub fn mark_message_read(connection: &Connection, message_id: &str) -> Result<()
 
 /// The messages nobody has read yet from the members under any of `parent_ids`, oldest first. Taking them marks
 /// them read, so each reaches its orchestrator once.
-pub fn take_unread_messages(
+pub(super) fn take_unread_messages(
     connection: &Connection,
     parent_ids: &[String],
 ) -> Result<Vec<TeamMessage>, DatabaseError> {
@@ -434,7 +449,7 @@ pub fn take_unread_messages(
 /// The reports nobody has read yet from the workers that the session `notify_session` started, oldest first.
 /// Taking them marks them read, so each reaches the coordinator once. Questions and answers between members are
 /// unread too, for a check to hear; they are not reports, so they stay where they are.
-pub fn take_unread_reports(
+pub(super) fn take_unread_reports(
     connection: &Connection,
     notify_session: &str,
 ) -> Result<Vec<TeamMessage>, DatabaseError> {
@@ -461,7 +476,7 @@ pub fn take_unread_reports(
 
 /// The workers that the session `notify_session` started, each with the newest report it sent (done, failed, no
 /// report, needs you). Only read: nothing is marked read, so the coordinator still gets every report.
-pub fn reports_started_by(
+pub(super) fn reports_started_by(
     connection: &Connection,
     notify_session: &str,
 ) -> Result<Vec<(String, Option<MessageKind>)>, DatabaseError> {
@@ -487,7 +502,7 @@ pub fn reports_started_by(
 }
 
 /// Keeps what the turn that ended with `message_id` changed. Replaces an earlier row for the same message.
-pub fn insert_turn_changes(
+pub(super) fn insert_turn_changes(
     connection: &Connection,
     message_id: &str,
     changes: &str,
@@ -499,7 +514,7 @@ pub fn insert_turn_changes(
     Ok(())
 }
 
-pub fn turn_changes_text(
+pub(super) fn turn_changes_text(
     connection: &Connection,
     message_id: &str,
 ) -> Result<Option<String>, DatabaseError> {
@@ -513,7 +528,10 @@ pub fn turn_changes_text(
 }
 
 /// Puts messages back among the unread ones, when handing them over did not go through.
-pub fn mark_unread(connection: &Connection, message_ids: &[String]) -> Result<(), DatabaseError> {
+pub(super) fn mark_unread(
+    connection: &Connection,
+    message_ids: &[String],
+) -> Result<(), DatabaseError> {
     for id in message_ids {
         connection.execute("UPDATE team_messages SET unread = 1 WHERE id = ?1", [id])?;
     }
@@ -522,7 +540,10 @@ pub fn mark_unread(connection: &Connection, message_ids: &[String]) -> Result<()
 
 /// Empties the task of every member under `parent_id`. Used before the parent goes, so they keep no task
 /// once they answer to no one.
-pub fn clear_tasks_of(connection: &Connection, parent_id: &str) -> Result<(), DatabaseError> {
+pub(super) fn clear_tasks_of(
+    connection: &Connection,
+    parent_id: &str,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "UPDATE team_members
          SET task = '', acceptance = '', task_state = NULL, work_item_id = lower(hex(randomblob(16))), notify_session = NULL
@@ -534,12 +555,12 @@ pub fn clear_tasks_of(connection: &Connection, parent_id: &str) -> Result<(), Da
 
 /// Removing a member removes its lines, what it waits for and its messages (cascade). The members under it
 /// answer to no one (set null).
-pub fn remove_member(connection: &Connection, id: &str) -> Result<(), DatabaseError> {
+pub(super) fn remove_member(connection: &Connection, id: &str) -> Result<(), DatabaseError> {
     connection.execute("DELETE FROM team_members WHERE id = ?1", [id])?;
     Ok(())
 }
 
-pub fn insert_pair(connection: &Connection, pair: &TeamPair) -> Result<(), DatabaseError> {
+pub(super) fn insert_pair(connection: &Connection, pair: &TeamPair) -> Result<(), DatabaseError> {
     connection.execute(
         "INSERT INTO team_pairs (a, b) VALUES (?1, ?2)",
         params![pair.a, pair.b],
@@ -548,7 +569,7 @@ pub fn insert_pair(connection: &Connection, pair: &TeamPair) -> Result<(), Datab
 }
 
 /// Removes a line if there is one; a line that is not there is not an error.
-pub fn remove_pair(connection: &Connection, pair: &TeamPair) -> Result<(), DatabaseError> {
+pub(super) fn remove_pair(connection: &Connection, pair: &TeamPair) -> Result<(), DatabaseError> {
     connection.execute(
         "DELETE FROM team_pairs WHERE a = ?1 AND b = ?2",
         params![pair.a, pair.b],
@@ -574,7 +595,10 @@ fn query_from(row: &Row<'_>) -> rusqlite::Result<TeamQuery> {
     })
 }
 
-pub fn insert_query(connection: &Connection, query: &TeamQuery) -> Result<(), DatabaseError> {
+pub(super) fn insert_query(
+    connection: &Connection,
+    query: &TeamQuery,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "INSERT INTO team_queries (id, worktree, asker_id, target_id, state, question, answer, report_asked, created_at, answered_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -594,7 +618,10 @@ pub fn insert_query(connection: &Connection, query: &TeamQuery) -> Result<(), Da
     Ok(())
 }
 
-pub fn query_row(connection: &Connection, id: &str) -> Result<Option<TeamQuery>, DatabaseError> {
+pub(super) fn query_row(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<TeamQuery>, DatabaseError> {
     let mut statement = connection.prepare(&format!(
         "SELECT {QUERY_COLUMNS} FROM team_queries WHERE id = ?1"
     ))?;
@@ -603,7 +630,7 @@ pub fn query_row(connection: &Connection, id: &str) -> Result<Option<TeamQuery>,
 }
 
 /// The questions to `target_id` that still wait for an answer, oldest first.
-pub fn waiting_queries_of(
+pub(super) fn waiting_queries_of(
     connection: &Connection,
     target_id: &str,
 ) -> Result<Vec<TeamQuery>, DatabaseError> {
@@ -616,7 +643,7 @@ pub fn waiting_queries_of(
 }
 
 /// Every question of a worktree's team, oldest first.
-pub fn queries_of_worktree(
+pub(super) fn queries_of_worktree(
     connection: &Connection,
     worktree: &str,
 ) -> Result<Vec<TeamQuery>, DatabaseError> {
@@ -628,7 +655,7 @@ pub fn queries_of_worktree(
 }
 
 /// Answers a question that still waits. Returns false, and writes nothing, when it was already answered or ended.
-pub fn answer_query_row(
+pub(super) fn answer_query_row(
     connection: &Connection,
     id: &str,
     answer: &str,
@@ -642,14 +669,17 @@ pub fn answer_query_row(
 }
 
 /// Ends a question that still waits without an answer. Returns false when it was not waiting.
-pub fn end_query_row(connection: &Connection, id: &str) -> Result<bool, DatabaseError> {
+pub(super) fn end_query_row(connection: &Connection, id: &str) -> Result<bool, DatabaseError> {
     Ok(connection.execute(
         "UPDATE team_queries SET state = 'endedWithoutAnswer' WHERE id = ?1 AND state = 'waiting'",
         [id],
     )? > 0)
 }
 
-pub fn mark_report_asked_row(connection: &Connection, id: &str) -> Result<(), DatabaseError> {
+pub(super) fn mark_report_asked_row(
+    connection: &Connection,
+    id: &str,
+) -> Result<(), DatabaseError> {
     connection.execute(
         "UPDATE team_queries SET report_asked = 1 WHERE id = ?1",
         [id],

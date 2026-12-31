@@ -10,14 +10,13 @@ pub mod unix_secs;
 pub mod watching;
 
 pub mod agents;
-pub mod argv;
+#[cfg(feature = "storage")]
+pub mod bots;
 pub mod chat;
-pub mod conversation_key;
-pub mod database;
-pub mod launch_settings;
+#[cfg(feature = "storage")]
 pub mod orchestration;
-pub mod pasted_text;
 pub mod private_file;
-pub mod project_target;
-pub mod ssh_worktree;
+#[cfg(feature = "storage")]
+pub mod storage;
+#[cfg(feature = "storage")]
 pub mod team;

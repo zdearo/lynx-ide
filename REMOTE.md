@@ -22,7 +22,7 @@ Decisões: host só Linux (x86-64 e ARM64); dois ou mais computadores podem usar
 
 #### 1.1.1 Contas
 
-No setup (e depois em Settings → Machines), **Use my accounts on this machine** lista o que há no desktop; nada é copiado sem a pessoa marcar.
+No setup (e depois em tela de máquinas), **Use my accounts on this machine** lista o que há no desktop; nada é copiado sem a pessoa marcar.
 
 | Conta                    | Como vai para o host                                                                                                                                                                    |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -36,7 +36,7 @@ Chaves privadas SSH não são copiadas. As cópias ficam `0600`, vão só pelo S
 
 ### 1.2 Uso diário
 
-- O projeto aparece na mesma Home, com um selo da máquina e o estado dela. A view Remote sai; máquinas são geridas em Settings → Machines.
+- O projeto aparece na mesma Home, com um selo da máquina e o estado dela. A Home é onde se trabalha; a **tela de máquinas** (a view Remote refeita) é onde se administra (§1.2.2).
 - Funciona igual ao local: chat, workers, terminais, arquivos, editor, Git, PR, notas, bots, browser, emulador, anexos, `@`, Fix with AI, Inbox.
 - Um bot mora na máquina escolhida ao criá-lo (neste computador ou num host). No host ele tem pasta, memória, skills e MCP lá, e conversa, coordena workers e responde a gatilhos com o app fechado.
 - Claude e ChatGPT usam as contas configuradas no host (1.1.1). Um bot do host pode usar os projetos liberados para ele naquele host.
@@ -52,6 +52,15 @@ Chaves privadas SSH não são copiadas. As cópias ficam `0600`, vão só pelo S
 - O host só manda imagem, comprimida e só das áreas que mudaram, enquanto alguém está olhando.
 - Logins salvos de um perfil local podem ser copiados para o perfil do host, a pedido.
 - Exige o motor no host (baixado sozinho). Hoje só há motor Linux x64; o de ARM64 precisa ser criado.
+
+### 1.2.2 Tela de máquinas
+
+Responde “o que está rodando em cada máquina e o que precisa de mim”. Adicionar máquina e ajustes ficam nela, sem cópia em Settings.
+
+- **Lista:** cada máquina com o estado, o que está rodando e um aviso quando algo espera por você.
+- **Agora na máquina:** chats, bots, workers, terminais e portas; cada item abre o lugar dele ou pode ser parado.
+- **Ações:** reconectar, terminal, preview de porta, atualizar o servidor (avisando o que interrompe), copiar contas, copiar diagnóstico, remover.
+- **Saúde:** agentes instalados e logados, `git`, `gh`, disco e memória, com o que fazer quando algo falta.
 
 ### 1.3 Falhas
 
@@ -114,13 +123,13 @@ Dentro de cada uma, canais multiplexados com créditos (como hoje). Mensagem gra
 ## 3. No host
 
 - Daemon por usuário, socket `0600` em pasta `0700`, com token, como o daemon atual.
-- Cada conversa de chat, turno de bot e worker roda num processo próprio, com o código de chat de `lynx-core` (o mesmo do local). Os terminais seguem no daemon de PTY. Uma falha numa sessão não derruba as outras, e atualizar o serviço não interrompe nenhuma.
+- **Um daemon por conta** roda bots, chats de projeto e workers (o da branch `feat/improve-bots`, `lynx-server --bot-daemon`, generalizado), com o mesmo código de chat de `lynx-core` do local. Cada agente já é um processo por conversa; os terminais seguem no daemon de PTY. O `lynx-server` compila com `panic = "unwind"`, para um erro ficar na thread da conversa; uma queda do daemon é reiniciada e as conversas retomam do histórico. Atualizar espera o daemon ficar ocioso, ou a pessoa pede pela tela de máquinas. Só se separa em processos se quedas reais mostrarem a necessidade.
 
 ### 3.1 Muitas coisas ao mesmo tempo
 
 - Sem limite fixo de sessões e sem trava global: cada sessão tem a sua fila, o seu `seq` e os seus créditos, e uma saída pesada não atrasa as outras.
 - Só o que está na tela recebe o fluxo ao vivo. O resto manda estado (trabalhando, precisa de você, pronto) e é buscado ao abrir.
-- Settings → Machines mostra CPU e memória por sessão e permite encerrar.
+- tela de máquinas mostra CPU e memória por sessão e permite encerrar.
 - Dois agentes no mesmo projeto usam worktrees separados, como no local.
 - Conversas em SQLite no host (`0600`), apagadas quando a pessoa apaga a sessão.
 - Versões instaladas lado a lado; a antiga sai quando a última sessão dela termina.
@@ -169,9 +178,16 @@ Host de referência: `oracle-a1-lynx` (ARM64, Ubuntu 24.04, 4 núcleos, 23 GB). 
 Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 passar.
 
 1. **Protocolo:** corpo binário, duas conexões, assinatura com `seq`, capacidades. Uma interface de host com implementação local e SSH.
-2. **Serviço no host:** um processo por sessão e chat de Claude, Codex e OpenCode, com histórico no host.
+2. **Serviço no host:** o daemon único, com bots, chats de projeto e workers de Claude, Codex e OpenCode, e histórico no host.
 3. **Equipe e orquestração** num crate compartilhado; workers e ferramentas `lynx_*` no host.
 4. **Bots** no host: conversas, memória, skills, MCP, gatilhos.
 5. **Browser** no host: motor ARM64, imagem pela rede, entrada remota.
-6. **UX:** adicionar máquina, contas, Settings → Machines, estado, portas; a view Remote sai.
+6. **UX:** adicionar máquina, contas, tela de máquinas, estado, portas.
 7. **Falhas e carga** na Oracle: os critérios da seção 5.
+
+### 7.1 Divisão com a branch de bots (acordo de 31/12/2026)
+
+- A organização do `lynx-core` (`storage/`, `team/`, `orchestration/`, `chat/`, `bots/`) e o daemon são os da `feat/improve-bots`, já juntada aqui (até `f754b92`) sem passar pela `main`.
+- Desta branch: corpo binário e conexão de volume (protocolo 8), motor ARM64, anexos remotos, chat de projeto dentro do daemon, browser no host, tela de máquinas e contas. O musl no CI é o da branch de bots (`zig`).
+- `chat_host.rs` e `chat_workers.rs` continuam, agora dentro do daemon. Falta trocar os workers do chat de projeto pelo `WorkerRuns` que os bots usam.
+- Depois: o que falta nos bots do host e os testes de falha e carga.

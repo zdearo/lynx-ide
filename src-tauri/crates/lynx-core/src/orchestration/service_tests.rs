@@ -9,9 +9,9 @@ use crate::agents::harness::HarnessId;
 use crate::changes::turn_changes::{
     TurnChangeKind, TurnChanges, TurnFile, TurnSnapshot, TurnWindow,
 };
-use crate::database::Database;
-use crate::launch_settings::{AgentEffort, OrchestrationConfig};
 use crate::orchestration::member_queries::QueryDisplay;
+use crate::orchestration::{AgentEffort, OrchestrationConfig};
+use crate::storage::Database;
 use crate::team::team_error::TeamError;
 use crate::team::team_model::QueryState;
 use crate::team::team_model::{
@@ -19,8 +19,9 @@ use crate::team::team_model::{
 };
 use crate::team::team_service::TeamService;
 
-use super::free_to_type;
 use super::reports::ReportSource;
+use super::service::ChatWorker;
+use super::service::free_to_type;
 use super::service::{
     Assignment, FirstPrompt, LaunchSetup, NewMember, Orchestration, OrchestrationError, WorkerHost,
     WorkerWorktree,
@@ -45,6 +46,9 @@ pub struct FakeHost {
     submitted: Mutex<Vec<(String, String, bool)>>,
     prompts: Mutex<Vec<String>>,
     landed: Mutex<Vec<(String, String)>>,
+    /// Coordinators whose workers run in their own conversation, and the ones started there.
+    chat_coordinators: Vec<String>,
+    chat_started: Mutex<Vec<(String, String)>>,
     efforts: Mutex<Vec<Option<AgentEffort>>>,
     /// The worktrees whose turns began, one entry per turn.
     turn_begins: Mutex<Vec<String>>,
@@ -193,6 +197,23 @@ impl FakeHost {
 }
 
 impl WorkerHost for FakeHost {
+    fn runs_chat_worker(&self, caller: &str, _worktree: &str, _harness: HarnessId) -> bool {
+        self.chat_coordinators.iter().any(|chat| chat == caller)
+    }
+
+    fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
+        let session = format!("worker-{}", worker.member_id);
+        self.chat_started
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((worker.caller.to_owned(), worker.worktree.to_owned()));
+        self.running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(session.clone());
+        Ok(session)
+    }
+
     fn ensure_agent(&self, worktree: &str, harness: HarnessId) -> Result<bool, String> {
         if !worktree.starts_with("lynx-ssh:") {
             return Ok(self.agent_on(harness));
@@ -245,7 +266,7 @@ impl WorkerHost for FakeHost {
     fn bot_target(
         &self,
         _caller: &str,
-        target: Option<&crate::project_target::ProjectTarget>,
+        target: Option<&crate::orchestration::ProjectTarget>,
     ) -> Result<Option<String>, String> {
         target
             .map(|target| {
@@ -971,7 +992,7 @@ fn a_finished_worker_closes_once_its_report_is_heard() {
 
 #[test]
 fn one_bot_routes_two_tasks_to_authoritative_teams_and_continues_the_existing_worker() {
-    use crate::project_target::ProjectTarget;
+    use crate::orchestration::ProjectTarget;
     let fixture = fixture_with(FakeHost {
         targeted_worktrees: [
             ("alpha".to_owned(), WORKTREE.to_owned()),
@@ -1182,6 +1203,53 @@ fn a_bot_orchestrates_its_members_and_its_workers_wake_the_chat_that_started_the
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].member_id, writer.id);
     assert_eq!(rows[0].task_state, TaskState::Failed);
+}
+
+#[test]
+fn a_bot_in_a_conversation_gets_its_worker_there_and_hears_its_report() {
+    let bot_session = "bot:docs:thread-1";
+    let fixture = fixture_with(FakeHost {
+        chat_coordinators: vec![bot_session.to_owned()],
+        ..FakeHost::default()
+    });
+    fixture
+        .team
+        .add_member(NewTeamMember::Bot {
+            bot_id: "docs".to_owned(),
+            role: "Docs".to_owned(),
+            worktree: WORKTREE.to_owned(),
+        })
+        .expect("the bot joins");
+    let writer = fixture
+        .orchestration
+        .add_member(bot_session, None, "Writer", "Escreva", "", Vec::new())
+        .expect("the bot adds a member");
+    let started = fixture
+        .orchestration
+        .start_worker(
+            bot_session,
+            &writer.id,
+            HarnessId::Claude,
+            WorkerWorktree::Current,
+            LaunchSetup::default(),
+        )
+        .expect("the bot starts a worker");
+
+    assert_eq!(
+        *fixture.host.chat_started.lock().expect("started"),
+        [(bot_session.to_owned(), WORKTREE.to_owned())]
+    );
+    assert!(
+        fixture.host.started.lock().expect("terminals").is_empty(),
+        "no terminal is opened"
+    );
+    fixture
+        .orchestration
+        .report(&started.session_id, Outcome::Done, "Feito")
+        .expect("the worker reports");
+    assert_eq!(fixture.host.notified(), vec![bot_session.to_owned()]);
+    let reports = fixture.orchestration.take(bot_session).expect("reports");
+    assert!(reports.text.contains("Feito"), "{}", reports.text);
 }
 
 #[test]
@@ -4297,4 +4365,10 @@ fn isolated_task_commands_bind_exact_assignment_and_conversation() {
     assert!(run(session, "/different").contains("exact registered worktree"));
     assert!(run("bot:docs:thread-2", WORKTREE).contains("this conversation"));
     assert!(run(LEAD_SESSION, WORKTREE).contains("orchestrator"));
+}
+
+#[test]
+fn a_chat_worker_hears_who_it_is_outside_the_message() {
+    let told = crate::orchestration::service::chat_worker_instructions(Some("Review only."));
+    assert!(told.starts_with("Your role:\nReview only.") && told.contains("You are a worker"));
 }

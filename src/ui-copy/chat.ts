@@ -59,6 +59,7 @@ export const chatCopy = {
     sendFailed: "Could not send the message",
     answerFailed: "Could not answer",
     stopFailed: "Could not stop the agent",
+    readFailed: "Could not read the conversation",
     workers: {
       label: "Workers",
       running: (count: number) => `${count} working`,
@@ -71,5 +72,96 @@ export const chatCopy = {
       stop: (role: string) => `Stop ${role}`,
     },
     closed: "The agent stopped. Your next message starts a new one.",
+    details: "Details",
+    technical: (phrase: string) => `Details of: ${phrase}`,
+    stopAndSend: "Stop and send",
+    /** A bot's activity, in sentences Lynx makes from the tool call. */
+    activity: {
+      read: (file: string) => `Reading ${file}`,
+      edit: (file: string) => `Editing ${file}`,
+      search: "Searching files",
+      webSearch: "Searching the web",
+      fetch: (host?: string) => (host ? `Reading ${host}` : "Reading a page"),
+      skill: "Loading a skill",
+      plan: "Planning",
+      mcp: (server: string) => `Using ${server}`,
+      other: "Working on a step",
+      command: "Running a command",
+      commit: "Committing changes",
+      history: "Looking at the repository history",
+      delete: "Deleting files",
+      push: "Pushing to the remote",
+      merge: "Merging branches",
+      publish: "Publishing",
+      secrets: "Reading secrets",
+      secretsIn: (file: string) => `Reading secrets in ${file}`,
+      image: "Sharing an image",
+      browser: "Using the browser",
+      lynxTool: "Using a Lynx tool",
+      github: ({
+        what,
+        verb,
+        number,
+        repo,
+      }: {
+        what?: string;
+        verb?: string;
+        number?: string;
+        repo?: string;
+      }) => {
+        const thing = what === "pr" ? "pull request" : "issue";
+        const action =
+          verb === "create"
+            ? "Opening"
+            : verb === "comment"
+              ? "Commenting on"
+              : "Reading";
+        const which = number ? `${thing} #${number}` : `${thing}s`;
+        const named = verb === "create" ? `a ${thing}` : which;
+        return `${action} ${named}${repo ? ` of ${repo}` : ""}`;
+      },
+      tools: {
+        lynx_member_add: "Planning a task",
+        lynx_member_dismiss: "Closing a task",
+        lynx_assign: "Giving a worker its next task",
+        lynx_team_read: "Looking at the team",
+        lynx_worker_start: "Starting a worker",
+        lynx_worker_stop: "Stopping a worker",
+        lynx_worker_replace: "Replacing a worker",
+        lynx_worker_land: "Merging a worker's branch",
+        lynx_worker_read: "Reading what a worker did",
+        lynx_ask: "Answering a worker",
+        lynx_check: "Checking on the workers",
+        lynx_note_read: "Reading the team notes",
+        lynx_note_write: "Writing a team note",
+        lynx_note_edit: "Writing a team note",
+        lynx_note_delete: "Deleting a team note",
+        lynx_docs: "Reading the Lynx docs",
+        bot_list_workspaces: "Listing your projects",
+        bot_read_self: "Checking its own setup",
+        bot_adjust_self: "Adjusting its own setup",
+        bot_configure: "Proposing a change to its setup",
+        bot_request: "Asking for access",
+        bot_memory_update: "Saving to memory",
+        bot_memory_topic: "Using its memory",
+        bot_start_command: "Starting a command",
+        bot_commands_status: "Checking on a command",
+        bot_stop_command: "Stopping a command",
+        bot_attach_image: "Sharing an image",
+        bot_github_read_pull_request: "Reading a pull request from GitHub",
+        bot_github_prepare_review: "Preparing a GitHub review",
+      },
+      ask: {
+        command: "Run a command on this computer?",
+        delete: "Delete files on this computer?",
+        push: "Push to the remote?",
+        merge: "Merge branches?",
+        publish: "Publish?",
+        secrets: "Read secrets such as .env?",
+        edit: (file: string) => `Change ${file}?`,
+        mcp: (server: string) => `Use ${server}?`,
+        other: "Allow this step?",
+      },
+    },
   },
 } as const;

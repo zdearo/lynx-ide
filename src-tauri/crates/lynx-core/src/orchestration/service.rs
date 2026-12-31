@@ -11,13 +11,13 @@ use specta::Type;
 use thiserror::Error;
 
 use crate::agents::activity::AgentStatus;
+use crate::agents::harness::unattended_settings;
 use crate::agents::harness::{HarnessId, harness_name};
-use crate::agents::launch_line::unattended_settings;
-use crate::conversation_key::SessionKey;
-use crate::conversation_key::bot_of_session;
-use crate::database::DatabaseError;
-use crate::launch_settings::{AgentEffort, OrchestrationConfig};
-use crate::project_target::ProjectTarget;
+use crate::chat::conversation_key::SessionKey;
+use crate::chat::conversation_key::bot_of_session;
+use crate::orchestration::ProjectTarget;
+use crate::orchestration::{AgentEffort, OrchestrationConfig};
+use crate::storage::DatabaseError;
 use crate::team::team_error::TeamError;
 use crate::team::team_model::{
     DispatchState, MessageKind, NewTeamMember, Outcome, TaskState, TeamExchange, TeamMember,
@@ -28,13 +28,12 @@ use crate::team::team_service::{TeamService, new_id};
 
 use super::bot_work::{self, BotWorkItem, WorkSessionState};
 use super::dependency_results::{DependencyResult, compose_results};
-use super::free_to_type;
 use super::member_queries::{self, QueryView, display_of, report_request, typed_question};
 use super::reports::{Line, ReportSource, Reports, compose};
 use super::tools::AGENTS;
 use super::worker_progress::{WorkerFacts, WorkerProgress, progress_of};
+use crate::agents::pasted_text::sanitize;
 use crate::changes::turn_changes::{TurnChanges, TurnSnapshot, TurnWindow};
-use crate::pasted_text::sanitize;
 use crate::team::team_model::{QueryState, TeamQuery};
 
 const MAX_REPORT_CHARS: usize = 4_000;
@@ -202,6 +201,10 @@ pub trait WorkerHost: Send + Sync + 'static {
     /// Whether this worker runs inside the caller's conversation instead of a terminal.
     fn runs_chat_worker(&self, _caller: &str, _worktree: &str, _harness: HarnessId) -> bool {
         false
+    }
+    /// The agent and model last used in the project of `worktree`.
+    fn last_used(&self, _worktree: &str) -> Option<(HarnessId, Option<String>)> {
+        None
     }
     fn start_chat_worker(&self, _worker: ChatWorker<'_>) -> Result<String, String> {
         Err("this host has no chat workers".to_owned())
@@ -459,7 +462,10 @@ pub struct ChatWorker<'a> {
     pub worktree: &'a str,
     pub harness: HarnessId,
     pub setup: &'a LaunchSetup,
+    /// What it is told to do: its whole first message.
     pub text: &'a str,
+    /// Who it is and how it reports, for its system context.
+    pub instructions: &'a str,
 }
 
 /// Where the reminder of a worker's task stands: typed, the worker started a turn after it, or the task's questions have
@@ -795,6 +801,19 @@ impl Orchestration {
         )
     }
 
+    /// What a bot's worker runs when the bot names no agent: the project's last one, else Claude.
+    pub fn default_agent(
+        &self,
+        caller: &str,
+        member_ref: &str,
+    ) -> Result<(HarnessId, Option<String>), OrchestrationError> {
+        let member = self.child_of(&self.orchestrators(caller)?, member_ref)?;
+        Ok(self
+            .host
+            .last_used(&member.worktree)
+            .unwrap_or((HarnessId::Claude, None)))
+    }
+
     /// The member's task is pending, has text, and everything it waits for is done.
     fn check_can_start(&self, member: &TeamMember) -> Result<(), OrchestrationError> {
         match member.task_state {
@@ -1004,7 +1023,8 @@ impl Orchestration {
                     worktree: &execution,
                     harness,
                     setup: &setup,
-                    text: &chat_worker_prompt(role.as_deref(), &task),
+                    text: &sanitize(&task),
+                    instructions: &chat_worker_instructions(role.as_deref()),
                 })
                 .map_err(OrchestrationError::Host)?;
             (session, turn, None)
@@ -2874,11 +2894,11 @@ fn worker_task(member: &TeamMember, continuing: bool) -> String {
     }
 }
 
-/// What a chat's worker reads: it needs no tool to report, its last message is the report.
-fn chat_worker_prompt(role: Option<&str>, task: &str) -> String {
+/// The standing instructions of a worker that is a conversation: they stay out of the message, which is only its task.
+pub(crate) fn chat_worker_instructions(role: Option<&str>) -> String {
     let role = role.map_or_else(String::new, |prompt| format!("Your role:\n{prompt}\n\n"));
     sanitize(&format!(
-        "{task}\n\n{role}You are a worker: do only this task, then stop. Your last message is your report to whoever gave it to you: what you did and what you found, in a few lines. If you could not finish, start it with FAILED. Do not call lynx_report."
+        "{role}You are a worker: do only the task you are given, then stop. Your last message is your report to whoever gave it to you: what you did and what you found, in a few lines. If you could not finish, start it with FAILED. Do not call lynx_report."
     ))
 }
 
@@ -3023,6 +3043,11 @@ fn agent_command(harness: HarnessId, line: &str, argument: &str, model: Option<&
             format!("{line}{model} -- {argument}")
         }
     }
+}
+
+/// Whether a question may be typed into a session now: its agent is idle or done, and the person has no draft.
+pub fn free_to_type(status: Option<AgentStatus>, draft: bool) -> bool {
+    !draft && matches!(status, Some(AgentStatus::Idle | AgentStatus::Done))
 }
 
 /// Quotes text as a shell would take it at a prompt: plain text as it is, anything else in quotes.

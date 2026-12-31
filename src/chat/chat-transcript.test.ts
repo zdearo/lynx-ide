@@ -8,6 +8,9 @@ import {
   chatRows,
   plainLine,
   emptyTranscript,
+  pairOf,
+  retryable,
+  shownRows,
   restored,
   tokensPerSecond,
   workedFor,
@@ -218,5 +221,41 @@ describe("background work", () => {
       items: [{ kind: "turn", startedAt: 5 }],
       busy: true,
     });
+  });
+});
+
+describe("a channel", () => {
+  it("keeps each member's words under its own name", () => {
+    const state = run(
+      { type: "speaker", bot: "lead" },
+      { type: "message", text: "Oi" },
+      { type: "speaker", bot: "scout" },
+      { type: "message", text: "Olá" },
+    );
+    expect(
+      state.items.map((item) =>
+        "bot" in item ? item.bot : "text" in item ? item.text : item.kind,
+      ),
+    ).toEqual(["lead", "Oi", "scout", "Olá"]);
+  });
+});
+
+describe("a private message", () => {
+  it("is only a mark: the words never show and are not retried", () => {
+    const state = run({
+      type: "private",
+      bot: "scout",
+      peer: "lead",
+      sent: false,
+    });
+    const note = "Mensagem privada de outro bot (lead): segredo";
+    const items = [...state.items, { kind: "user" as const, text: note }];
+    expect(shownRows(items).map((row) => row.kind)).toEqual(["private"]);
+    expect(retryable({ ...state, items, busy: false })).toBeUndefined();
+  });
+
+  it("names the two bots of a pair conversation", () => {
+    expect(pairOf("dm.lead.scout")).toEqual(["lead", "scout"]);
+    expect(pairOf("release")).toBeUndefined();
   });
 });

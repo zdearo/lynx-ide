@@ -15,6 +15,10 @@ export type ChatItem =
   /** Heads the agent's answer to one message; `endedAt` is absent while it works. */
   | { kind: "turn"; startedAt: number; endedAt?: number }
   | { kind: "tool"; tool: ToolActivity }
+  /** In a channel: what follows is this bot's. */
+  | { kind: "speaker"; bot: string }
+  /** A private message between two bots, without its words; `bot` is this conversation's. */
+  | { kind: "private"; bot: string; peer: string; sent: boolean }
   /** A worker the answer started; its own conversation holds what it did. */
   | { kind: "worker"; session: string }
   | {
@@ -140,7 +144,7 @@ export function chatRows(items: ChatItem[]): ChatRow[] {
     } else if (item.kind === "worker") {
       const block = [...rows]
         .reverse()
-        .find((row) => row.kind === "workers" || row.kind === "user");
+        .find((row) => ["workers", "user", "speaker"].includes(row.kind));
       if (block?.kind !== "workers") {
         rows.push({ kind: "workers", sessions: [item.session] });
       } else if (!block.sessions.includes(item.session)) {
@@ -151,6 +155,60 @@ export function chatRows(items: ChatItem[]): ChatRow[] {
     }
   }
   return rows;
+}
+
+/** Starts the message that hands a worker's report to the agent. */
+const REPORT_PREFIX = "Relatório do worker ";
+
+/** Starts the note that hands a bot what another one wrote to it (`PRIVATE_NOTE` in Rust). */
+const PRIVATE_PREFIX = "Mensagem privada de outro bot";
+
+/** Whether the text is another bot's private words, which only their private conversation shows. */
+export const isPrivateNote = (text: string) => text.startsWith(PRIVATE_PREFIX);
+
+/** The two bots of a private conversation's channel id, `dm.<a>.<b>`. */
+export function pairOf(channel: string): [string, string] | undefined {
+  const [kind, first, second] = channel.split(".");
+  return kind === "dm" && first && second ? [first, second] : undefined;
+}
+
+/** The rows drawn: the workers' block already shows what a report sent to the agent says. */
+export const shownRows = (items: ChatItem[]) =>
+  chatRows(items).filter(
+    (row) =>
+      !(
+        row.kind === "user" &&
+        (row.text.startsWith(REPORT_PREFIX) || isPrivateNote(row.text))
+      ),
+  );
+
+/** Whether a tool of the current turn has not finished. */
+export function isRunningTool({ items }: Transcript) {
+  const since = items.map((item) => item.kind).lastIndexOf("user");
+  return items
+    .slice(since + 1)
+    .some(
+      (item) =>
+        item.kind === "tool" &&
+        item.tool.status !== "completed" &&
+        item.tool.status !== "failed",
+    );
+}
+
+/**
+ * The message to send again when the last turn failed or was cut short: the conversation ends in an
+ * error, in the agent leaving, or in a message nothing answered.
+ */
+export function retryable({ items, busy }: Transcript) {
+  const last = items.at(-1);
+  if (busy || !last || !["error", "notice", "turn", "user"].includes(last.kind))
+    return undefined;
+  return items
+    .filter(
+      (item): item is Extract<ChatItem, { kind: "user" }> =>
+        item.kind === "user" && !isPrivateNote(item.text),
+    )
+    .at(-1);
 }
 
 /** The first line of a reply, without its markdown marks, for a one-line preview. */
@@ -258,6 +316,23 @@ export function applyEvent(
         items: [...items, { kind: "question", id, questions }],
       };
     }
+    case "speaker":
+      return {
+        ...state,
+        items: [...items, { kind: "speaker", bot: event.bot }],
+      };
+    case "private": {
+      const { bot, peer, sent } = event;
+      return {
+        ...state,
+        items: [...items, { kind: "private", bot, peer, sent }],
+      };
+    }
+    case "error":
+      return {
+        ...state,
+        items: [...items, { kind: "error", text: event.text }],
+      };
     case "turnStarted":
       return {
         ...state,

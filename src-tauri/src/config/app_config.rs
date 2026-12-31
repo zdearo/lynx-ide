@@ -103,6 +103,18 @@ pub struct WorktreesConfig {
     pub directory: Option<String>,
 }
 
+/// How every agent starts, in a new terminal or a new conversation: `Manual` keeps its permission
+/// prompts, and `Yolo` adds each agent's own flag that skips them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchMode {
+    Manual,
+    #[default]
+    Yolo,
+}
+
+pub use lynx_core::orchestration::{AgentEffort, OrchestrationConfig};
+
 /// How agents are started from a new terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -114,7 +126,6 @@ pub struct AgentsConfig {
 }
 
 pub use lynx_core::changes::draft_preferences::{CommitMessageAgent, CommitMessageStyle};
-pub use lynx_core::launch_settings::{AgentEffort, LaunchMode, OrchestrationConfig};
 
 /// Git settings: which agent writes the commit message, and how it should write it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -241,6 +252,20 @@ pub struct BotsConfig {
     pub chatgpt: ChatGptBotsConfig,
     pub decider: DeciderBotsConfig,
     pub memory: MemoryBotsConfig,
+    pub lynx: LynxBotsConfig,
+}
+
+/// The bot that comes with Lynx. On until the user turns it off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LynxBotsConfig {
+    pub enabled: bool,
+}
+
+impl Default for LynxBotsConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Whether channels ask the Jev decision model who answers a message that names nobody. Off until the
@@ -422,6 +447,7 @@ pub(super) const SETTINGS: &[Setting] = &[
     flag("bots.chatgpt.enabled"),
     flag("bots.decider.enabled"),
     flag("bots.memory.capture"),
+    flag("bots.lynx.enabled"),
     flag("performance.enabled"),
     named::<AgentBrowserAccess>("browser.agentAccess", "must be off, readOnly or full"),
     Setting {
@@ -827,6 +853,7 @@ pub(crate) const EXAMPLES: &[(&str, &str, &str)] = &[
     ("bots.chatgpt.enabled", "true", r#""yes""#),
     ("bots.decider.enabled", "true", "1"),
     ("bots.memory.capture", "false", "1"),
+    ("bots.lynx.enabled", "false", "1"),
     ("performance.enabled", "true", r#""yes""#),
     ("browser.agentAccess", r#""readOnly""#, r#""sometimes""#),
     (

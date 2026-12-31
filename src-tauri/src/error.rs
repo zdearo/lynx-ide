@@ -16,6 +16,12 @@ use crate::pull_request::pull_request_lookup::PullRequestError;
 use crate::team::team_error::TeamError;
 use crate::terminal::TerminalError;
 
+impl From<lynx_core::bots::trigger_refusal::Refused> for AppError {
+    fn from(refused: lynx_core::bots::trigger_refusal::Refused) -> Self {
+        Self::ChangeRefused(refused.0)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error("{0} is not inside a git repository")]

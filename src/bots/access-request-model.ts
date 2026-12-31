@@ -48,6 +48,40 @@ export function configurationRows(change: ConfigurationChange): DetailRow[] {
         { label: fields.name, value: change.name },
         { label: fields.instructions, value: change.instructions.trim() },
       ];
+    case "forBot":
+      return [
+        { label: fields.bot, value: change.bot },
+        ...configurationRows(change.change),
+      ];
+    case "updateProfile":
+      return [
+        { label: fields.name, value: change.name ?? "" },
+        { label: fields.title, value: change.title ?? "" },
+        { label: fields.model, value: change.model ?? "" },
+        {
+          label: fields.face,
+          value: [
+            change.face?.shape,
+            change.face?.color,
+            change.face?.mood,
+            change.face?.eyes,
+          ]
+            .filter(Boolean)
+            .join(", "),
+        },
+      ].filter((row) => row.value !== "");
+    case "updateSkill":
+      return [
+        { label: fields.name, value: change.name },
+        { label: fields.description, value: change.description },
+        { label: fields.body, value: change.body },
+      ];
+    case "removeSkill":
+      return [{ label: fields.name, value: change.name }];
+    case "deleteBot":
+      return [];
+    case "setSetting":
+      return [{ label: change.key, value: change.value }];
   }
 }
 

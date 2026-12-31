@@ -1,6 +1,5 @@
 //! The projects a bot may access. Approval includes project context and coordinator membership in its main team.
 
-pub use lynx_core::project_target::ProjectTarget;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +8,7 @@ use specta::Type;
 use super::bot_catalog::PreparedGitHubReview;
 use super::bot_configuration::ConfigurationChange;
 use crate::workspace::workspace_models::WorktreeInfo;
+pub use lynx_core::bots::bot_folder::Grant;
 
 /// A repository registered in Lynx, as a bot may name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,8 @@ pub trait RegisteredRepos: Send + Sync {
     }
 }
 
+pub use lynx_core::orchestration::ProjectTarget;
+
 pub fn target_worktree<'a>(
     trees: &'a [WorktreeInfo],
     worktree: Option<&str>,
@@ -52,14 +54,6 @@ pub fn target_worktree<'a>(
         (Some(tree), None) => Ok(tree),
         _ => Err("This project/host/worktree does not resolve to exactly one registered checkout. Use bot_list_workspaces and select an exact worktree key; no fallback was used.".into()),
     }
-}
-
-/// A project the person let a bot read and coordinate workers in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct Grant {
-    pub id: String,
-    pub name: String,
 }
 
 /// Where an access request stands. A request is answered once: pending becomes approved or denied.

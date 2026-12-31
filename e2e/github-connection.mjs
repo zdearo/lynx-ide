@@ -8,34 +8,21 @@ const githubDialog = (page) =>
 const settings = (page) => page.locator("[data-settings-page]");
 const botPanel = (page) => page.locator("[data-bot-connections]");
 
-async function dismissBotDrawer(page) {
-  const drawer = page.locator(
-    '[data-bot-inspector="overlay"][data-state="open"]',
-  );
-  if (await drawer.count()) {
-    await button(drawer, "Close work panel").click();
-    await drawer.waitFor({ state: "hidden" });
-  }
-}
-
 async function openSettings(page) {
   await githubDialog(page).waitFor({ state: "hidden" });
-  await dismissBotDrawer(page);
   await button(page, "Settings").click();
   await button(settings(page), "Connections").click();
 }
 
 async function openConnections(page, name) {
-  const list = page.getByRole("list", { name: "Bots" });
-  if (!(await list.isVisible())) {
-    await dismissBotDrawer(page);
-    if (!(await list.isVisible())) await button(page, "Bots").click();
-  }
-  await button(list, name).click();
-  const tab = page.getByRole("tab", { name: "Connections", exact: true });
-  if (!(await tab.isVisible()))
-    await page.getByRole("button", { name: /^Follow work/ }).click();
-  await tab.click();
+  const bots = page.getByRole("list", { name: "Bots" });
+  if (!(await bots.isVisible())) await button(page, /^Bots/).click();
+  await page
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button", { name: new RegExp(`^${name}`) })
+    .click();
+  const tab = button(page, "Connections");
+  if ((await tab.getAttribute("aria-pressed")) !== "true") await tab.click();
 }
 
 async function openGitHub(page) {

@@ -3,7 +3,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::database::{Database, DatabaseError};
+use crate::storage::{Database, DatabaseError};
 
 use super::team_model::{TeamNote, TeamNoteLink};
 

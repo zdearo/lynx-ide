@@ -6,8 +6,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
+	chatHistory: (session: string, before: number | null) => typedError<ChatPage, IpcError>(__TAURI_INVOKE("chat_history", { session, before })),
 	chatList: () => typedError<ChatRecord[], IpcError>(__TAURI_INVOKE("chat_list")),
 	chatSend: (session: string, worktree: string, agent: ChatAgent, choice: ChatChoice, text: string, images: PromptImage[]) => typedError<null, IpcError>(__TAURI_INVOKE("chat_send", { session, worktree, agent, choice, text, images })),
+	chatUnqueue: (session: string, message: number) => typedError<null, IpcError>(__TAURI_INVOKE("chat_unqueue", { session, message })),
 	/**  Empty when the agent's CLI cannot say, so the chat keeps the agent's own model. */
 	chatModels: (agent: ChatAgent) => typedError<ModelOption[], IpcError>(__TAURI_INVOKE("chat_models", { agent })),
 	chatAnswer: (session: string, permission: number, choice: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_answer", { session, permission, choice })),
@@ -24,6 +26,8 @@ export const commands = {
 	chatCancel: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_cancel", { session })),
 	/**  The person stops a worker of a conversation. */
 	chatWorkerStop: (session: string, member: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_worker_stop", { session, member })),
+	/**  Puts a conversation away or brings it back. Away, its process ends; history and workers stay. */
+	chatArchive: (session: string, archived: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("chat_archive", { session, archived })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
 	remoteHosts: () => typedError<RemoteHost[], string>(__TAURI_INVOKE("remote_hosts")),
@@ -76,6 +80,18 @@ export const commands = {
 	botsModels: (provider: string) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider })),
 	/**  Reads the sidebar previews without opening or creating any threads. */
 	botsMessagePreviews: () => typedError<BotMessagePreview[], IpcError>(__TAURI_INVOKE("bots_message_previews")),
+	/**
+	 *  Gets a bot's thread ready for the chat screen, copying its past into the chat's history the first
+	 *  time, and returns what still waits to be sent in it.
+	 */
+	botsOpenChat: (id: string, thread: string) => typedError<QueuedMessage[], IpcError>(__TAURI_INVOKE("bots_open_chat", { id, thread })),
+	/**  Makes a bot that lives on an SSH host and answers with the host's own Claude Code. */
+	botsCreateOnHost: (host: string, bot: NewBot) => typedError<BotSummary, IpcError>(__TAURI_INVOKE("bots_create_on_host", { host, bot })),
+	/**  Asks each host with bots what they are now; answers with the conversations waiting on the person. */
+	botsSyncHosts: () => typedError<string[], IpcError>(__TAURI_INVOKE("bots_sync_hosts")),
+	botsMove: (id: string, host: string | null) => typedError<string, IpcError>(__TAURI_INVOKE("bots_move", { id, host })),
+	/**  Whether a move of the bot was left unfinished. */
+	botsMoveState: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_move_state", { id })),
 	/**  Makes a bot from the form. Its folder and files are written before the answer comes back. */
 	botsCreate: (bot: NewBot) => typedError<BotSummary, IpcError>(__TAURI_INVOKE("bots_create", { bot })),
 	/**  One bot's settings, instructions and folder, for the details tab. */
@@ -88,6 +104,7 @@ export const commands = {
 	botsActivity: (conversation: string, after: number | null, replyIds: string[]) => typedError<ActivitySnapshot, IpcError>(__TAURI_INVOKE("bots_activity", { conversation, after, replyIds })),
 	botsConnections: (botId: string, request: ConnectionAction) => typedError<ConnectionUpdate_Serialize, IpcError>(__TAURI_INVOKE("bots_connections", { botId, request })),
 	botsTriggers: (botId: string, request: TriggerRequest_Deserialize) => typedError<BotTriggerView_Serialize, IpcError>(__TAURI_INVOKE("bots_triggers", { botId, request })),
+	botsHeldTriggers: () => typedError<HeldTrigger[], IpcError>(__TAURI_INVOKE("bots_held_triggers")),
 	/**
 	 *  Sends the user's message to a bot and waits for its answer. Each piece of the answer goes out as a
 	 *  `BotReplyDelta` event while it is written. Off the main thread: an answer takes seconds.
@@ -97,6 +114,16 @@ export const commands = {
 	botsUpdateInstructions: (id: string, instructions: string) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_instructions", { id, instructions })),
 	/**  Changes the bot's display name and short description. */
 	botsUpdateProfile: (id: string, profile: BotProfile) => typedError<BotDetail, IpcError>(__TAURI_INVOKE("bots_update_profile", { id, profile })),
+	/**  The custom shapes, moods or colours of this computer, which any bot can wear. */
+	avatarList: (kind: AvatarKind) => typedError<SavedLook[], IpcError>(__TAURI_INVOKE("avatar_list", { kind })),
+	/**  `replace` writes over the entry with the same id; otherwise the id is numbered until free. */
+	avatarSave: (kind: AvatarKind, definition: string, replace: boolean) => typedError<SavedLook, IpcError>(__TAURI_INVOKE("avatar_save", { kind, definition, replace })),
+	avatarDelete: (kind: AvatarKind, id: string) => typedError<null, IpcError>(__TAURI_INVOKE("avatar_delete", { kind, id })),
+	/**
+	 *  Asks an agent CLI to draw a shape or a mood from a description. The answer is untrusted text:
+	 *  the screen validates it and nothing is saved until the person accepts it.
+	 */
+	avatarDraft: (kind: AvatarKind, agent: CommitMessageAgent, model: string | null, description: string) => typedError<string, IpcError>(__TAURI_INVOKE("avatar_draft", { kind, agent, model, description })),
 	/**  Removes a bot with its conversation. Refused while the bot is answering. */
 	botsDelete: (id: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_delete", { id })),
 	/**  What deleting a bot takes with it, for the confirmation. Changes nothing. */
@@ -121,8 +148,6 @@ export const commands = {
 	botsSetDefaultProject: (id: string, projectId: string | null) => typedError<null, IpcError>(__TAURI_INVOKE("bots_set_default_project", { id, projectId })),
 	botsApprovalMode: (id: string) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_approval_mode", { id })),
 	botsSetApprovalMode: (id: string, mode: ApprovalMode) => typedError<ApprovalMode, IpcError>(__TAURI_INVOKE("bots_set_approval_mode", { id, mode })),
-	botsWorkspace: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_workspace", { id })),
-	botsSetWorkspace: (id: string, enabled: boolean) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_set_workspace", { id, enabled })),
 	/**  Whether a Jev key is saved. */
 	botsJevStatus: () => typedError<JevStatus, IpcError>(__TAURI_INVOKE("bots_jev_status")),
 	/**  Saves the Jev key, replacing the old one. */
@@ -199,8 +224,6 @@ export const commands = {
 	botsRetry: (id: string, thread: string, turn: string) => typedError<Submitted, IpcError>(__TAURI_INVOKE("bots_retry", { id, thread, turn })),
 	/**  Runs the queued messages of a thread that is free, as after the app was reopened, streaming each answer. */
 	botsQueueRun: (id: string, thread: string) => typedError<null, IpcError>(__TAURI_INVOKE("bots_queue_run", { id, thread })),
-	/**  Stops the answer of a channel: who is writing, and who was waiting. What was written stays. */
-	channelsStop: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("channels_stop", { id })),
 	/**  The skills a bot has, for the details tab. */
 	botsSkills: (id: string) => typedError<BotSkill[], IpcError>(__TAURI_INVOKE("bots_skills", { id })),
 	/**  Lists installed skills and their activation state. The runtime only loads enabled copies. */
@@ -223,6 +246,10 @@ export const commands = {
 	botsMcpProbe: (id: string, name: string) => typedError<BotMcpProbe, IpcError>(__TAURI_INVOKE("bots_mcp_probe", { id, name })),
 	/**  Takes an MCP server out of a bot. Returns the bot's servers after it. */
 	botsMcpRemove: (id: string, name: string) => typedError<BotMcpServer[], IpcError>(__TAURI_INVOKE("bots_mcp_remove", { id, name })),
+	/**  The names of the keys the person gave a bot. The values never come back. */
+	botsSecrets: (id: string) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_secrets", { id })),
+	/**  Saves a key of a bot, or removes it when there is no value. Returns the names it now has. */
+	botsSecretSet: (id: string, name: string, value: string | null) => typedError<string[], IpcError>(__TAURI_INVOKE("bots_secret_set", { id, name, value })),
 	botsMcpRules: (bot: string) => typedError<ServerRule[], IpcError>(__TAURI_INVOKE("bots_mcp_rules", { bot })),
 	/**
 	 *  Sets one server's rule. `none` leaves its calls to the bot's own permissions, `all` holds every call, and
@@ -244,13 +271,13 @@ export const commands = {
 	channelsList: () => typedError<ChannelSummary[], IpcError>(__TAURI_INVOKE("channels_list")),
 	/**  Makes a channel with its members. */
 	channelsCreate: (channel: NewChannel) => typedError<ChannelSummary, IpcError>(__TAURI_INVOKE("channels_create", { channel })),
-	/**  The conversation of a channel, oldest message first. */
-	channelsConversation: (id: string) => typedError<ChatMessage_Serialize[], IpcError>(__TAURI_INVOKE("channels_conversation", { id })),
 	/**
-	 *  Sends the person's message to a channel. While the members answer, the channel's events go out as
-	 *  they happen: each message saved, the status of the answer, and the pieces of each reply.
+	 *  Gets a channel ready for the chat screen, copying its past into the chat's history the first time,
+	 *  and returns what still waits to be sent in it.
 	 */
-	channelsChat: (id: string, text: string) => typedError<null, IpcError>(__TAURI_INVOKE("channels_chat", { id, text })),
+	channelsOpenChat: (id: string) => typedError<QueuedMessage[], IpcError>(__TAURI_INVOKE("channels_open_chat", { id })),
+	/**  The private conversations between bots that reached their limit and wait for the person. */
+	botsPrivateStopped: () => typedError<string[], IpcError>(__TAURI_INVOKE("bots_private_stopped")),
 	/**
 	 *  Starts the browser engine if needed and optionally opens an address in the shown page. The
 	 *  engine's start-up blocks for a moment, so this runs off the async runtime.
@@ -705,8 +732,10 @@ export const events = {
 	botActivityChanged: makeEvent<BotActivityChanged>("bot-activity-changed"),
 	botCommandsChanged: makeEvent<BotCommandsChanged>("bot-commands-changed"),
 	botConnectionsChanged: makeEvent<BotConnectionsChanged>("bot-connections-changed"),
+	botPrivateChanged: makeEvent<BotPrivateChanged>("bot-private-changed"),
 	botReplyDelta: makeEvent<BotReplyDelta>("bot-reply-delta"),
 	botTurnsChanged: makeEvent<BotTurnsChanged>("bot-turns-changed"),
+	botsChanged: makeEvent<BotsChanged>("bots-changed"),
 	browserAgentActivity: makeEvent<BrowserAgentActivity>("browser-agent-activity"),
 	browserAgentReleased: makeEvent<BrowserAgentReleased>("browser-agent-released"),
 	browserControlChanged: makeEvent<BrowserControlChanged>("browser-control-changed"),
@@ -716,11 +745,11 @@ export const events = {
 	browserStateChanged: makeEvent<BrowserStateChanged>("browser-state-changed"),
 	browserTabStateChanged: makeEvent<BrowserTabStateChanged>("browser-tab-state-changed"),
 	browserThumbnailChanged: makeEvent<BrowserThumbnailChanged>("browser-thumbnail-changed"),
-	channelStatus: makeEvent<ChannelStatus>("channel-status"),
 	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
-	chatReport: makeEvent<ChatReport>("chat-report"),
+	chatQueueEvent: makeEvent<ChatQueueEvent>("chat-queue-event"),
 	chatSessionEvent: makeEvent<ChatSessionEvent>("chat-session-event"),
+	chatStarted: makeEvent<ChatStarted>("chat-started"),
 	chatWorkerStarted: makeEvent<ChatWorkerStarted>("chat-worker-started"),
 	configChanged: makeEvent<ConfigChanged>("config-changed"),
 	emulatorDevicesChanged: makeEvent<EmulatorDevicesChanged>("emulator-devices-changed"),
@@ -729,6 +758,7 @@ export const events = {
 	emulatorSessionRemoved: makeEvent<EmulatorSessionRemoved>("emulator-session-removed"),
 	lynxWindowsChanged: makeEvent<WindowSnapshot>("lynx-windows-changed"),
 	mcpApprovalsChanged: makeEvent<McpApprovalsChanged>("mcp-approvals-changed"),
+	remoteChatReset: makeEvent<RemoteChatReset>("remote-chat-reset"),
 	teamChanged: makeEvent<TeamChanged>("team-changed"),
 	terminalClosed: makeEvent<TerminalClosed>("terminal-closed"),
 	terminalCreated: makeEvent<TerminalCreated>("terminal-created"),
@@ -878,6 +908,8 @@ export type Author = "user" | "bot" |
 /**  A reply that did not come: kept for the user to see, never sent back to the engine. */
 "error";
 
+export type AvatarKind = "shape" | "mood" | "color";
+
 /**  What a bell from a program does. Sound is left out: the terminal engine only reports the bell. */
 export type BellStyle = "none" | "visual";
 
@@ -902,11 +934,25 @@ export type BotDetail = {
 	name: string,
 	title: string | null,
 	color: string,
+	face: BotFace | null,
 	provider: string,
 	model: string | null,
 	instructions: string,
 	folder: string,
 	team: string | null,
+};
+
+/**
+ *  How the person dressed the bot's avatar. Absent fields are derived from the bot, as before.
+ *  The ids are the screen's: it ignores one it does not know.
+ */
+export type BotFace = {
+	shape: string | null,
+	color: string | null,
+	mood: string | null,
+	eyes: string | null,
+	/**  The custom definitions this face names, so it travels with the bot. The backend fills it. */
+	kept?: KeptLooks | null,
 };
 
 export type BotHomeDocument = {
@@ -960,6 +1006,11 @@ export type BotMessagePreview = {
 	author: Author,
 	text: string,
 	at: UnixSecs,
+	/**
+	 *  The conversations with a request the person has not answered, so the bot says it needs them
+	 *  before any of them is opened.
+	 */
+	pending: string[],
 };
 
 export type BotModelCatalog = {
@@ -968,10 +1019,15 @@ export type BotModelCatalog = {
 	detail: string | null,
 };
 
+/**  A private conversation between bots reached its limit, or may go on again. */
+export type BotPrivateChanged = Record<string, never>;
+
 /**  The identity fields edited at the top of the bot details form. */
 export type BotProfile = {
 	name: string,
 	title: string | null,
+	/**  Absent keeps the avatar as it is; an empty one goes back to the derived one. */
+	face: BotFace | null,
 };
 
 /**  The bot's answer, or the reason there is none. `ok` says which. */
@@ -1016,9 +1072,12 @@ export type BotSummary = {
 	id: string,
 	name: string,
 	color: string,
+	face: BotFace | null,
 	provider: string,
 	model: string | null,
 	team: string | null,
+	/**  The bot that comes with Lynx: the person cannot change or delete it. */
+	builtin?: boolean,
 };
 
 /**  The person's own choice on a bot thread's tab. The bot never sends one. */
@@ -1082,6 +1141,9 @@ export type BotWorkItem = {
 	status: BotWorkStatus,
 	dependsOn: string[],
 	reports: BotWorkReport[],
+	/**  The agent and model of the member's latest worker conversation, filled by who reads the chats. */
+	agent: string | null,
+	model: string | null,
 };
 
 export type BotWorkReport = {
@@ -1095,11 +1157,15 @@ export type BotWorkReport = {
 
 export type BotWorkStatus = "queued" | "waiting" | "working" | "needsYou" | "turnEnded" | "done" | "failed" | "stopped" | "disconnected" | "unknown";
 
+/**  Bots or channels were made or changed without the screen asking: it lists them again. */
+export type BotsChanged = Record<string, never>;
+
 /**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
 export type BotsConfig = {
 	chatgpt: ChatGptBotsConfig,
 	decider: DeciderBotsConfig,
 	memory: MemoryBotsConfig,
+	lynx: LynxBotsConfig,
 };
 
 /**  A branch against its remote. `upstream` is `None` for a branch that was never pushed. */
@@ -1386,17 +1452,6 @@ export type ChangedFile = {
 	unstagedLines: LineCounts | null,
 };
 
-/**
- *  Where a channel's answer stands: `routing` while the router picks who answers, `answering` while a
- *  member writes (`author`), and `idle` once nothing is left. `waiting` are the members still to answer.
- */
-export type ChannelStatus = {
-	thread: string,
-	phase: string,
-	author: string | null,
-	waiting: string[],
-};
-
 /**  A channel as the sidebar lists it. */
 export type ChannelSummary = {
 	id: string,
@@ -1421,17 +1476,26 @@ export type ChatChoice = {
 	mode: ChatMode | null,
 };
 
-export type ChatEvent = ({ type: "message"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; tool?: never } | ({ type: "thought"; text: string }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; tool?: never } | {
+export type ChatEvent = ({ type: "message"; text: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; tool?: never } | ({ type: "thought"; text: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; tool?: never } | {
 	type: "tool",
-} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never } | 
+} & ToolActivity | ({ type: "permission"; id: number; tool: ToolActivity; choices: PermissionChoice[] }) & { bot?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never } | 
 /**  The agent asks the person to pick before it goes on. */
-({ type: "question"; id: number; questions: Question[] }) & { choices?: never; message?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+({ type: "question"; id: number; questions: Question[] }) & { bot?: never; choices?: never; message?: never; peer?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+/**  In a room with several bots: what follows is this one's. */
+({ type: "speaker"; bot: string }) & { choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+/**
+ *  A private message between two bots, without its words: `bot` is the one whose conversation
+ *  this is, `peer` the other one, `sent` whether `bot` wrote it.
+ */
+({ type: "private"; bot: string; peer: string; sent: boolean }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+/**  Something went wrong that does not end the turn, as one member of a room failing. */
+({ type: "error"; text: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; tool?: never } | 
 /**  The agent began a turn nobody asked for, as when a background task it left ends. */
-({ type: "turnStarted" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+({ type: "turnStarted" }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  What the agent has running in the background now, by description; empty when nothing. */
-({ type: "background"; tasks: string[] }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { choices?: never; id?: never; message?: never; questions?: never; tasks?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { choices?: never; id?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+({ type: "background"; tasks: string[] }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; tasks?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { bot?: never; choices?: never; id?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  The agent is gone; the session takes no more commands. */
-({ type: "closed" }) & { choices?: never; id?: never; message?: never; questions?: never; stopReason?: never; tasks?: never; text?: never; tool?: never };
+({ type: "closed" }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never };
 
 /**  The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished. */
 export type ChatGptAuthChanged = {
@@ -1499,6 +1563,8 @@ export type ChatMessage_Deserialize = {
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
+	/**  A private message with another bot went or came: only that, never its words. */
+	private?: PrivateMark | null,
 };
 
 /**
@@ -1516,6 +1582,8 @@ export type ChatMessage_Serialize = {
 	image?: ChatImage | null,
 	/**  The person stopped this answer: its text is what had been written until then. */
 	stopped?: boolean,
+	/**  A private message with another bot went or came: only that, never its words. */
+	private?: PrivateMark | null,
 };
 
 /**  How much the agent may do without asking. */
@@ -1525,27 +1593,39 @@ export type ChatMode =
 /**  Everything is allowed, the YOLO of the terminals. */
 "all";
 
-/**  A saved conversation; `items` is its transcript in the shape the screen draws. */
+/**  A stretch of a transcript, in the shape the screen draws. */
+export type ChatPage = {
+	items: string,
+	/**  What to ask with for the page above; none at the start of the conversation. */
+	before: number | null,
+};
+
+/**  What waits for a conversation changed; `sent` is the message that just left the queue. */
+export type ChatQueueEvent = {
+	session: string,
+	queue: QueuedMessage[],
+	sent: PromptText | null,
+};
+
+/**  A saved conversation, without its transcript. */
 export type ChatRecord = {
 	id: string,
 	worktree: string,
 	agent: string,
 	title: string,
 	startedAt: number,
+	/**  Seconds, when something was last said. */
+	updatedAt: number,
 	model: string | null,
 	effort: string | null,
 	mode: ChatMode | null,
-	items: string,
+	/**  Messages still to be sent, oldest first. */
+	queue: QueuedMessage[],
 	/**  The chat that started it, when it is a worker. */
 	parent: string | null,
 	member: string | null,
 	role: string | null,
-};
-
-/**  What the workers of a conversation reported. The screen sends it on as the next message. */
-export type ChatReport = {
-	session: string,
-	text: string,
+	archived: boolean,
 };
 
 /**  Something the agent of a conversation said or asked. */
@@ -1554,19 +1634,13 @@ export type ChatSessionEvent = {
 	event: ChatEvent,
 };
 
-/**  A worker began: the screen puts it in the conversation that started it. */
-export type ChatWorkerStarted = {
-	parent: string,
+/**  A conversation that began without the person, for the window to list. */
+export type ChatStarted = {
 	session: string,
-	member: string,
-	role: string,
-	agent: string,
-	worktree: string,
-	model: string | null,
-	/**  What it was told, as its first message. */
-	text: string,
-	at: number | null,
 };
+
+/**  A worker began: the screen puts it in the conversation that started it. */
+export type ChatWorkerStarted = WorkerStarted;
 
 export type CheckLog = {
 	text: string,
@@ -1634,7 +1708,13 @@ export type ConfigSnapshot = {
 	fileBroken: boolean,
 };
 
-export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string };
+export type ConfigurationChange = { operation: "updateInstructions"; instructions: string } | { operation: "addSkill"; path: string; name?: string; digest?: string } | { operation: "addMcpUrl"; name: string; url: string } | { operation: "addMcpCommand"; name: string; command: string; args?: string[] } | { operation: "createBot"; name: string; instructions: string } | 
+/**  Another bot's change, which only the bot that comes with Lynx proposes. */
+{ operation: "forBot"; bot: string; change: ConfigurationChange } | { operation: "updateProfile"; name?: string | null; title?: string | null; model?: string | null; face?: BotFace | null } | { operation: "updateSkill"; name: string; description: string; body: string } | { operation: "removeSkill"; name: string } | 
+/**  Applied by the app, which has the conversations and processes to remove with it. */
+{ operation: "deleteBot" } | 
+/**  Applied by the app, which holds the settings. */
+{ operation: "setSetting"; key: string; value: string };
 
 export type ConnectionAction = { action: "list" } | { action: "create"; kind: ConnectionKind; repo: string; repositoryId: string; publicOrigin: string } | { action: "reusableGitHubEvents"; repositoryId: string } | { action: "attachGitHubEvents"; sourceId: string; repositoryId: string } | { action: "test"; id: string } | { action: "setEnabled"; id: string; enabled: boolean } | { action: "rotate"; id: string } | { action: "remove"; id: string } | { action: "refresh"; id: string };
 
@@ -2048,6 +2128,16 @@ export type Grant = {
 
 export type HarnessId = "claude" | "codex" | "opencode" | "omp";
 
+/**  An execution that waits for the person, as the Inbox lists it. */
+export type HeldTrigger = {
+	id: string,
+	bot: string,
+	name: string,
+	repository: string | null,
+	sender: string | null,
+	at: number,
+};
+
 /**  Who may act on a page. */
 export type Holder = "agent" | "person";
 
@@ -2135,6 +2225,13 @@ export type JevTest = {
 	reason: string | null,
 };
 
+/**  Definitions as JSON, untrusted like the library's files. */
+export type KeptLooks = {
+	shape: string | null,
+	color: string | null,
+	mood: string | null,
+};
+
 export type LastCommitMessage = {
 	summary: string,
 	description: string,
@@ -2164,6 +2261,11 @@ export type LinkedFolderPreview = {
 export type LiveCredentials = {
 	url: string,
 	token: string,
+};
+
+/**  The bot that comes with Lynx. On until the user turns it off. */
+export type LynxBotsConfig = {
+	enabled: boolean,
 };
 
 export type ManagedBotSkill = {
@@ -2235,6 +2337,7 @@ export type ModelOption = {
 export type NewBot = {
 	name: string,
 	color: string,
+	face: BotFace | null,
 	provider: string,
 	model: string | null,
 	instructions: string,
@@ -2375,6 +2478,11 @@ export type PreparedGitHubReview = {
 
 export type PresetKind = "shell" | "agent";
 
+export type PrivateMark = {
+	peer: string,
+	sent: boolean,
+};
+
 /**  What a worker shows in the thread that started it. */
 export type ProgressState = 
 /**  Its task waits for the tasks it depends on. */
@@ -2390,6 +2498,12 @@ export type PromptImage = {
 	mime: string,
 	/**  Base64, as every protocol takes it. */
 	data: string,
+};
+
+/**  A message as it joins the transcript. */
+export type PromptText = {
+	text: string,
+	images: PromptImage[],
 };
 
 /**  How a pull joins the remote's commits. */
@@ -2490,6 +2604,18 @@ export type Question = {
 export type QuestionOption = {
 	label: string,
 	description: string,
+};
+
+/**  A waiting message as the screen shows it. */
+export type QueuedMessage = {
+	id: number,
+	text: string,
+	images: PromptImage[],
+};
+
+/**  What happened to a host's conversation can no longer be replayed: the screen reads it again. */
+export type RemoteChatReset = {
+	session: string,
 };
 
 export type RemoteCheckout = {
@@ -2632,6 +2758,12 @@ export type RunningCommand = {
 	startedAt: UnixSecs,
 	/**  The last lines it printed. */
 	output: string,
+};
+
+export type SavedLook = {
+	id: string,
+	/**  The definition as JSON, checked. */
+	definition: string,
 };
 
 /**  One of a bot's servers with its rule. */
@@ -2886,6 +3018,8 @@ export type ThreadSummary = {
 	title: string,
 	createdAt: UnixSecs,
 	updatedAt: UnixSecs,
+	/**  The bot's main conversation, the one picking the bot opens. */
+	main?: boolean,
 };
 
 /**  A tool call, or an update to one: absent fields keep their last value. */
@@ -2933,9 +3067,17 @@ export type TriggerEventKind = "github.pull_request.opened" | "github.pull_reque
 
 export type TriggerRequest = TriggerRequest_Serialize | TriggerRequest_Deserialize;
 
-export type TriggerRequest_Deserialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Deserialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
+export type TriggerRequest_Deserialize = 
+/**  Runs an execution that waits for the person. */
+({ action: "run"; id: string }) & { config?: never; enabled?: never } | 
+/**  Drops an execution that waits for the person. */
+({ action: "dismiss"; id: string }) & { config?: never; enabled?: never } | ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Deserialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
 
-export type TriggerRequest_Serialize = ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Serialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
+export type TriggerRequest_Serialize = 
+/**  Runs an execution that waits for the person. */
+({ action: "run"; id: string }) & { config?: never; enabled?: never } | 
+/**  Drops an execution that waits for the person. */
+({ action: "dismiss"; id: string }) & { config?: never; enabled?: never } | ({ action: "list" }) & { config?: never; enabled?: never; id?: never } | ({ action: "save"; id: string | null; config: TriggerConfig_Serialize }) & { enabled?: never } | ({ action: "enable"; id: string; enabled: boolean }) & { config?: never } | ({ action: "remove"; id: string }) & { config?: never; enabled?: never };
 
 export type TriggerRunView = {
 	id: string,
@@ -2954,7 +3096,9 @@ export type TriggerSource = {
 	active: boolean,
 };
 
-export type TriggerStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted" | "skipped";
+export type TriggerStatus = "queued" | "running" | 
+/**  Waits in the Inbox until the person says to run it. */
+"held" | "succeeded" | "failed" | "interrupted" | "skipped";
 
 export type TriggerView = TriggerView_Serialize | TriggerView_Deserialize;
 
@@ -3143,6 +3287,20 @@ export type WorkerRow = {
 	dispatchState: DispatchState,
 	running: boolean,
 	agentStatus: AgentStatus | null,
+};
+
+/**  A worker began: the screen puts it in the conversation that started it. */
+export type WorkerStarted = {
+	parent: string,
+	session: string,
+	member: string,
+	role: string,
+	agent: string,
+	worktree: string,
+	model: string | null,
+	/**  What it was told, as its first message. */
+	text: string,
+	at: number | null,
 };
 
 /**  Files changed in the watched worktree. Sent once a burst of changes has settled. */

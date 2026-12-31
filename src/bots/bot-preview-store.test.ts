@@ -11,6 +11,7 @@ const preview: BotMessagePreview = {
   thread: "old",
   at: 10,
   author: "user",
+  pending: [],
   text: "Preview",
 };
 const ok = (data: BotMessagePreview[]) => ({ status: "ok", data });

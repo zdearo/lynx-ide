@@ -1,8 +1,9 @@
 //! A bounded, offline command runner. It does not inherit host credentials or bind a host home.
 
-pub use lynx_core::argv::validate_argv;
 use std::path::Path;
 use std::process::Output;
+
+pub use lynx_core::orchestration::validate_argv;
 
 #[cfg(not(target_os = "linux"))]
 pub fn inspect() -> Result<(), String> {

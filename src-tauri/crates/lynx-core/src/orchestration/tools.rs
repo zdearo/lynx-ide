@@ -6,9 +6,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::agents::harness::{HarnessId, harness_name, harness_named};
-use crate::conversation_key::bot_of_session;
-use crate::launch_settings::AgentEffort;
-use crate::project_target::ProjectTarget;
+use crate::chat::conversation_key::bot_of_session;
+use crate::orchestration::AgentEffort;
+use crate::orchestration::ProjectTarget;
 use crate::team::team_model::{DispatchState, TaskState, TeamMember, TeamMessage};
 
 use super::service::{
@@ -142,7 +142,7 @@ fn run(
                 arguments.get("argv").cloned().unwrap_or(Value::Null),
             )
             .map_err(|_| "Supply argv as an array of strings.")?;
-            crate::argv::validate_argv(&argv)?;
+            super::validate_argv(&argv)?;
             let output = orchestration
                 .run_task_command(
                     caller,
@@ -157,14 +157,20 @@ fn run(
             })
         }
         "lynx_worker_start" => {
+            let member = text(arguments, "memberId")?;
+            let mut setup = setup(arguments)?;
+            // A bot does not ask which agent: it takes the project's last one, with its model.
+            let harness = if bot_of_session(caller).is_some() && arguments.get("agent").is_none() {
+                let (harness, model) = orchestration
+                    .default_agent(caller, &member)
+                    .map_err(message)?;
+                setup.model = setup.model.or(model);
+                harness
+            } else {
+                agent(arguments)?
+            };
             let started = orchestration
-                .start_worker(
-                    caller,
-                    &text(arguments, "memberId")?,
-                    agent(arguments)?,
-                    worktree(arguments)?,
-                    setup(arguments)?,
-                )
+                .start_worker(caller, &member, harness, worktree(arguments)?, setup)
                 .map_err(message)?;
             worker_started(&started)
         }

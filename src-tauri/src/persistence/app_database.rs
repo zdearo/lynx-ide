@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
-use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use lynx_core::storage::{Database, DatabaseError, now_seconds};
 use rusqlite::{OptionalExtension, params};
 
 use crate::browser::browser_history::{
@@ -15,12 +14,10 @@ use crate::browser::browser_registry::{
 };
 use crate::workspace::workspace_models::{Folder, Repo, WorktreeMeta};
 
-use lynx_core::database::{Database, DatabaseError};
-
-/// The app's own queries over the shared [`Database`].
+/// The app's own tables, over the shared database of `lynx-core`.
 pub struct AppDatabase(Arc<Database>);
 
-impl Deref for AppDatabase {
+impl std::ops::Deref for AppDatabase {
     type Target = Database;
 
     fn deref(&self) -> &Database {
@@ -30,10 +27,10 @@ impl Deref for AppDatabase {
 
 impl AppDatabase {
     pub fn open(path: &Path) -> Result<Self, DatabaseError> {
-        Ok(Self(Arc::new(Database::open(path)?)))
+        Database::open(path).map(|database| Self(Arc::new(database)))
     }
 
-    /// The same connection, for the services shared with a host.
+    /// For what `lynx-core` holds of the app's data.
     pub fn shared(&self) -> Arc<Database> {
         Arc::clone(&self.0)
     }
@@ -639,19 +636,14 @@ fn escape_like_pattern(input: &str) -> String {
     escaped
 }
 
-fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use rusqlite::Connection;
     use std::fs;
+
+    use lynx_core::storage::MigrationError;
+    use rusqlite::Connection;
+
+    use super::*;
 
     fn database() -> (AppDatabase, tempfile::TempDir) {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -834,9 +826,10 @@ mod tests {
 
         assert!(matches!(
             result,
-            Err(DatabaseError::Migration(
-                lynx_core::database::MigrationError::SchemaTooNew { found: 999, .. }
-            ))
+            Err(DatabaseError::Migration(MigrationError::SchemaTooNew {
+                found: 999,
+                ..
+            }))
         ));
         assert!(path.exists());
     }

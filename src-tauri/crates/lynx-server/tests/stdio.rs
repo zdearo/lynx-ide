@@ -7,16 +7,26 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lynx_core::bots::bot_connections::{ConnectionAction, ConnectionKind};
+use lynx_core::bots::bot_folder::{BotDetail, BotSummary, NewBot};
+use lynx_core::bots::bot_memory::MemoryView;
+use lynx_core::bots::bot_move::{MoveRequest, transfer};
+use lynx_core::bots::bot_triggers::TriggerRequest;
 use lynx_core::changes::change_list::ChangedFile;
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
+use lynx_server::bot_rpc::{
+    BotChange, BotRequest, Cursor as LogCursor, HostBot, HostEvents, HostHistory, HostProject,
+    HostSetup, HostThread, HostUpdate,
+};
 use lynx_server::protocol::{
     self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
     VERSION,
 };
 use lynx_server::rpc::{Operation, RemoteCheckout, Request};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 struct Server {
     child: Child,
@@ -110,6 +120,11 @@ impl Server {
     }
 
     fn request<T: DeserializeOwned>(&mut self, id: uuid::Uuid, request: Request) -> T {
+        serde_json::from_value(self.answered(id, request).unwrap()).unwrap()
+    }
+
+    /// The value, or why it was refused.
+    fn answered(&mut self, id: uuid::Uuid, request: Request) -> Result<Value, String> {
         let channel = self.seq as u32 + 1;
         self.send(
             channel,
@@ -126,7 +141,7 @@ impl Server {
         let Message::Response(response) = response.body else {
             panic!("expected response")
         };
-        serde_json::from_value(response.unwrap()).unwrap()
+        response.map_err(|error| error.to_string())
     }
 
     fn rpc<T: DeserializeOwned>(&mut self, request: Request) -> T {
@@ -1048,6 +1063,843 @@ fn stdio_launches_two_node_contexts_and_hosts_the_reusable_role_file() {
     }
 }
 
+/// Speaks enough of Claude's protocol: it streams "one ", waits for the gate file, streams "two",
+/// and asks before it goes on when the message says "ask".
+const FAKE_CLAUDE: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+
+def out(value):
+    print(json.dumps(value), flush=True)
+
+def say(text):
+    out({"type": "stream_event", "parent_tool_use_id": None, "session_id": "s1",
+         "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}})
+
+# A trigger's run: no tools, no settings, one question.
+if "--no-session-persistence" in sys.argv and "--system-prompt-file" in sys.argv:
+    safe = (sys.argv[sys.argv.index("--tools") + 1] == ""
+            and sys.argv[sys.argv.index("--setting-sources") + 1] == ""
+            and "--strict-mcp-config" in sys.argv
+            and not any("bypass" in arg for arg in sys.argv))
+    asked = sys.stdin.read()
+    print("NO_UPDATE" if '"pullRequest":9' in asked else "report " + ("safe" if safe else "unsafe"))
+    sys.exit()
+
+# The memory capture: one question, one answer.
+if "--system-prompt" in sys.argv:
+    sys.stdin.read()
+    print(json.dumps({"notes": [{"topic": "memory", "text": "Likes tea"}]}))
+    sys.exit()
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["type"] == "control_request":
+        out({"type": "control_response", "response": {"subtype": "success"}})
+    if message["type"] != "user":
+        continue
+    content = json.dumps(message["message"]["content"], ensure_ascii=False)
+    # A bot that delegates, its worker, and the report coming back.
+    def cli(tool, arguments):
+        done = subprocess.run([os.environ["LYNX_BIN"], "--cli", tool, json.dumps(arguments)],
+                              capture_output=True, text=True)
+        say(tool + " " + str(done.returncode) + ": " + done.stdout + done.stderr + "\n")
+    # A worker that never ends by itself, and the bot that starts it.
+    if "LINGERTASK" in content:
+        with open(os.environ["HOME"] + "/lingering", "w") as file:
+            file.write(str(os.getpid()))
+        time.sleep(600)
+    elif "linger" in content:
+        cli("lynx_member_add", {"role": "Linger", "task": "LINGERTASK", "criterion": "it is done",
+                                "target": {"projectId": "p1"}})
+        cli("lynx_worker_start", {"memberId": "Linger", "worktree": "new"})
+    elif "delegate" in content:
+        cli("bot_list_workspaces", {})
+        cli("lynx_member_add", {"role": "Dev", "task": "WORKERTASK", "criterion": "it is done",
+                                "target": {"projectId": "p1"}})
+        cli("lynx_worker_start", {"memberId": "Dev", "worktree": "new"})
+        cli("bot_memory_update", {"add": "Delegates from the host"})
+    elif "WORKERDONE" in content:
+        say("the report arrived")
+    elif "WORKERTASK" in content:
+        say("WORKERDONE in " + os.getcwd())
+    elif "ask" in message["message"]["content"]:
+        out({"type": "control_request", "request_id": "r1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "t1",
+            "input": {"command": "rm x"}}})
+        answer = json.loads(sys.stdin.readline())
+        say(answer["response"]["response"]["behavior"])
+    else:
+        say("one ")
+        while not os.path.exists(os.environ["HOME"] + "/gate"):
+            time.sleep(0.02)
+        say("two")
+    out({"type": "result", "subtype": "success", "is_error": False, "session_id": "s1"})
+"#;
+
+struct RetireBots(tempfile::TempDir, tempfile::TempDir);
+
+impl Drop for RetireBots {
+    fn drop(&mut self) {
+        // The daemon outlives its server by design; the test asks it to leave.
+        let mut server = Server::start_home(self.0.path(), Some(self.1.path()));
+        server.hello();
+        let _: bool = server.rpc(bot(BotRequest::Retire));
+    }
+}
+
+fn bot(request: BotRequest) -> Request {
+    Request::Bot {
+        bot: Box::new(request),
+    }
+}
+
+fn events_until(
+    server: &mut Server,
+    cursor: &mut LogCursor,
+    done: impl Fn(&HostUpdate) -> bool,
+) -> Vec<HostUpdate> {
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        let events: HostEvents = server.rpc(bot(BotRequest::Events {
+            epoch: Some(cursor.epoch),
+            after: cursor.seq,
+            wait_ms: 100,
+        }));
+        assert!(!events.reset);
+        *cursor = events.cursor;
+        let finished = events.items.iter().any(|item| done(&item.update));
+        seen.extend(events.items.into_iter().map(|item| item.update));
+        if finished {
+            return seen;
+        }
+    }
+    panic!("the event never came");
+}
+
+fn text_of(updates: &[HostUpdate]) -> String {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            HostUpdate::Event {
+                event: ChatEvent::Message { text },
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_bot_on_the_host_goes_on_without_the_desktop_and_is_followed_from_where_it_stopped() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    // The daemon finds `claude` where the login shell does.
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let connect = || {
+        let mut server = Server::start_configured(journal, Some(home), |command| {
+            command.env("SHELL", "/bin/sh");
+        });
+        server.hello();
+        server
+    };
+
+    let mut server = connect();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let session = format!("bot:{}:main", made.id);
+    let history = |server: &mut Server| -> HostHistory {
+        server.rpc(bot(BotRequest::History {
+            session: session.clone(),
+            before: None,
+        }))
+    };
+    let mut cursor = history(&mut server).cursor;
+    let send = |server: &mut Server, text: &str| {
+        let _: serde_json::Value = server.rpc(bot(BotRequest::Send {
+            session: session.clone(),
+            text: text.into(),
+            images: Vec::new(),
+            plan: false,
+            capture: true,
+            setup: Default::default(),
+        }));
+    };
+    send(&mut server, "go");
+    let first = events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::Message { .. }
+            }
+        )
+    });
+    assert_eq!(text_of(&first), "one ");
+
+    // The desktop goes away, and the turn ends meanwhile.
+    drop(server);
+    fs::write(home.join("gate"), "").unwrap();
+    let mut server = connect();
+    let rest = events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    });
+    assert_eq!(text_of(&rest), "two");
+    let saved = history(&mut server);
+    assert_eq!(
+        saved.page.items.matches("\"go\"").count(),
+        1,
+        "{}",
+        saved.page.items
+    );
+    assert!(saved.page.items.contains("one two"), "{}", saved.page.items);
+    assert!(saved.pending.is_empty());
+
+    // A permission waits for the desktop to come back, and is answered then.
+    send(&mut server, "ask");
+    events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::Permission { .. }
+            }
+        )
+    });
+    drop(server);
+    let mut server = connect();
+    let bots: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+    assert_eq!(bots[0].waiting, std::slice::from_ref(&session));
+    // A bot that is answering is not deleted, nor is the conversation it answers in.
+    for refused in [
+        BotRequest::Delete {
+            id: made.id.clone(),
+        },
+        BotRequest::DeleteThread {
+            session: session.clone(),
+        },
+    ] {
+        let answer = server.answered(uuid::Uuid::new_v4(), bot(refused));
+        assert!(answer.is_err(), "{answer:?}");
+    }
+    let waiting = history(&mut server);
+    let Some(ChatEvent::Permission { id, .. }) = waiting.pending.last() else {
+        panic!("no permission: {:?}", waiting.pending);
+    };
+    let _: serde_json::Value = server.rpc(bot(BotRequest::Answer {
+        session: session.clone(),
+        permission: *id,
+        choice: "deny".into(),
+    }));
+    let after = events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    });
+    assert_eq!(text_of(&after), "deny");
+
+    // The fourth turn files what was said.
+    let ended = |update: &HostUpdate| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    };
+    for text in ["three", "four"] {
+        send(&mut server, text);
+        events_until(&mut server, &mut cursor, ended);
+    }
+    let remembered = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let memory: MemoryView = server.rpc(bot(BotRequest::Memory {
+            id: made.id.clone(),
+        }));
+        memory.text.contains("Likes tea")
+    });
+    assert!(remembered, "nothing was filed");
+
+    let edited: BotDetail = server.rpc(bot(BotRequest::Edit {
+        id: made.id.clone(),
+        change: BotChange::Instructions("Be brief.".into()),
+    }));
+    assert_eq!(edited.instructions, "Be brief.");
+
+    let thread: HostThread = server.rpc(bot(BotRequest::CreateThread {
+        id: made.id.clone(),
+    }));
+    let other = format!("bot:{}:{}", made.id, thread.id);
+    let _: HostThread = server.rpc(bot(BotRequest::RenameThread {
+        session: other.clone(),
+        title: "Trip".into(),
+    }));
+    let threads = |server: &mut Server| -> Vec<(String, String)> {
+        let found: Vec<HostThread> = server.rpc(bot(BotRequest::Threads {
+            id: made.id.clone(),
+        }));
+        found.into_iter().map(|one| (one.id, one.title)).collect()
+    };
+    let listed = threads(&mut server);
+    assert!(
+        listed.contains(&(thread.id.clone(), "Trip".into())),
+        "{listed:?}"
+    );
+    assert!(listed.contains(&("main".into(), "go".into())), "{listed:?}");
+    let bots: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+    assert_eq!(bots[0].latest.as_ref().unwrap().session, session);
+    let _: serde_json::Value = server.rpc(bot(BotRequest::DeleteThread { session: other }));
+    assert_eq!(threads(&mut server).len(), 1);
+
+    let _: serde_json::Value = server.rpc(bot(BotRequest::Delete { id: made.id }));
+}
+
+/// HMAC-SHA256 as GitHub signs a delivery.
+fn github_signature(secret: &str, body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0_u8; 64];
+    if secret.len() > 64 {
+        key[..32].copy_from_slice(&Sha256::digest(secret));
+    } else {
+        key[..secret.len()].copy_from_slice(secret.as_bytes());
+    }
+    let pad = |with: u8| key.map(|byte| byte ^ with);
+    let inner = Sha256::new()
+        .chain_update(pad(0x36))
+        .chain_update(body)
+        .finalize();
+    let outer = Sha256::new()
+        .chain_update(pad(0x5c))
+        .chain_update(inner)
+        .finalize();
+    let hex: String = outer.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256={hex}")
+}
+
+fn deliver(url: &str, secret: &str, delivery: &str, number: u64, sender: &str, head: u64) {
+    use std::io::{Read, Write};
+    let body = serde_json::json!({
+        "action": "opened",
+        "number": number,
+        "sender": {"login": sender},
+        "repository": {"id": 42, "full_name": "acme/app"},
+        "pull_request": {
+            "number": number,
+            "draft": false,
+            "base": {"ref": "main"},
+            "head": {"sha": "a".repeat(40), "repo": {"id": head, "full_name": "acme/app"}},
+            "labels": []
+        }
+    })
+    .to_string();
+    let (address, path) = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+        .expect("loopback url");
+    assert!(address.starts_with("127.0.0.1:"), "{url}");
+    let mut stream = std::net::TcpStream::connect(address).expect("receiver");
+    let head = format!(
+        "POST /{path} HTTP/1.1\r\nhost: {address}\r\ncontent-type: application/json\r\n\
+         x-github-event: pull_request\r\nx-github-delivery: {delivery}\r\n\
+         x-hub-signature-256: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        github_signature(secret, body.as_bytes()),
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    stream.write_all(body.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
+}
+
+#[test]
+fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_between_hosts() {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &Path, text: &str| {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .to_string();
+    let machine = || {
+        let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let home = guard.1.path().to_owned();
+        fs::create_dir(home.join("bin")).unwrap();
+        executable(&home.join("bin/claude"), FAKE_CLAUDE);
+        // Only `ana` writes to the repository.
+        executable(
+            &home.join("bin/gh"),
+            "#!/bin/sh\ncase \"$2\" in */ana/permission) echo write;; *) echo read;; esac\n",
+        );
+        fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+        guard
+    };
+    let connect = |guard: &RetireBots| {
+        let port = port.clone();
+        let mut server =
+            Server::start_configured(guard.0.path(), Some(guard.1.path()), |command| {
+                command
+                    .env("SHELL", "/bin/sh")
+                    .env("LYNX_BOT_WEBHOOK_PORT", port);
+            });
+        server.hello();
+        server
+    };
+    let first = machine();
+    let mut server = connect(&first);
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let id = made.id.clone();
+    let connections = |server: &mut Server, request: ConnectionAction| -> Value {
+        server.rpc(bot(BotRequest::Connections {
+            id: id.clone(),
+            request,
+        }))
+    };
+    let triggers = |server: &mut Server, request: TriggerRequest| -> Value {
+        server.rpc(bot(BotRequest::Triggers {
+            id: id.clone(),
+            request,
+        }))
+    };
+    let created = connections(
+        &mut server,
+        ConnectionAction::Create {
+            kind: ConnectionKind::GithubEvents,
+            repo: "acme/app".into(),
+            repository_id: String::new(),
+            public_origin: String::new(),
+        },
+    );
+    let secret = created["signingSecret"].as_str().unwrap().to_owned();
+    let source = created["connections"][0]["id"].as_str().unwrap().to_owned();
+    let url = created["connections"][0]["localUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    connections(&mut server, ConnectionAction::Test { id: source.clone() });
+    connections(
+        &mut server,
+        ConnectionAction::SetEnabled {
+            id: source.clone(),
+            enabled: true,
+        },
+    );
+    let saved = triggers(
+        &mut server,
+        TriggerRequest::Save {
+            id: None,
+            config: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "name": "Review", "sourceId": source,
+                    "events": ["github.pull_request.opened"], "targetBranch": null,
+                    "label": null, "ignoreDrafts": false, "instructions": "Say what changed.",
+                    "skill": null, "allowPublish": false, "checkProfile": null
+                }))
+                .unwrap(),
+            ),
+        },
+    );
+    let rule = saved["triggers"][0]["id"].as_str().unwrap().to_owned();
+    triggers(
+        &mut server,
+        TriggerRequest::Enable {
+            id: rule,
+            enabled: true,
+        },
+    );
+
+    // The desktop goes away; the events arrive meanwhile.
+    drop(server);
+    deliver(&url, &secret, "d1", 1, "ana", 42);
+    deliver(&url, &secret, "d2", 2, "eve", 42);
+    deliver(&url, &secret, "d3", 3, "ana", 77);
+    deliver(&url, &secret, "d4", 9, "ana", 42);
+    let mut server = connect(&first);
+    let runs = |server: &mut Server| -> Vec<Value> {
+        triggers(server, TriggerRequest::List)["runs"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let settled = (0..300)
+        .find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let runs = runs(&mut server);
+            (runs.len() == 4
+                && runs
+                    .iter()
+                    .all(|run| run["status"] != "queued" && run["status"] != "running"))
+            .then_some(runs)
+        })
+        .expect("the runs settle");
+    let count = |status: &str| settled.iter().filter(|run| run["status"] == status).count();
+    assert_eq!((count("succeeded"), count("held")), (2, 2), "{settled:?}");
+    // The writer's run reported in its own conversation; the silent one left none.
+    let said: Vec<&str> = settled
+        .iter()
+        .filter(|run| run["status"] == "succeeded")
+        .filter_map(|run| run["conversation"].as_str())
+        .collect();
+    assert_eq!(said.len(), 1, "{settled:?}");
+    let report = said[0].to_owned();
+    let page: HostHistory = server.rpc(bot(BotRequest::History {
+        session: report.clone(),
+        before: None,
+    }));
+    assert!(
+        page.page.items.contains("report safe"),
+        "{}",
+        page.page.items
+    );
+    // Nobody takes that conversation on with the bot's full permissions.
+    let go_on = server.answered(
+        uuid::Uuid::new_v4(),
+        bot(BotRequest::Send {
+            session: report.clone(),
+            text: "go on".into(),
+            images: Vec::new(),
+            plan: false,
+            capture: false,
+            setup: Default::default(),
+        }),
+    );
+    assert!(go_on.is_err(), "{go_on:?}");
+    let held: Vec<Value> = server.rpc(bot(BotRequest::HeldTriggers));
+    assert_eq!(held.len(), 2, "{held:?}");
+    triggers(
+        &mut server,
+        TriggerRequest::Dismiss {
+            id: held[0]["id"].as_str().unwrap().to_owned(),
+        },
+    );
+
+    // Moving: refused while a trigger is on, then carried to a second host without the webhook.
+    let step = |server: &mut Server, request: MoveRequest| -> Result<Value, String> {
+        server.answered(uuid::Uuid::new_v4(), bot(BotRequest::Move { request }))
+    };
+    let second = machine();
+    let mut other = connect(&second);
+    let refused = transfer(
+        &mut |request| step(&mut server, request),
+        &mut |request| step(&mut other, request),
+        &id,
+        "second",
+    );
+    assert!(refused.unwrap_err().contains("triggers"));
+    let rule = triggers(&mut server, TriggerRequest::List)["triggers"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    triggers(
+        &mut server,
+        TriggerRequest::Enable {
+            id: rule,
+            enabled: false,
+        },
+    );
+    let moved = transfer(
+        &mut |request| step(&mut server, request),
+        &mut |request| step(&mut other, request),
+        &id,
+        "second",
+    );
+    assert_eq!(moved.as_deref(), Ok(id.as_str()));
+    let left: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+    let arrived: Vec<HostBot> = other.rpc(bot(BotRequest::List));
+    assert!(left.is_empty());
+    assert_eq!(arrived.len(), 1);
+}
+
+#[test]
+fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let project = project.canonicalize().unwrap().display().to_string();
+
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command
+            .env("SHELL", "/bin/sh")
+            .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+    });
+    server.hello();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let session = format!("bot:{}:main", made.id);
+    let before: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let mut cursor = before.cursor;
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: session.clone(),
+        text: "delegate".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup {
+            orchestration: true,
+            projects: vec![HostProject {
+                id: "p1".into(),
+                name: "project".into(),
+                path: project.clone(),
+            }],
+        },
+    }));
+    let said = std::cell::RefCell::new(String::new());
+    let seen = events_until(&mut server, &mut cursor, |update| {
+        if let HostUpdate::Event {
+            event: ChatEvent::Message { text },
+        } = update
+        {
+            said.borrow_mut().push_str(text);
+        }
+        said.borrow().contains("the report arrived")
+    });
+    let said = text_of(&seen);
+    assert!(said.contains("lynx_member_add 0"), "{said}");
+    assert!(said.contains("lynx_worker_start 0"), "{said}");
+    assert!(said.contains("bot_memory_update 0"), "{said}");
+    let history: HostHistory = server.rpc(bot(BotRequest::History {
+        session,
+        before: None,
+    }));
+    // The worker ran in a worktree of its own, outside the project's checkout.
+    let items = history.page.items;
+    let worktrees = home
+        .canonicalize()
+        .unwrap()
+        .join(".lynx-server/bots/worktrees");
+    let expected = format!("WORKERDONE in {}/", worktrees.display());
+    assert!(items.contains(&expected), "{items}");
+    assert!(!items.contains(r#""kind":"worker""#), "{items}");
+}
+
+#[test]
+fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    }
+    let project = project.canonicalize().unwrap().display().to_string();
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command
+            .env("SHELL", "/bin/sh")
+            .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+    });
+    server.hello();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let session = format!("bot:{}:main", made.id);
+    let before: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let mut cursor = before.cursor;
+    let lingering = home.join("lingering");
+    // Starts a worker that stays, and returns its process once the bot's own turn is over.
+    let linger = |server: &mut Server, cursor: &mut LogCursor, session: &str| -> String {
+        let _ = fs::remove_file(&lingering);
+        let _: Value = server.rpc(bot(BotRequest::Send {
+            session: session.into(),
+            text: "linger".into(),
+            images: Vec::new(),
+            plan: false,
+            capture: false,
+            setup: HostSetup {
+                orchestration: true,
+                projects: vec![HostProject {
+                    id: "p1".into(),
+                    name: "project".into(),
+                    path: project.clone(),
+                }],
+            },
+        }));
+        let seen = events_until(server, cursor, |update| {
+            matches!(
+                update,
+                HostUpdate::Event {
+                    event: ChatEvent::TurnEnded { .. }
+                }
+            )
+        });
+        assert!(
+            seen.iter().any(|update| matches!(
+                update,
+                HostUpdate::Event { event: ChatEvent::Background { tasks } } if tasks == &["Linger"]
+            )),
+            "{}",
+            text_of(&seen)
+        );
+        for _ in 0..200 {
+            if let Ok(pid) = fs::read_to_string(&lingering)
+                && !pid.is_empty()
+            {
+                return pid;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("no worker started");
+    };
+    let gone = |pid: &str| {
+        (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            !std::path::Path::new("/proc").join(pid).exists()
+        })
+    };
+
+    let worker = linger(&mut server, &mut cursor, &session);
+    // A desktop that opens the conversation now is told a worker runs.
+    let now: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    assert!(matches!(
+        now.pending.as_slice(),
+        [ChatEvent::Background { .. }]
+    ));
+    let _: Value = server.rpc(bot(BotRequest::Cancel {
+        session: session.clone(),
+    }));
+    assert!(gone(&worker), "Stop left the worker running");
+    events_until(&mut server, &mut cursor, |update| {
+        matches!(
+            update,
+            HostUpdate::Event { event: ChatEvent::Background { tasks } } if tasks.is_empty()
+        )
+    });
+
+    // A second bot, so its member has a name of its own.
+    let other: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Caio".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Caio.".into(),
+            team: None,
+        },
+    }));
+    let session = format!("bot:{}:main", other.id);
+    let before: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let worker = linger(&mut server, &mut { before.cursor }, &session);
+    let _: Value = server.rpc(bot(BotRequest::Delete { id: other.id }));
+    assert!(gone(&worker), "Delete left the worker running");
+}
+
+/// Kills the host's daemon, which outlives its server by design.
+struct KillDaemon(std::path::PathBuf);
+
+impl KillDaemon {
+    fn kill(&self) -> bool {
+        Command::new("pkill")
+            .args(["-9", "-f"])
+            .arg(format!(
+                "bot-daemon {}",
+                self.0.join(".lynx-server/bots").display()
+            ))
+            .status()
+            .unwrap()
+            .success()
+    }
+}
+
+impl Drop for KillDaemon {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 /// Reads conversation records until one carries the wanted event, returning the last `seq`.
 fn chat_until(server: &mut Server, wanted: impl Fn(&ChatEvent) -> bool) -> (u64, Vec<ChatEvent>) {
     let mut events = Vec::new();
@@ -1068,6 +1920,7 @@ fn chat_until(server: &mut Server, wanted: impl Fn(&ChatEvent) -> bool) -> (u64,
 fn a_chat_turn_outlives_its_connection_and_a_resent_command_runs_once() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
+    let daemon = KillDaemon(home.path().to_path_buf());
     let journal = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     fs::create_dir(&bin).unwrap();
@@ -1171,14 +2024,7 @@ done
         })),
     );
     chat_until(&mut second, text("before"));
-    let dir = home.path().join(".lynx-server/chats/chat-1");
-    let killed = Command::new("pkill")
-        .arg("-9")
-        .arg("-f")
-        .arg(format!("chat-host {}", dir.display()))
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    assert!(daemon.kill());
     while !matches!(second.reply().body, Message::StreamFailed) {}
     second.send(
         2,
@@ -1209,6 +2055,7 @@ done
 fn a_chat_on_the_host_runs_a_worker_and_hands_back_its_report() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
+    let _daemon = KillDaemon(home.path().to_path_buf());
     let journal = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     fs::create_dir(&bin).unwrap();

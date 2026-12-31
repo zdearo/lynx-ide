@@ -3,7 +3,6 @@
 //! `Done`) and the person has no draft there; a busy coordinator gets them when its turn ends. One paste carries
 //! every report that waits, so the coordinator reads them as one message.
 
-pub use lynx_core::orchestration::free_to_type;
 use std::collections::{HashMap, HashSet};
 use std::iter::Peekable;
 use std::str::Chars;
@@ -15,6 +14,8 @@ use crate::persistence::AppDatabase;
 use crate::terminal::TerminalError;
 use crate::terminal::pasted_text::as_paste;
 use crate::terminal::terminal_manager::TerminalManager;
+
+pub use lynx_core::orchestration::service::free_to_type;
 
 use super::reports::{ReportSource, Reports};
 

@@ -5,6 +5,7 @@
 export function isMockBackend(): boolean {
   return (
     import.meta.env.DEV &&
+    typeof window !== "undefined" &&
     Boolean(new URLSearchParams(window.location.search).get("mock"))
   );
 }

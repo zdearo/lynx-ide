@@ -16,7 +16,8 @@ use super::claude_session::questions_of;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::chat_session::tool_images;
+use super::ContextUsage;
+use super::chat_session::{percent, tokens, tool_images};
 use super::{ChatError, ChatEvent, FileChange, PermissionChoice, PromptImage, ToolActivity};
 use super::{ChatMode, Prompt};
 use crate::process::app_image_environment::clean_command;
@@ -213,6 +214,13 @@ impl CodexSession {
         }
         self.shared.cancelled.store(false, Ordering::SeqCst);
         lock(&self.shared.turn_id).take();
+        // Typed or from the context meter; Codex has a request of its own for it, run as a turn.
+        if prompt.text.trim() == "/compact" && prompt.images.is_empty() {
+            let thread = lock(&self.shared.thread_id).clone();
+            return self
+                .shared
+                .request("thread/compact/start", json!({ "threadId": thread }));
+        }
         let input: Vec<Value> = std::iter::once(
             json!({ "type": "text", "text": prompt.text, "text_elements": [] }),
         )
@@ -475,6 +483,11 @@ impl Shared {
                     sink(ChatEvent::Tool(tool));
                 }
             }
+            "thread/tokenUsage/updated" => {
+                if let Some(usage) = usage_of(&params["tokenUsage"]) {
+                    sink(ChatEvent::Usage(usage));
+                }
+            }
             "turn/started" => {
                 *lock(&self.turn_id) = params["turn"]["id"].as_str().map(str::to_owned);
                 if self.cancelled.load(Ordering::SeqCst) {
@@ -507,6 +520,18 @@ impl Shared {
             _ => {}
         }
     }
+}
+
+/// What the last request held is what the context holds now.
+fn usage_of(usage: &Value) -> Option<ContextUsage> {
+    let last = &usage["last"];
+    let count = |key: &str| last[key].as_u64().unwrap_or_default();
+    Some(ContextUsage {
+        used: tokens(last["totalTokens"].as_u64()?),
+        size: tokens(usage["modelContextWindow"].as_u64()?),
+        cache_hit: percent(count("cachedInputTokens"), count("inputTokens")),
+        categories: Vec::new(),
+    })
 }
 
 /// The items of a turn that are tool calls; text and reasoning arrive as deltas.

@@ -335,7 +335,10 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...choices,
           },
           transcripts: {
-            ...byId((record) => restored(record.items)),
+            ...byId((record) => ({
+              ...restored(record.items),
+              usage: record.usage ?? undefined,
+            })),
             ...transcripts,
           },
         };

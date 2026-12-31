@@ -44,6 +44,7 @@ impl ChatHistory {
             // Its parts join the last answer; what runs in the background dies with the app.
             ChatEvent::TurnStarted | ChatEvent::Background { .. } => Ok(()),
             ChatEvent::TurnEnded { .. } => self.end(chat, None),
+            ChatEvent::Usage(usage) => self.database.set_chat_usage(chat, usage),
             ChatEvent::Failed { message } => self.end(
                 chat,
                 Some(ChatPart::Error {

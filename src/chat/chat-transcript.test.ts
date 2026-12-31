@@ -220,3 +220,21 @@ describe("background work", () => {
     });
   });
 });
+
+describe("context usage", () => {
+  it("keeps each change and survives the agent closing", () => {
+    const usage = (used: number): ChatEvent => ({
+      type: "usage",
+      used,
+      size: 100,
+      cacheHit: null,
+      categories: [],
+    });
+    let state = applyEvent(emptyTranscript, usage(10));
+    state = applyEvent(state, usage(10));
+    state = applyEvent(state, usage(4));
+    state = applyEvent(state, { type: "closed" });
+    expect(state.usage?.used).toBe(4);
+    expect(state.usageHistory).toEqual([10, 4]);
+  });
+});

@@ -49,7 +49,7 @@ A conversa começa com 600 px e nunca fica menor que 450 px; arraste a divisóri
 - Uma conversa que terminou ou precisa de você aparece marcada na barra lateral e no Inbox, e avisa pelo sistema com a janela em segundo plano.
 - A sessão continua marcada como trabalhando enquanto um worker dela ou, no Claude Code, um comando em segundo plano ainda roda. Os comandos em segundo plano aparecem acima da caixa de mensagem, e o agente responde sozinho quando eles terminam.
 - Cada resposta começa com uma linha **Worked for**, com o tempo e o número de passos. Pensamentos e ferramentas em sequência ficam num bloco de uma linha, entre as falas do agente, que mostra o passo do momento; clique nele para ver todos.
-- O botão de parar cancela a resposta em andamento.
+- No topo, à direita da conversa, o anel mostra os tokens no **contexto** dela. Clique para ver a porcentagem usada, o cache hit, o que ocupa espaço (só no Claude Code), como cresceu e **Compact**, que pede ao agente para resumir a conversa e liberar espaço (o mesmo que enviar `/compact`). Aparece depois que o agente informa quanto está usando.
 - **New session** abre outra conversa; a anterior continua na lista.
 
 ## Workers, browser e emulador

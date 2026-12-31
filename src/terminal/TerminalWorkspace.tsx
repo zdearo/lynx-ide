@@ -15,6 +15,7 @@ import { useTeamStore } from "@/team/team-store";
 import { WorkspaceTopBar } from "@/navigation/WorkspaceTopBar";
 import { copy } from "@/ui-copy";
 import { WorkHeader } from "@/work-area/WorkHeader";
+import { ContextMeter } from "@/chat/ContextMeter";
 import { WorkArea } from "@/work-area/WorkArea";
 import { useWorkAreaStore } from "@/work-area/work-area-store";
 import { useWorkspaceStore } from "@/workspace/workspace-store";
@@ -88,7 +89,14 @@ export function TerminalWorkspace({
             path={path}
             context={context}
             onToggleSidebar={onToggleSidebar}
-            actions={path && <WorkHeader worktree={path} />}
+            actions={
+              path && (
+                <>
+                  <ContextMeter worktree={path} />
+                  <WorkHeader worktree={path} />
+                </>
+              )
+            }
           />
         )}
         {decision && <InboxDetail selected={decision} />}

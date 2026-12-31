@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
 
 import { ChatMarkdown } from "@/bots/BotMarkdown";
+import { BotWidget } from "@/bots/generated-ui/BotWidget";
 import { GeneratedBotUi } from "@/bots/generated-ui/GeneratedBotUi";
 import { LocalDisclosure } from "@/bots/generated-ui/LocalControls";
 import { replyParts, type ReplyState } from "@/bots/generated-ui/reply-blocks";
@@ -75,6 +76,9 @@ export const BotReplyContent = memo(function BotReplyContent({
         }
         if (part.kind === "cut") {
           return <UiNotice key={index}>{copy.bots.chat.uiCut}</UiNotice>;
+        }
+        if (part.kind === "widget") {
+          return <BotWidget key={index} html={part.raw} />;
         }
         return <ReplyWidget key={index} spec={spec} onRespond={onRespond} />;
       })}

@@ -988,6 +988,15 @@ pub fn manage(
     bot_id: &str,
     request: ConnectionAction,
 ) -> Result<ConnectionUpdate, Refused> {
+    // Nothing outside the app wakes the bot that acts on it.
+    if super::lynx_bot::is_lynx(bot_id)
+        && matches!(
+            request,
+            ConnectionAction::Create { .. } | ConnectionAction::AttachGitHubEvents { .. }
+        )
+    {
+        return Err(Refused("The Lynx bot has no triggers."));
+    }
     let folder = BotFolder::existing(bots_dir, bot_id)?;
     let marker = if matches!(
         request,

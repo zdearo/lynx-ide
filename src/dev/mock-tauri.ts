@@ -548,6 +548,7 @@ const DEFAULT_CONFIG: AppConfig = {
     chatgpt: { enabled: false },
     decider: { enabled: false },
     memory: { capture: true },
+    lynx: { enabled: true },
   },
   browser: {
     agentAccess: "full",
@@ -787,6 +788,24 @@ export function installMockTauri(scenario: string): void {
         },
       ]
     : [];
+  // `&lynx` adds the bot that comes with the app.
+  if (full && new URLSearchParams(window.location.search).has("lynx"))
+    mockBots.unshift({
+      id: "lynx-builtin",
+      name: "Lynx",
+      color: "amber",
+      face: {
+        shape: "lynx",
+        color: "orange",
+        mood: null,
+        eyes: null,
+        kept: null,
+      },
+      provider: "claude",
+      model: null,
+      team: null,
+      builtin: true,
+    });
   // `&private` adds a second bot and what the two wrote to each other, stopped at the limit.
   const privateChat =
     full && new URLSearchParams(window.location.search).has("private");
@@ -2276,6 +2295,17 @@ export function installMockTauri(scenario: string): void {
                   { id: "reject", name: "Reject", kind: "reject_once" },
                 ],
               });
+            }, 50);
+            return null;
+          }
+          if (String(args.text).startsWith("weather")) {
+            setTimeout(() => {
+              mockChatBusy.delete(session);
+              say({
+                type: "message",
+                text: 'Hot and clear.\n\n```lynx-ui\n{"root": "l", "elements": {"l": {"type": "LinkCards", "props": {"items": [{"title": "Highway traffic eases in the early afternoon", "url": "https://example.com/a", "image": "https://picsum.photos/seed/road/192/128", "source": "Example News", "summary": "The slowdown that reached 49 km in the morning is over."}, {"title": "Police reinforce patrols on stopped stretches", "url": "https://example.com/b"}]}, "children": []}}}\n```\n\n```lynx-widget\n<title>Weather in Araras</title><style>.c{padding:20px;border-radius:8px;background:linear-gradient(135deg,#7c3a10,var(--card) 70%)}.t{font-size:48px;font-weight:700}.d{display:flex;gap:8px;margin-top:14px}.d div{flex:1;background:var(--muted);border-radius:6px;padding:8px}small{color:var(--muted-foreground)}</style><div class=c><small>Araras, SP \u00b7 18:15</small><div style="display:flex;justify-content:space-between;align-items:center"><div class=t>30\u00b0</div><svg width=72 height=72 viewBox="0 0 72 72"><circle cx=36 cy=36 r=16 fill="#fbbf24"/><g stroke="#fbbf24" stroke-width=4 stroke-linecap=round><path d="M36 6v8M36 58v8M6 36h8M58 36h8M15 15l6 6M51 51l6 6M57 15l-6 6M21 51l-6 6"/></g></svg></div><small>Feels like 32\u00b0 \u00b7 humidity 53%</small><div class=d><div><small>Today</small><br>22\u00b0 / 34\u00b0</div><div><small>Tomorrow</small><br>23\u00b0 / 34\u00b0</div></div></div>\n```\n\n```lynx-ui\n{"root": "g", "elements": {"g": {"type": "Grid", "props": {"columns": 2}, "children": ["a", "b"]}, "a": {"type": "Stat", "props": {"label": "Rain", "value": "6%", "icon": "rain"}, "children": []}, "b": {"type": "Stat", "props": {"label": "Wind", "value": "9 km/h", "icon": "wind"}, "children": []}}}\n```',
+              });
+              say({ type: "turnEnded", reason: "end_turn" });
             }, 50);
             return null;
           }

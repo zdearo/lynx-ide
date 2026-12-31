@@ -150,6 +150,9 @@ impl BotMoves<'_> {
                     .map_err(|_| MoveError::Refused("This bot is not here."))?;
                 json!(moving(folder.dir()))
             }
+            MoveRequest::Pack { id, .. } if super::lynx_bot::is_lynx(&id) => {
+                return Err(MoveError::Refused("The Lynx bot stays on this computer."));
+            }
             MoveRequest::Pack { id, to } => serde_json::to_value(self.pack(&id, &to)?)?,
             MoveRequest::Read { transfer, offset } => {
                 let mut file = fs::File::open(self.file(&transfer, "out")?)?;

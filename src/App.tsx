@@ -1,3 +1,4 @@
+import { useBotsStore } from "@/bots/bots-store";
 import {
   lazy,
   Suspense,
@@ -302,6 +303,13 @@ function App() {
       },
     );
 
+    // The Lynx bot made or changed bots and channels: they are listed again.
+    const unlistenBots = events.botsChanged.listen(() => {
+      const { load, loadChannels } = useBotsStore.getState();
+      void load().catch(() => {});
+      void loadChannels().catch(() => {});
+    });
+
     const unlistenBotActivity = events.botActivityChanged.listen(
       ({ payload }) => {
         invalidateBotActivity(payload.thread);
@@ -363,6 +371,7 @@ function App() {
       void unlistenWorktreeCreated.then((unlisten) => unlisten());
       void unlistenChatGpt.then((unlisten) => unlisten());
       void unlistenBotReply.then((unlisten) => unlisten());
+      void unlistenBots.then((unlisten) => unlisten());
       void unlistenBotActivity.then((unlisten) => unlisten());
       void unlistenBotTurns.then((unlisten) => unlisten());
       void unlistenMessageAdded.then((unlisten) => unlisten());

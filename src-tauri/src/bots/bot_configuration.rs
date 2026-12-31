@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
 
-use super::bot_folder::{self, BotError, NewBot};
+use super::bot_folder::{self, BotError, BotFace, BotProfile, BotSetup, NewBot};
 use super::{bot_mcp, bot_skills, command_permissions};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -37,11 +37,94 @@ pub enum ConfigurationChange {
         name: String,
         instructions: String,
     },
+    /// Another bot's change, which only the bot that comes with Lynx proposes.
+    ForBot {
+        bot: String,
+        change: Box<ConfigurationChange>,
+    },
+    UpdateProfile {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        face: Option<Box<BotFace>>,
+    },
+    UpdateSkill {
+        name: String,
+        description: String,
+        body: String,
+    },
+    RemoveSkill {
+        name: String,
+    },
+    /// Applied by the app, which has the conversations and processes to remove with it.
+    DeleteBot {},
+    /// Applied by the app, which holds the settings.
+    SetSetting {
+        key: String,
+        value: String,
+    },
+}
+
+/// The preferences a bot may propose. Nothing about permissions, accounts or what a bot may do.
+const SETTINGS: [&str; 12] = [
+    "terminal.fontSize",
+    "terminal.fontFamily",
+    "terminal.scrollback",
+    "terminal.colorScheme",
+    "terminal.copyOnSelect",
+    "notifications.onDone",
+    "notifications.onNeedsYou",
+    "notifications.onUpdate",
+    "usage.visible",
+    "usage.display",
+    "usage.layout",
+    "git.commitMessageStyle",
+];
+
+/// Writes a skill from its parts, under the same checks as one the person picks.
+pub(super) fn write_skill(
+    bot_dir: &Path,
+    name: &str,
+    description: &str,
+    body: &str,
+    replace: bool,
+) -> Result<(), BotError> {
+    if !bot_skills::valid_name(name) {
+        return Err(invalid(
+            "a skill name has lowercase letters, digits and hyphens",
+        ));
+    }
+    let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let staging = tempfile::tempdir()?;
+    let source = staging.path().join(name);
+    fs::create_dir(&source)?;
+    fs::write(
+        source.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n\n{body}\n"),
+    )?;
+    // Checked whole before the one it replaces goes.
+    bot_skills::proposal(&source)?;
+    if replace {
+        bot_skills::remove(bot_dir, name)?;
+    }
+    bot_skills::add(bot_dir, &source)?;
+    Ok(())
 }
 
 impl ConfigurationChange {
     /// Checks the request and returns what the card shows. Nothing is written: a skill is only staged.
     pub(super) fn prepare(&mut self, bots_dir: &Path, id: &str) -> Result<Vec<String>, BotError> {
+        if let Self::ForBot { bot, change } = self {
+            only_lynx(id)?;
+            let mut shown = change.prepare(bots_dir, bot)?;
+            let name = bot_folder::detail(bots_dir, bot)?.name;
+            shown.insert(0, format!("Bot: {name}"));
+            return Ok(shown);
+        }
         let bot_dir = bot_folder::folder_of(bots_dir, id)?;
         self.validate(bots_dir, &bot_dir)?;
         if let Self::AddSkill { path, name, digest } = self {
@@ -61,6 +144,10 @@ impl ConfigurationChange {
         id: &str,
         request: &str,
     ) -> Result<String, BotError> {
+        if let Self::ForBot { bot, change } = self {
+            only_lynx(id)?;
+            return change.apply(bots_dir, bot, request);
+        }
         let bot_dir = bot_folder::folder_of(bots_dir, id)?;
         self.validate(bots_dir, &bot_dir)?;
         let note = match self {
@@ -76,6 +163,52 @@ impl ConfigurationChange {
                 let (_, entry) = self.mcp_entry().ok_or(BotError::UnknownRequest)?;
                 bot_mcp::add_proposed(&bot_dir, name, &entry)?;
                 format!("O servidor MCP {name} foi adicionado a este bot.")
+            }
+            Self::UpdateProfile {
+                name,
+                title,
+                model,
+                face,
+            } => {
+                let detail = bot_folder::detail(bots_dir, id)?;
+                let mut face = face.as_deref().cloned();
+                if let Some(face) = &mut face {
+                    let home = bots_dir.parent().unwrap_or(bots_dir);
+                    lynx_core::bots::avatar_library::carry(home, face);
+                }
+                bot_folder::update_profile(
+                    bots_dir,
+                    id,
+                    BotProfile {
+                        name: name.clone().unwrap_or(detail.name),
+                        title: title.clone().or(detail.title),
+                        face,
+                    },
+                )?;
+                if let Some(model) = model {
+                    let setup = BotSetup {
+                        provider: detail.provider,
+                        model: Some(model.clone()),
+                        team: detail.team,
+                    };
+                    bot_folder::update_setup(bots_dir, id, setup)?;
+                }
+                "O perfil do bot foi atualizado.".to_owned()
+            }
+            Self::UpdateSkill {
+                name,
+                description,
+                body,
+            } => {
+                write_skill(&bot_dir, name, description, body, true)?;
+                format!("A skill {name} foi atualizada.")
+            }
+            Self::RemoveSkill { name } => {
+                bot_skills::remove(&bot_dir, name)?;
+                format!("A skill {name} foi removida.")
+            }
+            Self::ForBot { .. } | Self::DeleteBot {} | Self::SetSetting { .. } => {
+                return Err(invalid("this change is applied by the app"));
             }
             Self::CreateBot { name, instructions } => {
                 let bot =
@@ -93,6 +226,21 @@ impl ConfigurationChange {
 
     fn validate(&self, bots_dir: &Path, bot_dir: &Path) -> Result<(), BotError> {
         match self {
+            Self::ForBot { .. } => return Err(invalid("a change cannot nest another bot's")),
+            Self::UpdateProfile { .. } | Self::UpdateSkill { .. } | Self::DeleteBot {} => {}
+            Self::RemoveSkill { name } if !bot_skills::valid_name(name) => {
+                return Err(BotError::UnknownSkill);
+            }
+            Self::RemoveSkill { .. } => {}
+            Self::SetSetting { key, .. } if !SETTINGS.contains(&key.as_str()) => {
+                return Err(invalid("that setting is changed on the Settings screen"));
+            }
+            Self::SetSetting { .. } => only_lynx(
+                bot_dir
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(""),
+            )?,
             Self::UpdateInstructions { instructions } => {
                 bot_folder::check_instructions(instructions)?
             }
@@ -169,6 +317,39 @@ impl ConfigurationChange {
             Self::CreateBot { name, instructions } => {
                 vec![name.trim().into(), instructions.trim().into()]
             }
+            Self::ForBot { change, .. } => change.preview(),
+            Self::UpdateProfile {
+                name,
+                title,
+                model,
+                face,
+            } => [
+                ("name", name.clone()),
+                ("title", title.clone()),
+                ("model", model.clone()),
+                (
+                    "face",
+                    face.as_ref().map(|face| {
+                        [&face.shape, &face.color, &face.mood, &face.eyes]
+                            .into_iter()
+                            .flatten()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(field, value)| Some(format!("{field}: {}", value?)))
+            .collect(),
+            Self::UpdateSkill {
+                name,
+                description,
+                body,
+            } => vec![name.clone(), description.clone(), body.clone()],
+            Self::RemoveSkill { name } => vec![format!("Remove skill {name}")],
+            Self::DeleteBot {} => vec!["Delete this bot and its conversations".to_owned()],
+            Self::SetSetting { key, value } => vec![format!("{key}: {value}")],
         }
     }
 
@@ -186,6 +367,13 @@ impl ConfigurationChange {
             _ => None,
         }
     }
+}
+
+fn only_lynx(id: &str) -> Result<(), BotError> {
+    if lynx_core::bots::lynx_bot::is_lynx(id) {
+        return Ok(());
+    }
+    Err(invalid("only the Lynx bot changes other bots or settings"))
 }
 
 /// A skill comes from a folder outside Lynx's own data: the bots' folders, their credentials and the

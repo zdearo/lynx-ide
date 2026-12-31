@@ -9,11 +9,15 @@ export type ReplyPart =
   | { kind: "markdown"; text: string }
   /** A closed `lynx-ui` block, its JSON as written, ready for the spec parser. */
   | { kind: "ui"; raw: string }
+  /** A closed `lynx-widget` block: HTML the bot wrote, drawn isolated. */
+  | { kind: "widget"; raw: string }
   /** A `lynx-ui` block that cannot be shown: the reply was cut short, or the block never closed. */
   | { kind: "cut" }
   | { kind: "progress"; text: string };
 
 const parser = unified().use(remarkParse);
+
+const DIRECTIVES = new Set(["lynx-ui", "lynx-widget", "lynx-progress"]);
 
 /** An opening fence: three or more backticks or tildes, at most three spaces in. */
 const OPENING_FENCE = /^ {0,3}(`{3,}|~{3,})/;
@@ -55,7 +59,7 @@ export function replyParts(text: string, state: ReplyState): ReplyPart[] {
 
   for (const node of parser.parse(text).children) {
     if (node.type !== "code" || node.meta) continue;
-    if (node.lang !== "lynx-ui" && node.lang !== "lynx-progress") continue;
+    if (!DIRECTIVES.has(node.lang ?? "")) continue;
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;
@@ -70,7 +74,10 @@ export function replyParts(text: string, state: ReplyState): ReplyPart[] {
     } else if (state !== "streaming") {
       parts.push(
         state === "complete" && closed
-          ? { kind: "ui", raw: node.value }
+          ? {
+              kind: node.lang === "lynx-widget" ? "widget" : "ui",
+              raw: node.value,
+            }
           : { kind: "cut" },
       );
     }
@@ -100,7 +107,7 @@ function withoutPartialFence(value: string): string {
 }
 
 /**
- * A `lynx-ui` or `lynx-progress` block at the root of the reply, by its offsets. It is one step of the
+ * A `lynx-ui`, `lynx-widget` or `lynx-progress` block at the root of the reply, by its offsets. It is one step of the
  * drawing, not a run of letters: its JSON never shows. An open block runs to the end of the text.
  */
 export interface AtomicSpan {
@@ -114,7 +121,7 @@ export function atomicSpans(text: string): AtomicSpan[] {
   const spans: AtomicSpan[] = [];
   for (const node of parser.parse(text).children) {
     if (node.type !== "code" || node.meta) continue;
-    if (node.lang !== "lynx-ui" && node.lang !== "lynx-progress") continue;
+    if (!DIRECTIVES.has(node.lang ?? "")) continue;
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
     if (start === undefined || end === undefined) continue;

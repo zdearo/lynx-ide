@@ -23,7 +23,7 @@ use lynx_core::error::WorktreeError;
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
-use super::bot_configuration;
+use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::{Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{
@@ -39,7 +39,7 @@ use super::bot_skills::{self, BotSkill};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bot_tools::Announce;
 use super::bot_turn::TurnRecord;
-use super::bots_events::{BotReplyDelta, ChatMessageAdded};
+use super::bots_events::{BotReplyDelta, BotsChanged, ChatMessageAdded};
 use super::channel;
 use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::ChannelChat;
@@ -58,7 +58,11 @@ use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_queue::{ChatQueue, QueuedMessage};
 use crate::chat::chat_sessions::ChatSessions;
 use crate::chat::worker_runs;
+use crate::config::app_config::AppConfig;
+use crate::config::config_events::ConfigChanged;
+use crate::config::config_store::ConfigStore;
 use crate::persistence::ChatActivity;
+use lynx_core::bots::lynx_bot;
 use lynx_server::bot_rpc::BotChange;
 use tauri::Manager as _;
 
@@ -139,10 +143,17 @@ pub async fn bots_conversation_page(
 pub async fn bots_list(
     app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
+    config: State<'_, Arc<ConfigStore>>,
 ) -> Result<Vec<BotSummary>, IpcError> {
     let root = Arc::clone(root.inner());
+    let enabled = config.config().bots.lynx.enabled;
     run_blocking(move || {
+        // A failure to make it must not hide the person's own bots.
+        if enabled && let Err(error) = lynx_bot::ensure(&root.0) {
+            log::error!("could not prepare the Lynx bot: {error}");
+        }
         let mut bots = bot_folder::list(&root.0)?;
+        bots.retain(|bot| enabled || !bot.builtin);
         bots.extend(host_bots::summaries(&app));
         Ok::<_, AppError>(bots)
     })
@@ -927,35 +938,15 @@ pub async fn channels_update_members(
 pub async fn bots_delete(
     app: AppHandle,
     chat: State<'_, Arc<BotChat>>,
-    processes: State<'_, Arc<BotProcesses>>,
-    orchestration: State<'_, Arc<Orchestration>>,
     id: String,
 ) -> Result<(), IpcError> {
     let chat = Arc::clone(chat.inner());
-    let processes = Arc::clone(processes.inner());
-    let orchestration = Arc::clone(orchestration.inner());
     let handle = app.clone();
     if let Some((bot, host)) = host_bots::split(&id) {
         let (bot, host) = (bot.to_owned(), host.to_owned());
         return run_blocking(move || host_bots::delete(&handle, &host, &bot)).await;
     }
-    let team_changed = run_blocking(move || {
-        let messages = Arc::clone(&handle.state::<Arc<PrivateMessages>>());
-        let pairs = messages.pairs_of(&[&id]);
-        if pairs.iter().any(|pair| {
-            handle.state::<Arc<ChannelRuns>>().writing(pair)
-                || handle
-                    .state::<Arc<ChatQueue>>()
-                    .answering(&channel_turns::conversation_of(pair))
-        }) {
-            return Err(BotError::Busy.into());
-        }
-        let team_changed = delete_bot(&chat, &processes, &orchestration, &id)?;
-        forget_in_core(&handle, &chat, &format!("bot:{id}:"), None);
-        forget_pairs(&handle, &chat, &id, &pairs);
-        Ok::<_, AppError>(team_changed)
-    })
-    .await?;
+    let team_changed = run_blocking(move || remove_local_bot(&handle, &chat, &id)).await?;
     if team_changed {
         let _ = TeamChanged {}.emit(&app);
     }
@@ -1105,14 +1096,20 @@ pub async fn bots_approve_access(
     let team = Arc::clone(team.inner());
     let catalog = Arc::clone(catalog.inner());
     run_blocking(move || {
-        let (note, configuration, review) =
+        let (mut note, configuration, review, after) =
             chat.resolve_request(&id, &thread, &message_id, AccessState::Approved, |asked| {
                 if asked.kind == RequestKind::GithubReview {
                     let draft = asked
                         .github_review
                         .clone()
                         .ok_or(BotError::UnknownRequest)?;
-                    return Ok((String::new(), false, Some(draft)));
+                    return Ok((String::new(), false, Some(draft), None));
+                }
+                // Applied once the card is settled: it needs what the request's lock cannot reach.
+                if lynx_bot::is_lynx(&id)
+                    && let Some(change) = asked.configuration.clone().filter(applied_by_the_app)
+                {
+                    return Ok((String::new(), true, None, Some(change)));
                 }
                 Ok((
                     apply_access(
@@ -1125,8 +1122,20 @@ pub async fn bots_approve_access(
                     )?,
                     asked.kind == RequestKind::Configuration,
                     None,
+                    None,
                 ))
             })?;
+        if let Some(change) = after {
+            note = match apply_in_app(&app, &chat, change) {
+                Ok(done) => format!("A pessoa aprovou. {done} Informe o resultado à pessoa."),
+                Err(error) => {
+                    format!("A pessoa aprovou, mas não deu certo: {error}. Diga isso a ela.")
+                }
+            };
+        }
+        if configuration {
+            let _ = BotsChanged {}.emit(&app);
+        }
         let session = SessionKey::thread(&id, &thread);
         if let Some(review) = review {
             // The stored request has been consumed. A lost remote response cannot make the
@@ -1189,6 +1198,78 @@ pub async fn bots_approve_access(
         }
     })
     .await
+}
+
+fn applied_by_the_app(change: &ConfigurationChange) -> bool {
+    match change {
+        ConfigurationChange::SetSetting { .. } => true,
+        ConfigurationChange::ForBot { change, .. } => {
+            matches!(**change, ConfigurationChange::DeleteBot {})
+        }
+        _ => false,
+    }
+}
+
+/// What the Lynx bot proposed and only the app can do: delete a bot, or change a preference.
+fn apply_in_app(
+    app: &AppHandle,
+    chat: &BotChat,
+    change: ConfigurationChange,
+) -> Result<String, String> {
+    match change {
+        ConfigurationChange::ForBot { bot, .. } => {
+            let team_changed = remove_local_bot(app, chat, &bot).map_err(|e| e.to_string())?;
+            if team_changed {
+                let _ = TeamChanged {}.emit(app);
+            }
+            Ok(format!("O bot {bot} foi apagado."))
+        }
+        ConfigurationChange::SetSetting { key, value } => {
+            let store = app.state::<Arc<ConfigStore>>();
+            let config = with_preference(&store.config(), &key, &value)?;
+            let snapshot = store.update(config).map_err(|error| error.to_string())?;
+            let _ = ConfigChanged { snapshot }.emit(app);
+            Ok(format!("{key} agora é {value}."))
+        }
+        _ => Err("essa mudança não se aplica aqui".to_owned()),
+    }
+}
+
+/// `config` with the preference at the dotted `key` replaced; its type is the one it already has.
+fn with_preference(config: &AppConfig, key: &str, value: &str) -> Result<AppConfig, String> {
+    let mut json = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    let slot = json
+        .pointer_mut(&format!("/{}", key.replace('.', "/")))
+        .ok_or("esse ajuste não existe")?;
+    *slot = if slot.is_string() {
+        value.into()
+    } else {
+        serde_json::from_str(value).map_err(|_| "valor inválido")?
+    };
+    serde_json::from_value(json).map_err(|_| "valor inválido".to_owned())
+}
+
+/// Removes a bot of this computer with everything Lynx holds for it. True when a team changed.
+fn remove_local_bot(app: &AppHandle, chat: &BotChat, id: &str) -> Result<bool, AppError> {
+    let messages = Arc::clone(&app.state::<Arc<PrivateMessages>>());
+    let pairs = messages.pairs_of(&[id]);
+    if pairs.iter().any(|pair| {
+        app.state::<Arc<ChannelRuns>>().writing(pair)
+            || app
+                .state::<Arc<ChatQueue>>()
+                .answering(&channel_turns::conversation_of(pair))
+    }) {
+        return Err(BotError::Busy.into());
+    }
+    let team_changed = delete_bot(
+        chat,
+        &app.state::<Arc<BotProcesses>>(),
+        &app.state::<Arc<Orchestration>>(),
+        id,
+    )?;
+    forget_in_core(app, chat, &format!("bot:{id}:"), None);
+    forget_pairs(app, chat, id, &pairs);
+    Ok(team_changed)
 }
 
 fn apply_access(
@@ -1924,6 +2005,16 @@ pub async fn bots_chatgpt_sign_out(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_preference_keeps_its_type_and_a_wrong_value_is_refused() {
+        let config = super::AppConfig::default();
+        let changed =
+            super::with_preference(&config, "notifications.onDone", "false").expect("flag");
+        assert!(!changed.notifications.on_done);
+        assert!(super::with_preference(&config, "terminal.fontSize", "big").is_err());
+        assert!(super::with_preference(&config, "terminal.nothing", "1").is_err());
+    }
+
     use super::*;
     use crate::agents::harness::HarnessId;
     use crate::bots::bot_processes::CommandHost;

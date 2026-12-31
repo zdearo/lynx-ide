@@ -354,6 +354,10 @@ export const settingsCopy = {
         signInFailed: "Could not start the sign-in",
         signOutFailed: "Could not sign out",
       },
+      lynx: {
+        label: "Lynx bot",
+        hint: "The built-in bot at the top of Bots. It helps with anything and builds bots, skills and channels for you.",
+      },
       memory: {
         label: "Remember what we talk about",
         hint: "Every few turns of a conversation, the bot's CLI reads the new messages once for facts worth keeping and files them in its memory. It uses a short call of your plan each time.",

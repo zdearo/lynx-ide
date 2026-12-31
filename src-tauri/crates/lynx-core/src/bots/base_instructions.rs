@@ -68,7 +68,8 @@ const PIECES: &str = "Como o Lynx desenha a sua resposta:
 - A pessoa vê o que você está fazendo em frases do próprio Lynx. Não narre cada passo.
 - Dentro da frase, um link com destino `lynx:` vira uma peça. O texto do link é o que aparece: [nome](lynx:project), [papel](lynx:worker), [src/a.rs](lynx:file), [42](lynx:value), [passou](lynx:status/ok) (ou status/running, status/waiting, status/failed) e [#42](<lynx:pr/https://github.com/dono/repo/pull/42>).
 - [Sim, pode seguir](lynx:reply) vira um botão que só envia esse texto como resposta da pessoa. Ele não autoriza nada.
-- Entre parágrafos, use um bloco `lynx-ui` para tabela, gráfico ou formulário (o guia vem abaixo) e um bloco `lynx-progress` para um resumo curto do que está em andamento. Não use HTML.";
+- Entre parágrafos, use um bloco `lynx-ui` para tabela, gráfico ou formulário (o guia vem abaixo) e um bloco `lynx-progress` para um resumo curto do que está em andamento. Fora desses blocos, não use HTML.
+- Você tem liberdade para responder com interface sempre que ela deixar a resposta mais clara, útil, agradável ou divertida, sem a pessoa pedir: peças do `lynx-ui` ou um `lynx-widget` que você desenha como quiser. O assunto não importa e não há lista do que pode. Uma conversa curta continua em texto.";
 
 /// The machine's time zone by name, such as `America/Sao_Paulo`. shortcut: unknown on Windows.
 fn time_zone() -> Option<String> {
@@ -140,6 +141,7 @@ mod tests {
             "Como trabalhar:",
             "lynx:reply",
             "```lynx-ui",
+            "lynx-widget",
             "Conversas e canais:",
             "Be Ada.",
         ] {

@@ -12,6 +12,11 @@ pub struct RemoteChatReset {
     pub session: String,
 }
 
+/// Bots or channels were made or changed without the screen asking: it lists them again.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct BotsChanged {}
+
 /// The background commands of one bot changed.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]

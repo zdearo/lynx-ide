@@ -123,7 +123,7 @@ export function BotsOverview() {
       <LynxMark>
         <h2 className="sr-only">{copy.bots.title}</h2>
       </LynxMark>
-      {bots?.length === 0 && (
+      {bots?.every((bot) => bot.builtin) && (
         <Button
           variant="secondary"
           className="self-center"

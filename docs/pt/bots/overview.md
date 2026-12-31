@@ -9,6 +9,18 @@ icon: bot
 
 Um bot é um assistente que você mantém ao longo do tempo: tem nome, instruções, memória, skills, servidores MCP, conexões e gatilhos, e não pertence a um worktree. Para mudar código, ele delega a agentes (workers).
 
+## Respostas visuais
+
+Quando isso deixa a resposta melhor, o bot responde com um card na conversa, sobre qualquer assunto. Ele usa peças prontas do Lynx ou desenha o próprio card em HTML, que o Lynx mostra isolado: com imagens e links, mas sem rodar scripts do bot nem acessar o app.
+
+## O bot do Lynx
+
+O primeiro bot da lista já vem com o app. Ele ajuda com o que você precisar e monta o Lynx para você: cria bots com instruções, skills e avatar, abre canais e explica onde fica cada coisa.
+
+Criar ele faz direto. Para mudar ou apagar um bot que já existe, ou mudar um ajuste, ele mostra um cartão e espera sua aprovação. Permissões, contas e chaves ele não altera.
+
+Você só escolhe o modelo dele (um modelo Claude). Para desligar, use **Turn off** no menu da linha ou Settings > Bots, onde ele também volta a ser ligado. Ele não tem gatilhos nem vai para um host SSH.
+
 ## Criar
 
 Os bots e canais ficam na view **Bots**, na barra lateral, com busca, a última mensagem e o estado de cada um. O número no botão conta o que espera por você em bots e canais. Sem bot ou canal escolhido, o centro lista o que espera por você e o que os bots estão fazendo; clique para abrir a conversa.

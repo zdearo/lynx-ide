@@ -1702,6 +1702,21 @@ fn a_hosts_triggers_run_without_the_desktop_only_for_a_writer_and_a_bot_moves_be
         },
     );
 
+    // A default project is only one the bot was given.
+    let default = |server: &mut Server, project: &str| {
+        let request = ManageRequest::SetDefaultProject {
+            project: Some(project.to_owned()),
+        };
+        server.answered(
+            uuid::Uuid::new_v4(),
+            bot(BotRequest::Manage {
+                id: id.clone(),
+                request,
+            }),
+        )
+    };
+    assert!(default(&mut server, "not-given").is_err());
+
     // Moving: the trigger goes along, off and with an address of the new host.
     let step = |server: &mut Server, request: MoveRequest| -> Result<Value, String> {
         server.answered(uuid::Uuid::new_v4(), bot(BotRequest::Move { request }))

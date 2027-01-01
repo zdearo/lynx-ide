@@ -154,6 +154,7 @@ impl BotRequest {
                         | ManageRequest::McpReview { .. }
                         | ManageRequest::McpRules
                         | ManageRequest::Grants
+                        | ManageRequest::DefaultProject
                         | ManageRequest::Asks
                         | ManageRequest::Secrets
                         | ManageRequest::Commands,
@@ -254,6 +255,11 @@ pub enum ManageRequest {
         tools: Vec<String>,
     },
     Grants,
+    DefaultProject,
+    /// One of the projects the bot was given, or none.
+    SetDefaultProject {
+        project: Option<String>,
+    },
     Revoke {
         project: String,
     },

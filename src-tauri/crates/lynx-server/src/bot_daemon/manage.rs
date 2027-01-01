@@ -117,6 +117,26 @@ impl Daemon {
             ManageRequest::Grants => {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
             }
+            ManageRequest::DefaultProject => serde_json::to_value(
+                bot_folder::BotFolder::existing(&self.bots, id)
+                    .map_err(failure)?
+                    .settings()
+                    .map_err(failure)?
+                    .default_project_id,
+            ),
+            ManageRequest::SetDefaultProject { project } => {
+                if let Some(project) = &project {
+                    let grants = bot_folder::grants(&self.bots, id).map_err(failure)?;
+                    if !grants.iter().any(|grant| &grant.id == project) {
+                        return Err(failure("Give the bot access to that project first."));
+                    }
+                }
+                bot_folder::edit_settings(&self.bots, id, |settings| {
+                    settings.default_project_id = project;
+                })
+                .map_err(failure)?;
+                Ok(Value::Null)
+            }
             ManageRequest::Revoke { project } => {
                 bot_folder::revoke(&self.bots, id, &project).map_err(failure)?;
                 let known = self.registered().into_iter().find(|one| one.id == project);

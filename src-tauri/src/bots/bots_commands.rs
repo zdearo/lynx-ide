@@ -437,9 +437,13 @@ pub async fn bots_update_profile(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_default_project(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Option<String>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::DefaultProject).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let folder = bot_folder::BotFolder::existing(&root.0, &id)?;
@@ -457,11 +461,18 @@ pub async fn bots_default_project(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_set_default_project(
+    app: AppHandle,
     root: State<'_, Arc<BotsRoot>>,
     repos: State<'_, Arc<dyn RegisteredRepos>>,
     id: String,
     project_id: Option<String>,
 ) -> Result<(), IpcError> {
+    let request = || ManageRequest::SetDefaultProject {
+        project: project_id.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, request).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     let repos = Arc::clone(repos.inner());
     run_blocking(move || {

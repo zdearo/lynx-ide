@@ -9,7 +9,7 @@ icon: folder-git-2
 
 ## Default project
 
-In **Bot → Configuration → Default project**, choose a project or **No default project**.
+In **Bot → Configuration → Default project**, choose a project or **No default project**. For a bot on an SSH host, the choices are the projects of that host you gave it access to.
 
 The default is context only for requests that name no project. It does not change the bot's folder or create worktrees, and gives no access: a bot already sees every registered project. If the default project is no longer registered, the bot says so and asks you to pick another.
 

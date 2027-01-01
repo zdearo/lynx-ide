@@ -356,6 +356,8 @@ pub struct ActiveRule {
     bot: String,
     owner: String,
     revision: String,
+    // Only the webhook receiver reads it, and that is Unix.
+    #[cfg_attr(not(unix), allow(dead_code))]
     cfg: TriggerConfig,
 }
 

@@ -46,6 +46,7 @@ const MAIN_THREAD: &str = "main";
 const SOCKET: &str = "daemon.sock";
 const TOKEN: &str = "token";
 const LOCK: &str = "daemon.lock";
+const START_LOCK: &str = "start.lock";
 const VERSION_FILE: &str = "version";
 const ERRORS: &str = "daemon.log";
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
@@ -114,7 +115,6 @@ pub(crate) fn call(request: BotRequest) -> Response {
 /// A connection to one of this host's project conversations.
 pub(crate) fn attach(session: &str) -> Result<UnixStream, String> {
     let dir = dir();
-    crate::stdio::private_directory(&dir).map_err(|error| error.to_string())?;
     ensure(&dir)?;
     let text = |error: io::Error| error.to_string();
     let token = std::fs::read_to_string(dir.join(TOKEN)).map_err(text)?;
@@ -142,7 +142,22 @@ fn exchange(dir: &Path, request: BotRequest) -> Response {
     serde_json::from_str(&answer).map_err(|_| failure("The bot daemon did not answer."))?
 }
 
+/// Held by one client at a time: after an update they all arrive at once, and one that asks a
+/// leaving daemon anything would take the silence for it staying.
+fn start_lock(dir: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(dir.join(START_LOCK))?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    Ok(lock)
+}
+
 fn ensure(dir: &Path) -> Result<(), String> {
+    crate::stdio::private_directory(dir).map_err(|error| error.to_string())?;
+    let _starting = start_lock(dir).map_err(|error| error.to_string())?;
     let running = || UnixStream::connect(dir.join(SOCKET)).is_ok();
     if running() {
         let same = std::fs::read_to_string(dir.join(VERSION_FILE)).is_ok_and(|v| v == version());

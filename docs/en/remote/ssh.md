@@ -64,6 +64,7 @@ Remote terminals run in a process on the host (`pty-daemon`), so:
 - The session **survives** an SSH drop and closing the app.
 - On reconnect the terminal reattaches by itself; if the connection was lost, use **Reconnect** on the tab. Nothing that was running restarts.
 - Closing the tab ends the session on the host.
+- With two computers on the same session, the terminal takes the size of the one typing.
 - When the app opens, Lynx only reconnects to hosts with open sessions and never launches anything unasked.
 
 In the [Team](../agents/team.md), a remote worker with no connection shows as **SSH disconnected**.
@@ -81,6 +82,8 @@ A forwarded port reaches this computer only (loopback). Each preview offers **Op
 ## Offline
 
 If the machine drops, the chat warns after two seconds and offers **Reconnect** and **Copy diagnostics**; the agent keeps working on the host. What you send waits as **Pending**, can be edited or deleted, and is delivered once when the machine is back (even if the app was closed; large images may be lost when closing).
+
+With two computers on the same conversation, the first answer to a permission or a question counts; a later one changes nothing.
 
 ## Remove a machine
 

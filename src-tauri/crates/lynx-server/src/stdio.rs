@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use lynx_browser_protocol::remote::{ClientMessage, DaemonMessage as BrowserMessage};
 use lynx_core::watching::{WorktreeChange, WorktreeWatcher};
+use lynx_pty_daemon::client::write_request;
 use lynx_pty_daemon::message::{CLIENT_LAGGED, Message as DaemonMessage, Request as DaemonRequest};
 
 use crate::checkout;
@@ -721,6 +722,12 @@ fn watch_proxy(
     drop(changes);
 }
 
+fn break_stream(output: &Mutex<Output>, channel: u32) {
+    if let Ok(mut output) = output.lock() {
+        output.fail_stream(channel);
+    }
+}
+
 /// Proxies one attached terminal between its channel and the host's PTY daemon.
 fn terminal_proxy(
     input: mpsc::Receiver<StreamCommand>,
@@ -775,6 +782,52 @@ fn terminal_proxy(
         send_error(&output, format!("no session {session}"));
         return;
     }
+    // Input has a thread of its own: a keystroke must not wait for the daemon to have output.
+    let stopped = Arc::new(AtomicBool::new(false));
+    {
+        let (stopped, output, session) = (stopped.clone(), output.clone(), session.clone());
+        let mut writer = client.writer();
+        // Another desktop may have sized the terminal since: it takes the size of who is typing.
+        // Asking for the size it already has changes nothing and signals nobody.
+        let mut size = (cols > 0 && rows > 0).then_some((cols, rows));
+        thread::spawn(move || {
+            let resize = |(cols, rows)| DaemonRequest::Resize {
+                id: session.clone(),
+                cols,
+                rows,
+            };
+            for command in input {
+                let request = match command {
+                    StreamCommand::Write(data) => {
+                        if let Some(size) = size
+                            && write_request(&mut writer, &resize(size)).is_err()
+                        {
+                            break_stream(&output, channel);
+                            return;
+                        }
+                        DaemonRequest::Write {
+                            id: session.clone(),
+                            data,
+                        }
+                    }
+                    StreamCommand::Resize(cols, rows) => {
+                        size = Some((cols, rows));
+                        resize((cols, rows))
+                    }
+                    StreamCommand::Kill => DaemonRequest::Kill {
+                        id: session.clone(),
+                    },
+                    StreamCommand::Stop => break,
+                    _ => continue,
+                };
+                if write_request(&mut writer, &request).is_err() {
+                    break_stream(&output, channel);
+                    return;
+                }
+            }
+            stopped.store(true, Ordering::Release);
+        });
+    }
     let mut plain_attach_tried = false;
     loop {
         if !output
@@ -787,26 +840,7 @@ fn terminal_proxy(
             fail();
             return;
         }
-        let request = match input.try_recv() {
-            Ok(StreamCommand::Stop) | Err(mpsc::TryRecvError::Disconnected) => return,
-            Ok(StreamCommand::Write(data)) => Some(DaemonRequest::Write {
-                id: session.clone(),
-                data,
-            }),
-            Ok(StreamCommand::Resize(cols, rows)) => Some(DaemonRequest::Resize {
-                id: session.clone(),
-                cols,
-                rows,
-            }),
-            Ok(StreamCommand::Kill) => Some(DaemonRequest::Kill {
-                id: session.clone(),
-            }),
-            Ok(_) | Err(mpsc::TryRecvError::Empty) => None,
-        };
-        if let Some(request) = request
-            && client.send(&request).is_err()
-        {
-            fail();
+        if stopped.load(Ordering::Acquire) {
             return;
         }
         match client.recv_timeout(Duration::from_millis(50)) {

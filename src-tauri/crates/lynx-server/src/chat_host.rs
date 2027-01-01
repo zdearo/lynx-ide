@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use lynx_core::chat::chat_sessions::ChatSessions;
-use lynx_core::chat::{ChatEvent, Prompt};
+use lynx_core::chat::{ChatError, ChatEvent, Prompt};
 use uuid::Uuid;
 
 use crate::chat_workers::{HostTools, Note, Workers};
@@ -143,6 +143,14 @@ fn said(event: ChatEvent) -> ChatRecord {
 
 fn lock(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
     log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Two desktops may answer the same card: the first answer counts, a later one changes nothing.
+fn first_wins(outcome: Result<(), ChatError>) -> Result<(), String> {
+    match outcome {
+        Err(ChatError::UnknownPermission) => Ok(()),
+        outcome => outcome.map_err(|error| error.to_string()),
+    }
 }
 
 struct Host {
@@ -383,14 +391,12 @@ impl Host {
                 .sessions
                 .cancel(session)
                 .map_err(|error| error.to_string()),
-            ChatAction::Answer { permission, choice } => self
-                .sessions
-                .answer(session, permission, choice)
-                .map_err(|error| error.to_string()),
-            ChatAction::Reply { question, answers } => self
-                .sessions
-                .reply(session, question, answers)
-                .map_err(|error| error.to_string()),
+            ChatAction::Answer { permission, choice } => {
+                first_wins(self.sessions.answer(session, permission, choice))
+            }
+            ChatAction::Reply { question, answers } => {
+                first_wins(self.sessions.reply(session, question, answers))
+            }
             ChatAction::Close => {
                 self.sessions.close(&self.session);
                 self.sessions.shutdown();

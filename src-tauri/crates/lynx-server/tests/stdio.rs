@@ -50,10 +50,20 @@ impl Server {
         home: Option<&Path>,
         configure: impl FnOnce(&mut Command),
     ) -> Self {
+        let binary = Path::new(env!("CARGO_BIN_EXE_lynx-server"));
+        Self::start_binary(binary, journal, home, configure)
+    }
+
+    fn start_binary(
+        binary: &Path,
+        journal: &Path,
+        home: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         // The server refuses a journal other accounts can read; tempdir follows the umask.
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(journal, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lynx-server"));
+        let mut command = Command::new(binary);
         command.arg("--stdio").env("LYNX_SERVER_STATE_DIR", journal);
         if let Some(home) = home {
             fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2007,22 +2017,20 @@ done
 
     // A host that dies mid-turn ends the stream, and the next one says what was lost.
     fs::remove_file(home.path().join("go")).unwrap();
-    second.send(
-        1,
-        Message::ChatCommand(Box::new(ChatCommand {
-            target: None,
-            id: uuid::Uuid::new_v4(),
-            action: ChatAction::Send {
-                worktree: home.path().to_string_lossy().into_owned(),
-                agent: ChatAgent::Claude,
-                orchestration: false,
-                choice: ChatChoice::default(),
-                resume: None,
-                text: "again".into(),
-                images: Vec::new(),
-            },
-        })),
-    );
+    let again = ChatCommand {
+        target: None,
+        id: uuid::Uuid::new_v4(),
+        action: ChatAction::Send {
+            worktree: home.path().to_string_lossy().into_owned(),
+            agent: ChatAgent::Claude,
+            orchestration: false,
+            choice: ChatChoice::default(),
+            resume: None,
+            text: "again".into(),
+            images: Vec::new(),
+        },
+    };
+    second.send(1, Message::ChatCommand(Box::new(again.clone())));
     chat_until(&mut second, text("before"));
     assert!(daemon.kill());
     while !matches!(second.reply().body, Message::StreamFailed) {}
@@ -2036,6 +2044,13 @@ done
     chat_until(&mut second, |event| {
         matches!(event, ChatEvent::Failed { .. })
     });
+    // The host started over, and a command it had already taken is not run again.
+    second.send(2, Message::ChatCommand(Box::new(again.clone())));
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        fs::read_to_string(home.path().join("starts")).unwrap(),
+        "started\n"
+    );
     second.send(
         2,
         Message::ChatCommand(Box::new(ChatCommand {
@@ -2175,5 +2190,377 @@ fn a_conversation_the_host_cannot_open_says_why() {
             assert!(!message.is_empty());
             break;
         }
+    }
+}
+
+/// A home whose login shell finds `script` as `claude`.
+fn home_with_claude(script: &str) -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("claude"), script).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("PATH=\"{}:$PATH\"\n", bin.display());
+    fs::write(home.path().join(".profile"), path).unwrap();
+    home
+}
+
+fn desktop(binary: &Path, journal: &Path, home: &Path) -> Server {
+    let mut server = Server::start_binary(binary, journal, Some(home), |command| {
+        command.env("SHELL", "/bin/sh");
+    });
+    server.hello();
+    server
+}
+
+fn chat_command(server: &mut Server, action: ChatAction) -> uuid::Uuid {
+    let id = uuid::Uuid::new_v4();
+    server.send(
+        1,
+        Message::ChatCommand(Box::new(ChatCommand {
+            target: None,
+            id,
+            action,
+        })),
+    );
+    id
+}
+
+fn attach_chat(server: &mut Server, session: &str, after_seq: u64) {
+    server.send(
+        1,
+        Message::ChatAttach {
+            session: session.into(),
+            after_seq,
+        },
+    );
+}
+
+fn say(home: &Path, text: &str) -> ChatAction {
+    ChatAction::Send {
+        worktree: home.to_string_lossy().into_owned(),
+        agent: ChatAgent::Claude,
+        orchestration: false,
+        choice: ChatChoice::default(),
+        resume: None,
+        text: text.into(),
+        images: Vec::new(),
+    }
+}
+
+#[test]
+fn the_first_of_two_desktops_to_answer_a_permission_wins() {
+    let home = home_with_claude(
+        r#"#!/bin/sh
+read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+read -r prompt
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}'
+read -r answer
+echo "$answer" >> "$HOME/answers"
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+echo '{"type":"result","is_error":false}'
+while read -r more; do echo "$more" >> "$HOME/answers"; done
+"#,
+    );
+    let _daemon = KillDaemon(home.path().to_path_buf());
+    let journal = tempfile::tempdir().unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_lynx-server"));
+    let mut first = desktop(binary, journal.path(), home.path());
+    let mut second = desktop(binary, journal.path(), home.path());
+    attach_chat(&mut first, "chat-2", 0);
+    chat_command(&mut first, say(home.path(), "go"));
+    attach_chat(&mut second, "chat-2", 0);
+    let asked = |event: &ChatEvent| matches!(event, ChatEvent::Permission { .. });
+    let (_, events) = chat_until(&mut first, asked);
+    chat_until(&mut second, asked);
+    let Some(ChatEvent::Permission { id, .. }) = events.last() else {
+        unreachable!()
+    };
+    let answer = |choice: &str| ChatAction::Answer {
+        permission: *id,
+        choice: choice.into(),
+    };
+    chat_command(&mut first, answer("allow"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.path().join("answers").exists() {
+        assert!(Instant::now() < deadline, "the agent was not answered");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let late = chat_command(&mut second, answer("deny"));
+    // The host records the late command, then whatever it did with it.
+    loop {
+        let Message::Event(ServerEvent::Chat { record }) = second.reply().body else {
+            continue;
+        };
+        if record.accepted == Some(late) {
+            break;
+        }
+    }
+    thread::sleep(Duration::from_millis(300));
+    fs::write(home.path().join("go"), "").unwrap();
+    let ended = |event: &ChatEvent| matches!(event, ChatEvent::TurnEnded { .. });
+    for server in [&mut first, &mut second] {
+        let (_, events) = chat_until(server, ended);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::Failed { .. })),
+            "the late answer failed the turn: {events:?}"
+        );
+    }
+    let answers = fs::read_to_string(home.path().join("answers")).unwrap();
+    // The agent is also asked how full its context is; only answers to the card count.
+    assert_eq!(answers.matches(r#""behavior""#).count(), 1, "{answers}");
+    assert!(answers.contains(r#""behavior":"allow""#), "{answers}");
+}
+
+/// The program of the host's running daemon.
+fn daemon_program(home: &Path) -> std::path::PathBuf {
+    let output = Command::new("pgrep")
+        .args([
+            "-f",
+            &format!("bot-daemon {}", home.join(".lynx-server/bots").display()),
+        ])
+        .output()
+        .unwrap();
+    let pids = String::from_utf8(output.stdout).unwrap();
+    let mut pids = pids.split_whitespace();
+    let pid = pids.next().expect("a daemon");
+    assert_eq!(pids.next(), None, "two daemons");
+    fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+}
+
+#[test]
+fn an_update_lets_the_running_turn_end_on_the_old_version() {
+    let home = home_with_claude(
+        r#"#!/bin/sh
+echo started >> "$HOME/starts"
+read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+while read -r prompt; do
+echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"before"}}}'
+while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"delta":{"type":"text_delta","text":"after"}}}'
+echo '{"type":"result","is_error":false}'
+done
+"#,
+    );
+    let _daemon = KillDaemon(home.path().to_path_buf());
+    let journal = tempfile::tempdir().unwrap();
+    // Two installs side by side, as the app leaves them.
+    let install = |version: &str| {
+        let dir = home.path().join(version);
+        fs::create_dir(&dir).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_lynx-server"), dir.join("lynx-server")).unwrap();
+        dir.canonicalize().unwrap().join("lynx-server")
+    };
+    let old = install("old");
+    thread::sleep(Duration::from_millis(20));
+    let new = install("new");
+    let text = |wanted: &'static str| move |event: &ChatEvent| matches!(event, ChatEvent::Message { text } if text == wanted);
+    let ended = |event: &ChatEvent| matches!(event, ChatEvent::TurnEnded { .. });
+
+    let mut before = desktop(&old, journal.path(), home.path());
+    attach_chat(&mut before, "chat-3", 0);
+    chat_command(&mut before, say(home.path(), "go"));
+    chat_until(&mut before, text("before"));
+    drop(before);
+
+    let mut updated = desktop(&new, journal.path(), home.path());
+    attach_chat(&mut updated, "chat-3", 0);
+    chat_until(&mut updated, text("before"));
+    assert_eq!(daemon_program(home.path()), old);
+    fs::write(home.path().join("go"), "").unwrap();
+    let (seen, events) = chat_until(&mut updated, ended);
+    assert!(events.iter().any(text("after")));
+    drop(updated);
+
+    // With nothing left running, the next connection brings the new version up, also when many
+    // conversations come back at once: none of them may be turned away.
+    let mut crowd = desktop(&new, journal.path(), home.path());
+    for channel in 10..20 {
+        crowd.send(
+            channel,
+            Message::ChatAttach {
+                session: format!("crowd-{channel}"),
+                after_seq: 0,
+            },
+        );
+        crowd.send(
+            channel,
+            Message::ChatCommand(Box::new(ChatCommand {
+                target: None,
+                id: uuid::Uuid::new_v4(),
+                action: say(home.path(), "go"),
+            })),
+        );
+    }
+    let mut answered = std::collections::HashSet::new();
+    while answered.len() < 10 {
+        let frame = crowd.reply();
+        match frame.body {
+            Message::Event(ServerEvent::Chat { record }) => {
+                if record.event.as_ref().is_some_and(ended) {
+                    answered.insert(frame.channel);
+                }
+            }
+            _ => panic!("channel {} was turned away", frame.channel),
+        }
+    }
+    assert_eq!(daemon_program(home.path()), new);
+    drop(crowd);
+
+    let mut next = desktop(&new, journal.path(), home.path());
+    attach_chat(&mut next, "chat-3", seen);
+    chat_command(&mut next, say(home.path(), "again"));
+    let (_, events) = chat_until(&mut next, ended);
+    assert_eq!(daemon_program(home.path()), new);
+    assert_eq!(
+        events.iter().filter(|event| text("before")(event)).count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(home.path().join("starts")).unwrap(),
+        // The first turn's process, the ten that came back together, and this one resumed.
+        "started\n".repeat(12)
+    );
+}
+
+#[test]
+fn typing_in_a_host_terminal_waits_for_nothing_and_a_restarted_host_runs_nothing_again() {
+    let journal = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut server = Server::start_home(journal.path(), Some(home.path()));
+    server.hello();
+    let _: Value = server.rpc(Request::TerminalCreate {
+        session: "term-typing".into(),
+        cwd: home.path().to_str().unwrap().into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        startup: None,
+        cols: 80,
+        rows: 24,
+    });
+    let attach = Message::TerminalAttach {
+        session: "term-typing".into(),
+        after_seq: 0,
+        cols: 80,
+        rows: 24,
+    };
+    server.send(
+        3,
+        Message::TerminalAttach {
+            session: "term-typing".into(),
+            after_seq: 0,
+            cols: 80,
+            rows: 24,
+        },
+    );
+    // The attach is answered before anything is typed.
+    server.reply();
+    thread::sleep(Duration::from_millis(200));
+    let mut echoes: Vec<Duration> = (0..30)
+        .map(|n| {
+            thread::sleep(Duration::from_millis(40 + (n * 17) % 60));
+            let typed = Instant::now();
+            server.send(3, Message::TerminalWrite { data: "~".into() });
+            loop {
+                let frame = server.reply();
+                if let Message::Event(ServerEvent::TerminalOutput { data, .. }) = frame.body
+                    && data.contains('~')
+                {
+                    return typed.elapsed();
+                }
+            }
+        })
+        .collect();
+    echoes.sort();
+    // Loose for a busy machine; polling for input used to put the median near 25 ms.
+    assert!(echoes[15] < Duration::from_millis(15), "{echoes:?}");
+
+    let daemon = home
+        .path()
+        .join(".lynx-server/daemon")
+        .join(format!("pty-v{}", lynx_pty_daemon::server::PROTOCOL));
+    let killed = Command::new("pkill")
+        .args(["-9", "-f", &format!("pty-daemon {}", daemon.display())])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    drop(server);
+
+    let mut server = Server::start_home(journal.path(), Some(home.path()));
+    server.hello();
+    server.send(3, attach);
+    loop {
+        if let Message::Event(ServerEvent::TerminalError { .. }) = server.reply().body {
+            break;
+        }
+    }
+    let held: Vec<String> = server.rpc(Request::TerminalList);
+    assert!(held.is_empty(), "the host brought back {held:?}");
+    if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
+        let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
+    }
+}
+
+#[test]
+fn a_terminal_takes_the_size_of_the_desktop_that_is_typing() {
+    let journal = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut first = Server::start_home(journal.path(), Some(home.path()));
+    first.hello();
+    let _: Value = first.rpc(Request::TerminalCreate {
+        session: "term-size".into(),
+        cwd: home.path().to_str().unwrap().into(),
+        program: "/bin/sh".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        startup: None,
+        cols: 80,
+        rows: 24,
+    });
+    let mut second = Server::start_home(journal.path(), Some(home.path()));
+    second.hello();
+    let attach = |server: &mut Server, cols, rows| {
+        server.send(
+            3,
+            Message::TerminalAttach {
+                session: "term-size".into(),
+                after_seq: 0,
+                cols,
+                rows,
+            },
+        );
+        server.reply();
+        thread::sleep(Duration::from_millis(200));
+    };
+    let size_after_typing = |server: &mut Server, wanted: &str| {
+        server.send(
+            3,
+            Message::TerminalWrite {
+                data: "stty size\n".into(),
+            },
+        );
+        let mut seen = String::new();
+        while !seen.contains(wanted) {
+            if let Message::Event(ServerEvent::TerminalOutput { data, .. }) = server.reply().body {
+                seen.push_str(&data);
+            }
+        }
+    };
+    attach(&mut first, 80, 24);
+    attach(&mut second, 120, 40);
+    size_after_typing(&mut first, "24 80");
+    size_after_typing(&mut second, "40 120");
+    let daemon = home
+        .path()
+        .join(".lynx-server/daemon")
+        .join(format!("pty-v{}", lynx_pty_daemon::server::PROTOCOL));
+    if let Ok(mut client) = lynx_pty_daemon::client::Client::connect(&daemon) {
+        let _ = client.send(&lynx_pty_daemon::message::Request::Shutdown);
     }
 }

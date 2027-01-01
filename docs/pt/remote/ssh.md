@@ -64,6 +64,7 @@ Os terminais remotos rodam num processo do host (`pty-daemon`), então:
 - A sessão **sobrevive** a uma queda do SSH e ao fechamento do app.
 - Ao reconectar, o terminal reanexa sozinho; se perdeu a conexão, use **Reconnect** na própria aba. Nada do que rodava é reiniciado.
 - Fechar a aba encerra a sessão no host.
+- Com dois computadores na mesma sessão, o terminal usa o tamanho de quem está digitando.
 - Ao abrir o app, o Lynx só reconecta aos hosts com sessões abertas e nunca lança nada sem pedido.
 
 Na [Equipe](../agents/team.md), um worker remoto sem conexão aparece como **SSH disconnected**.
@@ -81,6 +82,8 @@ No encaminhamento, a porta chega só a este computador (loopback). Para cada pre
 ## Sem conexão
 
 Se a máquina cai, o chat avisa depois de dois segundos e oferece **Reconnect** e **Copy diagnostics**; o agente continua trabalhando no host. O que você enviar fica como **Pending**, pode ser editado ou apagado, e é entregue uma única vez quando a máquina voltar (mesmo que o app tenha sido fechado; imagens grandes podem se perder ao fechar).
+
+Com dois computadores na mesma conversa, vale a primeira resposta a uma permissão ou pergunta; uma posterior não muda nada.
 
 ## Remover uma máquina
 

@@ -960,6 +960,35 @@ impl Database {
         Ok(())
     }
 
+    pub fn keep_outgoing(
+        &self,
+        id: &str,
+        chat: &str,
+        worktree: &str,
+        command: &str,
+    ) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT OR IGNORE INTO chat_outbox (id, chat_id, worktree, command) VALUES (?1, ?2, ?3, ?4)",
+            params![id, chat, worktree, command],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_outgoing(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock()
+            .execute("DELETE FROM chat_outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// What no host has confirmed yet, oldest first, as `(chat, worktree, command)`.
+    pub fn outgoing(&self) -> Result<Vec<(String, String, String)>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT chat_id, worktree, command FROM chat_outbox ORDER BY rowid")?;
+        let found = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Conversations whose turn was running on a host, as `(id, worktree, last record)`.
     pub fn busy_remote_chats(&self) -> Result<Vec<(String, String, u64)>, DatabaseError> {
         let connection = self.lock();
@@ -1041,6 +1070,27 @@ fn merged(last: ToolActivity, next: ToolActivity) -> ToolActivity {
 #[cfg(test)]
 mod tests {
     use crate::storage::{Database, NewChatMessage};
+
+    #[test]
+    fn what_was_not_delivered_is_kept_in_order_past_its_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("app.db");
+        let database = Database::open(&path).unwrap();
+        database.keep_outgoing("b", "chat", "host", "send").unwrap();
+        database
+            .keep_outgoing("a", "chat", "host", "close")
+            .unwrap();
+        database.delete_chat("chat").unwrap();
+        drop(database);
+        let database = Database::open(&path).unwrap();
+        let kept = |database: &Database| {
+            let rows = database.outgoing().unwrap();
+            rows.into_iter().map(|row| row.2).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&database), ["send", "close"]);
+        database.drop_outgoing("b").unwrap();
+        assert_eq!(kept(&database), ["close"]);
+    }
 
     #[test]
     fn an_archived_conversation_is_kept_until_something_is_said_in_it() {

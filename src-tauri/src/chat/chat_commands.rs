@@ -42,7 +42,7 @@ use lynx_core::chat::chat_dispatch::{
 use lynx_core::chat::worker_runs::WorkerStarted;
 use lynx_core::storage::NewChatMessage;
 use lynx_server::bot_rpc::BotRequest;
-use lynx_server::protocol::{ChatAction, ChatRecord as HostRecord};
+use lynx_server::protocol::{ChatAction, ChatCommand, ChatRecord as HostRecord};
 
 #[tauri::command]
 #[specta::specta]
@@ -186,8 +186,42 @@ fn send_to_host(app: &AppHandle, session: &str, message: Outgoing) -> Result<(),
         resume: history.agent_session(session)?,
         images: message.images,
     };
+    keep_and_send(
+        app,
+        session,
+        &message.worktree,
+        &endpoint,
+        seq,
+        None,
+        action,
+    )
+}
+
+/// Saved before it goes, so closing the app with the host away does not lose it.
+fn keep_and_send(
+    app: &AppHandle,
+    session: &str,
+    worktree: &str,
+    endpoint: &Arc<Endpoint>,
+    seq: u64,
+    target: Option<String>,
+    action: ChatAction,
+) -> Result<(), AppError> {
+    let command = ChatCommand {
+        id: uuid::Uuid::new_v4(),
+        target,
+        action,
+    };
+    let saved =
+        serde_json::to_string(&command).map_err(|error| AppError::TaskFailed(error.to_string()))?;
+    app.state::<Arc<ChatHistory>>().database().keep_outgoing(
+        &command.id.to_string(),
+        session,
+        worktree,
+        &saved,
+    )?;
     app.state::<Arc<RemoteChats>>()
-        .command(session, &endpoint, seq, None, action);
+        .command(session, endpoint, seq, command);
     Ok(())
 }
 
@@ -204,8 +238,7 @@ fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, A
         return Ok(false);
     };
     let target = parent.is_some().then(|| session.to_owned());
-    app.state::<Arc<RemoteChats>>()
-        .command(owner, &endpoint, seq, target, action);
+    keep_and_send(app, owner, &worktree, &endpoint, seq, target, action)?;
     Ok(true)
 }
 
@@ -222,6 +255,36 @@ pub fn resume_remote(app: &AppHandle) {
                 relay(app, &session, ChatEvent::TurnStarted);
                 app.state::<Arc<RemoteChats>>()
                     .watch(&session, &endpoint, seq);
+            }
+            Ok(None) => {}
+            Err(error) => log::info!("a remote chat is not reachable: {error}"),
+        }
+    }
+    resend(app);
+}
+
+/// Hands the hosts what they had not confirmed; each applies a command once, by its id.
+fn resend(app: &AppHandle) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let kept = match history.database().outgoing() {
+        Ok(kept) => kept,
+        Err(error) => return log::error!("could not read what was left to send: {error}"),
+    };
+    for (session, worktree, command) in kept {
+        let Ok(command) = serde_json::from_str::<ChatCommand>(&command) else {
+            log::error!("a saved command cannot be read");
+            continue;
+        };
+        match on_host(app, &worktree) {
+            Ok(Some((endpoint, _))) => {
+                // A closed conversation has no row left: anything of it is read and ignored.
+                let seq = history
+                    .position(&session)
+                    .ok()
+                    .flatten()
+                    .map_or(0, |(_, seq)| seq);
+                app.state::<Arc<RemoteChats>>()
+                    .command(&session, &endpoint, seq, command);
             }
             Ok(None) => {}
             Err(error) => log::info!("a remote chat is not reachable: {error}"),
@@ -273,6 +336,11 @@ fn keep_host_worker(
 pub fn relay_remote(app: &AppHandle, session: &str, record: HostRecord) {
     let history = app.state::<Arc<ChatHistory>>();
     let seq = record.seq;
+    if let Some(id) = record.accepted
+        && let Err(error) = history.database().drop_outgoing(&id.to_string())
+    {
+        log::error!("could not forget a delivered command: {error}");
+    }
     let save = |busy: bool| {
         if let Err(error) = history.set_position(session, seq, busy) {
             log::error!("could not save a chat's position: {error}");

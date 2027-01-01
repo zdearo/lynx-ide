@@ -32,21 +32,15 @@ impl RemoteChats {
         }
     }
 
-    /// Queues `action` for the conversation, following it from `after_seq` if it is not already.
+    /// Queues `command` for the conversation, following it from `after_seq` if it is not already.
     /// It is kept until the host has it, so being offline only delays it.
     pub(crate) fn command(
         &self,
         session: &str,
         endpoint: &Arc<Endpoint>,
         after_seq: u64,
-        target: Option<String>,
-        action: ChatAction,
+        command: ChatCommand,
     ) {
-        let command = ChatCommand {
-            id: uuid::Uuid::new_v4(),
-            target,
-            action,
-        };
         let mut followed = lock(&self.followed);
         let command = match followed.get(session) {
             Some(commands) => match commands.send(command) {
@@ -150,6 +144,14 @@ impl Follower {
                     Ok(ServerEvent::ChatUnavailable { message }) => {
                         if !self.pending.is_empty() {
                             (self.deliver)(&self.session, failure(self.seq, message));
+                        }
+                        // Given up on: they must not run by themselves at the next launch.
+                        for command in self.pending.drain(..) {
+                            let dropped = ChatRecord {
+                                accepted: Some(command.id),
+                                ..ChatRecord::default()
+                            };
+                            (self.deliver)(&self.session, dropped);
                         }
                         break Ended::Done;
                     }

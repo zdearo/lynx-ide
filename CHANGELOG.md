@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.15.0
+
+### pt
+
+Bots autônomos, em Claude, Codex ou OpenCode
+
+#### Novidades
+
+- A conversa dos bots passa a usar a mesma tela do chat: o que o bot faz aparece na conversa, com fila, workers e permissões.
+- Bots também rodam no Codex e no OpenCode, cada um com os modelos do próprio motor.
+- Bot interno do Lynx, para configurar o app, criar bots e desenhar avatares.
+- Respostas com cartões visuais, mensagens privadas e avatares próprios, com estúdio de aparência.
+- Bot num host SSH (com Claude), que continua trabalhando com o Lynx fechado, e mudança de um bot entre máquinas.
+- Chaves por bot e importação de skills a partir de uma pasta.
+
+#### Melhorias
+
+- O bot com ChatGPT agora roda pelo Codex, que precisa estar instalado e logado. O login próprio do ChatGPT no Lynx saiu.
+
+### en
+
+Autonomous bots, on Claude, Codex or OpenCode
+
+#### Added
+
+- Bot conversations now use the chat screen: what the bot does shows in the conversation, with queue, workers and permissions.
+- Bots also run on Codex and OpenCode, each with its own engine's models.
+- A built-in Lynx bot to configure the app, create bots and design avatars.
+- Visual reply cards, private messages and custom avatars, with an appearance studio.
+- Bots on an SSH host (on Claude) that keep working with Lynx closed, and moving a bot between machines.
+- Per-bot keys and skill import from a folder.
+
+#### Improved
+
+- A ChatGPT bot now runs on Codex, which must be installed and signed in. Lynx's own ChatGPT sign-in is gone.
+
 ## 0.14.0
 
 ### pt

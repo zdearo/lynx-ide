@@ -12,6 +12,7 @@ use lynx_core::bots::bot_folder::{BotDetail, BotSummary, NewBot};
 use lynx_core::bots::bot_mcp::{BotMcpReview, BotMcpServer};
 use lynx_core::bots::bot_memory::MemoryView;
 use lynx_core::bots::bot_move::{MoveRequest, transfer};
+use lynx_core::bots::bot_processes::RunningCommand;
 use lynx_core::bots::bot_skills::{self, ManagedBotSkill};
 use lynx_core::bots::bot_triggers::TriggerRequest;
 use lynx_core::bots::mcp_policy_store::{RuleMode, ServerRule};
@@ -1116,8 +1117,15 @@ for line in sys.stdin:
         done = subprocess.run([os.environ["LYNX_BIN"], "--cli", tool, json.dumps(arguments)],
                               capture_output=True, text=True)
         say(tool + " " + str(done.returncode) + ": " + done.stdout + done.stderr + "\n")
+    # A command left running, what is said once it ends, and a key read from the environment.
+    if "deixou rodando terminou" in content:
+        say("woken " + content)
+    elif "runbg" in content:
+        cli("bot_start_command", {"command": "while [ ! -f \"$HOME/gate\" ]; do sleep 0.1; done; echo finished-$((40+2))"})
+    elif "showkey" in content:
+        say("key=" + os.environ.get("APIFY_TOKEN", "none"))
     # A bot that has to be let into a project first, and what it does once it is.
-    if "askaccess" in content:
+    elif "askaccess" in content:
         cli("bot_request", {"kind": "project", "items": ["project"], "reason": "to read it"})
         cli("lynx_member_add", {"role": "Early", "task": "t", "criterion": "c", "target": {"projectId": "p1"}})
         cli("bot_attach_image", {"projectId": "p1", "path": "shot.png"})
@@ -2813,4 +2821,142 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         project: "p1".into(),
     }));
     assert!(grants.is_empty());
+}
+
+#[test]
+fn a_host_bots_command_outlives_the_desktop_and_wakes_it_and_its_keys_stay_on_the_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let connect = || {
+        let mut server = Server::start_configured(journal, Some(home), |command| {
+            command
+                .env("SHELL", "/bin/sh")
+                .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+        });
+        server.hello();
+        server
+    };
+    let mut server = connect();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let manage = |request| {
+        bot(BotRequest::Manage {
+            id: made.id.clone(),
+            request,
+        })
+    };
+    let session = format!("bot:{}:main", made.id);
+    let history: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let mut cursor = history.cursor;
+    let send = |server: &mut Server, text: &str| {
+        let _: Value = server.rpc(bot(BotRequest::Send {
+            session: session.clone(),
+            text: text.into(),
+            images: Vec::new(),
+            plan: false,
+            capture: false,
+            setup: Default::default(),
+        }));
+    };
+    let ended = |update: &HostUpdate| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    };
+
+    let names: Vec<String> = server.rpc(manage(ManageRequest::SecretSet {
+        name: "APIFY_TOKEN".into(),
+        value: Some("s3cret-key".into()),
+    }));
+    assert_eq!(names, ["APIFY_TOKEN"]);
+    let secrets = home.join(format!(".lynx-server/bots/bots/{}/secrets.json", made.id));
+    let mode = fs::metadata(&secrets).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    send(&mut server, "showkey");
+    let said = text_of(&events_until(&mut server, &mut cursor, ended));
+    assert!(said.contains("key=s3cret-key"), "{said}");
+
+    send(&mut server, "runbg");
+    let said = text_of(&events_until(&mut server, &mut cursor, ended));
+    assert!(said.contains("bot_start_command 0"), "{said}");
+
+    // The desktop closes: the command goes on, and keeps the daemon from being replaced.
+    drop(server);
+    let mut server = connect();
+    let running: Vec<RunningCommand> = server.rpc(manage(ManageRequest::Commands));
+    assert!(running[0].running, "{running:?}");
+    let left: bool = server.rpc(bot(BotRequest::Retire));
+    assert!(!left);
+
+    fs::write(home.join("gate"), "").unwrap();
+    let said = std::cell::RefCell::new(String::new());
+    events_until(&mut server, &mut cursor, |update| {
+        if let HostUpdate::Event {
+            event: ChatEvent::Message { text },
+        } = update
+        {
+            said.borrow_mut().push_str(text);
+        }
+        // The end of the turn the notice started, not of an earlier one.
+        ended(update) && said.borrow().contains("finished-42")
+    });
+    let done: Vec<RunningCommand> = server.rpc(manage(ManageRequest::Commands));
+    assert!(!done[0].running, "{done:?}");
+    assert!(done[0].output.contains("finished-42"), "{done:?}");
+
+    fs::remove_file(home.join("gate")).unwrap();
+    send(&mut server, "runbg");
+    events_until(&mut server, &mut cursor, ended);
+    let running: Vec<RunningCommand> = server.rpc(manage(ManageRequest::Commands));
+    assert!(running[0].running, "{running:?}");
+    let _: Value = server.rpc(manage(ManageRequest::CommandStop {
+        session: running[0].session.clone(),
+    }));
+    let stopped: Vec<RunningCommand> = server.rpc(manage(ManageRequest::Commands));
+    assert!(!stopped[0].running, "{stopped:?}");
+
+    // The key is in the bot's file and nowhere the server writes about what it did.
+    let mut folders = vec![journal.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Ok(bytes) = fs::read(&path) {
+                assert!(
+                    !String::from_utf8_lossy(&bytes).contains("s3cret-key"),
+                    "{}",
+                    path.display()
+                );
+            }
+        }
+    }
+    let log = fs::read_to_string(home.join(".lynx-server/bots/daemon.log")).unwrap_or_default();
+    assert!(!log.contains("s3cret-key"), "{log}");
+    let names: Vec<String> = server.rpc(manage(ManageRequest::SecretSet {
+        name: "APIFY_TOKEN".into(),
+        value: None,
+    }));
+    assert!(names.is_empty());
 }

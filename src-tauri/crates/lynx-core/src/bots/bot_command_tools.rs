@@ -37,7 +37,10 @@ fn start(
     session: &SessionKey,
     arguments: &Value,
 ) -> Result<String, String> {
-    if bot_execution_policy::mode_for(bots_dir, session.bot())? != ExecutionMode::Legacy {
+    // The execution mode is for turns with permissions; an autonomous one has none.
+    if !processes.unrestricted(session)
+        && bot_execution_policy::mode_for(bots_dir, session.bot())? != ExecutionMode::Legacy
+    {
         return Err("Worktree only does not run legacy background commands. Use lynx_task_command for isolated commands in a current task.".into());
     }
     let command = arguments

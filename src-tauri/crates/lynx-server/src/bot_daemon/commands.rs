@@ -49,7 +49,7 @@ impl HostTerminals {
 }
 
 /// Follows one session until its command ends, then takes it from the PTY daemon.
-fn follow(mut client: Client, session: String, terminal: Arc<Mutex<Terminal>>) {
+fn follow(client: Client, session: String, terminal: Arc<Mutex<Terminal>>) {
     loop {
         let message = client.recv_timeout(Duration::from_secs(1));
         let mut terminal = terminal.lock().unwrap_or_else(PoisonError::into_inner);

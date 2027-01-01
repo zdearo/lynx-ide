@@ -1484,6 +1484,18 @@ impl BotTriggers {
         self.claim_matching(None)
     }
 
+    /// The rules with a run waiting, each with its bot.
+    pub fn queued_rules(&self) -> Result<Vec<(String, String)>> {
+        let db = self.db()?;
+        let mut stmt = db
+            .prepare("SELECT DISTINCT rule,bot FROM jobs WHERE status='queued'")
+            .map_err(|_| STORE)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|_| STORE)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|_| STORE)
+    }
+
     #[cfg(unix)]
     pub fn claim_for(&self, allowed: &[&str]) -> Result<Option<TriggerJob>> {
         if allowed.is_empty() {

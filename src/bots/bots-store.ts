@@ -2,6 +2,7 @@ import { REACHABLE_PROVIDERS, type BotProvider } from "@/bots/bot-colors";
 import { createElement } from "react";
 import { copy } from "@/ui-copy";
 import { pairOf } from "@/chat/chat-transcript";
+import { toast } from "sonner";
 import { create } from "zustand";
 
 import {
@@ -301,7 +302,18 @@ export const useBotsStore = create<BotsState>((set, get) => ({
   },
 
   async move(id, host) {
-    const moved = await unwrap(commands.botsMove(id, host));
+    const { id: moved, lostTriggers } = await unwrap(
+      commands.botsMove(id, host),
+    );
+    if (lostTriggers.length > 0) {
+      const text = copy.bots.details.move;
+      // Stays until read: the triggers are gone from where they were.
+      toast.warning(text.lostTitle, {
+        description: text.lostBody(lostTriggers.join(", ")),
+        duration: Infinity,
+        closeButton: true,
+      });
+    }
     if (moved === id) return;
     useBotChatStore.getState().forgetBot(id);
     useChatStore.getState().forget(`bot:${id}:`);

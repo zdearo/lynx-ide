@@ -10,9 +10,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use lynx_github::catalog_github::GitHubClient;
-use lynx_github::catalog_github_pr::{
-    GitHubAppSigner, GitHubPrRevision, GitHubReviewDraft, GitHubReviewPublishError,
-};
+use lynx_github::catalog_github_pr::{GitHubAppSigner, GitHubPrRevision};
+pub use lynx_github::catalog_github_pr::{GitHubReviewDraft, GitHubReviewPublishError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,10 +19,12 @@ use super::bot_trigger_admission as admission;
 use super::bot_triggers::{BotTriggers, TriggerJob};
 use super::trigger_checks::{self, CheckProfile};
 
+/// Asked of the desktop by a host's run: whether it is there, and what only its accounts do.
+pub const DESKTOP_PROBE: &str = "bot_trigger_desktop";
+pub const PULL: &str = "bot_trigger_read_pull_request";
+pub const POST: &str = "bot_trigger_publish_review";
 const EVENT: &str = "bot_trigger_event";
-const PULL: &str = "bot_trigger_read_pull_request";
 const CHECK: &str = "bot_trigger_run_check";
-const POST: &str = "bot_trigger_publish_review";
 const CODE: &str = "bot_trigger_change_code";
 const MAX_PRIVATE_CONFIG: u64 = 96 * 1024;
 

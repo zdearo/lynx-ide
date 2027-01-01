@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::Arc;
 
 use super::*;
 use crate::bots::bot_folder::{self, NewBot};
@@ -259,4 +260,35 @@ fn a_bot_takes_its_own_channel_and_rules_and_a_shared_channel_holds_it() {
     assert!(channel::open(&channels, "ops").is_err());
     let rules = McpPolicyStore::new(to.bots.with_file_name(mcp_policy_store::FILE_NAME));
     assert_eq!(rules.rules_of(&id).expect("rules").len(), 1);
+}
+
+#[test]
+fn a_trigger_the_destination_cannot_make_again_is_named_to_the_person() {
+    let machine = Machine::new();
+    let id = machine.bot();
+    // A computer with no GitHub grant for the bot, as a new arrival is.
+    let connections = Arc::new(bot_connections::BotConnections::new(
+        machine.bots.with_file_name("bot-connections.json"),
+    ));
+    let triggers = Arc::new(BotTriggers::new(machine.bots.clone(), connections));
+    let moves = BotMoves {
+        triggers: Some(&triggers),
+        ..machine.moves()
+    };
+    let config: TriggerConfig = serde_json::from_value(json!({
+        "name": "Review PRs", "sourceId": "old", "events": ["github.pull_request.opened"],
+        "targetBranch": null, "label": null, "ignoreDrafts": false, "instructions": "Review it.",
+        "skill": null, "allowPublish": false, "checkProfile": null,
+    }))
+    .expect("config");
+    let packed = [PackedTrigger {
+        kind: ConnectionKind::GithubEvents,
+        repo: "acme/app".into(),
+        config,
+    }];
+    assert_eq!(moves.restore_triggers(&id, &packed), ["Review PRs"]);
+    assert_eq!(
+        machine.moves().restore_triggers(&id, &packed),
+        ["Review PRs"]
+    );
 }

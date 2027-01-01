@@ -27,6 +27,7 @@ use super::lynx_machines::Machines;
 use lynx_core::bots::bot_command_tools;
 use lynx_core::bots::bot_github_review::{self, PreparedGitHubReview, TOOL as GITHUB_REVIEW};
 use lynx_core::bots::connector_tools::{self, CATALOG_LIST, CATALOG_READ, GITHUB_PULL};
+use lynx_core::bots::trigger_run::{self, GitHubReviewPublishError};
 use tauri::Manager as _;
 
 #[path = "bot_builder_tools.rs"]
@@ -573,6 +574,9 @@ pub fn host_connector(
                         .map_err(|error| error.to_string())
                 })
         }
+        Ok(key) if key.is_trigger_thread() => {
+            host_trigger(app, catalog, host, key.bot(), &tool.name, tool.arguments)
+        }
         _ => Err("Connected accounts are available only in direct bot chats.".to_owned()),
     };
     let (text, error) = match done {
@@ -580,6 +584,80 @@ pub fn host_connector(
         Err(text) => (text, true),
     };
     json!({ "isError": error, "content": [{ "type": "text", "text": text }] })
+}
+
+/// What a triggered run of a host asks of the accounts granted here. The event was admitted and
+/// the trigger checked on the host, which is the person's own; the grant is still checked here.
+fn host_trigger(
+    app: &tauri::AppHandle,
+    catalog: &Arc<BotCatalog>,
+    host: &str,
+    bot: &str,
+    tool: &str,
+    args: Value,
+) -> Result<String, String> {
+    if tool == trigger_run::DESKTOP_PROBE {
+        return Ok("here".to_owned());
+    }
+    let id = format!("{bot}@{host}");
+    super::host_bots::identify(app, catalog, &id, false).map_err(|error| error.to_string())?;
+    let catalog = Arc::clone(catalog);
+    match tool {
+        CATALOG_LIST | CATALOG_READ => connector_read(catalog, &id, tool, args),
+        trigger_run::PULL => {
+            #[derive(Deserialize)]
+            struct Pull {
+                repository: u64,
+                pull: u64,
+                head: String,
+                page: Option<u32>,
+            }
+            let input: Pull =
+                serde_json::from_value(args).map_err(|_| "Check the pull request.")?;
+            wait_for_connector(async move {
+                catalog
+                    .trigger_pull(&id, input.repository, input.pull, &input.head, input.page)
+                    .await
+            })
+        }
+        trigger_run::POST => {
+            #[derive(Deserialize)]
+            struct Publish {
+                repository: u64,
+                pull: u64,
+                head: String,
+                base: String,
+                draft: lynx_github::catalog_github_pr::GitHubReviewDraft,
+            }
+            let input: Publish =
+                serde_json::from_value(args).map_err(|_| "Check the review content.")?;
+            // `refused` says nothing was posted; any error leaves it unknown.
+            match catalog.uses_official_scope(&id, input.repository) {
+                Ok(true) => {}
+                Ok(false) => return Ok(json!({ "connected": false }).to_string()),
+                Err(reason) => return Ok(json!({ "refused": reason }).to_string()),
+            }
+            let review = lynx_github::broker_client::Review {
+                number: input.pull,
+                revision: lynx_github::catalog_github_pr::GitHubPrRevision {
+                    head_sha: input.head,
+                    base_sha: input.base,
+                },
+                draft: input.draft,
+            };
+            wait_for_connector(async move {
+                match catalog.trigger_publish(&id, input.repository, review).await {
+                    Ok(receipt) => serde_json::to_string(&receipt)
+                        .map_err(|_| "Could not read the review receipt.".to_owned()),
+                    Err(GitHubReviewPublishError::Refused(reason)) => {
+                        Ok(json!({ "refused": reason }).to_string())
+                    }
+                    Err(error) => Err(error.to_string()),
+                }
+            })
+        }
+        _ => Err("That tool is not available to a triggered run.".to_owned()),
+    }
 }
 
 /// The review a bot proposes, checked against the pull request as it is now.

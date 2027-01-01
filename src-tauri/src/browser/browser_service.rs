@@ -1501,6 +1501,7 @@ impl BrowserService {
             |text: &str| json!({ "isError": true, "content": [{ "type": "text", "text": text }] });
         if lynx_core::bots::connector_tools::handles(&tool.name)
             || tool.name == lynx_core::bots::bot_github_review::TOOL
+            || tool.name.starts_with("bot_trigger_")
         {
             return match self.host_connectors.get() {
                 Some(connectors) => connectors(host_id, tool),

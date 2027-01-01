@@ -20,6 +20,7 @@ use super::chat_models;
 use super::chat_queue::{ChatQueue, Outgoing, QueuedMessage};
 use super::chat_sessions::{ChatAgent, ChatChoice, ChatSessions};
 use super::remote_chats::RemoteChats;
+use super::triggered_chat::ChatStarted;
 use super::worker_runs::{self, ChatWorkerStarted, WorkerRuns};
 use crate::bots::bot_private_app;
 use crate::bots::channel_chat::ChannelChat;
@@ -243,6 +244,35 @@ fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, A
     let target = parent.is_some().then(|| session.to_owned());
     keep_and_send(app, owner, &worktree, &endpoint, seq, target, action)?;
     Ok(true)
+}
+
+/// Lists a conversation a host started on its own and follows it from its first record.
+pub fn follow_triggered(app: &AppHandle, session: &str, worktree: &str) -> Result<(), String> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let database = history.database();
+    match database.chat_position(session).map_err(|e| e.to_string())? {
+        // Taken already, and followed again at the next launch while its turn runs.
+        Some((known, _)) if known == worktree => return Ok(()),
+        Some(_) => return Err("That conversation is another's.".to_owned()),
+        None => {}
+    }
+    let (endpoint, _) = on_host(app, worktree)
+        .map_err(|e| e.to_string())?
+        .ok_or("That is not a folder of a host.")?;
+    database
+        .start_chat(session, worktree, chat_history::now() / 1000)
+        // Marked running, so closing the app before its first record does not drop it.
+        .and_then(|()| database.set_chat_position(session, 0, true))
+        .map_err(|e| e.to_string())?;
+    app.state::<Arc<RemoteChats>>().watch(session, &endpoint, 0);
+    if let Err(error) = (ChatStarted {
+        session: session.to_owned(),
+    })
+    .emit(app)
+    {
+        log::error!("could not list a triggered conversation: {error}");
+    }
+    Ok(())
 }
 
 /// Takes up the turns that were running on hosts when the app last closed.
@@ -526,6 +556,7 @@ pub async fn chat_send(
                         .map_err(AppError::TaskFailed)?,
                     peers: host_bridge::peers(&app, &host),
                     desktop_projects: crate::bots::host_projects_app::projects(&app),
+                    desktop_accounts: host_bridge::accounts(&app, &host),
                 },
             };
             host_channels::before_send(&app, &host, &session)?;

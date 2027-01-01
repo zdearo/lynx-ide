@@ -1,6 +1,10 @@
 //! The triggers of this host's bots, run with the desktop away. The queue, the signed receiver (on
 //! loopback only), who may start a run alone and what a run can do are the core's, as on the
 //! desktop. A Claude Code bot gets the run's tools; the other engines only report.
+//!
+//! Connected accounts stay on the desktop: a run of a bot that has them asks it, and waits in the
+//! queue while it is away. A code change is a restricted conversation of this host, which the
+//! desktop is told of through the bridge.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,24 +14,34 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::memory_capture;
+use lynx_browser_protocol::remote::HostTool;
 use lynx_core::bots::bot_connections::{self, BotConnections, ConnectionAction, ConnectionUpdate};
 use lynx_core::bots::bot_skills::FolderSkills;
 use lynx_core::bots::bot_triggers::{self, BotTriggers, TriggerJob, TriggerStatus};
+use lynx_core::bots::connector_tools;
 use lynx_core::bots::trigger_checks::CheckProfile;
 use lynx_core::bots::trigger_refusal::Refused;
-use lynx_core::bots::trigger_run::{self, TriggerPorts, TriggerTools};
+use lynx_core::bots::trigger_run::{
+    self, GitHubReviewDraft, GitHubReviewPublishError, TriggerPorts, TriggerTools,
+};
 use lynx_core::bots::{
     bot_folder, bot_memory, bot_move, bot_trigger_admission as admission, claude_launch,
     claude_models,
 };
 use lynx_core::changes::commit_message_draft::ask_agent_without_tools;
 use lynx_core::chat::ChatEvent;
+use lynx_core::chat::chat_queue::Outgoing;
+use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::chat::conversation_key::SessionKey;
+use lynx_core::chat::restricted;
 use lynx_core::private_file;
 use lynx_core::process::bounded_command::run_bounded;
 use lynx_core::storage::NewChatMessage;
+use serde_json::{Value, json};
 
 use super::Daemon;
+use crate::browser_daemon::{NO_DESKTOP, refusal};
+use crate::browser_tools;
 
 /// A run may wait for its one test run.
 const TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -92,12 +106,11 @@ pub(super) fn serve(daemon: Arc<Daemon>) {
         rules.desktop_ready();
         loop {
             daemon.triggers.running.store(true, Ordering::Release);
-            let claimed = rules.claim().ok().flatten();
+            let claimed = daemon.claim();
             let worked = claimed.is_some();
             if let Some(job) = claimed {
                 let job = Arc::new(job);
                 let (status, detail) = daemon.run_trigger(&job);
-                daemon.triggers.tools.finish(&job.id);
                 if let Err(error) = rules.finish(&job, status, detail) {
                     eprintln!("could not record a trigger run: {error}");
                 }
@@ -110,10 +123,59 @@ pub(super) fn serve(daemon: Arc<Daemon>) {
     });
 }
 
+/// What the desktop answers to a run, or that it is not there to answer.
+fn ask_desktop(session: &str, tool: &str, arguments: Value) -> Result<String, Option<String>> {
+    let answer = browser_tools::call(HostTool {
+        worktree: String::new(),
+        session: session.to_owned(),
+        agent: "claude".to_owned(),
+        name: tool.to_owned(),
+        arguments,
+    });
+    if answer == refusal(NO_DESKTOP) {
+        return Err(None);
+    }
+    let text = answer["content"][0]["text"].as_str().unwrap_or_default();
+    if answer["isError"] == true {
+        Err(Some(text.to_owned()))
+    } else {
+        Ok(text.to_owned())
+    }
+}
+
+fn session_of(job: &TriggerJob) -> SessionKey {
+    SessionKey::thread(&job.bot, &format!("auto-{}", job.id))
+}
+
 impl Daemon {
+    fn has_accounts(&self, bot: &str) -> bool {
+        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        setup.desktop_accounts.iter().any(|id| id == bot)
+    }
+
+    /// The next run that can go. One whose bot reads accounts of the desktop waits for it.
+    fn claim(&self) -> Option<TriggerJob> {
+        let rules = &self.triggers.rules;
+        let queued = rules.queued_rules().ok()?;
+        let waiting = queued.iter().find(|(_, bot)| self.has_accounts(bot));
+        let away = waiting.is_some_and(|(_, bot)| {
+            let probe = SessionKey::thread(bot, "auto-probe").to_string();
+            ask_desktop(&probe, trigger_run::DESKTOP_PROBE, json!({})) == Err(None)
+        });
+        if !away {
+            return rules.claim().ok().flatten();
+        }
+        let ready: Vec<&str> = queued
+            .iter()
+            .filter(|(_, bot)| !self.has_accounts(bot))
+            .map(|(rule, _)| rule.as_str())
+            .collect();
+        rules.claim_for(&ready).ok().flatten()
+    }
+
     /// A tool called from the shell of a run.
     pub(super) fn trigger_tool(
-        &self,
+        self: &Arc<Self>,
         session: &str,
         tool: &str,
         arguments: serde_json::Value,
@@ -126,10 +188,24 @@ impl Daemon {
             .get(session)
             .cloned()
             .ok_or("This trigger execution is not active.")?;
-        self.triggers.tools.call(self, &job, tool, arguments)
+        if matches!(
+            tool,
+            connector_tools::CATALOG_LIST | connector_tools::CATALOG_READ
+        ) && self.has_accounts(&job.bot)
+        {
+            self.triggers.tools.still_valid(&job)?;
+            return ask_desktop(session, tool, arguments)
+                .map_err(|error| error.unwrap_or_else(|| NO_DESKTOP.to_owned()));
+        }
+        self.triggers
+            .tools
+            .call(&HostRun(self.clone()), &job, tool, arguments)
     }
 
-    fn run_trigger(&self, job: &Arc<TriggerJob>) -> (TriggerStatus, Option<&'static str>) {
+    fn run_trigger(
+        self: &Arc<Self>,
+        job: &Arc<TriggerJob>,
+    ) -> (TriggerStatus, Option<&'static str>) {
         let rules = &self.triggers.rules;
         if !rules.valid_job(job) {
             return (
@@ -164,8 +240,14 @@ impl Daemon {
                 Some("The configured trigger skill or instruction is unavailable."),
             );
         };
-        let input = format!("{input}\n\n{}", admission::REPORT_ONLY_RULES);
-        let session = SessionKey::thread(&job.bot, &format!("auto-{}", job.id));
+        let other = memory_capture::other_engine(&settings.provider);
+        let run_rules = if other.is_some() {
+            admission::REPORT_ONLY_RULES
+        } else {
+            admission::RULES
+        };
+        let input = format!("{input}\n\n{run_rules}");
+        let session = session_of(job);
         let conversation = session.conversation().to_string();
         let history = &self.chat.history;
         let at = SystemTime::now()
@@ -199,7 +281,7 @@ impl Daemon {
         let title: String = job.config.name.chars().take(54).collect();
         let _ = history.database().set_chat_title(&conversation, &title);
         let model = settings.model.as_deref();
-        let reply = match memory_capture::other_engine(&settings.provider) {
+        let reply = match other {
             Some(agent) => {
                 let instructions = folder.instructions().unwrap_or_default();
                 let prompt = format!(
@@ -210,6 +292,7 @@ impl Daemon {
             }
             None => self.ask_claude(&folder, job, &session.to_string(), model, &input),
         };
+        let changed = self.triggers.tools.finish(&job.id);
         // A pause or removal while it ran drops what it said.
         if !rules.valid_job(job) {
             let _ = history.delete(&conversation);
@@ -219,7 +302,7 @@ impl Daemon {
             );
         }
         match reply {
-            Some(text) if admission::is_silent(&text) => {
+            Some(text) if !changed && admission::is_silent(&text) => {
                 let _ = history.delete(&conversation);
                 let _ = rules.forget_conversation(job);
                 (TriggerStatus::Succeeded, None)
@@ -265,11 +348,15 @@ impl Daemon {
     ) -> Option<String> {
         let dir = folder.dir();
         let cli = std::env::current_exe().ok()?;
-        let mut prompt = trigger_run::system_prompt(
-            &folder.instructions().ok()?,
-            Some((&cli, &trigger_run::definitions(false))),
-            false,
-        );
+        let mut tools = trigger_run::definitions(true);
+        if self.has_accounts(&job.bot) {
+            tools.extend(connector_tools::definitions().into_iter().filter(|tool| {
+                tool["name"] == connector_tools::CATALOG_LIST
+                    || tool["name"] == connector_tools::CATALOG_READ
+            }));
+        }
+        let mut prompt =
+            trigger_run::system_prompt(&folder.instructions().ok()?, Some((&cli, &tools)), false);
         if let Some(memory) = bot_memory::prompt_section(dir) {
             prompt = format!("{prompt}\n\n{memory}");
         }
@@ -346,14 +433,14 @@ impl Daemon {
     }
 }
 
-/// What a host brings to a run: its registered checkouts and its `gh` login. It has no GitHub
-/// connection of the bot's own, so publishing goes by the runner's App key, and it starts no code
-/// change yet.
-impl TriggerPorts for Daemon {
+/// What a host brings to a run: its registered checkouts, its `gh` login and, through the
+/// desktop, the bot's connected accounts. Without those, publishing goes by the runner's App key.
+struct HostRun(Arc<Daemon>);
+
+impl TriggerPorts for HostRun {
     fn checkout(&self, profile: &CheckProfile) -> Result<PathBuf, String> {
-        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
-        setup
-            .projects
+        self.0
+            .projects()
             .iter()
             .find(|project| project.id == profile.project_id && project.path == profile.worktree)
             .and_then(|project| Path::new(&project.path).canonicalize().ok())
@@ -361,6 +448,133 @@ impl TriggerPorts for Daemon {
     }
 
     fn read_pull(
+        &self,
+        job: &TriggerJob,
+        repository: u64,
+        pull: u64,
+        head: &str,
+        page: Option<u32>,
+    ) -> Result<String, String> {
+        if self.0.has_accounts(&job.bot) {
+            let arguments = json!({
+                "repository": repository, "pull": pull, "head": head, "page": page,
+            });
+            // A repository none of its accounts cover is still read with this host's `gh`.
+            if let Ok(text) =
+                ask_desktop(&session_of(job).to_string(), trigger_run::PULL, arguments)
+            {
+                return Ok(text);
+            }
+        }
+        self.0.read_pull_with_gh(job, repository, pull, head, page)
+    }
+
+    fn publish_connected(
+        &self,
+        job: &Arc<TriggerJob>,
+        base_sha: &str,
+        draft: &GitHubReviewDraft,
+    ) -> Option<Result<String, String>> {
+        if !self.0.has_accounts(&job.bot) {
+            return None;
+        }
+        let (repository, pull, head) = match trigger_run::pull_identity(job) {
+            Ok(identity) => identity,
+            Err(error) => return Some(Err(error)),
+        };
+        let rules = &self.0.triggers.rules;
+        match rules.reserve_publication(job, repository, pull, head) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Some(Err(
+                    "A review of this revision has already been attempted by this bot. Check GitHub."
+                        .into(),
+                ));
+            }
+            Err(_) => {
+                return Some(Err(
+                    "This trigger changed or the review could not be recorded safely.".into(),
+                ));
+            }
+        }
+        let release = || {
+            let _ = rules.release_publication(job, repository, pull, head);
+        };
+        let arguments = json!({
+            "repository": repository, "pull": pull, "head": head,
+            "base": base_sha, "draft": draft,
+        });
+        match ask_desktop(&session_of(job).to_string(), trigger_run::POST, arguments) {
+            Ok(text) => {
+                let answer: Value = serde_json::from_str(&text).unwrap_or_default();
+                if answer["connected"] == false {
+                    // None of its accounts publish there.
+                    release();
+                    None
+                } else if let Some(reason) = answer["refused"].as_str() {
+                    release();
+                    Some(Err(reason.to_owned()))
+                } else {
+                    Some(Ok(text))
+                }
+            }
+            // No answer is not a refusal: the review may be up, so the revision stays reserved.
+            Err(_) => Some(Err(GitHubReviewPublishError::Unconfirmed.to_string())),
+        }
+    }
+
+    /// A conversation of this host, held to `restricted`'s rules by its id, in a new worktree.
+    fn change_code(
+        &self,
+        job: &TriggerJob,
+        repository: &str,
+        task: &str,
+    ) -> Result<String, String> {
+        let daemon = &self.0;
+        let mut found = daemon
+            .projects()
+            .into_iter()
+            .filter(|project| admission::origin_is(Path::new(&project.path), repository));
+        let project = found
+            .next()
+            .filter(|_| found.next().is_none())
+            .ok_or("No single registered project has this repository as its origin.")?;
+        let name = format!(
+            "lynx-trigger-{}",
+            job.id.chars().take(8).collect::<String>()
+        );
+        let worktree = daemon.add_worktree(Path::new(&project.path), &name)?;
+        let session = format!("{}{}", restricted::PREFIX, uuid::Uuid::new_v4());
+        let host = daemon
+            .projects
+            .open(daemon, &session)
+            .map_err(|error| error.to_string())?;
+        // Announced first: a desktop that follows it from the start misses nothing.
+        daemon.bridge_queue(
+            &session_of(job).to_string(),
+            "triggered",
+            json!({ "session": session, "worktree": worktree }),
+        )?;
+        let message = Outgoing {
+            worktree: worktree.clone(),
+            agent: ChatAgent::Claude,
+            choice: restricted::restrict(ChatChoice::default()),
+            text: admission::task(repository, task),
+            images: Vec::new(),
+            to: None,
+            origin: None,
+        };
+        host.chat
+            .enqueue(&session, &message)
+            .map_err(|error| error.to_string())?;
+        Ok(format!(
+            "An agent started in the new worktree {worktree}. The person follows it and answers what it asks; you will not hear from it."
+        ))
+    }
+}
+
+impl Daemon {
+    fn read_pull_with_gh(
         &self,
         job: &TriggerJob,
         repository: u64,

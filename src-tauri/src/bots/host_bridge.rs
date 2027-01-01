@@ -10,6 +10,7 @@ use std::time::Duration;
 use lynx_core::bots::channel::DESK;
 use lynx_core::bots::channel_chat::{Briefing, Members};
 use lynx_core::bots::channel_turns::RemoteMembers;
+use lynx_core::chat::restricted;
 use lynx_core::chat::{ChatEvent, ChatMode};
 use lynx_core::private_file;
 use lynx_core::storage::PRIVATE_NOTE;
@@ -19,6 +20,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+use super::bot_catalog::BotCatalog;
 use super::bot_folder::{self, BotDetail, BotsRoot};
 use super::bot_private::PrivateMessages;
 use super::bot_private_app::AppPrivate;
@@ -28,6 +30,8 @@ use super::conversation_key::SessionKey;
 use super::host_bots;
 use super::host_projects::{self, HostGrants};
 use super::host_projects_app::{self, AppDesktop};
+use crate::chat::chat_commands;
+use crate::remote::RemoteState;
 
 const REREAD: Duration = Duration::from_secs(60);
 const MAIN_THREAD: &str = "main";
@@ -160,6 +164,19 @@ pub fn peers(app: &AppHandle, host: &str) -> Vec<HostPeer> {
             name: bot.name,
         });
     local.chain(elsewhere).collect()
+}
+
+/// The bots of `host` that were granted a connected account here.
+pub fn accounts(app: &AppHandle, host: &str) -> Vec<String> {
+    let catalog = app.state::<Arc<BotCatalog>>();
+    host_bots::summaries(app)
+        .into_iter()
+        .filter(|bot| catalog.has_grants(&bot.id))
+        .filter_map(|bot| {
+            let (name, on) = host_bots::split(&bot.id)?;
+            (on == host).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 fn call<T: serde::de::DeserializeOwned>(
@@ -336,6 +353,10 @@ fn perform(app: &AppHandle, host: &str, item: &BridgeItem) -> Option<Option<Stri
         log::warn!("a host asked in the name of a bot it does not have");
         return Some(None);
     };
+    // The one thing a run asks for: to list the conversation it started there.
+    if item.kind == "triggered" {
+        return adopt_triggered(app, host, &item.payload).then_some(None);
+    }
     if origin.is_trigger_thread() {
         return Some(None);
     }
@@ -383,14 +404,42 @@ fn perform(app: &AppHandle, host: &str, item: &BridgeItem) -> Option<Option<Stri
     }
 }
 
+/// The conversation a host's triggered run started to change code: listed and followed here as
+/// any other of that project, under the rules its id carries on the host. False leaves it to be
+/// tried again.
+fn adopt_triggered(app: &AppHandle, host: &str, payload: &Value) -> bool {
+    let field = |name: &str| payload.get(name).and_then(Value::as_str);
+    let (Some(session), Some(path)) = (field("session"), field("worktree")) else {
+        return true;
+    };
+    // Only a restricted id: anything else could name a conversation of this computer.
+    if !triggered_id(session) {
+        log::warn!("a host named a triggered conversation that is not one");
+        return true;
+    }
+    let adopted = app
+        .state::<Arc<RemoteState>>()
+        .register_worktree(host, path.to_owned())
+        .and_then(|worktree| chat_commands::follow_triggered(app, session, &worktree));
+    if let Err(error) = &adopted {
+        log::info!("could not list a host's triggered conversation: {error}");
+    }
+    adopted.is_ok()
+}
+
+fn triggered_id(session: &str) -> bool {
+    session
+        .strip_prefix(restricted::PREFIX)
+        .is_some_and(|id| Uuid::parse_str(id).is_ok())
+}
+
 /// Hosts are read again from time to time: nothing tells of what a quiet conversation left.
 pub fn watch(app: AppHandle) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(REREAD);
-            for host in host_bots::connected_with_bots(&app) {
-                drain(&app, &host);
-            }
+            // Also says again who has accounts here, which may have changed.
+            sync(&app, &host_bots::connected_with_bots(&app));
         }
     });
 }
@@ -401,6 +450,7 @@ pub fn sync(app: &AppHandle, hosts: &[String]) {
         let request = BridgeRequest::Peers {
             peers: peers(app, host),
             projects: host_projects_app::projects(app),
+            accounts: accounts(app, host),
         };
         match call::<Value>(app, host, request) {
             Ok(_) => drain(app, host),
@@ -523,6 +573,14 @@ mod tests {
         assert_eq!(at, 1);
         assert!(matches!(request, BridgeRequest::Leave { channel, .. } if channel == "b"));
         assert!(again.next_post("j").is_none());
+    }
+
+    #[test]
+    fn a_host_names_only_restricted_conversations() {
+        assert!(triggered_id(&format!("triggered-{}", Uuid::new_v4())));
+        for session in ["triggered-x", "bot:ada:main", &Uuid::new_v4().to_string()] {
+            assert!(!triggered_id(session), "{session}");
+        }
     }
 
     #[test]

@@ -369,12 +369,12 @@ impl Daemon {
         if self.orchestrates() == enabled {
             return Ok(());
         }
-        let setup = HostSetup {
-            orchestration: enabled,
-            projects: self.projects(),
-            peers: self.peers(),
-            desktop_projects: Vec::new(),
-        };
+        let mut setup = self
+            .setup
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        setup.orchestration = enabled;
         keep_setup(self, setup)
     }
 
@@ -390,7 +390,7 @@ impl Daemon {
         here.chain(desktop).collect()
     }
 
-    fn projects(&self) -> Vec<HostProject> {
+    pub(super) fn projects(&self) -> Vec<HostProject> {
         let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
         setup.projects.clone()
     }
@@ -412,6 +412,30 @@ impl Daemon {
             .into_iter()
             .find(|project| project.id == id)
             .ok_or_else(|| format!("No project {id} is registered on this host. Use {LIST}."))
+    }
+}
+
+impl Daemon {
+    /// A new branch of `repo` in a worktree out of the project's folder, apart from what a
+    /// desktop made there.
+    pub(super) fn add_worktree(&self, repo: &Path, name: &str) -> Result<String, String> {
+        let folder = self
+            .dir
+            .join("worktrees")
+            .join(uuid::Uuid::new_v4().simple().to_string());
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let path = folder.join(name);
+        let base = worktree_manager::default_base_ref(repo);
+        worktree_manager::add_worktree(
+            repo,
+            &format!("{name}-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]),
+            &path,
+            &base,
+        )
+        .map_err(|error| error.to_string())?;
+        // As git names it, which is what later lookups compare with.
+        let path = path.canonicalize().map_err(|error| error.to_string())?;
+        Ok(path.display().to_string())
     }
 }
 
@@ -439,25 +463,7 @@ impl WorkerHost for Workers {
         let daemon = self.daemon()?;
         // A project conversation may run in a folder nobody registered: git answers for it.
         let project = daemon.project_of(from).map(|(project, _)| project.path);
-        // Out of the project's folder, and apart from what a desktop made there.
-        let folder = daemon
-            .dir
-            .join("worktrees")
-            .join(uuid::Uuid::new_v4().simple().to_string());
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let path = folder.join(name);
-        let repo = project.as_deref().map_or(Path::new(from), Path::new);
-        let base = worktree_manager::default_base_ref(repo);
-        worktree_manager::add_worktree(
-            repo,
-            &format!("{name}-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]),
-            &path,
-            &base,
-        )
-        .map_err(|error| error.to_string())?;
-        // As git names it, which is what later lookups compare with.
-        let path = path.canonicalize().map_err(|error| error.to_string())?;
-        Ok(path.display().to_string())
+        daemon.add_worktree(project.as_deref().map_or(Path::new(from), Path::new), name)
     }
 
     fn prompt_file(&self, _text: &str) -> Result<String, String> {

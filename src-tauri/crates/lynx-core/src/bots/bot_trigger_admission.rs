@@ -69,6 +69,33 @@ fn plain(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
+/// `owner/name` of a github.com remote, lowercased.
+fn github_repository(url: &str) -> Option<String> {
+    let path = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| url.trim().strip_prefix(prefix))?;
+    let path = path.trim_end_matches('/');
+    Some(
+        path.strip_suffix(".git")
+            .unwrap_or(path)
+            .to_ascii_lowercase(),
+    )
+}
+
+/// Whether the origin of the checkout at `folder` is the repository `owner/name` on GitHub.
+pub fn origin_is(folder: &std::path::Path, repository: &str) -> bool {
+    crate::git::git_command::git(folder)
+        .args(["remote", "get-url", "origin"])
+        .run()
+        .ok()
+        .and_then(|url| github_repository(&url))
+        .is_some_and(|origin| origin.eq_ignore_ascii_case(repository))
+}
+
 /// Whether `login` may push to `repository`, asked through the person's `gh`. Any doubt is a no.
 /// `path` is where `gh` is looked for, when this process did not get the login shell's.
 pub fn can_write(repository: &str, login: &str, path: Option<&str>) -> bool {
@@ -141,6 +168,18 @@ mod tests {
         assert!(admit(&released, |_, _| false).is_ok());
         // Releasing a fork still starts no code change.
         assert!(code_repository(&released).is_err());
+    }
+
+    #[test]
+    fn a_remote_names_its_repository() {
+        for url in [
+            "https://github.com/Acme/App.git",
+            "git@github.com:acme/app",
+            "ssh://git@github.com/acme/app.git/",
+        ] {
+            assert_eq!(github_repository(url).as_deref(), Some("acme/app"), "{url}");
+        }
+        assert_eq!(github_repository("https://evil.example/acme/app"), None);
     }
 
     #[test]

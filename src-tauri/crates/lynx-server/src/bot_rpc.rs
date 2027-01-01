@@ -199,6 +199,7 @@ impl BotRequest {
                     request: MoveRequest::State { .. }
                         | MoveRequest::Read { .. }
                         | MoveRequest::Received { .. }
+                        | MoveRequest::Lost { .. }
                 }
         )
     }
@@ -233,6 +234,9 @@ pub enum BridgeRequest {
         peers: Vec<HostPeer>,
         #[serde(default)]
         projects: Vec<HostPeer>,
+        /// This host's bots that were granted a connected account on the desktop.
+        #[serde(default)]
+        accounts: Vec<String>,
     },
     /// A PNG of a desktop project, shown in a conversation of this host. `id` is delivered once.
     Image {
@@ -445,6 +449,9 @@ pub struct HostSetup {
     /// The projects of the desktop, which a bot may ask to work in there.
     #[serde(default)]
     pub desktop_projects: Vec<HostPeer>,
+    /// The bots whose triggered runs need the desktop's connected accounts, and wait for it.
+    #[serde(default)]
+    pub desktop_accounts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

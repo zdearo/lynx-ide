@@ -114,11 +114,11 @@ The Lynx bot of this computer sees the bots of every machine, creates bots and c
 
 **Files and Connections on the host.** The **Files** tab shows and edits the instructions, memory and notes kept on the host. In **Connections**, webhooks are received by the host; the connected accounts (GitHub, Linear, Sentry) are this computer's, granted bot by bot as for a local bot. The sign-in is not copied to the host: when the bot reads an account the request comes to this computer, so Lynx has to be open and connected to the machine. A PR review the bot proposes shows as a card in the conversation and is posted only when you click, with the account on this computer.
 
-For now a bot on a host has no notices while Lynx is closed. Triggers work, except changing code (see [Triggers](triggers.md)).
+For now a bot on a host has no notices while Lynx is closed. Triggers work, changing code included (see [Triggers](triggers.md)).
 
 ### Moving a bot
 
-In a bot's settings, **Where it lives** moves a bot of any engine between this computer and a host, or between hosts. The bot has to be stopped and out of channels it shares with other bots. Its folder, memory, conversations, MCP servers (secrets included, over SSH only) with their approval rules, the channels it is alone in and its triggers travel. Triggers arrive off with a new webhook address: point the sender at it before turning them on; a GitHub events trigger coming to this computer has to be set up again. The source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: keys, project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
+In a bot's settings, **Where it lives** moves a bot of any engine between this computer and a host, or between hosts. The bot has to be stopped and out of channels it shares with other bots. Its folder, memory, conversations, MCP servers (secrets included, over SSH only) with their approval rules, the channels it is alone in and its triggers travel. Triggers arrive off with a new webhook address: point the sender at it before turning them on; a GitHub events trigger coming to this computer has to be set up again, and Lynx tells you which stayed behind. The source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: keys, project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
 
 ## Channels
 

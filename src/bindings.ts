@@ -105,7 +105,7 @@ export const commands = {
 	botsCreateOnHost: (host: string, bot: NewBot) => typedError<BotSummary, IpcError>(__TAURI_INVOKE("bots_create_on_host", { host, bot })),
 	/**  Asks each host with bots what they are now; answers with the conversations waiting on the person. */
 	botsSyncHosts: () => typedError<string[], IpcError>(__TAURI_INVOKE("bots_sync_hosts")),
-	botsMove: (id: string, host: string | null) => typedError<string, IpcError>(__TAURI_INVOKE("bots_move", { id, host })),
+	botsMove: (id: string, host: string | null) => typedError<BotMoved, IpcError>(__TAURI_INVOKE("bots_move", { id, host })),
 	/**  Whether a move of the bot was left unfinished. */
 	botsMoveState: (id: string) => typedError<boolean, IpcError>(__TAURI_INVOKE("bots_move_state", { id })),
 	/**  Makes a bot from the form. Its folder and files are written before the answer comes back. */
@@ -1063,6 +1063,12 @@ export type BotModelCatalog = {
 	models: ModelOption[],
 	state: ModelCatalogState,
 	detail: string | null,
+};
+
+/**  Where the bot is now, and the triggers that machine could not make again. */
+export type BotMoved = {
+	id: string,
+	lostTriggers: string[],
 };
 
 /**  A private conversation between bots reached its limit, or may go on again. */

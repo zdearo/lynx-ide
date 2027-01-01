@@ -1118,6 +1118,8 @@ if "--no-session-persistence" in sys.argv and "--system-prompt-file" in sys.argv
     print(tool("bot_trigger_read_pull_request", {"page": 1}))
     print(tool("bot_trigger_publish_review", {"baseSha": "b" * 40, "review": {"body": "ok", "comments": []}}))
     print(tool("lynx_worker_start", {}))
+    if "Fix it" in asked:
+        print(tool("bot_trigger_change_code", {"task": "fix the bug"}))
     print(tool("bot_request", {"kind": "project", "items": ["x"], "reason": "y"}))
     sys.exit()
 
@@ -1815,6 +1817,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         capture: false,
         setup: HostSetup {
             desktop_projects: Vec::new(),
+            desktop_accounts: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),
@@ -1885,6 +1888,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         capture: false,
         setup: HostSetup {
             desktop_projects: Vec::new(),
+            desktop_accounts: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),
@@ -2160,6 +2164,7 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
         capture: false,
         setup: HostSetup {
             desktop_projects: Vec::new(),
+            desktop_accounts: Vec::new(),
             peers: vec![HostPeer {
                 id: "ada@desktop".into(),
                 name: "Ada".into(),
@@ -2227,6 +2232,7 @@ fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
                 id: "r1".into(),
                 name: "site".into(),
             }],
+            accounts: Vec::new(),
         },
     );
     for (tool, arguments) in [
@@ -2375,6 +2381,7 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
             capture: false,
             setup: HostSetup {
                 desktop_projects: Vec::new(),
+                desktop_accounts: Vec::new(),
                 orchestration: true,
                 projects: vec![HostProject {
                     id: "p1".into(),
@@ -3225,6 +3232,179 @@ fn a_terminal_takes_the_size_of_the_desktop_that_is_typing() {
 }
 
 /// As if the person had already let `bot` into the project `p1`.
+#[test]
+fn a_hosts_trigger_waits_for_the_desktops_accounts_and_changes_code_in_a_conversation() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    for (name, text) in [("claude", FAKE_CLAUDE), ("gh", "#!/bin/sh\necho write\n")] {
+        fs::write(home.join("bin").join(name), text).unwrap();
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(home.join("bin").join(name), mode).unwrap();
+    }
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    ] {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command
+            .env("SHELL", "/bin/sh")
+            .env("LYNX_BOT_WEBHOOK_PORT", port.to_string());
+    });
+    server.hello();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let id = made.id;
+    // The projects of the host arrive with a message.
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: format!("bot:{id}:main"),
+        text: "showkey".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup {
+            projects: vec![HostProject {
+                id: "p1".into(),
+                name: "project".into(),
+                path: project.canonicalize().unwrap().display().to_string(),
+            }],
+            ..Default::default()
+        },
+    }));
+    let accounts = |server: &mut Server, accounts: Vec<String>| {
+        let _: Value = server.rpc(bot(BotRequest::Bridge {
+            request: BridgeRequest::Peers {
+                peers: Vec::new(),
+                projects: Vec::new(),
+                accounts,
+            },
+        }));
+    };
+    accounts(&mut server, vec![id.clone()]);
+    let connections = |server: &mut Server, request: ConnectionAction| -> Value {
+        server.rpc(bot(BotRequest::Connections {
+            id: id.clone(),
+            request,
+        }))
+    };
+    let triggers = |server: &mut Server, request: TriggerRequest| -> Value {
+        server.rpc(bot(BotRequest::Triggers {
+            id: id.clone(),
+            request,
+        }))
+    };
+    let created = connections(
+        &mut server,
+        ConnectionAction::Create {
+            kind: ConnectionKind::GithubEvents,
+            repo: "acme/app".into(),
+            repository_id: String::new(),
+            public_origin: String::new(),
+        },
+    );
+    let secret = created["signingSecret"].as_str().unwrap().to_owned();
+    let source = created["connections"][0]["id"].as_str().unwrap().to_owned();
+    let url = created["connections"][0]["localUrl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    connections(&mut server, ConnectionAction::Test { id: source.clone() });
+    let id_of = source.clone();
+    connections(
+        &mut server,
+        ConnectionAction::SetEnabled {
+            id: id_of,
+            enabled: true,
+        },
+    );
+    let saved = triggers(
+        &mut server,
+        TriggerRequest::Save {
+            id: None,
+            config: Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "name": "Fix", "sourceId": source,
+                    "events": ["github.pull_request.opened"], "targetBranch": null,
+                    "label": null, "ignoreDrafts": false, "instructions": "Fix it.",
+                    "skill": null, "allowPublish": false, "checkProfile": null
+                }))
+                .unwrap(),
+            ),
+        },
+    );
+    let rule = saved["triggers"][0]["id"].as_str().unwrap().to_owned();
+    triggers(
+        &mut server,
+        TriggerRequest::Enable {
+            id: rule,
+            enabled: true,
+        },
+    );
+    deliver(&url, &secret, "d1", 1, "ana", 42);
+    let status =
+        |server: &mut Server| triggers(server, TriggerRequest::List)["runs"][0]["status"].clone();
+    // No desktop is attached, and the bot's accounts are there.
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(status(&mut server), "queued");
+    accounts(&mut server, Vec::new());
+    assert!(
+        (0..300).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            status(&mut server) == "succeeded"
+        }),
+        "the run did not finish"
+    );
+    let waiting: Vec<BridgeItem> = server.rpc(bot(BotRequest::Bridge {
+        request: BridgeRequest::Take,
+    }));
+    let [item] = waiting.as_slice() else {
+        panic!("{waiting:?}");
+    };
+    assert_eq!(item.kind, "triggered");
+    let session = item.payload["session"].as_str().unwrap();
+    assert!(session.starts_with("triggered-"), "{session}");
+    let worktree = item.payload["worktree"].as_str().unwrap();
+    assert!(Path::new(worktree).join(".git").exists(), "{worktree}");
+    // The desktop follows it from the start: the task is there, said to it as a report is.
+    attach_chat(&mut server, session, 0);
+    loop {
+        let Message::Event(ServerEvent::Chat { record }) = server.reply().body else {
+            continue;
+        };
+        if let Some(text) = record.report {
+            assert!(text.contains("<external-task>") && text.contains("fix the bug"));
+            break;
+        }
+    }
+}
+
 fn grant_project(home: &std::path::Path, bot: &str) {
     let file = home.join(format!(".lynx-server/bots/bots/{bot}/bot.json"));
     let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -3334,6 +3514,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         capture: false,
         setup: HostSetup {
             desktop_projects: Vec::new(),
+            desktop_accounts: Vec::new(),
             orchestration: true,
             projects: vec![HostProject {
                 id: "p1".into(),

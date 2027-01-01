@@ -214,7 +214,11 @@ impl Daemon {
                         .map_err(failure)?;
                 }
             }
-            BridgeRequest::Peers { peers, projects } => {
+            BridgeRequest::Peers {
+                peers,
+                projects,
+                accounts,
+            } => {
                 let mut setup = self
                     .setup
                     .lock()
@@ -222,6 +226,7 @@ impl Daemon {
                     .clone();
                 setup.peers = peers;
                 setup.desktop_projects = projects;
+                setup.desktop_accounts = accounts;
                 workers::keep_setup(self, setup).map_err(failure)?;
             }
             BridgeRequest::Turn {

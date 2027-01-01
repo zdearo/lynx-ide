@@ -28,9 +28,11 @@ const CHUNK: usize = 1024 * 1024;
 const LIMIT: u64 = 200 * 1024 * 1024;
 const MARKER: &str = "moving.json";
 const ARRIVED: &str = "moved-in.json";
+/// The triggers the last move to here could not make again.
+const LOST: &str = "moved-lost.json";
 /// Never leaves the machine: the person's keys, run files and the owner mark of triggers.
 /// The old engine's threads stay too: they were copied into the conversations before the move.
-const LEFT_BEHIND: [&str; 8] = [
+const LEFT_BEHIND: [&str; 9] = [
     ".agents",
     ".codex-home",
     ".opencode-config",
@@ -39,6 +41,7 @@ const LEFT_BEHIND: [&str; 8] = [
     "bot-incarnation",
     "threads",
     "main-thread",
+    LOST,
 ];
 
 /// One change at a time, so a commit and a give up cannot cross.
@@ -77,6 +80,10 @@ pub enum MoveRequest {
     /// Destination: the bot this transfer made, if it did.
     Received {
         transfer: String,
+    },
+    /// Destination: the triggers of the bot `id` it could not make again.
+    Lost {
+        id: String,
     },
     /// Destination: the bot it made, or else a promise that it never will.
     Settle {
@@ -201,6 +208,15 @@ impl BotMoves<'_> {
             }
             MoveRequest::Commit { transfer, sha256 } => json!(self.commit(&transfer, &sha256)?),
             MoveRequest::Received { transfer } => json!(self.received(&transfer)?),
+            MoveRequest::Lost { id } => {
+                let folder = BotFolder::existing(self.bots, &id)
+                    .map_err(|_| MoveError::Refused("This bot is not here."))?;
+                let lost: Vec<String> = fs::read(folder.dir().join(LOST))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+                json!(lost)
+            }
             MoveRequest::Settle { transfer } => {
                 let made = self.received(&transfer)?;
                 if made.is_none() {
@@ -306,12 +322,14 @@ impl BotMoves<'_> {
 
     /// Makes the triggers again, off: the address and secret of a webhook belong to a machine, so
     /// the sender has to be pointed here before they are turned on.
-    /// shortcut: one that this machine cannot connect (a GitHub events trigger on a computer,
-    /// which needs a grant the new bot does not have) is left out and logged.
-    fn restore_triggers(&self, id: &str, packed: &[PackedTrigger]) {
+    /// One this machine cannot connect (a GitHub events trigger on a computer, which needs a
+    /// grant the new bot does not have) is left out and returned, for the person to be told.
+    fn restore_triggers(&self, id: &str, packed: &[PackedTrigger]) -> Vec<String> {
+        let names = || packed.iter().map(|one| one.config.name.clone()).collect();
         let Some(triggers) = self.triggers else {
-            return;
+            return names();
         };
+        let mut lost = Vec::new();
         let mut sources: Vec<(&str, String)> = Vec::new();
         for trigger in packed {
             let old = trigger.config.source_id.as_str();
@@ -334,8 +352,10 @@ impl BotMoves<'_> {
             });
             if let Err(reason) = saved {
                 log::warn!("a trigger of {id} did not move: {reason}");
+                lost.push(trigger.config.name.clone());
             }
         }
+        lost
     }
 
     fn connect(
@@ -551,7 +571,12 @@ impl BotMoves<'_> {
             };
             channel::restore(&channels, self.bots, &packed.id, made).map_err(io::Error::other)?;
         }
-        self.restore_triggers(&id, &package.triggers);
+        let lost = self.restore_triggers(&id, &package.triggers);
+        // A file from an earlier move must not be read as this one's.
+        let _ = fs::remove_file(destination.join(LOST));
+        if !lost.is_empty() {
+            private_file::write(&destination.join(LOST), &serde_json::to_vec(&lost)?)?;
+        }
         private_file::write(&self.file(transfer, "received")?, id.as_bytes())?;
         let _ = fs::remove_file(self.file(transfer, "in")?);
         Ok(id)

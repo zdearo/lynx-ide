@@ -372,6 +372,17 @@ impl BotCatalog {
             .ok_or_else(|| "Grant this bot access to that repository first.".to_owned())
     }
 
+    /// Whether a host's `<bot>@<host>` was granted an account, without asking its host who it is.
+    pub fn has_grants(&self, bot_id: &str) -> bool {
+        let owner = format!("{bot_id}:");
+        self.load().is_ok_and(|saved| {
+            saved
+                .assignments
+                .iter()
+                .any(|assignment| assignment.owner.starts_with(&owner))
+        })
+    }
+
     fn owner(&self, bot_id: &str, create: bool) -> Result<Option<String>, String> {
         if bot_id.contains('@') {
             let hosted = self.hosted.lock().unwrap_or_else(PoisonError::into_inner);

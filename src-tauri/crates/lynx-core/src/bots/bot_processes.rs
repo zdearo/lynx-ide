@@ -144,6 +144,16 @@ impl BotProcesses {
     /// Starts a command for a bot, in the bot's folder, on behalf of the turn `owner`. Returns the id
     /// to look at it or stop it by.
     pub fn start(&self, owner: &SessionKey, command: &str) -> Result<String, String> {
+        self.start_checked(owner, None, command)
+    }
+
+    /// `start`, under the same rules, in `cwd` instead of the bot's folder: one of a project's worktrees.
+    pub fn start_checked(
+        &self,
+        owner: &SessionKey,
+        cwd: Option<&Path>,
+        command: &str,
+    ) -> Result<String, String> {
         let bot = owner.bot();
         let folder =
             bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
@@ -158,7 +168,7 @@ impl BotProcesses {
         } else {
             permits(&patterns, command)?;
         }
-        self.launch(owner, &folder, command)
+        self.launch(owner, cwd.unwrap_or(&folder), command)
     }
 
     /// Starts a command in `cwd` for a bot that has no folder here: a host's bot, in a project the

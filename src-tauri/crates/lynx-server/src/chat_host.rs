@@ -136,6 +136,7 @@ impl Log {
             }
             return;
         }
+        self.busy &= !record.ended;
         self.busy |= record.opens_turn;
         if let Some(id) = record.accepted {
             self.accepted.insert(id);
@@ -547,6 +548,7 @@ impl Host {
                 resume,
                 text,
                 images,
+                instructions,
             } => daemon
                 .set_orchestration(orchestration)
                 .and_then(|()| match &resume {
@@ -554,6 +556,9 @@ impl Host {
                     _ => Ok(()),
                 })
                 .and_then(|()| {
+                    if let Some(instructions) = &instructions {
+                        sessions.brief(session, instructions);
+                    }
                     let message = Outgoing {
                         worktree,
                         agent,
@@ -567,6 +572,15 @@ impl Host {
                         .enqueue(session, &message)
                         .map_err(|error| error.to_string())
                 }),
+            ChatAction::End => {
+                sessions.end(session);
+                self.chat.queue.forget(session);
+                lock(&self.log).publish(ChatRecord {
+                    ended: true,
+                    ..ChatRecord::default()
+                });
+                return;
+            }
             ChatAction::Cancel => sessions.cancel(session).map_err(|error| error.to_string()),
             ChatAction::Answer { permission, choice } => {
                 first_wins(sessions.answer(session, permission, choice))

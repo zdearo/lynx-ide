@@ -607,7 +607,6 @@ impl WorkerHost for AppWorkers {
             .is_ok_and(|key| !self.app.state::<Arc<BotChat>>().in_core(&key));
         !bot_outside
             && chat_agent(harness).is_some()
-            && !WorktreeTarget::is_ssh_key(worktree)
             && history.is_some_and(|history| history.contains(caller))
     }
     fn last_used(&self, worktree: &str) -> Option<(HarnessId, Option<String>)> {

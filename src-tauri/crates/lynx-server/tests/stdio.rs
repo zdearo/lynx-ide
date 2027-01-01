@@ -2596,6 +2596,7 @@ done
             resume: None,
             text: "go".into(),
             images: Vec::new(),
+            instructions: None,
         },
     }));
     let resend = |server: &mut Server| {
@@ -2641,6 +2642,7 @@ done
             resume: None,
             text: "again".into(),
             images: Vec::new(),
+            instructions: None,
         },
     };
     second.send(1, Message::ChatCommand(Box::new(again.clone())));
@@ -2774,6 +2776,7 @@ done
             resume: None,
             text: text.into(),
             images: Vec::new(),
+            instructions: None,
         })
     };
     let tools = || fs::read_to_string(home.path().join("tools")).unwrap_or_default();
@@ -2915,6 +2918,7 @@ fn say(home: &Path, text: &str) -> ChatAction {
         resume: None,
         text: text.into(),
         images: Vec::new(),
+        instructions: None,
     }
 }
 
@@ -3981,4 +3985,55 @@ fn a_channel_of_a_hosts_bots_takes_turns_routes_asks_and_stops() {
         channel(&mut server, ChannelRequest::List),
         serde_json::json!([])
     );
+}
+
+#[test]
+fn a_desktops_worker_is_briefed_and_ended_on_the_host() {
+    let home = home_with_claude(
+        r#"#!/bin/sh
+printf '%s\n' "$@" >"$HOME/arguments"
+read -r init
+echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+while read -r prompt; do
+case "$prompt" in *control_request*) continue;; esac
+printf '%s\n' "$prompt" >>"$HOME/prompts"
+done
+"#,
+    );
+    let _daemon = KillDaemon(home.path().to_path_buf());
+    let journal = tempfile::tempdir().unwrap();
+    let mut server = desktop(
+        Path::new(env!("CARGO_BIN_EXE_lynx-server")),
+        journal.path(),
+        home.path(),
+    );
+    attach_chat(&mut server, "worker-1", 0);
+    let mut task = say(home.path(), "ZZTASK");
+    if let ChatAction::Send { instructions, .. } = &mut task {
+        *instructions = Some("ZZRULES".into());
+    }
+    chat_command(&mut server, task);
+    let read = |name: &str| fs::read_to_string(home.path().join(name)).unwrap_or_default();
+    let wait = |name: &str, text: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !read(name).contains(text) {
+            assert!(Instant::now() < deadline, "{name} never had {text}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait("prompts", "ZZTASK");
+    assert!(
+        read("arguments").contains("ZZRULES"),
+        "{}",
+        read("arguments")
+    );
+    chat_command(&mut server, ChatAction::End);
+    loop {
+        if let Message::Event(ServerEvent::Chat { record }) = server.reply().body
+            && record.ended
+        {
+            break;
+        }
+    }
+    assert!(home.path().join(".lynx-server/chats/worker-1").exists());
 }

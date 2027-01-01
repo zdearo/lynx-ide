@@ -15,7 +15,7 @@ use crate::rpc::{Request, RpcFailure};
 mod event_credit;
 pub use event_credit::EventCredit;
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 /// Maximum number of unconsumed events on each terminal or tunnel channel.
 pub const STREAM_WINDOW: usize = 32;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -265,7 +265,12 @@ pub enum ChatAction {
         resume: Option<String>,
         text: String,
         images: Vec<PromptImage>,
+        /// Goes in the agent's system context: the rules of a worker the desktop runs here.
+        #[serde(default)]
+        instructions: Option<String>,
     },
+    /// Ends the agent's process; the conversation and its log stay.
+    End,
     Cancel,
     Answer {
         permission: u32,
@@ -312,6 +317,9 @@ pub struct ChatRecord {
     /// The accepted command started a turn: a restarted host knows one was running.
     #[serde(default)]
     pub opens_turn: bool,
+    /// The process was ended on request: nothing of it is running.
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// The bytes a message carries outside its header.

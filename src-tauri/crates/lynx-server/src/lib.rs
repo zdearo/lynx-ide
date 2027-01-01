@@ -13,7 +13,6 @@ pub mod browser_tools;
 #[cfg(target_os = "linux")]
 mod chat_host;
 #[cfg(unix)]
-mod chat_workers;
 #[cfg(target_os = "linux")]
 mod checkout;
 #[cfg(target_os = "linux")]

@@ -269,6 +269,35 @@ fn keep_host_worker(
     Ok(())
 }
 
+/// What a host told a conversation of its workers, already on its way to the agent there.
+fn keep_host_report(app: &AppHandle, session: &str, text: &str) -> Result<(), AppError> {
+    let history = app.state::<Arc<ChatHistory>>();
+    let (worktree, agent, model, effort) = report_launch(
+        history.database(),
+        &app.state::<Arc<ChatSessions>>(),
+        session,
+    )?;
+    history.sent(&NewChatMessage {
+        chat: session,
+        worktree: &worktree,
+        agent: agent.name(),
+        model: model.as_deref(),
+        effort: effort.as_deref(),
+        mode: history.mode(session)?,
+        text,
+        images: &[],
+        at: chat_history::now(),
+    })?;
+    dispatcher(app).announce_queue(
+        session,
+        Some(PromptText {
+            text: text.to_owned(),
+            images: Vec::new(),
+        }),
+    );
+    Ok(())
+}
+
 /// One record of a conversation that runs on a host.
 pub fn relay_remote(app: &AppHandle, session: &str, record: HostRecord) {
     let history = app.state::<Arc<ChatHistory>>();
@@ -285,13 +314,8 @@ pub fn relay_remote(app: &AppHandle, session: &str, record: HostRecord) {
         return save(true);
     }
     if let Some(text) = record.report {
-        let mode = history
-            .mode(session)
-            .ok()
-            .flatten()
-            .unwrap_or(ChatMode::All);
-        if let Err(error) = submit_report(app, session, &text, mode) {
-            log::error!("could not hand reports to a chat: {error}");
+        if let Err(error) = keep_host_report(app, session, &text) {
+            log::error!("could not keep the reports of a host's workers: {error}");
         }
         return save(true);
     }

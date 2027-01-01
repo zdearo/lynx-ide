@@ -2051,6 +2051,20 @@ done
     }
 }
 
+/// A `codex app-server` that answers each turn with where it runs and how its thread was opened.
+const FAKE_CODEX: &str = r#"#!/bin/sh
+read -r initialize
+echo '{"id":1,"result":{}}'
+read -r initialized
+read -r open
+case "$open" in *thread/resume*) how=resumed ;; *) how=fresh ;; esac
+echo '{"id":2,"result":{"thread":{"id":"th"}}}'
+while read -r turn; do
+echo '{"method":"item/agentMessage/delta","params":{"threadId":"th","delta":"'"$how in $PWD"'"}}'
+echo '{"method":"turn/completed","params":{"threadId":"th","turn":{"status":"completed"}}}'
+done
+"#;
+
 #[test]
 fn a_chat_on_the_host_runs_a_worker_and_hands_back_its_report() {
     use std::os::unix::fs::PermissionsExt;
@@ -2059,92 +2073,133 @@ fn a_chat_on_the_host_runs_a_worker_and_hands_back_its_report() {
     let journal = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    let claude = bin.join("claude");
-    // The coordinator runs the Lynx tools as an agent does; any other prompt is a worker's task.
-    fs::write(
-        &claude,
-        format!(
-            r#"#!/bin/sh
+    // The coordinator runs the Lynx tools as an agent does.
+    let claude = format!(
+        r#"#!/bin/sh
+lynx() {{ "{exe}" --cli "$@" >>"$HOME/tools" 2>&1; }}
 read -r init
 echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"initialize"}}}}'
 while read -r prompt; do
 case "$prompt" in
 *ZZDELEGATE*)
-  "{exe}" --cli lynx_member_add '{{"role":"Counter","task":"count the files"}}' >>"$HOME/tools" 2>&1
-  "{exe}" --cli lynx_worker_start '{{"memberId":"Counter","agent":"claude","worktree":"current"}}' >>"$HOME/tools" 2>&1
+  lynx lynx_member_add '{{"role":"Counter","task":"count the files"}}'
+  lynx lynx_worker_start '{{"memberId":"Counter","agent":"codex","worktree":"new"}}'
   text=delegated ;;
-*) text="12 files." ;;
+*ZZAGAIN*)
+  lynx lynx_assign '{{"memberId":"Counter","task":"count them again"}}'
+  lynx lynx_worker_start '{{"memberId":"Counter","agent":"codex","worktree":"current","restore":true}}'
+  text=delegated ;;
+*) text=noted ;;
 esac
 echo '{{"type":"stream_event","parent_tool_use_id":null,"event":{{"delta":{{"type":"text_delta","text":"'"$text"'"}}}}}}'
-echo '{{"type":"result","is_error":false}}'
+echo '{{"type":"result","is_error":false,"session_id":"c1"}}'
 done
 "#,
-            exe = env!("CARGO_BIN_EXE_lynx-server"),
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        exe = env!("CARGO_BIN_EXE_lynx-server"),
+    );
+    for (name, script) in [("claude", claude.as_str()), ("codex", FAKE_CODEX)] {
+        let path = bin.join(name);
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     fs::write(
         home.path().join(".profile"),
         format!("PATH=\"{}:$PATH\"\n", bin.display()),
     )
     .unwrap();
-    let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
-        command.env("SHELL", "/bin/sh");
-    });
-    server.hello();
-    server.send(
-        1,
-        Message::ChatAttach {
-            session: "chat-2".into(),
-            after_seq: 0,
-        },
+    let project = home.path().join("project");
+    fs::create_dir(&project).unwrap();
+    git(&project, &["init", "-q"]);
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+    git(
+        &project,
+        &[&commit[..], &["--allow-empty", "-m", "first"]].concat(),
     );
-    server.send(
-        1,
+    let connect = |after_seq| {
+        let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+            command.env("SHELL", "/bin/sh");
+        });
+        server.hello();
+        server.send(
+            1,
+            Message::ChatAttach {
+                session: "chat-2".into(),
+                after_seq,
+            },
+        );
+        server
+    };
+    let command = |action| {
         Message::ChatCommand(Box::new(ChatCommand {
             target: None,
             id: uuid::Uuid::new_v4(),
-            action: ChatAction::Send {
-                worktree: home.path().to_string_lossy().into_owned(),
-                agent: ChatAgent::Claude,
-                orchestration: true,
-                choice: ChatChoice::default(),
-                resume: None,
-                text: "ZZDELEGATE".into(),
-                images: Vec::new(),
-            },
-        })),
-    );
-    let mut started = None;
-    let mut worker_said = false;
-    let report = loop {
-        let Message::Event(ServerEvent::Chat { record }) = server.reply().body else {
-            continue;
-        };
-        if let Some(worker) = record.started {
-            started = Some(worker.session);
-        }
-        if record.worker.is_some() && record.worker == started {
-            worker_said |= matches!(record.event, Some(ChatEvent::Message { .. }));
-        }
-        if let Some(report) = record.report {
-            break report;
+            action,
+        }))
+    };
+    let send = |text: &str| {
+        command(ChatAction::Send {
+            worktree: project.to_string_lossy().into_owned(),
+            agent: ChatAgent::Claude,
+            orchestration: true,
+            choice: ChatChoice::default(),
+            resume: None,
+            text: text.into(),
+            images: Vec::new(),
+        })
+    };
+    let tools = || fs::read_to_string(home.path().join("tools")).unwrap_or_default();
+
+    // The report is handed to the coordinator and answered with no desktop attached.
+    let mut server = connect(0);
+    server.send(1, send("ZZDELEGATE"));
+    while !matches!(
+        server.reply().body,
+        Message::Event(ServerEvent::Chat { record }) if record.accepted.is_some()
+    ) {}
+    drop(server);
+    let log = home.path().join(".lynx-server/chats/chat-2/events.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&log).is_ok_and(|log| log.contains("noted")) {
+        assert!(Instant::now() < deadline, "no report:\n{}", tools());
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    // A desktop that comes back reads all of it, once.
+    let mut server = connect(0);
+    let follow = |server: &mut Server, reported: &mut Option<String>| {
+        let (mut worker, mut said) = (None, String::new());
+        loop {
+            let Message::Event(ServerEvent::Chat { record }) = server.reply().body else {
+                continue;
+            };
+            if let Some(started) = record.started {
+                worker = Some(started.session);
+            }
+            if record.report.is_some() {
+                *reported = record.report;
+            } else if let Some(ChatEvent::Message { text }) = record.event {
+                if record.worker.is_some() {
+                    said.push_str(&text);
+                } else if text == "noted" {
+                    return (worker, said);
+                }
+            }
         }
     };
-    assert!(
-        worker_said && report.contains("12 files."),
-        "{report}\n{}",
-        fs::read_to_string(home.path().join("tools")).unwrap_or_default()
-    );
-    server.send(
-        1,
-        Message::ChatCommand(Box::new(ChatCommand {
-            target: None,
-            id: uuid::Uuid::new_v4(),
-            action: ChatAction::Close,
-        })),
-    );
+    let mut report = None;
+    let (first, said) = follow(&mut server, &mut report);
+    assert!(said.starts_with("fresh in "), "{said}\n{}", tools());
+    assert!(said.contains("/.lynx-server/bots/worktrees/"), "{said}");
+    assert!(report.unwrap().contains(&said));
+
+    // Restoring takes up the worker's own conversation.
+    server.send(1, send("ZZAGAIN"));
+    let mut report = None;
+    let (again, said) = follow(&mut server, &mut report);
+    assert_eq!(again, first, "{}", tools());
+    assert!(said.starts_with("resumed in "), "{said}");
+
+    server.send(1, command(ChatAction::Close));
     let deadline = Instant::now() + Duration::from_secs(5);
     while home.path().join(".lynx-server/chats/chat-2").exists() {
         assert!(Instant::now() < deadline, "the closed chat was kept");
@@ -2157,8 +2212,8 @@ fn a_conversation_the_host_cannot_open_says_why() {
     let home = tempfile::tempdir().unwrap();
     let _daemon = KillDaemon(home.path().to_path_buf());
     let journal = tempfile::tempdir().unwrap();
-    // A directory where the database belongs: it cannot be opened.
-    fs::create_dir_all(home.path().join(".lynx-server/team.db")).unwrap();
+    // A directory where the log belongs: it cannot be opened.
+    fs::create_dir_all(home.path().join(".lynx-server/chats/chat-1/events.jsonl")).unwrap();
     let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
         command.env("SHELL", "/bin/sh");
     });

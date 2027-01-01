@@ -15,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use lynx_core::agents::hook_hub::HookHub;
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_move::{self, BotMoves, MoveRequest};
 use lynx_core::bots::bot_triggers::TriggerRequest;
@@ -203,13 +204,15 @@ fn login_path() -> Option<String> {
         .map(str::to_owned)
 }
 
-struct Daemon {
+pub(crate) struct Daemon {
     bots: PathBuf,
-    chat: ChatDispatch,
+    pub(crate) chat: ChatDispatch,
+    /// What the shells of every agent here reach with `--cli`.
+    pub(crate) hub: HookHub,
     log: Arc<HostLog>,
     capture: Capture,
     triggers: triggers::Triggers,
-    projects: ProjectChats,
+    pub(crate) projects: ProjectChats,
     /// The login shell's, where `claude` and `gh` are.
     path: Option<String>,
     team: Arc<TeamService>,
@@ -289,6 +292,7 @@ impl Daemon {
                 runs: Arc::default(),
                 host: log.clone(),
             },
+            hub: tools.hub(),
             log,
             capture,
             triggers,
@@ -705,7 +709,7 @@ impl Daemon {
         self.projects.shutdown();
     }
 
-    fn connection(&self, stream: UnixStream, token: &str) -> io::Result<()> {
+    fn connection(self: &Arc<Self>, stream: UnixStream, token: &str) -> io::Result<()> {
         let mut line = String::new();
         let mut reader = BufReader::new(stream.try_clone()?);
         (&mut reader).take(MAX_LINE).read_line(&mut line)?;
@@ -714,7 +718,7 @@ impl Daemon {
                 return Ok(());
             }
             // What the client sent along with the first line is already in the reader.
-            return self.projects.serve(&attach.attach, stream, reader);
+            return self.projects.serve(self, &attach.attach, stream, reader);
         }
         let Ok(envelope) = serde_json::from_str::<Envelope>(&line) else {
             return Ok(());

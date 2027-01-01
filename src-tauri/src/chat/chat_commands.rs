@@ -68,7 +68,7 @@ pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatR
 }
 
 /// The conversation loop of `lynx-core`, over the app's state.
-pub(super) fn dispatcher(app: &AppHandle) -> ChatDispatch {
+pub(crate) fn dispatcher(app: &AppHandle) -> ChatDispatch {
     ChatDispatch {
         history: Arc::clone(&app.state::<Arc<ChatHistory>>()),
         sessions: Arc::clone(&app.state::<Arc<ChatSessions>>()),

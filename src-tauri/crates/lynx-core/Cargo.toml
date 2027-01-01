@@ -11,6 +11,7 @@ storage = ["dep:rusqlite", "dep:url", "dep:hyper", "dep:hyper-util", "dep:http-b
 
 [dependencies]
 log = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 lynx-pty-daemon = { path = "../pty-daemon", default-features = false }
 toml_edit = "0.25"

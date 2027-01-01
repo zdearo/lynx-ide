@@ -26,9 +26,17 @@ pub mod bot_topics;
 pub mod bot_trigger_admission;
 #[cfg(feature = "storage")]
 pub mod bot_triggers;
+pub mod channel;
+#[cfg(feature = "storage")]
+pub mod channel_chat;
+#[cfg(feature = "storage")]
+pub mod channel_turns;
 pub mod claude_launch;
 pub mod claude_models;
 pub mod engine_profile;
+#[cfg(feature = "storage")]
+pub mod jev_decider;
+pub mod jev_key;
 pub mod lynx_bot;
 pub mod mcp_policy;
 pub mod mcp_policy_store;
@@ -39,3 +47,4 @@ pub mod trigger_refusal;
 pub mod trigger_webhook_payload;
 #[cfg(feature = "storage")]
 pub mod trigger_webhook_receiver;
+pub mod turn_note;

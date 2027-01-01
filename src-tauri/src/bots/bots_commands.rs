@@ -27,7 +27,7 @@ use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, Requ
 use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration::{self, ConfigurationChange};
-use super::bot_conversation::{Author, ChatMessage};
+use super::bot_conversation::{self, Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{
     self, ApprovalMode, BotDetail, BotError, BotFace, BotProfile, BotSetup, BotSummary, BotsRoot,
@@ -90,7 +90,9 @@ pub async fn bots_activity(
             ConversationKey::Thread { bot, thread } => {
                 chat.activity(&bot, &thread, after, &reply_ids)?
             }
-            ConversationKey::Channel { id } => channels.activity(&id, after, &reply_ids)?,
+            ConversationKey::Channel { id } => {
+                super::bot_activity::snapshot(&channels.folder(&id)?.0, after, &reply_ids)?
+            }
         })
     })
     .await
@@ -131,7 +133,12 @@ pub async fn bots_conversation_page(
                 chat.history_page(&bot, &thread, before, around, after, limit)?
             }
             ConversationKey::Channel { id } => {
-                channels.history_page(&id, before, around, after, limit)?
+                let dir = channels.folder(&id)?.0;
+                match (around, after) {
+                    (Some(anchor), _) => bot_conversation::page_around(&dir, anchor, limit)?,
+                    (None, Some(cursor)) => bot_conversation::page_after(&dir, cursor, limit)?,
+                    (None, None) => bot_conversation::page(&dir, before, limit)?,
+                }
             }
         })
     })

@@ -1,33 +1,15 @@
 //! The window's side of a bot's triggers; the rules, the queue and the receiver are in the core.
 
-use std::path::Path;
 use std::sync::Arc;
 
 pub use lynx_core::bots::bot_triggers::*;
-use lynx_core::bots::trigger_refusal::Refused;
 use tauri::{AppHandle, State, WebviewWindow};
 
-use super::{bot_skills, host_bots};
+use super::host_bots;
 use crate::error::{AppError, IpcError};
 use crate::process::blocking_task::run_blocking;
 
-/// The skills installed in a bot's folder, for the instructions that link them.
-pub struct FolderSkills;
-
-impl Skills for FolderSkills {
-    fn names(&self, bot_dir: &Path) -> Vec<String> {
-        bot_skills::list(bot_dir)
-            .into_iter()
-            .map(|skill| skill.name)
-            .collect()
-    }
-
-    fn markdown(&self, bot_dir: &Path, name: &str) -> Result<String, Refused> {
-        bot_skills::inspect(bot_dir, name)
-            .map(|skill| skill.markdown)
-            .map_err(|_| Refused("Every referenced skill must be enabled on this bot."))
-    }
-}
+pub use lynx_core::bots::bot_skills::FolderSkills;
 
 #[tauri::command]
 #[specta::specta]

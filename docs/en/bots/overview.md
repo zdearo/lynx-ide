@@ -108,7 +108,7 @@ Bots created from another computer show up once this one connects to the same ho
 
 **Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
 
-For now a bot on a host has no Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+For now a bot on a host has no Files, Connections or notices while Lynx is closed. Triggers work, except changing code (see [Triggers](triggers.md)).
 
 ### Moving a bot
 

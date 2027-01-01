@@ -108,7 +108,7 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-Por enquanto um bot no host não tem: Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+Por enquanto um bot no host não tem: Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, menos mudar código (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 

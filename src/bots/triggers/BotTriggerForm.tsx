@@ -1,4 +1,3 @@
-import { isHostBot } from "@/bots/bots-store";
 import { useEffect, useId, useState } from "react";
 import { CheckSquareIcon, SquareIcon } from "@phosphor-icons/react";
 
@@ -84,12 +83,7 @@ export function BotTriggerForm({
   );
   useEffect(() => {
     let active = true;
-    // A host's bot has no skills there.
-    void (
-      isHostBot(botId)
-        ? Promise.resolve([])
-        : unwrap(commands.botsSkillsInventory(botId))
-    ).then(
+    void unwrap(commands.botsSkillsInventory(botId)).then(
       (rows: ManagedBotSkill[]) => {
         if (active) setSkills(rows.filter((row) => row.enabled));
       },
@@ -421,7 +415,7 @@ export function BotTriggerForm({
                   )}
                 </div>
               </TriggerDisclosure>
-              {prFilters && !isHostBot(botId) && (
+              {prFilters && (
                 <TriggerDisclosure
                   title={text.prCapabilities}
                   summary={

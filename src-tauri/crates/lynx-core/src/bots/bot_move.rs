@@ -391,11 +391,12 @@ impl BotMoves<'_> {
         let queued = self.database.queued_chat_messages()?;
         let mut conversations = self.conversations(id)?;
         let channels = self.channels(id)?;
-        conversations.extend(channels.iter().map(|channel| format!("channel:{}", channel.id)));
-        let rules = self
-            .rules()
-            .rules_of(id)
-            .map_err(io::Error::other)?;
+        conversations.extend(
+            channels
+                .iter()
+                .map(|channel| format!("channel:{}", channel.id)),
+        );
+        let rules = self.rules().rules_of(id).map_err(io::Error::other)?;
         if conversations.iter().any(|chat| queued.contains_key(chat)) {
             return Err(MoveError::Refused(
                 "Messages are still waiting to be sent to this bot.",
@@ -548,7 +549,7 @@ impl BotMoves<'_> {
                 name: packed.name.clone(),
                 members: vec![id.clone()],
             };
-            channel::restore(&channels, &self.bots, &packed.id, made).map_err(io::Error::other)?;
+            channel::restore(&channels, self.bots, &packed.id, made).map_err(io::Error::other)?;
         }
         self.restore_triggers(&id, &package.triggers);
         private_file::write(&self.file(transfer, "received")?, id.as_bytes())?;

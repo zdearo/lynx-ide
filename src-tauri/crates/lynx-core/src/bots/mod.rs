@@ -45,9 +45,13 @@ pub mod mcp_policy;
 pub mod mcp_policy_store;
 pub mod model_catalog;
 #[cfg(feature = "storage")]
+pub mod trigger_checks;
 pub mod trigger_refusal;
+#[cfg(feature = "storage")]
+pub mod trigger_run;
 #[cfg(feature = "storage")]
 pub mod trigger_webhook_payload;
 #[cfg(feature = "storage")]
 pub mod trigger_webhook_receiver;
 pub mod turn_note;
+pub mod worktree_command;

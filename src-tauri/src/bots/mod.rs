@@ -55,11 +55,10 @@ pub mod mcp_commands;
 pub mod mcp_gate;
 pub mod model_catalog;
 pub mod thread_import;
-mod trigger_checks;
 #[cfg(target_os = "linux")]
 pub(crate) mod trigger_headless;
+pub use lynx_core::bots::worktree_command;
 use lynx_core::bots::{trigger_webhook_payload, trigger_webhook_receiver};
-pub mod worktree_command;
 
 #[cfg(test)]
 mod mediation_tests;

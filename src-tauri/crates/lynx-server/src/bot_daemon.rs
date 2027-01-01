@@ -854,6 +854,7 @@ impl Daemon {
     }
 
     fn quit(&self) {
+        let _ = std::fs::remove_file(self.dir.join(SOCKET));
         if let Err(error) = self.chat.history.flush_all() {
             eprintln!("could not save the conversations: {error}");
         }
@@ -883,14 +884,18 @@ impl Daemon {
             *self.touched.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
         }
         let response = self.handle(envelope.request);
+        let leaving = retiring && response == Ok(json!(true));
+        // Gone before the answer, so the next request starts another instead of reaching this one.
+        if leaving {
+            self.quit();
+        }
         let mut answer = serde_json::to_vec(&response)?;
         answer.push(b'\n');
-        (&stream).write_all(&answer)?;
-        if retiring && response == Ok(json!(true)) {
-            self.quit();
+        let written = (&stream).write_all(&answer);
+        if leaving {
             std::process::exit(0);
         }
-        Ok(())
+        Ok(written?)
     }
 }
 
@@ -905,8 +910,13 @@ pub fn serve(dir: &Path) -> Result<(), String> {
         .mode(0o600)
         .open(dir.join(LOCK))
         .map_err(text)?;
-    if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
-        return Ok(());
+    // Held with no socket to connect to: its holder is leaving, and this one takes its place.
+    let deadline = Instant::now() + LAUNCH_WAIT;
+    while rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
+        if UnixStream::connect(dir.join(SOCKET)).is_ok() || Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
     // Read before anything can replace the file.
     let version = version();

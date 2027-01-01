@@ -96,14 +96,15 @@ impl Triggers {
 
 /// Takes the queued runs one at a time, for as long as the daemon lives.
 pub(super) fn serve(daemon: Arc<Daemon>) {
+    let rules = daemon.triggers.rules.clone();
+    // The daemon's lock makes this the only runner.
+    if rules.recover().is_err() {
+        eprintln!("bot trigger runs could not be recovered");
+        return;
+    }
+    // Before the socket listens: a request for the receiver must find the runner there.
+    rules.desktop_ready();
     std::thread::spawn(move || {
-        let rules = daemon.triggers.rules.clone();
-        // The daemon's lock makes this the only runner.
-        if rules.recover().is_err() {
-            eprintln!("bot trigger runs could not be recovered");
-            return;
-        }
-        rules.desktop_ready();
         loop {
             daemon.triggers.running.store(true, Ordering::Release);
             let claimed = daemon.claim();

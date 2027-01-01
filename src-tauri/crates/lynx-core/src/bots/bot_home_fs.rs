@@ -18,7 +18,7 @@ fn segment(name: &OsStr) -> io::Result<()> {
     }
 }
 
-pub(super) struct Directory {
+pub struct Directory {
     #[cfg(unix)]
     file: File,
     #[cfg(windows)]
@@ -29,7 +29,7 @@ pub(super) struct Directory {
 
 impl Directory {
     #[cfg(unix)]
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags, open};
         Ok(Self {
             file: open(path, flags() | OFlags::DIRECTORY, Mode::empty())?.into(),
@@ -37,7 +37,7 @@ impl Directory {
     }
 
     #[cfg(windows)]
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub fn open(path: &Path) -> io::Result<Self> {
         let file = open_windows(path, true)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -46,7 +46,7 @@ impl Directory {
     }
 
     #[cfg(unix)]
-    pub(super) fn child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
+    pub fn child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags, openat};
         let name = name.as_ref();
         segment(name)?;
@@ -56,7 +56,7 @@ impl Directory {
     }
 
     #[cfg(windows)]
-    pub(super) fn child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
+    pub fn child(&self, name: impl AsRef<OsStr>) -> io::Result<Self> {
         let name = name.as_ref();
         segment(name)?;
         let path = self.path.join(name);
@@ -66,7 +66,7 @@ impl Directory {
     }
 
     #[cfg(unix)]
-    pub(super) fn ensure_child(&self, name: &str) -> io::Result<Self> {
+    pub fn ensure_child(&self, name: &str) -> io::Result<Self> {
         use rustix::fs::{Mode, mkdirat};
         segment(name.as_ref())?;
         match mkdirat(&self.file, name, Mode::RWXU) {
@@ -76,7 +76,7 @@ impl Directory {
     }
 
     #[cfg(windows)]
-    pub(super) fn ensure_child(&self, name: &str) -> io::Result<Self> {
+    pub fn ensure_child(&self, name: &str) -> io::Result<Self> {
         segment(name.as_ref())?;
         match std::fs::create_dir(self.path.join(name)) {
             Ok(()) => self.child(name),
@@ -86,7 +86,7 @@ impl Directory {
     }
 
     #[cfg(unix)]
-    pub(super) fn entries(&self, cap: usize) -> io::Result<Vec<OsString>> {
+    pub fn entries(&self, cap: usize) -> io::Result<Vec<OsString>> {
         use std::os::unix::ffi::OsStringExt;
 
         rustix::fs::Dir::read_from(&self.file)?
@@ -100,7 +100,7 @@ impl Directory {
     }
 
     #[cfg(windows)]
-    pub(super) fn entries(&self, cap: usize) -> io::Result<Vec<OsString>> {
+    pub fn entries(&self, cap: usize) -> io::Result<Vec<OsString>> {
         std::fs::read_dir(&self.path)?
             .take(cap)
             .map(|entry| Ok(entry?.file_name()))
@@ -122,7 +122,7 @@ impl Directory {
         open_windows(&self.path.join(name), false)
     }
 
-    pub(super) fn regular_file(&self, name: &str) -> io::Result<(File, Metadata)> {
+    pub fn regular_file(&self, name: &str) -> io::Result<(File, Metadata)> {
         segment(name.as_ref())?;
         let file = self.open_text(name)?;
         let metadata = file.metadata()?;
@@ -132,7 +132,7 @@ impl Directory {
         Ok((file, metadata))
     }
 
-    pub(super) fn read_text(&self, name: &str, cap: usize) -> io::Result<String> {
+    pub fn read_text(&self, name: &str, cap: usize) -> io::Result<String> {
         let (file, metadata) = self.regular_file(name)?;
         if metadata.len() > cap as u64 {
             return Err(io::ErrorKind::FileTooLarge.into());
@@ -146,12 +146,12 @@ impl Directory {
     }
 
     /// A random, exclusively-created private temp file is renamed from the very same open directory.
-    pub(super) fn write_text(&self, name: &str, text: &str) -> io::Result<()> {
+    pub fn write_text(&self, name: &str, text: &str) -> io::Result<()> {
         self.write_atomic(name, text, false)
     }
 
     /// Publish a new version without replacing any version already on disk.
-    pub(super) fn write_new(&self, name: &str, text: &str) -> io::Result<()> {
+    pub fn write_new(&self, name: &str, text: &str) -> io::Result<()> {
         self.write_atomic(name, text, true)
     }
 

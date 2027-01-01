@@ -10,6 +10,8 @@ pub mod bot_command_tools;
 pub mod bot_connections;
 pub mod bot_execution_policy;
 pub mod bot_folder;
+pub mod bot_home;
+pub mod bot_home_fs;
 pub mod bot_image_file;
 pub mod bot_mcp;
 pub mod bot_memory;
@@ -36,11 +38,14 @@ pub mod channel_turns;
 pub mod claude_launch;
 pub mod claude_models;
 pub mod command_permissions;
+pub mod connector_tools;
 pub mod engine_profile;
 #[cfg(feature = "storage")]
 pub mod jev_decider;
 pub mod jev_key;
 pub mod lynx_bot;
+#[cfg(feature = "storage")]
+pub mod mcp_client;
 pub mod mcp_policy;
 pub mod mcp_policy_store;
 pub mod model_catalog;

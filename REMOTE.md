@@ -211,7 +211,7 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 
 ### 7.2 O que falta
 
-- Bots do host: ver e parar workers, canais, Work/Files/Connections, chaves, comandos em segundo plano.
+- Bots do host: publicar review do GitHub e a fila para quando este computador está desligado (as contas conectadas passam por ele).
 - Etapa 7: os testes de falha e de carga da seção 5.
 
 ## 8. Paridade entre bots locais e remotos (acordo de 01/01/2027)

@@ -34,9 +34,29 @@ const CANCELLED: &str = "The bot turn was stopped.";
 
 type McpResult<T> = Result<T, String>;
 
+/// What a test of a saved server found.
+#[derive(Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "status")]
+pub enum BotMcpProbe {
+    Connected { tools: Vec<String> },
+    Failed { message: String },
+}
+
+/// Tests the server `name` of the bot in `bot_dir`.
+pub fn probe_saved(bot_dir: &Path, name: &str) -> Result<BotMcpProbe, super::bot_folder::BotError> {
+    let servers = super::bot_mcp::servers(bot_dir)?;
+    let server = servers
+        .get(name)
+        .ok_or(super::bot_folder::BotError::UnknownMcp)?;
+    Ok(match probe(bot_dir, server) {
+        Ok(tools) => BotMcpProbe::Connected { tools },
+        Err(message) => BotMcpProbe::Failed { message },
+    })
+}
+
 /// Discover tool names (not their arguments or credentials) after establishing a real session.
 /// This can start an owner-supplied stdio program. The UI must say so before it calls this.
-pub(crate) fn probe(bot_dir: &Path, entry: &Value) -> McpResult<Vec<String>> {
+pub fn probe(bot_dir: &Path, entry: &Value) -> McpResult<Vec<String>> {
     let cancel = AtomicBool::new(false);
     let deadline = Instant::now() + HELLO;
     let mut client = Client::connect(bot_dir, entry, &cancel, deadline)?;
@@ -51,7 +71,7 @@ pub(crate) fn probe(bot_dir: &Path, entry: &Value) -> McpResult<Vec<String>> {
         .collect())
 }
 
-pub(super) fn catalog_read(
+pub fn catalog_read(
     dir: &Path,
     endpoint: &'static str,
     access_token: &str,
@@ -496,9 +516,10 @@ impl Drop for Pipe {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Ok(id) = i32::try_from(self.child.id()) {
-            use nix::sys::signal::{Signal, killpg};
-            use nix::unistd::Pid;
-            let _ = killpg(Pid::from_raw(id), Signal::SIGKILL);
+            use rustix::process::{Pid, Signal, kill_process_group};
+            if let Some(group) = Pid::from_raw(id) {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
         }
         let _ = self.child.kill();
         let _ = self.child.wait();

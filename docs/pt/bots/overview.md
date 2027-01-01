@@ -100,7 +100,7 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Workers no host.** Peça uma mudança e o bot delega a um worker do Claude Code, Codex ou OpenCode na própria máquina, num worktree separado ou no checkout do projeto, e responde quando o relatório chega, mesmo com o Lynx fechado. Os projetos são os que você registrou naquele host (o app os informa a cada mensagem), e a opção **Settings, Orchestration** deste computador precisa estar ligada. Os workers aparecem na conversa como os de um bot deste computador, com os passos, o resultado e um botão para parar só aquele; uma pergunta ou permissão deles chega a você, no cartão e no Inbox. A aba **Work** do bot lista o que cada um faz e os relatórios. **Stop** interrompe os da conversa, e apagar a conversa ou o bot também. O worktree novo fica em `~/.lynx-server/bots/worktrees`.
 
-**Skills e MCP no host.** As configurações do bot têm **Skills** e **MCP** como as de um bot local. A pasta de um skill é escolhida neste computador, revisada e copiada para o host. Os segredos de um servidor MCP vão só pelo SSH e ficam no host num arquivo que só a sua conta lê; o comando do servidor precisa existir no host, e o botão de testar não aparece. Em **Permissions**, as regras de aprovação fazem o bot perguntar antes de chamar as ferramentas protegidas, e o pedido aparece no chat e no **Inbox**.
+**Skills e MCP no host.** As configurações do bot têm **Skills** e **MCP** como as de um bot local. A pasta de um skill é escolhida neste computador, revisada e copiada para o host. Os segredos de um servidor MCP vão só pelo SSH e ficam no host num arquivo que só a sua conta lê; o comando do servidor precisa existir no host, e o teste do servidor roda lá. Em **Permissions**, as regras de aprovação fazem o bot perguntar antes de chamar as ferramentas protegidas, e o pedido aparece no chat e no **Inbox**.
 
 **Projetos no host.** Antes de delegar ou anexar arquivos de um projeto, o bot pede acesso a ele; o cartão aparece na conversa e, aprovado, o bot retoma sozinho. O acesso é retirado nas configurações do bot, em **Projects**. Com acesso, ele também anexa ao chat um PNG que já existe no projeto (até 4 MiB).
 
@@ -108,7 +108,9 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-Por enquanto um bot no host não tem: Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+**Files e Connections no host.** A aba **Files** mostra e edita instruções, memória e notas que estão no host. Em **Connections**, os webhooks são recebidos pelo host; as contas conectadas (GitHub, Linear, Sentry) são as deste computador, liberadas bot a bot como as de um bot local. O login não é copiado para o host: quando o bot consulta uma conta, o pedido vem até este computador, então o Lynx precisa estar aberto e conectado à máquina. Publicar um review de PR ainda não está disponível para bots de host.
+
+Por enquanto um bot no host não tem: aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 

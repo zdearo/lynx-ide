@@ -2,6 +2,9 @@
 //! does, and follows the host's event log for the conversations it has read. On screen a host's bot
 //! is `<bot>@<host>`, so its conversation is `bot:<bot>@<host>:<thread>`.
 
+use super::bot_catalog::BotCatalog;
+use lynx_core::bots::bot_connections::ConnectionKind;
+use lynx_core::bots::bot_home::{self, BotHomeFailure, BotHomeFailureKind};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -132,6 +135,70 @@ pub(super) fn call<T: serde::de::DeserializeOwned>(
     app.state::<Arc<RemoteState>>()
         .bot_call(host, request)
         .map_err(AppError::TaskFailed)
+}
+
+/// A command of the Files view, answered with the host's own typed refusal.
+pub fn home<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    host: &str,
+    bot: &str,
+    request: ManageRequest,
+) -> Result<T, BotHomeFailure> {
+    let request = BotRequest::Manage {
+        id: bot.to_owned(),
+        request,
+    };
+    call::<Result<T, BotHomeFailure>>(app, host, request)
+        .map_err(|_| bot_home::error(BotHomeFailureKind::Other))?
+}
+
+/// Asks the host who `<bot>@<host>` is, so this computer's accounts can be granted to it.
+pub fn identify(
+    app: &AppHandle,
+    catalog: &BotCatalog,
+    id: &str,
+    create: bool,
+) -> Result<(), AppError> {
+    let (bot, host) =
+        split(id).ok_or_else(|| AppError::TaskFailed("Not a bot of a host.".to_owned()))?;
+    let request = BotRequest::Manage {
+        id: bot.to_owned(),
+        request: ManageRequest::Identity { create },
+    };
+    catalog.remember_host_bot(id, call(app, host, request)?);
+    Ok(())
+}
+
+/// A host's bot's webhooks. Its host holds no accounts: a repository granted on this computer
+/// goes there by name, and no webhook is shared between its bots.
+pub fn host_connections(
+    app: &AppHandle,
+    catalog: &BotCatalog,
+    (bot, host): (&str, &str),
+    id: &str,
+    mut request: ConnectionAction,
+) -> Result<ConnectionUpdate, AppError> {
+    match &mut request {
+        ConnectionAction::ReusableGitHubEvents { .. } => {
+            return Ok(ConnectionUpdate {
+                connections: Vec::new(),
+                signing_secret: None,
+            });
+        }
+        ConnectionAction::Create {
+            kind: ConnectionKind::GithubEvents,
+            repo,
+            repository_id,
+            ..
+        } if repo.is_empty() => {
+            identify(app, catalog, id, false)?;
+            *repo = catalog
+                .repository_name(id, repository_id)
+                .map_err(AppError::TaskFailed)?;
+        }
+        _ => {}
+    }
+    connections(app, host, bot, request)
 }
 
 /// Answers a command about `<bot>@<host>` on its host; None for a bot of this computer.

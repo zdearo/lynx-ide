@@ -1,5 +1,9 @@
 #![cfg(target_os = "linux")]
 
+use lynx_core::bots::bot_home::{
+    BotHomeDocument, BotHomeFailure, BotHomeFailureKind, BotHomeFile, BotHomeIndex,
+};
+use lynx_core::bots::mcp_client::BotMcpProbe;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
@@ -3014,6 +3018,39 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         project: "p1".into(),
     }));
     assert!(grants.is_empty());
+
+    // Files: the documents are the host's, read and saved by the same rules as here.
+    let file = BotHomeFile::Instructions;
+    let read: Result<BotHomeDocument, BotHomeFailure> =
+        server.rpc(manage(ManageRequest::HomeRead { file: file.clone() }));
+    let read = read.expect("instructions");
+    assert_eq!(read.text, "Be Bia.");
+    let save = |text: &str| {
+        manage(ManageRequest::HomeSave {
+            file: file.clone(),
+            expected: read.revision.clone(),
+            text: text.into(),
+        })
+    };
+    let saved: Result<BotHomeDocument, BotHomeFailure> = server.rpc(save("Be Beatriz."));
+    assert_eq!(saved.expect("save").text, "Be Beatriz.");
+    let stale: Result<BotHomeDocument, BotHomeFailure> = server.rpc(save("Older draft"));
+    assert!(matches!(
+        stale.expect_err("conflict").kind,
+        BotHomeFailureKind::Conflict
+    ));
+    let index: Result<BotHomeIndex, BotHomeFailure> = server.rpc(manage(ManageRequest::HomeList));
+    assert!(index.expect("index").reports.is_empty());
+
+    // The server is started on the host, where this one does not exist.
+    let probe: BotMcpProbe = server.rpc(manage(ManageRequest::McpProbe { name: "crm".into() }));
+    assert!(matches!(probe, BotMcpProbe::Failed { .. }));
+
+    let none: Option<String> = server.rpc(manage(ManageRequest::Identity { create: false }));
+    let first: Option<String> = server.rpc(manage(ManageRequest::Identity { create: true }));
+    let again: Option<String> = server.rpc(manage(ManageRequest::Identity { create: false }));
+    assert!(none.is_none() && first.is_some());
+    assert_eq!(first, again);
 }
 
 #[test]

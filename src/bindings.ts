@@ -1023,6 +1023,7 @@ export type BotHomeTopic = {
 	title: string,
 };
 
+/**  What a test of a saved server found. */
 export type BotMcpProbe = { status: "connected"; tools: string[] } | { status: "failed"; message: string };
 
 export type BotMcpReview = {

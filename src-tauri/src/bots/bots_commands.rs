@@ -964,32 +964,28 @@ pub async fn bots_mcp_add_reviewed(
     .await
 }
 
-#[derive(serde::Serialize, specta::Type)]
-#[serde(rename_all = "camelCase", tag = "status")]
-pub enum BotMcpProbe {
-    Connected { tools: Vec<String> },
-    Failed { message: String },
-}
+pub use lynx_core::bots::mcp_client::BotMcpProbe;
 
 /// Tests a saved server by initialization and tool discovery, not by calling the tools.
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_probe(
+    app: tauri::AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
     name: String,
 ) -> Result<BotMcpProbe, IpcError> {
     main_window(&window)?;
+    if let Some(done) =
+        host_bots::managed(&app, &id, || ManageRequest::McpProbe { name: name.clone() }).await
+    {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
-        let servers = bot_mcp::servers(&dir)?;
-        let server = servers.get(&name).ok_or(BotError::UnknownMcp)?;
-        Ok::<_, AppError>(match super::mcp_client::probe(&dir, server) {
-            Ok(tools) => BotMcpProbe::Connected { tools },
-            Err(message) => BotMcpProbe::Failed { message },
-        })
+        Ok::<_, AppError>(super::mcp_client::probe_saved(&dir, &name)?)
     })
     .await
 }

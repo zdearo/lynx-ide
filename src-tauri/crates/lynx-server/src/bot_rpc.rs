@@ -2,6 +2,7 @@
 
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
+use lynx_core::bots::bot_home::BotHomeFile;
 use lynx_core::bots::bot_move::MoveRequest;
 use lynx_core::bots::bot_skills::SkillPackage;
 use lynx_core::bots::bot_triggers::TriggerRequest;
@@ -153,6 +154,10 @@ impl BotRequest {
                         | ManageRequest::McpServers
                         | ManageRequest::McpReview { .. }
                         | ManageRequest::McpRules
+                        | ManageRequest::HomeList
+                        | ManageRequest::HomeRead { .. }
+                        | ManageRequest::McpProbe { .. }
+                        | ManageRequest::Identity { create: false }
                         | ManageRequest::Grants
                         | ManageRequest::Asks
                         | ManageRequest::Secrets
@@ -252,6 +257,24 @@ pub enum ManageRequest {
         server: String,
         mode: RuleMode,
         tools: Vec<String>,
+    },
+    /// The documents of the Files view.
+    HomeList,
+    HomeRead {
+        file: BotHomeFile,
+    },
+    HomeSave {
+        file: BotHomeFile,
+        expected: String,
+        text: String,
+    },
+    /// Starts a saved MCP server there and lists its tools.
+    McpProbe {
+        name: String,
+    },
+    /// What tells this bot apart from another of the same name; `create` writes it if missing.
+    Identity {
+        create: bool,
     },
     Grants,
     Revoke {

@@ -144,7 +144,7 @@ impl BotTools {
             .as_ref()
             .ok_or("As mensagens entre bots não estão disponíveis.")?;
         if tool == LIST_BOTS {
-            return messages.bots(session);
+            return messages.bots(host.as_ref(), session);
         }
         let field = |name: &str| {
             args.get(name)

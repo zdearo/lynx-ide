@@ -101,7 +101,7 @@ export function ChannelDetails({ channel }: { channel: ChannelSummary }) {
               bots={bots}
               value={draft}
               onChange={setDraft}
-              machine={channel.id.split("@")[1] ?? ""}
+              machine={channel.id.split("@")[1]}
             />
             <div className="flex justify-end gap-2">
               <Button

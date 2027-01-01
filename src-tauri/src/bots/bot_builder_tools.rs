@@ -186,8 +186,12 @@ impl BotTools {
             .unwrap_or(&self.bots_dir)
             .join("channels");
         fs::create_dir_all(&channels_dir).map_err(|error| error.to_string())?;
-        let made = channel::create(&channels_dir, &self.bots_dir, channel)
-            .map_err(|error| error.to_string())?;
+        let made = channel::create(
+            &channels_dir,
+            &|bot| super::bot_folder::BotFolder::existing(&self.bots_dir, bot).is_ok(),
+            channel,
+        )
+        .map_err(|error| error.to_string())?;
         Ok(format!("Canal {} criado.", made.name))
     }
 

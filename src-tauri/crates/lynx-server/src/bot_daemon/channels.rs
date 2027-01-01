@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lynx_core::bots::channel::{self, ChannelSummary};
+use lynx_core::bots::channel::{self, ChannelSummary, DESK};
 use lynx_core::bots::channel_chat::{ChannelChat, ChannelRouter, ClaudeAnswer};
 use lynx_core::bots::channel_turns::{ChannelDesk, ChannelRuns, channel_of, conversation_of};
 use lynx_core::bots::jev_decider::JevDecider;
@@ -94,11 +94,12 @@ impl Channels {
 }
 
 impl Daemon {
-    fn desk(&self) -> ChannelDesk {
+    pub(super) fn desk(&self) -> ChannelDesk {
         ChannelDesk {
             chat: self.channels.chat.clone(),
             runs: self.channels.runs.clone(),
             dispatch: self.chat.clone(),
+            remote: None,
         }
     }
 
@@ -107,6 +108,10 @@ impl Daemon {
         let Ok(key @ SessionKey::Channel { .. }) = session.parse::<SessionKey>() else {
             return false;
         };
+        // The desktop keeps that channel: the events are logged as the session's own.
+        if matches!(&key, SessionKey::Channel { id, .. } if id.starts_with(DESK)) {
+            return false;
+        }
         let _relay = self
             .relay
             .lock()
@@ -137,6 +142,9 @@ impl Daemon {
         let thread;
         let mut session = session;
         if let Ok(SessionKey::Channel { bot, id }) = session.parse::<SessionKey>() {
+            if id.starts_with(DESK) {
+                return self.bridge_queue(session, "report", json!({ "text": note }));
+            }
             let woken = self.desk().report(&bot, &id, note);
             if woken.map_err(|error| error.to_string())? {
                 return Ok(());

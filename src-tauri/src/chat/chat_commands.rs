@@ -26,6 +26,7 @@ use crate::bots::channel_chat::ChannelChat;
 use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
+use crate::bots::host_bridge;
 use crate::bots::host_channels;
 use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
@@ -523,9 +524,13 @@ pub async fn chat_send(
                         .state::<Arc<crate::remote::RemoteState>>()
                         .projects_on(&host)
                         .map_err(AppError::TaskFailed)?,
+                    peers: host_bridge::peers(&app, &host),
                 },
             };
             host_channels::before_send(&app, &host, &session)?;
+            if let Some(bot) = lynx_core::chat::conversation_key::bot_of_session(&session) {
+                bot_private_app::person_spoke(&app, &[&format!("{bot}@{host}")]);
+            }
             host_bots::act(&app, &host, &session, request)?;
             // What the person says lets a pair that hit its limit talk again.
             host_bots::private_changed(&app);
@@ -744,6 +749,14 @@ pub async fn chat_answer(
     }
     let sessions = Arc::clone(&sessions);
     let (session, permission) = asking(&channels, session, permission)?;
+    if let Some((host, session)) = host_bridge::member_route(&session) {
+        let request = BotRequest::Answer {
+            session: session.clone(),
+            permission,
+            choice,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     workers.resumed(&session);
     run_blocking(move || {
         let action = ChatAction::Answer {
@@ -782,6 +795,14 @@ pub async fn chat_reply(
     }
     let sessions = Arc::clone(&sessions);
     let (session, question) = asking(&channels, session, question)?;
+    if let Some((host, session)) = host_bridge::member_route(&session) {
+        let request = BotRequest::Reply {
+            session: session.clone(),
+            question,
+            answers,
+        };
+        return run_blocking(move || host_bots::act(&app, &host, &session, request)).await;
+    }
     workers.resumed(&session);
     run_blocking(move || {
         let action = ChatAction::Reply {

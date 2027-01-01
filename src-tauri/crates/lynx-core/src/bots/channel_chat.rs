@@ -81,6 +81,11 @@ pub trait ChannelRouter: Send + Sync {
 pub trait Members: Send + Sync {
     /// None for a bot that is gone, which the channel leaves out.
     fn detail(&self, id: &str) -> Option<BotDetail>;
+
+    /// Whether a channel may name `id`.
+    fn has(&self, id: &str) -> bool {
+        self.detail(id).is_some()
+    }
 }
 
 /// The bots of this machine, by their folders.
@@ -158,6 +163,12 @@ impl ChannelChat {
         }
     }
 
+    /// Lets a channel have members this machine does not keep.
+    pub fn with_members(mut self, roster: Arc<dyn Members>) -> Self {
+        self.roster = roster;
+        self
+    }
+
     /// Stops the answer of a channel: the members waiting to write will not, and what was written
     /// stays. The one writing now is stopped by who runs its session.
     pub fn stop(&self, id: &str) {
@@ -181,11 +192,12 @@ impl ChannelChat {
         id: &str,
         members: Vec<String>,
     ) -> Result<ChannelSummary, BotError> {
-        channel::update_members(&self.channels_dir, &self.bots_dir, id, members)
+        let has = |bot: &str| self.roster.has(bot);
+        channel::update_members(&self.channels_dir, &has, id, members)
     }
 
     pub fn create(&self, channel: NewChannel) -> Result<ChannelSummary, BotError> {
-        channel::create(&self.channels_dir, &self.bots_dir, channel)
+        channel::create(&self.channels_dir, &|bot| self.roster.has(bot), channel)
     }
 
     /// Removes a channel with its conversation. A channel that is answering cannot be removed until it
@@ -340,7 +352,10 @@ impl ChannelChat {
         let router = if members.iter().any(|bot| bot.provider == "claude") {
             None
         } else {
-            Some(bot_folder::folder_of(&self.bots_dir, &first.id)?)
+            // A member of another machine has no folder here.
+            members
+                .iter()
+                .find_map(|bot| bot_folder::folder_of(&self.bots_dir, &bot.id).ok())
         };
         let routed = self.router.ask_in(
             router.as_deref().unwrap_or(dir),

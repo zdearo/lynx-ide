@@ -120,7 +120,7 @@ Nas configurações do bot, **Where it lives** move o bot de qualquer motor entr
 
 Um canal é uma conversa entre você e alguns bots. Responde quem você citar com `@`; sem citação, o Lynx escolhe. Cada resposta aparece com o nome e o avatar do bot, e um bot pode passar a vez citando outro. **Stop** interrompe a fila inteira. O histórico antigo é copiado na primeira abertura, e os arquivos originais ficam como estão. Canais não aceitam imagens.
 
-Um canal também pode juntar [bots de um host SSH](#bot-num-host-ssh), desde que todos morem na mesma máquina. O canal e a conversa ficam nela e seguem com o Lynx fechado. Misturar máquinas, ou bots deste computador com bots de host, ainda não é possível. Com o **Jev** ligado, a chave dele vai ao host pelo SSH junto com a mensagem e fica num arquivo que só a sua conta lê; ao mandar a próxima mensagem com o Jev desligado, ela é apagada.
+Um canal também pode juntar [bots de um host SSH](#bot-num-host-ssh). Se todos moram na mesma máquina, o canal e a conversa ficam nela e seguem com o Lynx fechado. Um canal que mistura máquinas, ou bots deste computador com bots de host, fica neste computador: os bots de host respondem de lá, e o canal só anda com o Lynx aberto e o host ao alcance. Com o **Jev** ligado, a chave dele vai ao host pelo SSH junto com a mensagem e fica num arquivo que só a sua conta lê; ao mandar a próxima mensagem com o Jev desligado, ela é apagada.
 
 ## Mensagens entre bots
 
@@ -128,7 +128,7 @@ Os bots deste computador podem chamar uns aos outros e conversar em privado, um 
 
 Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
 
-Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro, Bots de um host SSH fazem o mesmo entre os que moram na mesma máquina; entre máquinas ainda não.
+Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro. Bots de máquinas diferentes também conversam: o computador leva a mensagem de uma à outra, e a conversa fica nele. Com o Lynx fechado, o que um bot de host manda para outra máquina fica guardado no host e é entregue quando você abrir o Lynx. Se a máquina de quem recebe estiver fora do ar, o remetente é avisado de que não houve resposta.
 
 ## Memória
 

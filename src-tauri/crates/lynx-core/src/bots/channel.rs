@@ -9,24 +9,40 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use super::bot_folder::{self, BotError, BotFolder};
+use super::bot_folder::{self, BotError};
 use crate::private_file;
 
 const SETTINGS_FILE: &str = "channel.json";
 const MAX_NAME: usize = 40;
 /// The private conversation of two bots is a channel nobody lists. No name slugs into a ".".
 const PAIR: &str = "dm.";
+/// What a host puts before the id of a channel the desktop keeps, in the session of its member there.
+pub const DESK: &str = "desk.";
+
+/// A member of a pair as its id writes it: a bot of another machine is `<bot>@<host>` everywhere
+/// else, and `<bot>+<host>` here, since an `@` in a channel's id says which host keeps it.
+fn pair_part(bot: &str) -> String {
+    bot.replace('@', "+")
+}
 
 /// The id of the private conversation of two bots, the same from either side.
 pub fn pair_id(a: &str, b: &str) -> String {
+    let (a, b) = (pair_part(a), pair_part(b));
     let (first, second) = if a < b { (a, b) } else { (b, a) };
     format!("{PAIR}{first}.{second}")
 }
 
 /// The two bots of a private conversation; none for a channel's id.
-pub fn pair_members(id: &str) -> Option<(&str, &str)> {
+pub fn pair_members(id: &str) -> Option<(String, String)> {
     let (a, b) = id.strip_prefix(PAIR)?.split_once('.')?;
-    (bot_folder::valid_id(a) && bot_folder::valid_id(b)).then_some((a, b))
+    let member = |part: &str| {
+        let valid = match part.split_once('+') {
+            Some((bot, host)) => bot_folder::valid_id(bot) && bot_folder::valid_id(host),
+            None => bot_folder::valid_id(part),
+        };
+        valid.then(|| part.replace('+', "@"))
+    };
+    Some((member(a)?, member(b)?))
 }
 
 /// Makes the folder of two bots' private conversation, the first time one writes to the other.
@@ -113,7 +129,7 @@ pub fn list(channels_dir: &Path) -> Result<Vec<ChannelSummary>, BotError> {
 /// Makes a channel's folder. Its members must be bots that exist, each named once.
 pub fn create(
     channels_dir: &Path,
-    bots_dir: &Path,
+    is_bot: &dyn Fn(&str) -> bool,
     channel: NewChannel,
 ) -> Result<ChannelSummary, BotError> {
     let name = channel.name.trim().to_owned();
@@ -127,7 +143,7 @@ pub fn create(
     if id.is_empty() {
         return Err(BotError::InvalidChannel);
     }
-    let members = checked_members(bots_dir, channel.members)?;
+    let members = checked_members(is_bot, channel.members)?;
     let dir = channels_dir.join(&id);
     if dir.exists() {
         return Err(BotError::ChannelExists);
@@ -152,7 +168,10 @@ pub fn restore(
 ) -> Result<(), BotError> {
     let settings = ChannelSettings {
         name: channel.name,
-        members: checked_members(bots_dir, channel.members)?,
+        members: checked_members(
+            &|bot| bot_folder::folder_of(bots_dir, bot).is_ok(),
+            channel.members,
+        )?,
     };
     if !bot_folder::valid_id(id) {
         return Err(BotError::InvalidChannel);
@@ -165,13 +184,13 @@ pub fn restore(
 /// Replaces a channel's members. Its name and conversation stay as they are.
 pub fn update_members(
     channels_dir: &Path,
-    bots_dir: &Path,
+    is_bot: &dyn Fn(&str) -> bool,
     id: &str,
     members: Vec<String>,
 ) -> Result<ChannelSummary, BotError> {
     let (dir, settings) = open(channels_dir, id)?;
     let settings = ChannelSettings {
-        members: checked_members(bots_dir, members)?,
+        members: checked_members(is_bot, members)?,
         ..settings
     };
     write_settings(&dir, &settings)?;
@@ -186,10 +205,15 @@ pub fn delete(channels_dir: &Path, id: &str) -> Result<(), BotError> {
 }
 
 /// The members a channel names: each one a bot that exists, once.
-fn checked_members(bots_dir: &Path, members: Vec<String>) -> Result<Vec<String>, BotError> {
+fn checked_members(
+    is_bot: &dyn Fn(&str) -> bool,
+    members: Vec<String>,
+) -> Result<Vec<String>, BotError> {
     let mut checked: Vec<String> = Vec::new();
     for member in members {
-        BotFolder::existing(bots_dir, &member)?;
+        if !is_bot(&member) {
+            return Err(BotError::UnknownBot);
+        }
         if !checked.contains(&member) {
             checked.push(member);
         }
@@ -234,6 +258,20 @@ mod tests {
     use super::*;
     use crate::bots::bot_folder::{NewBot, create as create_bot};
 
+    fn is_bot(dir: &Path) -> impl Fn(&str) -> bool + '_ {
+        |bot| bot_folder::BotFolder::existing(dir, bot).is_ok()
+    }
+
+    #[test]
+    fn a_pair_across_machines_names_its_members_without_an_at() {
+        let id = pair_id("ada", "bento@h-1");
+        assert_eq!(id, "dm.ada.bento+h-1");
+        assert_eq!(id, pair_id("bento@h-1", "ada"));
+        let members = pair_members(&id).expect("a pair");
+        assert_eq!(members, ("ada".to_owned(), "bento@h-1".to_owned()));
+        assert!(pair_members("dm.ada.../x").is_none());
+    }
+
     fn bot(dir: &Path, name: &str) -> String {
         create_bot(
             dir,
@@ -259,7 +297,7 @@ mod tests {
 
         let made = create(
             &channels,
-            &bots,
+            &is_bot(&bots),
             NewChannel {
                 name: " Engenharia ".to_owned(),
                 members: vec![ada.clone(), ada.clone()],
@@ -281,7 +319,7 @@ mod tests {
         let bento = bot(&bots, "Bento");
         create(
             &channels,
-            &bots,
+            &is_bot(&bots),
             NewChannel {
                 name: "Infra".to_owned(),
                 members: vec![ada.clone()],
@@ -291,7 +329,7 @@ mod tests {
 
         let updated = update_members(
             &channels,
-            &bots,
+            &is_bot(&bots),
             "infra",
             vec![bento.clone(), bento.clone()],
         )
@@ -300,7 +338,12 @@ mod tests {
         assert_eq!(updated.name, "Infra");
         assert_eq!(updated.members, vec![bento]);
         assert!(matches!(
-            update_members(&channels, &bots, "infra", vec!["ninguem".to_owned()]),
+            update_members(
+                &channels,
+                &is_bot(&bots),
+                "infra",
+                vec!["ninguem".to_owned()]
+            ),
             Err(BotError::UnknownBot)
         ));
     }
@@ -312,7 +355,7 @@ mod tests {
         let ada = bot(&bots, "Ada");
         create(
             &channels,
-            &bots,
+            &is_bot(&bots),
             NewChannel {
                 name: "Infra".to_owned(),
                 members: vec![ada.clone()],
@@ -342,12 +385,12 @@ mod tests {
         };
 
         assert!(matches!(
-            create(&channels, &bots, new("Infra", "ninguem")),
+            create(&channels, &is_bot(&bots), new("Infra", "ninguem")),
             Err(BotError::UnknownBot)
         ));
-        create(&channels, &bots, new("Infra", "ada")).expect("first");
+        create(&channels, &is_bot(&bots), new("Infra", "ada")).expect("first");
         assert!(matches!(
-            create(&channels, &bots, new("infra", "ada")),
+            create(&channels, &is_bot(&bots), new("infra", "ada")),
             Err(BotError::ChannelExists)
         ));
         assert!(matches!(

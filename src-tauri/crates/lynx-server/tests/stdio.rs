@@ -27,8 +27,9 @@ use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
 use lynx_core::orchestration::bot_work::{BotWorkItem, BotWorkStatus};
 use lynx_server::bot_rpc::{
-    BotChange, BotRequest, ChannelRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents,
-    HostHistory, HostPrivate, HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
+    BotChange, BotRequest, BridgeItem, BridgeRequest, ChannelRequest, Cursor as LogCursor, HostAsk,
+    HostBot, HostEvents, HostHistory, HostPeer, HostPrivate, HostProject, HostSetup, HostThread,
+    HostUpdate, ManageRequest,
 };
 use lynx_server::protocol::{
     self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
@@ -1166,6 +1167,9 @@ for line in sys.stdin:
     # A private message to another bot, and its answer coming back.
     elif "Mensagem privada de outro bot" in content:
         say("private answer got")
+    elif "tellada" in content:
+        cli("bot_list_bots", {})
+        cli("bot_message", {"to": "Ada", "message": "PRIVATEHI"})
     elif "tellleo" in content:
         cli("bot_list_bots", {})
         cli("bot_message", {"to": "leo", "message": "PRIVATEHI"})
@@ -1811,6 +1815,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
                 name: "project".into(),
                 path: project.clone(),
             }],
+            peers: Vec::new(),
         },
     }));
     let said = std::cell::RefCell::new(String::new());
@@ -1879,6 +1884,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
                 name: "project".into(),
                 path: project.clone(),
             }],
+            peers: Vec::new(),
         },
     }));
     // Of the events up to the one wanted, the session of the worker that said it.
@@ -2096,6 +2102,154 @@ fn bots_of_a_host_write_to_each_other_in_private() {
 }
 
 #[test]
+fn a_host_bot_asks_the_desktop_for_other_machines_and_serves_its_channels() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let connect = || {
+        let mut server = Server::start_configured(journal, Some(home), |command| {
+            command
+                .env("SHELL", "/bin/sh")
+                .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+        });
+        server.hello();
+        server
+    };
+    let mut server = connect();
+    let _: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Help.".into(),
+            team: None,
+        },
+    }));
+    let ask = |server: &mut Server, request: BridgeRequest| -> Value {
+        server.rpc(bot(BotRequest::Bridge { request }))
+    };
+    let taken = |server: &mut Server| -> Vec<BridgeItem> {
+        serde_json::from_value(ask(server, BridgeRequest::Take)).unwrap()
+    };
+    let history = |server: &mut Server, session: &str| -> HostHistory {
+        server.rpc(bot(BotRequest::History {
+            session: session.into(),
+            before: None,
+        }))
+    };
+    let mut cursor = history(&mut server, "bot:bia:main").cursor;
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: "bot:bia:main".into(),
+        text: "tellada".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup {
+            peers: vec![HostPeer {
+                id: "ada@desktop".into(),
+                name: "Ada".into(),
+            }],
+            ..Default::default()
+        },
+    }));
+    let ended = |update: &HostUpdate| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    };
+    let seen = events_until(&mut server, &mut cursor, ended);
+    let said = text_of(&seen);
+    assert!(said.contains("Ada (id: ada@desktop)"), "{said}");
+    assert!(said.contains("bot_message 0"), "{said}");
+    assert!(
+        seen.iter()
+            .any(|update| matches!(update, HostUpdate::Bridge))
+    );
+
+    // It waits on disk: a new daemon still has it.
+    let _: bool = server.rpc(bot(BotRequest::Retire));
+    let mut server = connect();
+    let items = taken(&mut server);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].session, "bot:bia:main");
+    assert_eq!(items[0].kind, "message");
+    assert_eq!(items[0].payload["to"], "ada@desktop");
+
+    // Done takes it and hands the note to who asked, once.
+    let answered = |server: &mut Server, request: BridgeRequest| {
+        let mut cursor = history(server, "bot:bia:main").cursor;
+        ask(server, request);
+        let seen = events_until(server, &mut cursor, ended);
+        assert!(text_of(&seen).contains("private answer got"));
+    };
+    let note = "Mensagem privada de outro bot: oi".to_owned();
+    let done = BridgeRequest::Done {
+        id: items[0].id.clone(),
+        note: Some(note.clone()),
+    };
+    answered(&mut server, done.clone());
+    assert!(taken(&mut server).is_empty());
+    ask(&mut server, done);
+    let deliver = BridgeRequest::Deliver {
+        id: "d1".into(),
+        session: "bot:bia:main".into(),
+        note,
+    };
+    answered(&mut server, deliver.clone());
+    let before = history(&mut server, "bot:bia:main").page.items;
+    ask(&mut server, deliver);
+    assert_eq!(history(&mut server, "bot:bia:main").page.items, before);
+
+    // A member of a channel the desktop keeps speaks in a session of its own.
+    let mut cursor = history(&mut server, "bot:bia:main").cursor;
+    ask(
+        &mut server,
+        BridgeRequest::Turn {
+            bot: "bia".into(),
+            channel: "team".into(),
+            whole: "Membros do canal: como Bia.".into(),
+            fresh: "Membros do canal: como Bia.".into(),
+            plan: false,
+        },
+    );
+    let seen = events_until(&mut server, &mut cursor, ended);
+    assert_eq!(text_of(&seen), "Bia here");
+    let threads: Vec<HostThread> = server.rpc(bot(BotRequest::Threads { id: "bia".into() }));
+    assert!(threads.iter().all(|thread| !thread.id.starts_with("ch-")));
+    ask(
+        &mut server,
+        BridgeRequest::Leave {
+            bot: "bia".into(),
+            channel: "team".into(),
+        },
+    );
+    assert!(!history(&mut server, "bot:bia:main").page.items.is_empty());
+    let gone = server.answered(
+        uuid::Uuid::new_v4(),
+        bot(BotRequest::Bridge {
+            request: BridgeRequest::Turn {
+                bot: "bia".into(),
+                channel: "../x".into(),
+                whole: String::new(),
+                fresh: String::new(),
+                plan: false,
+            },
+        }),
+    );
+    assert!(gone.is_err(), "{gone:?}");
+}
+
+#[test]
 fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
     use std::os::unix::fs::PermissionsExt;
     let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -2161,6 +2315,7 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
                     name: "project".into(),
                     path: project.clone(),
                 }],
+                peers: Vec::new(),
             },
         }));
         let seen = events_until(server, cursor, |update| {
@@ -3118,6 +3273,7 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
                 name: "project".into(),
                 path: project,
             }],
+            peers: Vec::new(),
         },
     }));
     let ended = |update: &HostUpdate| {

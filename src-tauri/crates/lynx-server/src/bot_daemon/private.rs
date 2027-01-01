@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, PoisonError};
 
+use lynx_core::bots::bot_folder::BotSummary;
 use lynx_core::bots::bot_private::{LIST_BOTS, PrivateHost};
 use lynx_core::bots::channel::{self, pair_members};
 use lynx_core::bots::channel_turns::conversation_of;
@@ -16,10 +17,15 @@ use serde_json::Value;
 use super::{Daemon, MAIN_THREAD};
 use crate::bot_rpc::HostPrivate;
 
-struct Pairs(Arc<Daemon>);
+pub(super) struct Pairs(pub(super) Arc<Daemon>);
 
 impl Pairs {
-    fn keep_mark(&self, owner: &SessionKey, peer: &str, sent: bool) -> Result<(), String> {
+    pub(super) fn keep_mark(
+        &self,
+        owner: &SessionKey,
+        peer: &str,
+        sent: bool,
+    ) -> Result<(), String> {
         let daemon = &self.0;
         let bot = owner.bot().to_owned();
         let (conversation, dir) = match owner {
@@ -98,6 +104,34 @@ impl PrivateHost for Pairs {
         self.0.folder(bot).map_err(|error| error.message)?;
         Ok(SessionKey::thread(bot, MAIN_THREAD))
     }
+
+    fn peers(&self) -> Vec<BotSummary> {
+        self.0
+            .peers()
+            .into_iter()
+            .map(|peer| BotSummary {
+                id: peer.id,
+                name: peer.name,
+                color: String::new(),
+                face: None,
+                provider: String::new(),
+                model: None,
+                team: None,
+                builtin: false,
+            })
+            .collect()
+    }
+
+    /// The desktop keeps the conversation with a bot of another machine.
+    fn forward(&self, from: &SessionKey, peer: &str, text: &str) -> Option<Result<(), String>> {
+        peer.contains('@').then(|| {
+            self.0.bridge_queue(
+                &from.to_string(),
+                "message",
+                serde_json::json!({ "to": peer, "text": text }),
+            )
+        })
+    }
 }
 
 impl Daemon {
@@ -108,8 +142,9 @@ impl Daemon {
         tool: &str,
         arguments: &Value,
     ) -> Result<String, String> {
+        let pairs = Pairs(self.clone());
         if tool == LIST_BOTS {
-            return self.private.bots(from);
+            return self.private.bots(&pairs, from);
         }
         let field = |name: &str| {
             arguments
@@ -117,7 +152,6 @@ impl Daemon {
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("Informe o campo {name}."))
         };
-        let pairs = Pairs(self.clone());
         self.private
             .send(&pairs, from, field("to")?, field("message")?)
     }

@@ -10,6 +10,7 @@ use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
+use lynx_core::bots::channel::DESK;
 use lynx_core::bots::{
     bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_skills, mcp_client,
 };
@@ -325,7 +326,9 @@ impl Daemon {
             return Err("Este projeto não foi liberado para o bot.".to_owned());
         }
         let answering = match session.parse::<SessionKey>() {
-            Ok(SessionKey::Channel { id, .. }) => self.speaking(&id, session),
+            Ok(SessionKey::Channel { id, .. }) if !id.starts_with(DESK) => {
+                self.speaking(&id, session)
+            }
             _ => self.log.answering(session),
         };
         if !answering {

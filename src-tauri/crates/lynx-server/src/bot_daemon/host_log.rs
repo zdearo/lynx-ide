@@ -155,6 +155,12 @@ impl HostLog {
         }
     }
 
+    /// Says something waits for the desktop in the bridge.
+    pub(super) fn bridge(&self, session: &str) {
+        let mut state = self.state();
+        self.push(&mut state, session, HostUpdate::Bridge);
+    }
+
     pub(super) fn answered(&self, session: &str, asked: u32) {
         if let Some(live) = self.state().live.get_mut(session) {
             live.asked.retain(|event| {

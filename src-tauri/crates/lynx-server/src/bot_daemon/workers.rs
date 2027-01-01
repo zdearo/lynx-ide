@@ -372,6 +372,7 @@ impl Daemon {
         let setup = HostSetup {
             orchestration: enabled,
             projects: self.projects(),
+            peers: self.peers(),
         };
         keep_setup(self, setup)
     }

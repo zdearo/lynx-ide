@@ -14,7 +14,7 @@ use lynx_core::bots::bot_connections::{ConnectionAction, ConnectionUpdate};
 use lynx_core::bots::bot_memory::MemoryView;
 use lynx_core::bots::bot_move::MoveRequest;
 use lynx_core::bots::bot_triggers::{BotTriggerView, HeldTrigger, TriggerRequest};
-use lynx_core::chat::worker_runs;
+use lynx_core::chat::{ChatEvent, worker_runs};
 use lynx_core::private_file;
 use lynx_server::bot_rpc::{
     BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostPrivate,
@@ -29,6 +29,9 @@ use uuid::Uuid;
 use super::bot_folder::{BotDetail, BotSummary, NewBot};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bots_events::{BotPrivateChanged, RemoteChatReset};
+use super::channel_turns;
+use super::conversation_key::SessionKey;
+use super::host_bridge;
 use super::host_channels;
 use super::host_workers;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
@@ -65,6 +68,13 @@ pub fn route(session: &str) -> Option<(String, String)> {
 }
 
 pub(super) fn shown(host: &str, session: &str) -> String {
+    // A channel this computer keeps, with a member on that host.
+    if let Some(id) = session.strip_prefix("channel:desk.") {
+        return format!("channel:{id}");
+    }
+    if let Some((_, id)) = session.split_once(":ch-desk.") {
+        return format!("channel:{id}");
+    }
     if session.starts_with(worker_runs::PREFIX) || session.starts_with("channel:") {
         return format!("{session}@{host}");
     }
@@ -434,6 +444,14 @@ pub fn sync(app: &AppHandle) -> Result<Vec<String>, AppError> {
             Err(error) => log::info!("could not read a host's channels: {error}"),
         }
     }
+    let with_bots: Vec<String> = {
+        let known = lock(&store.known);
+        let mut hosts: Vec<String> = known.iter().map(|known| known.host.clone()).collect();
+        hosts.sort();
+        hosts.dedup();
+        hosts
+    };
+    host_bridge::sync(app, &with_bots);
     private_changed(app);
     Ok(waiting)
 }
@@ -510,7 +528,7 @@ pub fn private_changed(app: &AppHandle) {
     }
 }
 
-fn connected_with_bots(app: &AppHandle) -> Vec<String> {
+pub fn connected_with_bots(app: &AppHandle) -> Vec<String> {
     let store = app.state::<Arc<HostBots>>();
     let with_bots: Vec<String> = lock(&store.known)
         .iter()
@@ -625,10 +643,26 @@ pub fn act(
     session: &str,
     request: BotRequest,
 ) -> Result<(), AppError> {
-    let followed = lock(&app.state::<Arc<HostBots>>().follows)
-        .get(host)
-        .is_some_and(|follow| follow.after.contains_key(session));
-    if !followed {
+    act_following(app, host, &[session.to_owned()], request)
+}
+
+/// `act` for a request whose answer shows in more than one of the host's conversations.
+pub fn act_following(
+    app: &AppHandle,
+    host: &str,
+    sessions: &[String],
+    request: BotRequest,
+) -> Result<(), AppError> {
+    let missing: Vec<&String> = {
+        let store = app.state::<Arc<HostBots>>();
+        let follows = lock(&store.follows);
+        let followed = follows.get(host);
+        sessions
+            .iter()
+            .filter(|session| !followed.is_some_and(|follow| follow.after.contains_key(*session)))
+            .collect()
+    };
+    if !missing.is_empty() {
         let now: HostEvents = call(
             app,
             host,
@@ -638,7 +672,9 @@ pub fn act(
                 wait_ms: 0,
             },
         )?;
-        follow(app, host, session, now.cursor);
+        for session in missing {
+            follow(app, host, session, now.cursor);
+        }
     }
     let _: Value = call(app, host, request)?;
     Ok(())
@@ -669,11 +705,29 @@ fn emit_queue(
 /// The screen reads these conversations again: what happened to them can no longer be replayed.
 fn forget(app: &AppHandle, host: &str, sessions: impl IntoIterator<Item = String>) {
     for session in sessions {
+        if let Some((key, channel)) = desk_member(host, &session) {
+            let lost = ChatEvent::Failed {
+                message: "The connection to this bot's machine was lost.".to_owned(),
+            };
+            log::info!("lost a member of the channel {channel}");
+            channel_turns::relay(app, &key, lost);
+            continue;
+        }
         let session = shown(host, &session);
         if let Err(error) = (RemoteChatReset { session }).emit(app) {
             log::error!("could not ask for a conversation to be read again: {error}");
         }
     }
+}
+
+/// The member of a channel of this computer a host's session is, and that channel's id.
+fn desk_member(host: &str, session: &str) -> Option<(SessionKey, String)> {
+    let (bot, id) = session.strip_prefix("bot:")?.split_once(":ch-desk.")?;
+    let key = SessionKey::Channel {
+        bot: format!("{bot}@{host}"),
+        id: id.to_owned(),
+    };
+    Some((key, id.to_owned()))
 }
 
 fn follow(app: &AppHandle, host: &str, session: &str, cursor: Cursor) {
@@ -754,7 +808,14 @@ fn poll(app: &AppHandle, host: &str) {
         }
         let work_changed = host_workers::changes_work(&events.items);
         let mut marked = false;
+        let mut bridged = false;
+        // Heard after the lock is let go: a channel may send its next turn to this host.
+        let mut members = Vec::new();
         for item in events.items {
+            if matches!(item.update, HostUpdate::Bridge) {
+                bridged = true;
+                continue;
+            }
             // A worker opened on its own is followed itself, besides its conversation.
             let seen = follow.after.get(&item.session).or_else(|| {
                 let parent = item.parent.as_ref()?;
@@ -763,10 +824,20 @@ fn poll(app: &AppHandle, host: &str) {
             if seen.is_none_or(|seen| item.seq <= *seen) {
                 continue;
             }
+            if let Some((key, _)) = desk_member(host, &item.session) {
+                // Who speaks and what went in private are for this computer to say.
+                if let HostUpdate::Event { event } = item.update
+                    && !matches!(event, ChatEvent::Speaker { .. } | ChatEvent::Private { .. })
+                {
+                    members.push((key, event));
+                }
+                continue;
+            }
             let session = shown(host, &item.session);
             match item.update {
+                HostUpdate::Bridge => {}
                 HostUpdate::Event { event } => {
-                    marked |= matches!(event, lynx_core::chat::ChatEvent::Private { .. });
+                    marked |= matches!(event, ChatEvent::Private { .. });
                     let event = host_channels::shown_event(host, event);
                     emit(app, ChatSessionEvent { session, event });
                 }
@@ -780,6 +851,13 @@ fn poll(app: &AppHandle, host: &str) {
             }
         }
         drop(follows);
+        for (key, event) in members {
+            channel_turns::relay(app, &key, event);
+        }
+        if bridged {
+            let (app, host) = (app.clone(), host.to_owned());
+            std::thread::spawn(move || host_bridge::drain(&app, &host));
+        }
         if marked {
             private_changed(app);
         }

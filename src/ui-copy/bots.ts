@@ -124,13 +124,6 @@ export const botsCopy = {
     },
     connections: {
       title: "Connections",
-      host: {
-        title: "Webhooks on this host",
-        hint: "They listen only on the host itself: point your own tunnel at the address. A run on a host only reports.",
-        repository: "owner/repository",
-        addGitHub: "Add GitHub events",
-        addGeneric: "Add webhook",
-      },
       create: "Add connection",
       empty: "No connections yet",
       emptyHint: "Bring GitHub and webhook events into Work.",

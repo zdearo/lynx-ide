@@ -1178,13 +1178,18 @@ pub async fn bots_private_stopped(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_delete_impact(
+    app: AppHandle,
     team: State<'_, Arc<TeamService>>,
     orchestration: State<'_, Arc<Orchestration>>,
     id: String,
 ) -> Result<DeleteImpact, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Impact).await {
+        return done;
+    }
     let team = Arc::clone(team.inner());
     let orchestration = Arc::clone(orchestration.inner());
-    run_blocking(move || delete_impact(&team, &orchestration, &id)).await
+    run_blocking(move || delete_impact(&team, &orchestration, &id).map_err(AppError::TaskFailed))
+        .await
 }
 
 /// The folder goes first, so a bot that is answering is refused before the team is touched. Once the folder is
@@ -1660,6 +1665,24 @@ pub async fn bots_host_decide(
         run_blocking(move || host_bots::refresh(&app, &host).map(drop)).await?;
     }
     Ok(())
+}
+
+/// Registers a host bot's worker folder as a checkout of this window, so its changes open here.
+#[tauri::command]
+#[specta::specta]
+pub async fn bots_host_worktree(
+    remote: State<'_, Arc<RemoteState>>,
+    id: String,
+    path: String,
+) -> Result<String, IpcError> {
+    let (_, host) = host_bots::split(&id).ok_or_else(|| AppError::TaskFailed(id.clone()))?;
+    let (remote, host) = (Arc::clone(remote.inner()), host.to_owned());
+    run_blocking(move || {
+        remote
+            .register_worktree(&host, path)
+            .map_err(AppError::TaskFailed)
+    })
+    .await
 }
 
 /// Takes back project access, including worker coordination. Returns the remaining projects.

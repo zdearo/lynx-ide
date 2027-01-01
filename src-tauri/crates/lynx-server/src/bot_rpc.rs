@@ -167,6 +167,7 @@ impl BotRequest {
                         | ManageRequest::McpProbe { .. }
                         | ManageRequest::Identity { create: false }
                         | ManageRequest::Grants
+                        | ManageRequest::Impact
                         | ManageRequest::Prepare { .. }
                         | ManageRequest::DefaultProject
                         | ManageRequest::Asks
@@ -287,6 +288,8 @@ pub enum ManageRequest {
         create: bool,
     },
     Grants,
+    /// What deleting the bot takes with it.
+    Impact,
     DefaultProject,
     /// What the card of a change proposed from the desktop shows; nothing is written.
     Prepare {

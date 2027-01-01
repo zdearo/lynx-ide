@@ -149,6 +149,8 @@ export const commands = {
 	/**  What a host's bot asked the person for and they have not decided. */
 	botsHostAsks: (id: string) => typedError<HostAsk[], IpcError>(__TAURI_INVOKE("bots_host_asks", { id })),
 	botsHostDecide: (id: string, ask: string, approve: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("bots_host_decide", { id, ask, approve })),
+	/**  Registers a host bot's worker folder as a checkout of this window, so its changes open here. */
+	botsHostWorktree: (id: string, path: string) => typedError<string, IpcError>(__TAURI_INVOKE("bots_host_worktree", { id, path })),
 	/**  Applies the stored request the person approved and wakes the bot to continue. */
 	botsApproveAccess: (id: string, thread: string, messageId: string) => typedError<BotReply, IpcError>(__TAURI_INVOKE("bots_approve_access", { id, thread, messageId })),
 	/**  Refuses a bot's access request. The bot sees the refusal in the conversation. */

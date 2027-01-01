@@ -334,6 +334,20 @@ function BotWorkDetail({
         current.status === "unknown"
       )
         throw new Error(text.unavailable);
+      // A host's worker folder becomes a checkout of this window to show what changed in it.
+      if (changes && isHostBot(bot)) {
+        const key = await unwrap(
+          commands.botsHostWorktree(bot, current.executionWorktree),
+        );
+        const store = useWorkspaceStore.getState();
+        await store.load();
+        useHomeBotsStore.getState().leave();
+        useNavigationStore.getState().showProjects(wide);
+        if (!wide) useNavigationStore.getState().setDrawerOpen(false);
+        store.selectWorktree(key);
+        useWorkAreaStore.getState().show(key, "changes");
+        return;
+      }
       // Navigation is read-only and follows an exact, current assignment, not a terminal title.
       const targetPath = changes
         ? current.executionWorktree

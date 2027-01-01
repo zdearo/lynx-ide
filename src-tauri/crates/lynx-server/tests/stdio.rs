@@ -1,6 +1,7 @@
 #![cfg(target_os = "linux")]
 
 use lynx_core::bots::bot_configuration::ConfigurationChange;
+use lynx_core::bots::bot_delete_impact::DeleteImpact;
 use lynx_core::bots::bot_home::{
     BotHomeDocument, BotHomeFailure, BotHomeFailureKind, BotHomeFile, BotHomeIndex,
 };
@@ -3176,6 +3177,9 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
         "{}",
         history.page.items
     );
+
+    let impact: DeleteImpact = server.rpc(manage(ManageRequest::Impact));
+    assert!(!impact.members.is_empty(), "{impact:?}");
 
     let grants: Vec<Value> = server.rpc(manage(ManageRequest::Revoke {
         project: "p1".into(),

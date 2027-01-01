@@ -22,7 +22,6 @@ import { botAnswering, useBotChatStore } from "@/bots/bot-chat-store";
 import { BotDefaultProject } from "@/bots/BotDefaultProject";
 import { BotDeleteImpact } from "@/bots/BotDeleteImpact";
 import { BotMemorySection } from "@/bots/BotMemorySection";
-import { HostWebhooks } from "@/bots/HostWebhooks";
 import { BotMoveSection } from "@/bots/BotMoveSection";
 import { BotModelPicker } from "@/bots/BotModelPicker";
 import { ChannelDetails } from "@/bots/ChannelDetails";
@@ -538,7 +537,6 @@ function BotDetails({
           disabled={answering}
         />
       )}
-      {hostLabel !== null && <HostWebhooks botId={detail.id} />}
       {!builtin && (
         <div data-bot-trigger-entry>
           <BotConfigRow
@@ -581,7 +579,7 @@ function BotDetails({
             <AlertDialogDescription>
               {hostLabel === null ? text.deleteBody : text.hostDeleteBody}
             </AlertDialogDescription>
-            {hostLabel === null && <BotDeleteImpact botId={detail.id} />}
+            <BotDeleteImpact botId={detail.id} />
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{text.cancel}</AlertDialogCancel>

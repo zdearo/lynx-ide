@@ -314,6 +314,24 @@ impl RemoteState {
         self.remember(host, checkout, Some(ProjectPlacement::related_to(source)))
     }
 
+    /// The key of the checkout at `path` of a host, registering it under the project it belongs to.
+    pub(crate) fn register_worktree(&self, host: &str, path: String) -> Result<String, String> {
+        let host = self.hosts.get(host)?;
+        let checkout: RemoteCheckout = self
+            .endpoint(&host)?
+            .call(Request::Inspect { path })
+            .map_err(|error| error.to_string())?;
+        let source = self
+            .checkouts()?
+            .into_iter()
+            .find(|one| {
+                one.host_id == host.id && one.checkout.git_common_dir == checkout.git_common_dir
+            })
+            .ok_or("That project is no longer registered on this host.")?;
+        let saved = self.remember_related(&host, checkout, source)?;
+        Ok(format!("{}{}", workspace_view::WORKTREE_PREFIX, saved.id))
+    }
+
     fn workspace(&self, id: &str) -> Result<(RemoteHost, RemoteWorkspace), String> {
         let workspace = self
             .checkouts()?

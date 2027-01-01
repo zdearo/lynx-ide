@@ -9,6 +9,8 @@ pub mod bot_command_tools;
 pub mod bot_configuration;
 #[cfg(feature = "storage")]
 pub mod bot_connections;
+#[cfg(feature = "storage")]
+pub mod bot_delete_impact;
 pub mod bot_execution_policy;
 pub mod bot_folder;
 pub mod bot_home;

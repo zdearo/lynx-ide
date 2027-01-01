@@ -8,6 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use lynx_core::bots::bot_configuration::{self, ConfigurationChange};
 use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
+use lynx_core::bots::bot_delete_impact::delete_impact;
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
@@ -146,6 +147,14 @@ impl Daemon {
             ManageRequest::Apply { change } => {
                 let request = uuid::Uuid::new_v4().to_string();
                 serde_json::to_value(change.apply(&self.bots, id, &request).map_err(failure)?)
+            }
+            ManageRequest::Impact => {
+                let orchestration = self
+                    .log
+                    .orchestration
+                    .get()
+                    .ok_or_else(|| failure("The orchestration is not ready."))?;
+                serde_json::to_value(delete_impact(&self.team, orchestration, id).map_err(failure)?)
             }
             ManageRequest::Grants => {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)

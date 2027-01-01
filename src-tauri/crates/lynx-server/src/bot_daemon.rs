@@ -2,6 +2,7 @@
 //! connection, so a turn goes on with the desktop away. It runs the same chat loop as the desktop
 //! and keeps what happened in a numbered log the desktop reads from where it stopped.
 
+mod commands;
 mod host_log;
 mod manage;
 mod memory_capture;
@@ -266,6 +267,7 @@ pub(crate) struct Daemon {
     pub(crate) hub: HookHub,
     log: Arc<HostLog>,
     capture: Capture,
+    commands: Arc<lynx_core::bots::bot_processes::BotProcesses>,
     triggers: triggers::Triggers,
     pub(crate) projects: ProjectChats,
     /// The login shell's, where `claude` and `gh` are.
@@ -341,6 +343,7 @@ impl Daemon {
             )
         });
         let daemon = Arc::new(Self {
+            commands: commands::processes(bots.clone()),
             bots,
             rules,
             asking: Mutex::default(),
@@ -366,6 +369,7 @@ impl Daemon {
         });
         let _ = slot.set(Arc::downgrade(&daemon));
         workers::connect(&daemon, &tools, &cut);
+        commands::connect(&daemon);
         Ok(daemon)
     }
 
@@ -466,6 +470,7 @@ impl Daemon {
             let prefix = format!("bot:{id}:");
             if self.log.occupied(&prefix)
                 || workers::running(self, &prefix)?
+                || self.commands.any_running(Some(id))
                 || self.capture.busy()
                 || self.triggers.running.load(Ordering::Acquire)
             {
@@ -568,6 +573,7 @@ impl Daemon {
                     orchestration.remove_bot_members(&id).map_err(failure)?;
                 }
                 self.forget_asks(&prefix).map_err(failure)?;
+                self.commands.stop_all(&id);
                 bot_folder::delete(&self.bots, &id).map_err(failure)?;
                 Ok(Value::Null)
             }
@@ -780,6 +786,7 @@ impl Daemon {
             // A worker's turn does not show in the log while the bot itself is quiet.
             || workers::running(self, "bot:").unwrap_or(true)
             || self.capture.busy() || self.triggers.running.load(Ordering::Acquire)
+            || self.commands.any_running(None)
             || self.projects.busy()
     }
 

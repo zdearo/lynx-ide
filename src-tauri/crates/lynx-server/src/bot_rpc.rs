@@ -137,7 +137,9 @@ impl BotRequest {
                         | ManageRequest::McpReview { .. }
                         | ManageRequest::McpRules
                         | ManageRequest::Grants
-                        | ManageRequest::Asks,
+                        | ManageRequest::Asks
+                        | ManageRequest::Secrets
+                        | ManageRequest::Commands,
                     ..
                 }
                 | Self::HeldTriggers
@@ -202,6 +204,18 @@ pub enum ManageRequest {
     Grants,
     Revoke {
         project: String,
+    },
+    /// The names of the keys the person gave the bot; the values never come back.
+    Secrets,
+    /// Saves a key, or removes it without a value. The value crosses SSH only.
+    SecretSet {
+        name: String,
+        value: Option<String>,
+    },
+    /// The commands the bot left running.
+    Commands,
+    CommandStop {
+        session: String,
     },
     /// What the bot asked for and the person has not decided.
     Asks,

@@ -104,13 +104,15 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Projetos no host.** Antes de delegar ou anexar arquivos de um projeto, o bot pede acesso a ele; o cartão aparece na conversa e, aprovado, o bot retoma sozinho. O acesso é retirado nas configurações do bot, em **Projects**. Com acesso, ele também anexa ao chat um PNG que já existe no projeto (até 4 MiB).
 
+**Comandos em segundo plano.** O bot pode deixar um comando rodando no host, como um servidor de desenvolvimento, e pará-lo depois. O comando continua com o Lynx fechado e, quando termina, o bot recebe o fim da saída e responde na mesma conversa. Como no chat deste computador, não é preciso liberar padrões. Os comandos não recebem as chaves do bot.
+
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-Por enquanto um bot no host não tem: comandos em segundo plano (`bot_start_command`), chaves como variáveis de ambiente, canais, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+Por enquanto um bot no host não tem: canais, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 
-Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
+Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), chaves, acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
 
 ## Canais
 
@@ -137,4 +139,4 @@ Editar e reenviar uma mensagem, ramificar a partir dela e buscar dentro da conve
 - [Permissões](./permissions.md)
 - [Projetos](./projects.md)
 
-**Chaves.** Em **Keys**, nas configurações do bot, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só neste computador, o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.
+**Chaves.** Em **Keys**, nas configurações do bot, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só na máquina do bot (este computador ou o host, para onde vão por SSH), o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.

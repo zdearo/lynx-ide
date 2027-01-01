@@ -24,6 +24,7 @@ use super::bot_skills;
 use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
+use lynx_core::bots::bot_command_tools;
 
 #[path = "bot_builder_tools.rs"]
 mod builder;
@@ -33,9 +34,7 @@ pub const PREFIX: &str = "bot_";
 pub const LIST: &str = "bot_list_workspaces";
 pub const REQUEST: &str = "bot_request";
 pub const CONFIGURE: &str = "bot_configure";
-pub const START_COMMAND: &str = "bot_start_command";
-pub const COMMANDS_STATUS: &str = "bot_commands_status";
-pub const STOP_COMMAND: &str = "bot_stop_command";
+pub use lynx_core::bots::bot_command_tools::{COMMANDS_STATUS, START_COMMAND, STOP_COMMAND};
 pub use lynx_core::bots::bot_memory::{TOOL as MEMORY, TOPIC_TOOL as MEMORY_TOPIC};
 pub const UI_CATALOG: &str = "bot_ui_catalog";
 pub const READ_SELF: &str = "bot_read_self";
@@ -552,58 +551,6 @@ impl BotTools {
         self.chat.topic_read(bot, topic).map_err(failed)
     }
 
-    fn start_command(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
-        if super::bot_execution_policy::mode_for(&self.bots_dir, session.bot())?
-            != super::bot_execution_policy::ExecutionMode::Legacy
-        {
-            return Err("Worktree only does not run legacy background commands. Use lynx_task_command for isolated commands in a current task.".into());
-        }
-        let command = arguments
-            .get("command")
-            .and_then(Value::as_str)
-            .ok_or("Informe o comando com o campo command.")?;
-        let session = self.processes.start(session, command)?;
-        Ok(format!(
-            "Iniciei \"{}\". Id: {session}. Ele continua rodando depois da sua resposta. Use {COMMANDS_STATUS} para ver a saída e {STOP_COMMAND} para parar.",
-            command.trim()
-        ))
-    }
-
-    fn commands_status(&self, bot: &str) -> String {
-        let commands = self.processes.status(bot);
-        if commands.is_empty() {
-            return "Você não iniciou nenhum comando.".to_owned();
-        }
-        commands
-            .iter()
-            .map(|one| {
-                let state = if one.running { "rodando" } else { "terminou" };
-                format!(
-                    "- {} (id: {}, {state})\n{}",
-                    one.command,
-                    one.session,
-                    if one.output.is_empty() {
-                        "(sem saída)"
-                    } else {
-                        &one.output
-                    }
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    }
-
-    fn stop_command(&self, bot: &str, arguments: &Value) -> Result<String, String> {
-        let session = arguments
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("Informe o id do comando com o campo id.")?;
-        self.processes
-            .stop(bot, session)
-            .map_err(|error| error.to_string())?;
-        Ok("Parei o comando.".to_owned())
-    }
-
     fn attach_image(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
         let SessionKey::Thread { bot, thread } = session else {
             return Err("Imagens só podem ser anexadas no chat direto.".into());
@@ -738,9 +685,9 @@ impl ToolHandler for BotTools {
             ATTACH_IMAGE => self.attach_image(&session, &arguments),
             REQUEST => self.request(&session, &arguments),
             CONFIGURE => self.configure(&session, &arguments),
-            START_COMMAND => self.start_command(&session, &arguments),
-            COMMANDS_STATUS => Ok(self.commands_status(bot)),
-            STOP_COMMAND => self.stop_command(bot, &arguments),
+            START_COMMAND | COMMANDS_STATUS | STOP_COMMAND => {
+                bot_command_tools::call(&self.processes, &self.bots_dir, &session, tool, &arguments)
+            }
             MEMORY => self.memory(bot, &arguments),
             MEMORY_TOPIC => self.memory_topic(bot, &arguments),
             UI_CATALOG => match session {
@@ -995,29 +942,6 @@ fn own_definitions() -> Vec<Value> {
             },
         }),
         json!({
-            "name": START_COMMAND,
-            "description": "Inicia um comando que continua rodando depois da sua resposta, como um servidor de desenvolvimento. O comando precisa casar com um padrão que a pessoa liberou (peça com bot_request, kind \"commands\") e ser só o programa e os argumentos: sem ;, &&, |, $, crase, redirecionamento ou quebra de linha. Para comandos que terminam logo, use a ferramenta Bash.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "command": { "type": "string", "description": "O programa e os argumentos." } },
-                "required": ["command"],
-            },
-        }),
-        json!({
-            "name": COMMANDS_STATUS,
-            "description": "Lista os comandos que você iniciou com bot_start_command: se ainda rodam e o fim do que imprimiram.",
-            "inputSchema": { "type": "object", "properties": {} },
-        }),
-        json!({
-            "name": STOP_COMMAND,
-            "description": "Para um comando que você iniciou, pelo id que bot_start_command ou bot_commands_status deram.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "id": { "type": "string", "description": "O id do comando." } },
-                "required": ["id"],
-            },
-        }),
-        json!({
             "name": REQUEST,
             "description": "Pede à pessoa uma permissão. A pessoa aprova no chat; depois você retoma a tarefa sozinho. Use kind \"project\" com o nome ou id de um projeto (de bot_list_workspaces) para poder ler o contexto e coordenar workers nele com as ferramentas lynx_*. Use kind \"commands\" com padrões de comando, como \"minha-cli *\", para poder rodá-los: o padrão começa pelo programa, e o * cobre os argumentos. Peça só o que a tarefa precisa. Não existe padrão que libere qualquer comando, e shells como bash, sh e sudo são recusados.",
             "inputSchema": {
@@ -1031,6 +955,9 @@ fn own_definitions() -> Vec<Value> {
             },
         }),
     ]
+    .into_iter()
+    .chain(bot_command_tools::definitions())
+    .collect()
 }
 
 fn self_adjustment_definition() -> Value {

@@ -16,7 +16,7 @@ use specta::Type;
 
 use super::bot_folder::{self, BotError};
 use super::command_permissions;
-use super::conversation_key::SessionKey;
+use crate::chat::conversation_key::SessionKey;
 
 /// How many commands one bot may have running at once.
 const MAX_RUNNING: usize = 5;
@@ -136,6 +136,11 @@ impl BotProcesses {
         let _ = self.unrestricted.set(free);
     }
 
+    /// An autonomous turn: no pattern and no execution mode holds it back.
+    pub fn unrestricted(&self, owner: &SessionKey) -> bool {
+        self.unrestricted.get().is_some_and(|free| free(owner))
+    }
+
     /// Starts a command for a bot, in the bot's folder, on behalf of the turn `owner`. Returns the id
     /// to look at it or stop it by.
     pub fn start(&self, owner: &SessionKey, command: &str) -> Result<String, String> {
@@ -145,7 +150,7 @@ impl BotProcesses {
         let patterns =
             command_permissions::allowed(&self.bots_dir, bot).map_err(|error| error.to_string())?;
         let command = command.trim();
-        if self.unrestricted.get().is_some_and(|free| free(owner)) {
+        if self.unrestricted(owner) {
             // An autonomous bot runs what it wants; a second line would still be typed as another command.
             if command.is_empty() || command.chars().any(char::is_control) {
                 return Err("The command is empty or has control characters".to_owned());
@@ -221,6 +226,15 @@ impl BotProcesses {
         drop(started);
         self.notify(bot);
         Ok(())
+    }
+
+    /// Whether any bot, or `bot` alone, has a command still running.
+    pub fn any_running(&self, bot: Option<&str>) -> bool {
+        self.lock()
+            .iter()
+            .filter(|(owner, _)| bot.is_none_or(|bot| bot == owner.as_str()))
+            .flat_map(|(_, list)| list)
+            .any(|one| self.host.running(&one.session))
     }
 
     /// Stops everything a bot has running, for when the bot is deleted.

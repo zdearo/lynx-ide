@@ -104,13 +104,15 @@ Bots created from another computer show up once this one connects to the same ho
 
 **Projects on the host.** Before delegating into a project or attaching its files, the bot asks for access to it; the card shows in the conversation and, once approved, the bot goes on by itself. You take access back in the bot's settings, under **Projects**. With access, it can also attach to the chat a PNG that already exists in the project (up to 4 MiB).
 
+**Background commands.** The bot can leave a command running on the host, such as a development server, and stop it later. The command goes on with Lynx closed and, when it ends, the bot gets the end of its output and answers in the same conversation. As in a chat on this computer, no pattern needs to be allowed. Commands do not get the bot's keys.
+
 **Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
 
-For now a bot on a host has no background commands (`bot_start_command`), keys as environment variables, channels, Work, Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+For now a bot on a host has no channels, Work, Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
 
 ### Moving a bot
 
-In a Claude bot's settings, **Where it lives** moves it between this computer and a host, or between hosts. The bot has to be stopped, out of channels and with its triggers off. Its folder, memory and conversations travel; the source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: MCP servers and their secrets (set them up again), project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
+In a Claude bot's settings, **Where it lives** moves it between this computer and a host, or between hosts. The bot has to be stopped, out of channels and with its triggers off. Its folder, memory and conversations travel; the source is archived only after the destination confirms, and an interrupted move can be repeated or cancelled on the computer that started it. These do not travel: MCP servers and their secrets (set them up again), keys, project access, approved commands, and trigger and worker conversations. The next turn starts with a recap of what was said.
 
 ## Channels
 
@@ -137,4 +139,4 @@ Editing and resending a message, branching from it and searching inside the conv
 - [Permissions](./permissions.md)
 - [Projects](./projects.md)
 
-**Keys.** Under **Keys**, in the bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on this computer, the bot gets them as environment variables, and the screen only shows the names.
+**Keys.** Under **Keys**, in the bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on the bot's machine (this computer, or the host, where they go over SSH), the bot gets them as environment variables, and the screen only shows the names.

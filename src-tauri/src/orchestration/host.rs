@@ -48,6 +48,7 @@ use super::agent_wake::{AgentWakes, free_to_type, type_and_submit};
 use super::reports::ReportSource;
 use super::service::Orchestration;
 use super::service::{ChatWorker, FirstPrompt, WorkerHost, quote_for_shell};
+use crate::chat::chat_commands;
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatAgent;
 use crate::chat::worker_runs::{self, WorkerRuns, WorkerSpec};
@@ -477,6 +478,10 @@ impl WorkerHost for AppWorkers {
             let session = session.to_owned();
             std::thread::spawn(move || close_expired_session(&app, &session, true));
         }
+    }
+
+    fn member_left(&self, member: &str) {
+        chat_commands::close_member_on_host(&self.app, member);
     }
 
     fn forget_browser_session(&self, session: &str) {

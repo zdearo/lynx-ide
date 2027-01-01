@@ -164,6 +164,8 @@ pub trait WorkerHost: Send + Sync + 'static {
     /// Drops what the browser kept for a session that ended: selections, owned tabs and shares.
     /// Called before a member leaves the team when possible, and again when its terminal closes.
     fn forget_browser_session(&self, _session: &str) {}
+    /// A member was removed from its team: what its workers keep elsewhere goes.
+    fn member_left(&self, _member: &str) {}
     /// Whether the agent is on in Lynx's settings: its hooks and tools are in, so a worker can report back.
     fn agent_on(&self, _harness: HarnessId) -> bool {
         true
@@ -774,6 +776,7 @@ impl Orchestration {
         {
             self.host.stop(&session);
         }
+        self.host.member_left(&member.id);
         self.host.changed();
         Ok(())
     }

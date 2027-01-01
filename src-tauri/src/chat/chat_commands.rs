@@ -303,6 +303,23 @@ fn forward(app: &AppHandle, session: &str, action: ChatAction) -> Result<bool, A
     Ok(true)
 }
 
+/// A member left the team: the folders its workers' conversations have on a host go. What was
+/// said stays here, and a later message starts the folder again.
+pub fn close_member_on_host(app: &AppHandle, member: &str) {
+    let history = app.state::<Arc<ChatHistory>>();
+    let close = || -> Result<(), AppError> {
+        for worker in history.database().member_chats(member)? {
+            if runs_own_on_host(app, &worker)? {
+                forward(app, &worker, ChatAction::Close)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = close() {
+        log::info!("could not close a member's workers on their host: {error}");
+    }
+}
+
 /// Lists a conversation a host started on its own and follows it from its first record.
 pub fn follow_triggered(app: &AppHandle, session: &str, worktree: &str) -> Result<(), String> {
     let history = app.state::<Arc<ChatHistory>>();

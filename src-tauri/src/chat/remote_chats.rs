@@ -180,6 +180,14 @@ impl Follower {
             self.pending.retain(|command| command.id != id);
         }
         (self.deliver)(&self.session, record);
+        if closed {
+            // The log went with the host's folder: a conversation taken up again numbers from 1.
+            let reset = ChatRecord {
+                ended: true,
+                ..ChatRecord::default()
+            };
+            (self.deliver)(&self.session, reset);
+        }
         closed
     }
 }

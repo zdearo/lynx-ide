@@ -14,6 +14,7 @@ fn main() -> std::process::ExitCode {
         [version] if version == "--version" => println!("lynx-server {}", lynx_server::RELEASE),
         #[cfg(target_os = "linux")]
         [stdio, host @ ..] if stdio == "--stdio" && (host.len() <= 1 || lane_is_bulk(host)) => {
+            lynx_server::terminal_daemon::adopt_login_path();
             if let Err(error) = lynx_server::stdio::serve(
                 std::io::stdin().lock(),
                 host.first().map(String::as_str),

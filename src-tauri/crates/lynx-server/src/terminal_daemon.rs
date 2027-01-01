@@ -39,6 +39,27 @@ pub(crate) fn claude_token_env() -> Option<(String, String)> {
     (!token.is_empty()).then(|| ("CLAUDE_CODE_OAUTH_TOKEN".to_owned(), token.to_owned()))
 }
 
+/// The PATH the account's terminals have. SSH runs the server without an interactive shell, and installers
+/// like OpenCode's only add their folder to one.
+pub fn adopt_login_path() {
+    let shell = host_shell();
+    if !["/bash", "/zsh"].iter().any(|name| shell.ends_with(name)) {
+        return;
+    }
+    let mut command = std::process::Command::new(shell);
+    command.args(["-lic", "printf '\\n%s' \"$PATH\""]);
+    let timeout = std::time::Duration::from_secs(5);
+    let Ok(output) = lynx_core::process::bounded_command::run_bounded(&mut command, b"", timeout)
+    else {
+        return;
+    };
+    let said = String::from_utf8_lossy(&output.stdout);
+    if let Some(path) = said.lines().last().filter(|path| path.contains('/')) {
+        // SAFETY: called first thing in `main`, before any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 /// The account's own shell, as an SSH login would start it.
 pub(crate) fn host_shell() -> String {
     std::env::var("SHELL")

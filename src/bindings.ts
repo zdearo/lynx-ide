@@ -30,7 +30,7 @@ export const commands = {
 	chatArchive: (session: string, archived: boolean) => typedError<null, IpcError>(__TAURI_INVOKE("chat_archive", { session, archived })),
 	/**  Ends the conversation and forgets it. */
 	chatClose: (session: string) => typedError<null, IpcError>(__TAURI_INVOKE("chat_close", { session })),
-	remoteSshHosts: () => typedError<string[], string>(__TAURI_INVOKE("remote_ssh_hosts")),
+	remoteSshHosts: () => typedError<SshHost[], string>(__TAURI_INVOKE("remote_ssh_hosts")),
 	remoteSshAliasDraft: (target: string) => typedError<SshAliasDraft, string>(__TAURI_INVOKE("remote_ssh_alias_draft", { target })),
 	remoteSshAliasAdd: (target: string) => typedError<string, string>(__TAURI_INVOKE("remote_ssh_alias_add", { target })),
 	remoteMachineCheck: (alias: string) => typedError<MachineCheck, string>(__TAURI_INVOKE("remote_machine_check", { alias })),
@@ -90,15 +90,10 @@ export const commands = {
 	performanceUiObservations: (generation: number, observations: UiObservationInput[]) => __TAURI_INVOKE<void>("performance_ui_observations", { generation, observations }),
 	performanceExport: () => typedError<boolean, string>(__TAURI_INVOKE("performance_export")),
 	performanceDiscard: (generation: number) => typedError<PerformanceStatus, string>(__TAURI_INVOKE("performance_discard", { generation })),
-	botsChatgptStatus: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_status"),
-	/**  Opens the browser and returns at once. The outcome comes later as an event. */
-	botsChatgptSignIn: () => __TAURI_INVOKE<ChatGptStatus>("bots_chatgpt_sign_in"),
-	/**  Ends the session at OpenAI, a network call, so it runs off the main thread. */
-	botsChatgptSignOut: () => typedError<ChatGptStatus, IpcError>(__TAURI_INVOKE("bots_chatgpt_sign_out")),
 	/**  Every bot in the bots folder, by name. */
 	botsList: () => typedError<BotSummary[], IpcError>(__TAURI_INVOKE("bots_list")),
 	/**  Loads the current provider's own catalog without sending a chat message. */
-	botsModels: (provider: string) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider })),
+	botsModels: (provider: string, host: string | null) => typedError<BotModelCatalog, IpcError>(__TAURI_INVOKE("bots_models", { provider, host })),
 	/**  Reads the sidebar previews without opening or creating any threads. */
 	botsMessagePreviews: () => typedError<BotMessagePreview[], IpcError>(__TAURI_INVOKE("bots_message_previews")),
 	/**
@@ -776,7 +771,6 @@ export const events = {
 	browserStateChanged: makeEvent<BrowserStateChanged>("browser-state-changed"),
 	browserTabStateChanged: makeEvent<BrowserTabStateChanged>("browser-tab-state-changed"),
 	browserThumbnailChanged: makeEvent<BrowserThumbnailChanged>("browser-thumbnail-changed"),
-	chatGptAuthChanged: makeEvent<ChatGptAuthChanged>("chat-gpt-auth-changed"),
 	chatMessageAdded: makeEvent<ChatMessageAdded_Deserialize>("chat-message-added"),
 	chatQueueEvent: makeEvent<ChatQueueEvent>("chat-queue-event"),
 	chatSessionEvent: makeEvent<ChatSessionEvent>("chat-session-event"),
@@ -1205,9 +1199,8 @@ export type BotWorkStatus = "queued" | "waiting" | "working" | "needsYou" | "tur
 /**  Bots or channels were made or changed without the screen asking: it lists them again. */
 export type BotsChanged = Record<string, never>;
 
-/**  Bots Lynx runs itself. Each provider is switched on here; its login is kept outside this file. */
+/**  Bots Lynx runs itself. */
 export type BotsConfig = {
-	chatgpt: ChatGptBotsConfig,
 	decider: DeciderBotsConfig,
 	memory: MemoryBotsConfig,
 	lynx: LynxBotsConfig,
@@ -1545,27 +1538,6 @@ export type ChatEvent = ({ type: "message"; text: string }) & { bot?: never; cho
 } & ContextUsage | ({ type: "failed"; message: string }) & { bot?: never; choices?: never; id?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  The agent is gone; the session takes no more commands. */
 ({ type: "closed" }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never };
-
-/**  The ChatGPT sign-in changed: an attempt started, ended, or a sign-out finished. */
-export type ChatGptAuthChanged = {
-	status: ChatGptStatus,
-};
-
-/**  Whether bots may use the ChatGPT plan the user signed in with. Off until the user turns it on. */
-export type ChatGptBotsConfig = {
-	enabled: boolean,
-};
-
-export type ChatGptPhase = "signedOut" | "signingIn" | "signedIn" | "failed";
-
-/**  Where the ChatGPT sign-in stands, as the settings screen shows it. */
-export type ChatGptStatus = {
-	phase: ChatGptPhase,
-	/**  The account signed in, when there is one. */
-	email: string | null,
-	/**  Why the last attempt or sign-out did not finish cleanly, in words. */
-	detail: string | null,
-};
 
 export type ChatImage = {
 	id: string,
@@ -2452,7 +2424,7 @@ export type MergeState =
 /**  A draft, or checks are still running or failing. */
 "unstable" | "unknown";
 
-export type ModelCatalogState = "ready" | "disabled" | "signedOut" | "unavailable" | "unsupported";
+export type ModelCatalogState = "ready" | "signedOut" | "unavailable" | "unsupported";
 
 export type ModelOption = {
 	id: string,
@@ -2908,6 +2880,14 @@ export type SshAliasDraft = {
 	alias: string,
 	/**  Exactly what is appended to the config. */
 	block: string,
+};
+
+/**  A machine the config names, with what its own block says of it. */
+export type SshHost = {
+	alias: string,
+	hostname: string | null,
+	user: string | null,
+	port: number | null,
 };
 
 export type SshState = "ready" | "unknownHost" | "changedKey" | "noKey" | "unreachable";

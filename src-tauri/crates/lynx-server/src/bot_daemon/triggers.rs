@@ -9,12 +9,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::memory_capture;
 use lynx_core::bots::bot_connections::{self, BotConnections, ConnectionAction, ConnectionUpdate};
 use lynx_core::bots::bot_triggers::{self, BotTriggers, TriggerJob, TriggerStatus};
 use lynx_core::bots::trigger_refusal::Refused;
 use lynx_core::bots::{
     bot_folder, bot_move, bot_trigger_admission as admission, claude_launch, claude_models,
 };
+use lynx_core::changes::commit_message_draft::ask_agent_without_tools;
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::process::bounded_command::run_bounded;
@@ -141,7 +143,11 @@ impl Daemon {
                 .sent(&NewChatMessage {
                     chat: &conversation,
                     worktree: &worktree,
-                    agent: "claude",
+                    agent: match settings.provider.as_str() {
+                        "chatgpt" => "codex",
+                        "opencode" => "opencode",
+                        _ => "claude",
+                    },
                     model: settings.model.as_deref(),
                     effort: None,
                     mode: None,
@@ -158,7 +164,16 @@ impl Daemon {
         }
         let title: String = job.config.name.chars().take(54).collect();
         let _ = history.database().set_chat_title(&conversation, &title);
-        let reply = self.ask_report(folder.dir(), settings.model.as_deref(), &input);
+        let model = settings.model.as_deref();
+        let reply = match memory_capture::other_engine(&settings.provider) {
+            Some(agent) => {
+                let rules = std::fs::read_to_string(folder.dir().join("INSTRUCTIONS.md"))
+                    .unwrap_or_default();
+                let prompt = format!("{rules}\n\n{input}");
+                ask_agent_without_tools(folder.dir(), agent, model, &prompt).ok()
+            }
+            None => self.ask_report(folder.dir(), model, &input),
+        };
         // A pause or removal while it ran drops what it said.
         if !rules.valid_job(job) {
             let _ = history.delete(&conversation);

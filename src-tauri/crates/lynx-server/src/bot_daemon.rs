@@ -26,7 +26,7 @@ use lynx_core::bots::{bot_folder, bot_memory, bot_profile};
 use lynx_core::chat::chat_dispatch::ChatDispatch;
 use lynx_core::chat::chat_history::ChatHistory;
 use lynx_core::chat::chat_queue::Outgoing;
-use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice, ChatSessions, Opener};
+use lynx_core::chat::chat_sessions::{ChatChoice, ChatSessions, Opener};
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, ChatMode, PromptImage};
 use lynx_core::private_file;
@@ -548,8 +548,8 @@ impl Daemon {
                 serde_json::to_value(bots)
             }
             BotRequest::Create { bot } => {
-                if bot.provider != "claude" {
-                    return Err(failure("Only a Claude bot can live on an SSH host."));
+                if bot_profile::agent_of(&bot.provider).is_none() {
+                    return Err(failure(bot_profile::ProfileError::Provider));
                 }
                 serde_json::to_value(bot_folder::create(&self.bots, bot).map_err(failure)?)
             }
@@ -583,8 +583,8 @@ impl Daemon {
                         bot_folder::update_profile(&self.bots, &id, profile)
                     }
                     BotChange::Setup(setup) => {
-                        if setup.provider != "claude" {
-                            return Err(failure("Only a Claude bot can live on an SSH host."));
+                        if bot_profile::agent_of(&setup.provider).is_none() {
+                            return Err(failure(bot_profile::ProfileError::Provider));
                         }
                         bot_folder::update_setup(&self.bots, &id, setup)
                     }
@@ -690,8 +690,11 @@ impl Daemon {
                     return Err(failure("That image cannot be sent."));
                 }
                 let message = Outgoing {
-                    worktree: self.bots.join(bot).display().to_string(),
-                    agent: ChatAgent::Claude,
+                    worktree: self.bots.join(&bot).display().to_string(),
+                    agent: bot_profile::agent_of(
+                        &self.folder(&bot)?.settings().map_err(failure)?.provider,
+                    )
+                    .ok_or_else(|| failure(bot_profile::ProfileError::Provider))?,
                     choice: ChatChoice {
                         model: None,
                         effort: None,

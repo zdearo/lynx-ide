@@ -1,7 +1,7 @@
 //! The person's `~/.ssh/config`: its host names as suggestions, and the block written for a
 //! `user@address` they typed. Existing entries are never changed.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,22 +22,32 @@ pub struct SshAliasDraft {
     pub block: String,
 }
 
+/// A machine the config names, with what its own block says of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHost {
+    pub alias: String,
+    pub hostname: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+}
+
 pub(super) fn ssh_dir() -> Result<PathBuf, String> {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .ok_or("The home directory is unknown.")?;
     Ok(PathBuf::from(home).join(".ssh"))
 }
 
-pub(super) fn hosts() -> Vec<String> {
+pub(super) fn hosts() -> Vec<SshHost> {
     let Ok(dir) = ssh_dir() else {
         return Vec::new();
     };
-    let mut found = BTreeSet::new();
+    let mut found = BTreeMap::new();
     read_hosts(&dir, &dir.join("config"), 0, &mut found);
-    found.into_iter().collect()
+    found.into_values().collect()
 }
 
-fn read_hosts(dir: &Path, file: &Path, depth: u8, found: &mut BTreeSet<String>) {
+fn read_hosts(dir: &Path, file: &Path, depth: u8, found: &mut BTreeMap<String, SshHost>) {
     if fs::metadata(file).map_or(true, |meta| {
         !meta.is_file() || meta.len() > MAX_CONFIG_BYTES
     }) {
@@ -46,6 +56,8 @@ fn read_hosts(dir: &Path, file: &Path, depth: u8, found: &mut BTreeSet<String>) 
     let Ok(text) = fs::read_to_string(file) else {
         return;
     };
+    // The names of the `Host` block being read.
+    let mut block: Vec<String> = Vec::new();
     for line in text.lines() {
         let mut words = line
             .split(|c: char| c.is_whitespace() || c == '=')
@@ -56,16 +68,37 @@ fn read_hosts(dir: &Path, file: &Path, depth: u8, found: &mut BTreeSet<String>) 
         };
         if keyword.eq_ignore_ascii_case("host") {
             // Patterns and negations name no single machine.
-            found.extend(
-                words
-                    .take_while(|word| !word.starts_with('#'))
-                    .filter(|word| ssh::valid_alias(word))
-                    .map(str::to_owned),
-            );
+            block = words
+                .take_while(|word| !word.starts_with('#'))
+                .filter(|word| ssh::valid_alias(word))
+                .map(str::to_owned)
+                .collect();
+            for alias in &block {
+                found.entry(alias.clone()).or_insert_with(|| SshHost {
+                    alias: alias.clone(),
+                    ..SshHost::default()
+                });
+            }
+        } else if keyword.eq_ignore_ascii_case("match") {
+            block.clear();
         } else if keyword.eq_ignore_ascii_case("include") && depth < MAX_INCLUDE_DEPTH {
             for word in words {
                 for path in included(dir, word) {
                     read_hosts(dir, &path, depth + 1, found);
+                }
+            }
+        } else if let Some(value) = words.next() {
+            for alias in &block {
+                let Some(host) = found.get_mut(alias) else {
+                    continue;
+                };
+                // Like OpenSSH, the first value said wins.
+                if keyword.eq_ignore_ascii_case("hostname") {
+                    host.hostname.get_or_insert_with(|| value.to_owned());
+                } else if keyword.eq_ignore_ascii_case("user") {
+                    host.user.get_or_insert_with(|| value.to_owned());
+                } else if keyword.eq_ignore_ascii_case("port") {
+                    host.port = host.port.or_else(|| value.parse().ok());
                 }
             }
         }
@@ -142,7 +175,8 @@ pub(super) fn draft(target: &str, taken: &[String]) -> Result<SshAliasDraft, Str
 }
 
 pub(super) fn draft_for(target: &str) -> Result<SshAliasDraft, String> {
-    draft(target, &hosts())
+    let taken: Vec<String> = hosts().into_iter().map(|host| host.alias).collect();
+    draft(target, &taken)
 }
 
 /// Appends the block `draft_for` showed. The draft is rebuilt here, so the screen writes nothing
@@ -183,16 +217,27 @@ mod tests {
         fs::create_dir_all(dir.join("more")).unwrap();
         fs::write(
             dir.join("config"),
-            "Include more/*.conf\nHost box backup !old *.lan # mine\n  HostName 10.0.0.2\nhost=pi\nHost *\n",
+            "Include more/*.conf\nHost box backup !old *.lan # mine\n  HostName 10.0.0.2\n  User ada\n  Port 2222\nhost=pi\nHost *\n  User everyone\n",
         )
         .unwrap();
         fs::write(dir.join("more/work.conf"), "Host work\n").unwrap();
-        let mut found = BTreeSet::new();
+        let mut found = BTreeMap::new();
         read_hosts(&dir, &dir.join("config"), 0, &mut found);
         assert_eq!(
-            found.into_iter().collect::<Vec<_>>(),
+            found.keys().collect::<Vec<_>>(),
             ["backup", "box", "pi", "work"]
         );
+        assert_eq!(
+            found["box"],
+            SshHost {
+                alias: "box".into(),
+                hostname: Some("10.0.0.2".into()),
+                user: Some("ada".into()),
+                port: Some(2222),
+            }
+        );
+        // `Host *` names no machine, so it fills in none.
+        assert_eq!(found["pi"].user, None);
     }
 
     #[test]

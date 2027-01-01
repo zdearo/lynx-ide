@@ -20,14 +20,14 @@ With an SSH host, the code, Git and agents run on the other machine and Lynx act
 
 Open the **Remote** view in the primary bar and use **Add machine**. Everything happens on one screen:
 
-1. **Host:** an alias from your `~/.ssh/config` (with suggestions) or `user@address`. For the latter Lynx shows the block it will append to the config and only writes it when you click **Add and check**.
+1. **Host:** the screen lists the machines in your `~/.ssh/config`, with user, address and port (code hosting entries, with user `git`, show only when you search for them). Select one and use **Continue** to check it, or select several and use **Add N machines** to add them at once; the ones already added show as **Added**. In the same field you can filter or type `user@address`: Lynx shows the block it will append to the config and only writes it when you click **Add and check**.
 2. **Checks:** each line shows **Ready** or the button that solves it.
    - First connection: Lynx shows the host's fingerprint; check it and use **Trust this host**. If the key of a known host changed, Lynx does not connect.
    - No key: **Copy my key** opens a terminal where the password is typed once and not kept. If you have no key, Lynx creates `~/.ssh/id_ed25519` without a passphrase.
    - Git or `gh` missing: **Install** uses the host's package manager (APT, DNF, YUM, Pacman, Zypper or APK). With sudo, the password is typed into a temporary terminal and is not saved. On Arch, Lynx never performs a partial or full system upgrade.
    - Claude Code, Codex and OpenCode: **Install** runs each one's official installer and **Sign in** opens the login in a visible terminal.
-3. **Accounts (optional):** under **Use my accounts on this machine**, check what to copy from this computer. Nothing is checked for you. Claude Code uses a token from `claude setup-token` that you paste; Codex and OpenCode copy the login file; the GitHub CLI uses the local `gh` token. They go only over SSH, into `0600` files, never into a log, and are deleted when you remove the machine (the login the host already had is restored). Anyone with root on the host can use these accounts. SSH private keys are never copied.
-4. **Project:** browse to a repository on the host and use **Use this folder**, or **Clone**. With a local project open, its URL is filled in; local changes are never sent. **Finish without a project** only adds the machine.
+3. **Accounts (optional):** in the same step, open **Use my accounts on this machine** and switch on what to copy from this computer. Nothing is on by default. **Continue** is enabled once SSH and Git are ready. Claude Code uses a token from `claude setup-token` that you paste; Codex and OpenCode copy the login file; the GitHub CLI uses the local `gh` token. They go only over SSH, into `0600` files, never into a log, and are deleted when you remove the machine (the login the host already had is restored). Anyone with root on the host can use these accounts. SSH private keys are never copied.
+4. **Project:** in **Folder**, pick a repository of the host (marked with the branch icon; other folders open on click) and use **Add project**. In **Clone repository**, type the URL and use **Clone**; with a local project open, it is filled in. Local changes are never sent. **Skip project** only adds the machine.
 
 ## The machine screen
 

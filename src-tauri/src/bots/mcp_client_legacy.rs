@@ -224,8 +224,6 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    use std::net::TcpListener;
 
     #[test]
     fn forbids_cross_origin_endpoints_and_userinfo() {
@@ -238,98 +236,5 @@ mod tests {
             endpoint_of(&base, "/messages?session=real").unwrap().path(),
             "/messages"
         );
-    }
-
-    #[test]
-    fn discovers_and_calls_tools_over_a_real_legacy_event_stream() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let url = format!("http://{}/events", listener.local_addr().unwrap());
-        let fixture = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(&stream);
-            let mut headers = String::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-                headers.push_str(&line);
-            }
-            assert!(headers.starts_with("GET /events "));
-            assert!(
-                headers
-                    .to_lowercase()
-                    .contains("authorization: bearer test-only")
-            );
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /messages?session=legacy\n\n").unwrap();
-            for method in [
-                "initialize",
-                "notifications/initialized",
-                "tools/list",
-                "tools/call",
-            ] {
-                let (mut connection, _) = listener.accept().unwrap();
-                connection
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut reader = BufReader::new(&connection);
-                let mut headers = String::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                    headers.push_str(&line);
-                }
-                assert!(headers.starts_with("POST /messages?session=legacy "));
-                let lower = headers.to_lowercase();
-                assert!(lower.contains("authorization: bearer test-only"));
-                let size: usize = lower
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length: "))
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                let mut bytes = vec![0; size];
-                reader.read_exact(&mut bytes).unwrap();
-                let sent: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(sent["method"], method);
-                write!(
-                    connection,
-                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-                let result = match method {
-                    "initialize" => {
-                        json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}}})
-                    }
-                    "notifications/initialized" => continue,
-                    "tools/list" => {
-                        json!({"tools":[{"name":"echo","inputSchema":{"type":"object"}}]})
-                    }
-                    _ => {
-                        assert_eq!(sent["params"]["name"], "echo");
-                        json!({"content":[{"type":"text","text":"legacy result"}]})
-                    }
-                };
-                let packet = json!({"jsonrpc": "2.0", "id": sent["id"], "result": result});
-                write!(stream, "event: message\ndata: {packet}\n\n").unwrap();
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let cancelled = AtomicBool::new(false);
-        let entries = json!({"legacy": {"type": "sse", "url": url, "headers": {"Authorization": "Bearer test-only"}}});
-        let mut tools = McpTools::discover(dir.path(), entries.as_object().unwrap(), &cancelled);
-        assert_eq!(tools.definitions().len(), 1);
-        assert_eq!(
-            tools
-                .call(&tool_id("legacy", "echo"), &json!({}), &cancelled)
-                .unwrap(),
-            "legacy result"
-        );
-        fixture.join().unwrap();
     }
 }

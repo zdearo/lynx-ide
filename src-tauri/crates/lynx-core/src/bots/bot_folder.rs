@@ -22,7 +22,7 @@ pub const COLORS: [&str; 8] = [
     "rose", "sky", "indigo", "violet", "amber", "green", "teal", "graphite",
 ];
 /// The providers a bot can name. Grok is reserved until an engine is connected.
-pub const PROVIDERS: [&str; 3] = ["claude", "chatgpt", "grok"];
+pub const PROVIDERS: [&str; 4] = ["claude", "chatgpt", "opencode", "grok"];
 pub static INSTRUCTIONS_WRITING: Mutex<()> = Mutex::new(());
 pub const INSTRUCTIONS_FILE: &str = "INSTRUCTIONS.md";
 pub const SETTINGS_FILE: &str = "bot.json";

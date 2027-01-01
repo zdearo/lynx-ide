@@ -7,7 +7,7 @@ use tauri::{State, ipc::Channel};
 use super::accounts::{self, Account, AccountCopy};
 use super::host_sessions::{self, HostFolders, HostSession};
 use super::machine_check::{self, MachineCheck, MachineTask};
-use super::ssh_config::{self, SshAliasDraft};
+use super::ssh_config::{self, SshAliasDraft, SshHost};
 use super::terminal::RemoteTerminalEvent;
 use super::{RemoteState, work};
 use crate::git::git_command::git;
@@ -15,7 +15,7 @@ use crate::workspace::workspace_service::WorkspaceService;
 
 #[tauri::command]
 #[specta::specta]
-pub async fn remote_ssh_hosts() -> Result<Vec<String>, String> {
+pub async fn remote_ssh_hosts() -> Result<Vec<SshHost>, String> {
     work(|| Ok(ssh_config::hosts())).await
 }
 

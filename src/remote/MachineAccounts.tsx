@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { commands, type Account } from "@/bindings";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { errorMessage } from "@/lib/error-message";
 import { unwrapRemote } from "@/remote/remote-result";
 import { machineCopy as copy } from "@/ui-copy/machines";
@@ -70,7 +71,7 @@ export function MachineAccounts({
 
   return (
     <fieldset className="grid gap-2" disabled={busy}>
-      <legend className="text-ui font-medium">{copy.accounts}</legend>
+      <legend className="sr-only">{copy.accounts}</legend>
       <p className="text-meta text-muted-foreground">{copy.accountsHint}</p>
       {found?.length === 0 && (
         <p className="text-meta text-muted-foreground">{copy.accountsNone}</p>
@@ -78,20 +79,19 @@ export function MachineAccounts({
       {found?.map((account) => (
         <label
           key={account}
-          className="flex min-h-7 items-center gap-2 text-ui"
+          className="flex min-h-7 items-center justify-between gap-2 text-ui"
         >
-          <input
-            type="checkbox"
+          {copy.account[account]}
+          <Switch
             checked={picked.includes(account)}
-            onChange={(event) =>
+            onCheckedChange={(checked) =>
               setPicked((own) =>
-                event.target.checked
+                checked
                   ? [...own, account]
                   : own.filter((entry) => entry !== account),
               )
             }
           />
-          {copy.account[account]}
         </label>
       ))}
       {picked.includes("claude") && (

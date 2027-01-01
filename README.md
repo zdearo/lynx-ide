@@ -13,7 +13,7 @@ Versão atual: ver o [CHANGELOG](CHANGELOG.md).
 - **Pull requests** via `gh`: criar, ver checks e logs, discussão, merge e limpeza do worktree depois do merge.
 - **Browser embutido** (Chromium/CEF) que os agentes podem controlar por ferramentas `browser_*`.
 - **Orquestração**: um agente ou bot coordena workers em outros worktrees.
-- **Bots**: assistentes com memória, threads e canais, usando Claude Code ou a conta ChatGPT conectada ao Lynx. O seletor lê os modelos disponíveis no provedor, e a coordenação de workers continua sujeita às permissões do bot.
+- **Bots**: assistentes com memória, threads e canais, usando Claude Code, Codex ou OpenCode, com o login de cada um. O seletor lê os modelos disponíveis no provedor, e a coordenação de workers continua sujeita às permissões do bot.
 - **Limites dos planos** de Claude e Codex no rodapé.
 - **Atualização automática**.
 
@@ -125,7 +125,7 @@ Use o executável do Lynx, inclusive fora de um terminal do app e sem deixar a j
 lynx-ide bot create --name "Revisor de PR" --instructions revisor.md --provider claude
 ```
 
-Se o executável não estiver no PATH, passe o caminho para ele ou para o AppImage. Use `--instructions -` para enviar o Markdown pelo stdin. O provedor é opcional (`claude` por padrão; também aceita `chatgpt`). Com `--model ID`, o ID fica salvo sem consultar o provedor; sem a opção, vale a seleção padrão do Lynx para aquele provedor.
+Se o executável não estiver no PATH, passe o caminho para ele ou para o AppImage. Use `--instructions -` para enviar o Markdown pelo stdin. O provedor é opcional (`claude` por padrão; também aceita `chatgpt` e `opencode`). Com `--model ID`, o ID fica salvo sem consultar o provedor; sem a opção, vale a seleção padrão do Lynx para aquele provedor.
 
 A CLI devolve o bot criado em JSON, com o ID. O bot fica disponível na lista Bots ao abri-la, no mesmo perfil do Lynx (ou no perfil indicado por `LYNX_HOME`). Ele não recebe acesso a projetos nem começa a rodar.
 

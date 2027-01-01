@@ -11,11 +11,11 @@ icon: folder-git-2
 
 Em **Bot → Configuration → Default project**, escolha um projeto ou **No default project**.
 
-O padrão é só contexto para pedidos sem projeto explícito. Ele não muda a pasta do bot nem cria worktrees, e não dá acesso: um bot com Claude já vê todos os projetos, e para ChatGPT o acesso está em [Permissões](./permissions.md#acesso-a-projetos). Se o projeto padrão deixar de estar registrado, o bot avisa e pede que você escolha outro.
+O padrão é só contexto para pedidos sem projeto explícito. Ele não muda a pasta do bot nem cria worktrees, e não dá acesso: um bot já vê todos os projetos registrados. Se o projeto padrão deixar de estar registrado, o bot avisa e pede que você escolha outro.
 
 ## Trabalhar em mais de um projeto
 
-No mesmo chat você pode pedir trabalho em projetos diferentes. Um bot com Claude vê todos os registrados; um com ChatGPT, só os liberados.
+No mesmo chat você pode pedir trabalho em projetos diferentes: o bot vê todos os registrados.
 
 1. `bot_list_workspaces` lista os projetos registrados, o padrão e os que o bot pode acessar.
 2. `bot_list_workspaces` com `projectId` devolve as worktrees e os hosts exatos (`worktree`, `hostId`) do projeto autorizado. Um projeto sem acesso liberado é recusado.

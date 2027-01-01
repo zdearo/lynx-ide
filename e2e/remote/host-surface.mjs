@@ -575,11 +575,12 @@ try {
       .getByRole("button", { name: "Add machine", exact: true })
       .click();
     await dialog.getByLabel("Host", { exact: true }).fill(alias);
-    await actionIn("Check").click();
+    await dialog.getByLabel("Host", { exact: true }).press("Enter");
     await dialog.getByText("GitHub CLI (optional)").waitFor();
   };
   const finishAdd = async () => {
-    await actionIn("Finish without a project").click();
+    await actionIn("Continue").click();
+    await actionIn("Skip project").click();
     await dialog.waitFor({ state: "hidden" });
   };
   const prepare = () => page.getByRole("dialog", { name: "Prepare host" });
@@ -593,7 +594,7 @@ try {
 
   await startAdd("debian-dev");
   assert.equal(await didSave(), false, "no unchecked host is saved");
-  assert.equal(await actionIn("Finish without a project").count(), 0);
+  assert.equal(await actionIn("Skip project").count(), 0);
   assert.equal(
     await page.evaluate(() =>
       window.hostTools.calls.some(([c]) => c === "remote_host_setup_install"),

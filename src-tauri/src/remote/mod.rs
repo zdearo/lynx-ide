@@ -168,6 +168,10 @@ impl RemoteState {
         self.hosts.get(id).ok().map(|host| host.label)
     }
 
+    pub(crate) fn host_alias(&self, id: &str) -> Result<String, String> {
+        Ok(self.hosts.get(id)?.alias)
+    }
+
     /// The hosts whose connection is up now.
     pub(crate) fn connected_hosts(&self) -> Vec<String> {
         let hosts = self.hosts.list().unwrap_or_default();

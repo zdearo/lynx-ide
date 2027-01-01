@@ -1,3 +1,4 @@
+import { REACHABLE_PROVIDERS, type BotProvider } from "@/bots/bot-colors";
 import { createElement } from "react";
 import { copy } from "@/ui-copy";
 import { pairOf } from "@/chat/chat-transcript";
@@ -87,13 +88,17 @@ export function inChatCore(
 ) {
   return (
     !thread?.startsWith("auto-") &&
-    state.bots?.find((one) => one.id === bot)?.provider === "claude"
+    state.bots?.some(
+      (one) =>
+        one.id === bot &&
+        REACHABLE_PROVIDERS.includes(one.provider as BotProvider),
+    ) === true
   );
 }
 
 /**
- * Whether the older engine answers this bot (ChatGPT), which is where what the person allows one by
- * one still counts.
+ * Whether the older engine answers this bot (an automated thread, or a provider the chat core does
+ * not reach), which is where what the person allows one by one still counts.
  */
 export function usesThreadEngine(state: Pick<BotsState, "bots">, bot: string) {
   return !inChatCore(state, bot);

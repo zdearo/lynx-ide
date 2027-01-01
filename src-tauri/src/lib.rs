@@ -230,7 +230,7 @@ pub fn run() {
                 },
             )));
 
-            // The chat core runs the direct conversations of Claude bots.
+            // The chat core runs the conversations of the bots.
             let bots = app.handle().clone();
             app.state::<Arc<chat::chat_sessions::ChatSessions>>()
                 .register_profiles(move |session| {
@@ -250,21 +250,6 @@ pub fn run() {
                         .end_idle(Duration::from_secs(30 * 60));
                 }
             });
-
-            // The ChatGPT sign-in keeps its credentials beside the config, never inside it.
-            let chatgpt_login = Arc::new(bots::chatgpt_login::ChatGptLogin::new(
-                app.handle().clone(),
-                lynx_home(app.path().home_dir()?)
-                    .join("bots")
-                    .join("chatgpt.json"),
-            ));
-            let plan_config = Arc::clone(&config);
-            let chatgpt_bot = Arc::new(bots::chatgpt_bot::ChatGptBot::new(
-                Arc::clone(&chatgpt_login),
-                Arc::new(move || plan_config.config().bots.chatgpt.enabled),
-            ));
-            app.manage(chatgpt_login);
-            app.manage(Arc::clone(&chatgpt_bot));
 
             // Every bot has its own folder under Lynx's data. Each bot's Claude runs from there, and
             // the user's home is kept out of its memory.
@@ -297,7 +282,6 @@ pub fn run() {
                 bots_dir.clone(),
                 app.path().home_dir()?,
             ));
-            claude_cli.attach_chatgpt(chatgpt_bot);
             app.manage(Arc::clone(&claude_cli));
             let bot_chat = Arc::new(bots::bot_chat::BotChat::new(
                 bots_dir.clone(),

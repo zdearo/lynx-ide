@@ -13,6 +13,7 @@ use tauri_specta::Event;
 use crate::error::{AppError, IpcError};
 use crate::orchestration::service::{Orchestration, WorkerRow};
 use crate::process::blocking_task::run_blocking;
+use crate::remote::RemoteState;
 use crate::team::team_events::TeamChanged;
 use crate::team::team_service::TeamService;
 use lynx_core::bots::avatar_library::{self, AvatarKind, SavedLook};
@@ -46,8 +47,6 @@ use super::channel;
 use super::channel::{ChannelSummary, NewChannel};
 use super::channel_chat::ChannelChat;
 use super::channel_turns::{self, ChannelRuns};
-use super::chatgpt_bot::ChatGptBot;
-use super::chatgpt_login::{ChatGptLogin, ChatGptStatus};
 use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
@@ -186,11 +185,16 @@ pub async fn bots_sync_hosts(app: AppHandle) -> Result<Vec<String>, IpcError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_models(
-    chatgpt: State<'_, Arc<ChatGptBot>>,
+    remote: State<'_, Arc<RemoteState>>,
     provider: String,
+    host: Option<String>,
 ) -> Result<BotModelCatalog, IpcError> {
-    let chatgpt = Arc::clone(chatgpt.inner());
-    run_blocking(move || Ok(model_catalog::read(&provider, &chatgpt))).await
+    // A host's bot picks among what that host's CLI offers.
+    let alias = match host {
+        Some(id) => Some(remote.host_alias(&id).map_err(AppError::TaskFailed)?),
+        None => None,
+    };
+    run_blocking(move || Ok(model_catalog::read(&provider, alias.as_deref()))).await
 }
 
 /// Reads the sidebar previews without opening or creating any threads.
@@ -954,7 +958,7 @@ pub async fn bots_mcp_probe(
         let dir = bot_folder::folder_of(&root.0, &id)?;
         let servers = bot_mcp::servers(&dir)?;
         let server = servers.get(&name).ok_or(BotError::UnknownMcp)?;
-        Ok::<_, AppError>(match super::chatgpt_mcp::probe(&dir, server) {
+        Ok::<_, AppError>(match super::mcp_client::probe(&dir, server) {
             Ok(tools) => BotMcpProbe::Connected { tools },
             Err(message) => BotMcpProbe::Failed { message },
         })
@@ -2132,29 +2136,6 @@ pub async fn bots_chat(
         Ok::<_, AppError>(reply)
     })
     .await
-}
-
-#[tauri::command]
-#[specta::specta]
-pub fn bots_chatgpt_status(login: State<'_, Arc<ChatGptLogin>>) -> ChatGptStatus {
-    login.status()
-}
-
-/// Opens the browser and returns at once. The outcome comes later as an event.
-#[tauri::command]
-#[specta::specta]
-pub fn bots_chatgpt_sign_in(login: State<'_, Arc<ChatGptLogin>>) -> ChatGptStatus {
-    login.inner().sign_in()
-}
-
-/// Ends the session at OpenAI, a network call, so it runs off the main thread.
-#[tauri::command]
-#[specta::specta]
-pub async fn bots_chatgpt_sign_out(
-    login: State<'_, Arc<ChatGptLogin>>,
-) -> Result<ChatGptStatus, IpcError> {
-    let login = Arc::clone(login.inner());
-    run_blocking(move || Ok::<_, AppError>(login.sign_out())).await
 }
 
 #[cfg(test)]

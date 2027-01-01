@@ -27,7 +27,6 @@ import { useBotChatStore } from "@/bots/bot-chat-store";
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { botOnScreen, useHomeBotsStore } from "@/bots/home-bots-store";
 import { botOfChat, useChatStore } from "@/chat/chat-store";
-import { useChatGptAuthStore } from "@/bots/chatgpt-auth-store";
 import { useConfigStore } from "@/config/config-store";
 import { ConfigLoadError } from "@/config/ConfigLoadError";
 import { isMockBackend } from "@/dev/mock-mode";
@@ -165,7 +164,6 @@ function App() {
     void Promise.all([
       useAgentCatalogStore.getState().load(),
       useUpdateStore.getState().load(),
-      useChatGptAuthStore.getState().load(),
     ]).catch((error: unknown) => {
       toast.error(copy.sidebar.loadError, { description: errorMessage(error) });
     });
@@ -289,10 +287,6 @@ function App() {
       },
     );
 
-    const unlistenChatGpt = events.chatGptAuthChanged.listen(({ payload }) => {
-      useChatGptAuthStore.getState().apply(payload.status);
-    });
-
     // A bot's reply comes in pieces while it is written; the chat shows them as they arrive.
     const unlistenMessageAdded = events.chatMessageAdded.listen(
       ({ payload }) => {
@@ -369,7 +363,6 @@ function App() {
       void unlistenWorktree.then((unlisten) => unlisten());
       void unlistenChanges.then((unlisten) => unlisten());
       void unlistenWorktreeCreated.then((unlisten) => unlisten());
-      void unlistenChatGpt.then((unlisten) => unlisten());
       void unlistenBotReply.then((unlisten) => unlisten());
       void unlistenBots.then((unlisten) => unlisten());
       void unlistenBotActivity.then((unlisten) => unlisten());

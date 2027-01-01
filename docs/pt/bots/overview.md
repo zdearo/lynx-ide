@@ -27,7 +27,7 @@ Os bots e canais ficam na view **Bots**, na barra lateral, com busca, a última 
 
 Para ter um bot ou canal à mão na **Home**, use o **⋯** ou o clique direito na view Bots e escolha **Pin to Home**. Os fixados (até 6) aparecem como quadrados acima dos projetos, com o estado (trabalhando ou esperando você), e abrem a conversa sem sair da Home. O quadrado **+** fixa outro; o clique direito no quadrado desafixa. Sem nada fixado, a Home não mostra essa parte.
 
-Use o **+** de **Bots**, escolha nome, aparência, motor (Claude Code instalado ou a sua conta ChatGPT), modelo e instruções.
+Use o **+** de **Bots**, escolha nome, aparência, motor (Claude Code, ChatGPT / Codex ou OpenCode, o que estiver instalado e logado neste computador), modelo e instruções.
 
 ## Aparência e estados
 
@@ -88,13 +88,13 @@ Com Claude, a conversa usa a mesma tela do [chat](../agents/chat.md): o que o bo
 
 Na primeira abertura, cada thread antiga é copiada para o novo histórico, e os arquivos originais ficam como estão. O que estava na fila continua nela e vai junto com o seu próximo envio; uma resposta que estava sendo escrita aparece como interrompida e não se repete sozinha.
 
-Bots com ChatGPT e gatilhos continuam na tela e no motor anteriores.
+Gatilhos de um bot com ChatGPT ou OpenCode só relatam o que chegou, sem ferramentas.
 
 ## Bot num host SSH
 
-Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o Claude Code instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**.
+Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o motor escolhido (Claude Code, Codex ou OpenCode), instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**.
 
-Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. Ele usa sempre o Claude do host. A lista mostra a última mensagem de cada um.
+Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. O motor e o modelo vêm do que o host tem instalado. A lista mostra a última mensagem de cada um.
 
 Os bots criados por outro computador aparecem quando este se conecta ao mesmo host.
 
@@ -106,7 +106,7 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.
 
-Por enquanto um bot no host não tem: workers de Codex ou OpenCode, comandos em segundo plano (`bot_start_command`), chaves como variáveis de ambiente, canais, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
+Por enquanto um bot no host não tem: comandos em segundo plano (`bot_start_command`), chaves como variáveis de ambiente, canais, Work, Files, Connections e aviso com o Lynx fechado. Gatilhos funcionam, só com relatório (veja [Gatilhos](triggers.md)).
 
 ### Mover um bot
 
@@ -118,7 +118,7 @@ Um canal é uma conversa entre você e alguns bots. Responde quem você citar co
 
 ## Mensagens entre bots
 
-Os bots deste computador podem chamar uns aos outros e conversar em privado, um par por vez, com Claude ou ChatGPT. Quem enviou não espera: segue o que estava fazendo, e a resposta volta para a mesma conversa (ou canal) depois.
+Os bots deste computador podem chamar uns aos outros e conversar em privado, um par por vez, com qualquer motor. Quem enviou não espera: segue o que estava fazendo, e a resposta volta para a mesma conversa (ou canal) depois.
 
 Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
 
@@ -137,4 +137,4 @@ Editar e reenviar uma mensagem, ramificar a partir dela e buscar dentro da conve
 - [Permissões](./permissions.md)
 - [Projetos](./projects.md)
 
-**Chaves.** Em **Keys**, nas configurações de um bot Claude, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só neste computador, o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.
+**Chaves.** Em **Keys**, nas configurações do bot, você dá a ele chaves de API (por exemplo `APIFY_TOKEN`). Elas ficam só neste computador, o bot as recebe como variáveis de ambiente e a tela mostra só os nomes.

@@ -667,7 +667,7 @@ impl Connection {
             return Err(ConnectionError::Timeout);
         }
         let (reply, response) = mpsc::channel();
-        let channel = {
+        let channel = loop {
             let mut outgoing = self
                 .outgoing
                 .lock()
@@ -679,8 +679,14 @@ impl Connection {
             if !pending.live {
                 return Err(ConnectionError::Disconnected);
             }
+            // A screen asks for many things at once: the extra ones wait their turn.
             if pending.replies.len() >= MAX_PENDING {
-                return Err(ConnectionError::Busy);
+                drop((pending, outgoing));
+                if Instant::now() >= deadline {
+                    return Err(ConnectionError::Busy);
+                }
+                thread::sleep(SEND_RETRY);
+                continue;
             }
             let channel = outgoing
                 .channel
@@ -696,7 +702,7 @@ impl Connection {
             )?;
             outgoing.channel = channel;
             pending.replies.insert(channel, reply);
-            channel
+            break channel;
         };
         match response.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => Ok(result?),
@@ -1003,5 +1009,53 @@ mod tests {
         ));
         assert!(matches!(fast.try_recv(), Ok(ServerEvent::TunnelData { data }) if data == [12]));
         assert!(matches!(fast.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn requests_over_the_limit_wait_for_a_slot() {
+        let (pipe, sent) = mpsc::sync_channel(MAX_PENDING + 1);
+        let pending = Arc::new(Mutex::new(Pending {
+            replies: BTreeMap::new(),
+            streams: BTreeMap::new(),
+            received: 0,
+            acknowledged: 0,
+            last_frame: Instant::now(),
+            live: true,
+        }));
+        let connection = Connection {
+            journal: uuid::Uuid::nil(),
+            pending: Arc::clone(&pending),
+            outgoing: Arc::new(Mutex::new(Outgoing {
+                pipe,
+                sent: 0,
+                channel: 0,
+            })),
+        };
+        let calls = MAX_PENDING * 3;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        thread::scope(|scope| {
+            let pending = &pending;
+            scope.spawn(move || {
+                for _ in 0..calls {
+                    sent.recv().unwrap();
+                    thread::sleep(Duration::from_millis(2));
+                    let reply = pending.lock().unwrap().replies.pop_first().unwrap().1;
+                    reply.send(Ok(serde_json::Value::Null)).unwrap();
+                }
+            });
+            let waiting: Vec<_> = (0..calls)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let request = Request::Bot {
+                            bot: Box::new(lynx_server::bot_rpc::BotRequest::List),
+                        };
+                        connection.call(uuid::Uuid::new_v4(), request, deadline)
+                    })
+                })
+                .collect();
+            for call in waiting {
+                assert!(call.join().unwrap().is_ok());
+            }
+        });
     }
 }

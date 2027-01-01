@@ -13,7 +13,7 @@ export const BOT_COLORS = [
 export type BotColor = (typeof BOT_COLORS)[number];
 
 /** The providers a bot can name. */
-export const BOT_PROVIDERS = ["claude", "chatgpt", "grok"] as const;
+export const BOT_PROVIDERS = ["claude", "chatgpt", "opencode", "grok"] as const;
 
 export type BotProvider = (typeof BOT_PROVIDERS)[number];
 
@@ -21,4 +21,5 @@ export type BotProvider = (typeof BOT_PROVIDERS)[number];
 export const REACHABLE_PROVIDERS: readonly BotProvider[] = [
   "claude",
   "chatgpt",
+  "opencode",
 ];

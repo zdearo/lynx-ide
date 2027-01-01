@@ -5,7 +5,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CheckCircleIcon, CircleIcon } from "@phosphor-icons/react";
+import {
+  CheckCircleIcon,
+  CircleIcon,
+  CircleNotchIcon,
+} from "@phosphor-icons/react";
 
 import { commands, type MachineCheck, type MachineTask } from "@/bindings";
 import { Button } from "@/components/ui/button";
@@ -77,6 +81,15 @@ export function MachineChecks({
     <div className="grid min-w-0 gap-2" aria-busy={busy}>
       {error && (
         <MachineProblem alias={alias} status="check failed" message={error} />
+      )}
+      {busy && !check && !error && (
+        <p className="flex min-h-7 items-center gap-2 text-ui text-muted-foreground">
+          <CircleNotchIcon
+            aria-hidden="true"
+            className="motion-safe:animate-spin"
+          />
+          {copy.checkingHost}
+        </p>
       )}
       {check && check.ssh !== "ready" && (
         <MachineProblem

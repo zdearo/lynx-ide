@@ -19,7 +19,6 @@ import type {
   BotSetup,
   BotSummary,
   ChannelSummary,
-  ChatGptStatus,
   ChatMessage,
   RunningCommand,
   ThreadSummary,
@@ -545,7 +544,6 @@ const DEFAULT_CONFIG: AppConfig = {
   updates: { checkAutomatically: true },
   performance: { enabled: false },
   bots: {
-    chatgpt: { enabled: false },
     decider: { enabled: false },
     memory: { capture: true },
     lynx: { enabled: true },
@@ -772,7 +770,6 @@ export function installMockTauri(scenario: string): void {
   }
   const fileContents = new Map<string, { content: string; hash: string }>();
   let writeCounter = 0;
-  // The ChatGPT sign-in in miniature: the browser step is skipped, and the answer comes a moment later.
   // The bots in miniature: the list starts empty, as a new install does, and makes are kept here. The full
   // mock has one bot, the Team's Lead in the docs team.
   let mockBots: BotSummary[] = full
@@ -1089,11 +1086,6 @@ export function installMockTauri(scenario: string): void {
       },
     ]);
   }
-  let chatGptStatus: ChatGptStatus = {
-    phase: "signedOut",
-    email: null,
-    detail: null,
-  };
   const botModelCatalogs = new Map<
     string,
     { catalog: BotModelCatalog; delayMs: number }
@@ -1115,23 +1107,16 @@ export function installMockTauri(scenario: string): void {
         description: null,
         efforts: [],
       },
+    ],
+    opencode: [
       {
-        id: "demo-chatgpt",
-        name: "ChatGPT (test catalog)",
+        id: "demo/opencode",
+        name: "OpenCode (test catalog)",
         description: null,
         efforts: [],
       },
     ],
   };
-  async function finishMockSignIn() {
-    await new Promise((resolve) => setTimeout(resolve, 1200));
-    chatGptStatus = {
-      phase: "signedIn",
-      email: "dev@example.com",
-      detail: null,
-    };
-    void emit("chat-gpt-auth-changed", { status: chatGptStatus });
-  }
   // The update flow in miniature: a check finds 0.1.1, and an install reports its download.
   let updateStatus: UpdateStatus = {
     currentVersion: "0.1.0",
@@ -3476,23 +3461,8 @@ export function installMockTauri(scenario: string): void {
           }
           return teamChanged();
         }
-        case "bots_chatgpt_status":
-          return structuredClone(chatGptStatus);
-        case "bots_chatgpt_sign_in":
-          chatGptStatus = { phase: "signingIn", email: null, detail: null };
-          void finishMockSignIn();
-          return structuredClone(chatGptStatus);
-        case "bots_chatgpt_sign_out":
-          chatGptStatus = { phase: "signedOut", email: null, detail: null };
-          return structuredClone(chatGptStatus);
         case "bots_models": {
           const provider = String(args.provider);
-          if (provider === "chatgpt") {
-            if (!configSnapshot.config.bots.chatgpt.enabled)
-              return { state: "disabled", models: [], detail: null };
-            if (chatGptStatus.phase !== "signedIn")
-              return { state: "signedOut", models: [], detail: null };
-          }
           const alternate = botModelCatalogs.get(provider);
           if (alternate) {
             const result = structuredClone(alternate.catalog);
@@ -5021,7 +4991,27 @@ export function installMockTauri(scenario: string): void {
         case "remote_hosts":
           return structuredClone(mockRemoteHosts);
         case "remote_ssh_hosts":
-          return ["build-pc", "gaming-pc"];
+          return [
+            {
+              alias: "build-pc",
+              hostname: "10.0.0.5",
+              user: "ada",
+              port: null,
+            },
+            {
+              alias: "gaming-pc",
+              hostname: "192.168.0.10",
+              user: "ada",
+              port: 2222,
+            },
+            { alias: "pi", hostname: null, user: null, port: null },
+            {
+              alias: "github.com",
+              hostname: "github.com",
+              user: "git",
+              port: null,
+            },
+          ];
         case "remote_ssh_alias_draft":
         case "remote_ssh_alias_add": {
           const [user, address] = String(args.target).split("@");
@@ -5552,15 +5542,6 @@ export function installMockTauri(scenario: string): void {
         delayMs = 0,
       ) {
         botModelCatalogs.set(provider, { catalog, delayMs });
-      },
-      /** Change accounts from outside the model picker, as a backend auth event. */
-      setBotModelAccount(email: string | null) {
-        chatGptStatus = {
-          phase: email === null ? "signedOut" : "signedIn",
-          email,
-          detail: null,
-        };
-        void emit("chat-gpt-auth-changed", { status: chatGptStatus });
       },
       setBotActivity(thread: string, runs: ActivityRun[]) {
         mockActivity.set(thread, structuredClone(runs));

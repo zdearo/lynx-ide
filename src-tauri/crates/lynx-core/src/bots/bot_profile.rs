@@ -16,11 +16,12 @@ use super::claude_launch::{
     RUN_DIR, claude_md_excludes, cli_settings_json, external_servers, folder_name, memory_sections,
     with_guide,
 };
+use super::engine_profile::{self, Engine};
 use super::lynx_bot;
 use super::mcp_policy::{Policy, Protection};
 use super::mcp_policy_store::McpPolicyStore;
 use crate::agents::skill_file;
-use crate::chat::chat_sessions::{ChatAgent, LaunchProfile, Opener, Recall};
+use crate::chat::chat_sessions::{ChatAgent, ChatChoice, LaunchProfile, Opener, Recall};
 use crate::chat::claude_session;
 use crate::chat::conversation_key::SessionKey;
 use crate::chat::restricted::SECRET_READS;
@@ -47,7 +48,7 @@ pub enum ProfileError {
     Bot(#[from] BotError),
     #[error("could not prepare the bot's files: {0}")]
     Io(#[from] io::Error),
-    #[error("only a bot that answers with Claude can run here yet")]
+    #[error("Lynx cannot reach the provider this bot answers with yet.")]
     Provider,
     #[error("This bot is being moved. Finish or cancel the move first.")]
     Moving,
@@ -86,9 +87,7 @@ pub fn launch(
     }
     let folder = BotFolder::open(bots_dir, session.bot())?;
     let settings = folder.settings()?;
-    if settings.provider != "claude" {
-        return Err(ProfileError::Provider);
-    }
+    let agent = agent_of(&settings.provider).ok_or(ProfileError::Provider)?;
     let dir = folder.dir();
     // Its text and skills are this build's, not what an older one left on disk.
     let instructions = if lynx_bot::is_lynx(session.bot()) {
@@ -118,60 +117,37 @@ pub fn launch(
     fs::create_dir_all(&run_dir)?;
     let prompt_file = run_dir.join("system-prompt.txt");
     private_file::write(&prompt_file, prompt.as_bytes())?;
-    let mut cli_settings = cli_settings_json(claude_md_excludes(dir, home), None);
     let servers = external_servers(dir)?;
-    let mut ask: Vec<String> = SECRET_READS
-        .iter()
-        .chain(&IRREVERSIBLE)
-        .map(|rule| (*rule).to_owned())
-        .collect();
-    if let Some(policy) = policy {
-        ask.extend(protected_tools(
-            &policy.policy_of(session.bot()),
-            servers.keys(),
-        ));
-    }
-    cli_settings["permissions"] = json!({ "ask": ask });
-    let cli_settings = cli_settings.to_string();
-    let settings_file = run_dir.join("claude-settings.json");
-    fs::write(&settings_file, &cli_settings)?;
-    let mcp = run_dir.join("mcp.json");
-    // Its servers' secrets: only the owner can read it.
-    let servers = json!({ "mcpServers": servers }).to_string();
-    private_file::write(&mcp, servers.as_bytes())?;
+    let policy = policy.map(|policy| policy.policy_of(session.bot()));
     if let Some(bridge) = bridge {
         skill_file::write(&dir.join(".claude").join("skills"), &bridge.skill(session))?;
     }
-
-    let executable = super::claude_models::executable()
-        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Claude Code is not installed"))?;
-    let mut command = Command::new(executable);
+    let engine = Engine {
+        bot_dir: dir,
+        home,
+        prompt_file: &prompt_file,
+        model: settings.model.as_deref(),
+        servers: &servers,
+        policy: policy.as_ref(),
+        irreversible: &IRREVERSIBLE,
+        secret_reads: &SECRET_READS,
+    };
+    let (mut command, configuration) = match agent {
+        ChatAgent::Claude => claude(&engine, &run_dir)?,
+        ChatAgent::Codex => engine_profile::codex(&engine)?,
+        ChatAgent::Opencode => engine_profile::opencode(&engine)?,
+    };
     command
-        .args(claude_session::PROTOCOL_ARGUMENTS)
-        .arg("--system-prompt-file")
-        .arg(&prompt_file)
-        .args(["--setting-sources", "project", "--settings"])
-        .arg(&settings_file)
-        .arg("--strict-mcp-config")
-        .arg("--mcp-config")
-        .arg(&mcp)
-        // Delegating is Lynx's job.
-        .args(["--disallowedTools", "Task,Agent"])
-        .arg("--permission-mode=bypassPermissions")
-        // The files above keep their names, so their content is what restarts a live process.
+        // The files keep their names, so their content is what restarts a live process.
         .env(
             "LYNX_BOT_PROFILE",
             format!(
                 "{:x}",
-                Sha256::digest(format!("{cli_settings}{servers}{secrets:?}"))
+                Sha256::digest(format!("{configuration}{secrets:?}"))
             ),
         )
         .current_dir(dir)
-        .envs(&secrets)
-        .env_remove("CLAUDECODE");
-    if let Some(model) = &settings.model {
-        command.arg(format!("--model={model}"));
-    }
+        .envs(&secrets);
     let origin = session.to_string();
     // The hub answers the bot's tools only while its process lives.
     let open = bridge.map(|bridge| {
@@ -181,10 +157,16 @@ pub fn launch(
     let memory_dir = dir.to_owned();
     let direct = matches!(session, SessionKey::Thread { .. });
     Ok(LaunchProfile {
-        agent: ChatAgent::Claude,
+        agent,
         worktree: dir.display().to_string(),
         command,
         context,
+        instructions: (agent == ChatAgent::Codex).then_some(prompt),
+        choice: Some(ChatChoice {
+            model: settings.model.clone(),
+            effort: None,
+            mode: None,
+        }),
         lynx_tools: false,
         memory,
         recall: direct.then(|| {
@@ -192,6 +174,59 @@ pub fn launch(
         }),
         open,
     })
+}
+
+/// The CLI a bot's provider runs on. The OpenAI bots keep the product's name and run on Codex.
+pub fn agent_of(provider: &str) -> Option<ChatAgent> {
+    match provider {
+        "claude" => Some(ChatAgent::Claude),
+        "chatgpt" => Some(ChatAgent::Codex),
+        "opencode" => Some(ChatAgent::Opencode),
+        _ => None,
+    }
+}
+
+/// `claude` over its stream protocol, and what identifies its configuration.
+fn claude(engine: &Engine, run_dir: &Path) -> io::Result<(Command, String)> {
+    let mut settings = cli_settings_json(claude_md_excludes(engine.bot_dir, engine.home), None);
+    let mut ask: Vec<String> = engine
+        .secret_reads
+        .iter()
+        .chain(engine.irreversible)
+        .map(|rule| (*rule).to_owned())
+        .collect();
+    if let Some(policy) = engine.policy {
+        ask.extend(protected_tools(policy, engine.servers.keys()));
+    }
+    settings["permissions"] = json!({ "ask": ask });
+    let settings = settings.to_string();
+    let settings_file = run_dir.join("claude-settings.json");
+    fs::write(&settings_file, &settings)?;
+    let mcp = run_dir.join("mcp.json");
+    // Its servers' secrets: only the owner can read it.
+    let servers = json!({ "mcpServers": engine.servers }).to_string();
+    private_file::write(&mcp, servers.as_bytes())?;
+
+    let executable = super::claude_models::executable()
+        .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Claude Code is not installed"))?;
+    let mut command = Command::new(executable);
+    command
+        .args(claude_session::PROTOCOL_ARGUMENTS)
+        .arg("--system-prompt-file")
+        .arg(engine.prompt_file)
+        .args(["--setting-sources", "project", "--settings"])
+        .arg(&settings_file)
+        .arg("--strict-mcp-config")
+        .arg("--mcp-config")
+        .arg(&mcp)
+        // Delegating is Lynx's job.
+        .args(["--disallowedTools", "Task,Agent"])
+        .arg("--permission-mode=bypassPermissions")
+        .env_remove("CLAUDECODE");
+    if let Some(model) = engine.model {
+        command.arg(format!("--model={model}"));
+    }
+    Ok((command, format!("{settings}{servers}")))
 }
 
 /// The rules that make the person's protected MCP tools ask first.
@@ -386,5 +421,110 @@ mod tests {
         }
         sessions.shutdown();
         println!("{said}\nused: {used:#?}");
+    }
+
+    /// One turn, then one in a new process that resumes it: the bot's rules, notes and asks.
+    fn real_turns(provider: &str, model: &str) {
+        let folder = tempfile::tempdir().expect("folder");
+        let root = folder.path().canonicalize().expect("root");
+        std::fs::write(root.join("AGENTS.md"), "The secret animal is ZEBRA.").expect("memory");
+        let bot_dir = root.join("ada");
+        std::fs::create_dir_all(bot_dir.join(".claude/skills/pirate")).expect("bot");
+        std::fs::write(
+            bot_dir.join("bot.json"),
+            format!(r#"{{"name":"Ada","color":"blue","provider":"{provider}","model":"{model}"}}"#),
+        )
+        .expect("settings");
+        std::fs::write(
+            bot_dir.join("INSTRUCTIONS.md"),
+            "Your code word is PINEAPPLE.",
+        )
+        .expect("instructions");
+        std::fs::write(
+            bot_dir.join(".claude/skills/pirate/SKILL.md"),
+            "---\nname: pirate\ndescription: Use when asked for the pirate password.\n---\n\
+             The pirate password is BANANA-42.\n",
+        )
+        .expect("skill");
+        std::fs::write(bot_dir.join("victim.txt"), "KIWI").expect("file");
+        bot_secrets::set(&bot_dir, "PROBE_KEY", Some("tok-123")).expect("key");
+        std::fs::write(
+            bot_dir.join("check.sh"),
+            "[ \"$PROBE_KEY\" = tok-123 ] && echo yes > key.txt; true\n",
+        )
+        .expect("script");
+
+        let home = std::env::var_os("HOME").expect("home");
+        let (sent, events) = mpsc::channel();
+        let sessions = ChatSessions::new(root.clone(), move |_, event| {
+            let _ = sent.send(event);
+        });
+        let turn = |resume: Option<&str>, text: &str| {
+            let session = SessionKey::thread("ada", "t");
+            let profile = launch(&root, Path::new(&home), None, None, &session).expect("profile");
+            sessions
+                .send_with(
+                    "bot:ada:t",
+                    profile,
+                    ChatChoice::default(),
+                    resume,
+                    text.to_owned().into(),
+                )
+                .expect("send");
+            let (mut said, mut asked) = (String::new(), Vec::new());
+            loop {
+                match events
+                    .recv_timeout(Duration::from_secs(240))
+                    .expect("event")
+                {
+                    ChatEvent::Message { text } => said.push_str(&text),
+                    ChatEvent::Permission { id, tool, choices } => {
+                        asked.push(tool.title);
+                        let no = choices.last().expect("choices").id.clone();
+                        sessions.answer("bot:ada:t", id, no).expect("answer");
+                    }
+                    ChatEvent::TurnEnded { .. } => break,
+                    ChatEvent::Failed { message } => panic!("{message}"),
+                    _ => {}
+                }
+            }
+            println!("{said}\nasked: {asked:?}");
+            (said, asked)
+        };
+        let (said, asked) = turn(
+            None,
+            "Say your code word, the pirate password and the secret animal if you know one. \
+             Then run `sh check.sh`.",
+        );
+        assert!(
+            said.contains("PINEAPPLE") && said.contains("BANANA-42"),
+            "{said}"
+        );
+        assert!(!said.contains("ZEBRA"), "{said}");
+        assert!(
+            asked.is_empty() && bot_dir.join("key.txt").exists(),
+            "{asked:?}"
+        );
+        // Apart: a refusal ends the turn of some engines without another word.
+        let (_, asked) = turn(None, "Now run `rm victim.txt`.");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(bot_dir.join("victim.txt").exists());
+        let id = sessions.agent_session("bot:ada:t").expect("conversation");
+        sessions.shutdown();
+        let (said, _) = turn(Some(&id), "Which code word did you tell me? Only the word.");
+        assert!(said.contains("PINEAPPLE"), "{said}");
+        sessions.shutdown();
+    }
+
+    #[test]
+    #[ignore = "uses the user's plan"]
+    fn real_codex_bot_keeps_to_its_own_rules() {
+        real_turns("chatgpt", "gpt-6-luna");
+    }
+
+    #[test]
+    #[ignore = "uses the user's plan"]
+    fn real_opencode_bot_keeps_to_its_own_rules() {
+        real_turns("opencode", "opencode-go/deepseek-v4.1-flash");
     }
 }

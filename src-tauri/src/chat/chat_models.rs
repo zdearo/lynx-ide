@@ -30,7 +30,14 @@ pub fn list(agent: ChatAgent) -> Result<Vec<ModelOption>, String> {
             let mut command = Command::new("opencode");
             clean_command(&mut command);
             command.args(["models", "--verbose"]);
-            Ok(opencode_models(&stdout_of(&mut command, b"")?))
+            let listed = stdout_of(&mut command, b"").or_else(|_| {
+                // OpenCode 2 dropped `--verbose`.
+                let mut command = Command::new("opencode");
+                clean_command(&mut command);
+                command.arg("models");
+                stdout_of(&mut command, b"")
+            })?;
+            Ok(opencode_models(&listed))
         }
     }
 }
@@ -54,7 +61,10 @@ pub fn list_on(agent: ChatAgent, alias: &str) -> Result<Vec<ModelOption>, String
             codex_list(child)
         }
         ChatAgent::Opencode => {
-            let mut command = host_script::command(alias, "exec opencode models --verbose")?;
+            let mut command = host_script::command(
+                alias,
+                "opencode models --verbose 2>/dev/null || exec opencode models",
+            )?;
             Ok(opencode_models(&stdout_of(&mut command, b"")?))
         }
     }
@@ -165,12 +175,14 @@ fn codex_models(data: &Value) -> Vec<ModelOption> {
         .collect()
 }
 
-/// `opencode models --verbose` prints each `provider/model` id followed by its JSON.
+/// `opencode models --verbose` prints each `provider/model` id followed by its JSON; without
+/// `--verbose`, and on OpenCode 2, only the ids.
 fn opencode_models(output: &str) -> Vec<ModelOption> {
     let mut models = Vec::new();
     let (mut id, mut json) = ("", String::new());
     for line in output.lines() {
         if json.is_empty() && line != "{" {
+            plain_model(&mut models, id);
             id = line.trim();
             continue;
         }
@@ -194,8 +206,22 @@ fn opencode_models(output: &str) -> Vec<ModelOption> {
             });
         }
         json.clear();
+        id = "";
     }
+    plain_model(&mut models, id);
     models
+}
+
+/// An id no JSON followed: all that is known of it.
+fn plain_model(models: &mut Vec<ModelOption>, id: &str) {
+    if id.contains('/') && !id.contains(char::is_whitespace) {
+        models.push(ModelOption {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            description: None,
+            efforts: Vec::new(),
+        });
+    }
 }
 
 #[cfg(test)]
@@ -228,5 +254,14 @@ mod tests {
         assert_eq!(models[0].efforts, ["low", "high"]);
         assert_eq!(models[1].name, "b/two");
         assert!(models[1].efforts.is_empty());
+    }
+
+    #[test]
+    fn opencode_ids_without_json_are_models_too() {
+        let ids: Vec<String> = opencode_models("opencode/big-pickle\nopencode/free\n")
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert_eq!(ids, ["opencode/big-pickle", "opencode/free"]);
     }
 }

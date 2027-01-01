@@ -3051,6 +3051,7 @@ dependencies = [
 name = "lynx-server"
 version = "0.9.13"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "lynx-browser-protocol",
  "lynx-core",

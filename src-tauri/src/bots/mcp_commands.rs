@@ -16,6 +16,7 @@ use crate::process::blocking_task::run_blocking;
 use super::bot_chat::BotChat;
 use super::bot_folder::{BotError, BotsRoot};
 use super::bot_tools::BotTools;
+use super::host_bots;
 use super::mcp_approval_commands::{
     ApprovalDecision, CommandError, ConversationKind, ConversationRef, PendingView, RuleMode,
     ServerRule, answer_approval, conversation_of_session, pending_approvals, server_rules,
@@ -23,6 +24,8 @@ use super::mcp_approval_commands::{
 };
 use super::mcp_gate::{Decision, McpGate};
 use super::mcp_policy_store::McpPolicyStore;
+use super::mcp_policy_store::ServerRuleError;
+use lynx_server::bot_rpc::ManageRequest;
 
 /// A conversation's requests changed: one was held for an answer, or was answered. The screen reads them again.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, Event)]
@@ -47,12 +50,11 @@ fn refusal(error: CommandError) -> AppError {
     AppError::Bot(match error {
         CommandError::UnknownBot => BotError::UnknownBot,
         CommandError::UnknownThread => BotError::UnknownThread,
-        CommandError::UnknownServer(_) => BotError::UnknownMcp,
-        CommandError::Servers => {
-            BotError::InvalidMcp("the MCP servers could not be read".to_owned())
+        CommandError::Rule(ServerRuleError::UnknownServer(_)) => BotError::UnknownMcp,
+        CommandError::Rule(ServerRuleError::Servers) => {
+            BotError::InvalidMcp("the bot's MCP servers could not be read".to_owned())
         }
         CommandError::Rule(error) => BotError::InvalidApprovalRule(error.to_string()),
-        CommandError::Store(error) => BotError::InvalidApprovalRule(error.to_string()),
         CommandError::Answer(_) => BotError::UnknownApproval,
     })
 }
@@ -70,12 +72,16 @@ fn app_window(window: &WebviewWindow) -> Result<(), IpcError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_mcp_rules(
+    app: AppHandle,
     window: WebviewWindow,
     policy: State<'_, Arc<McpPolicyStore>>,
     root: State<'_, Arc<BotsRoot>>,
     bot: String,
 ) -> Result<Vec<ServerRule>, IpcError> {
     app_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &bot, || ManageRequest::McpRules).await {
+        return done;
+    }
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || server_rules(&policy, &root.0, &bot).map_err(refusal)).await
@@ -85,7 +91,9 @@ pub async fn bots_mcp_rules(
 /// `tools` holds only the named ones.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)]
 pub async fn bots_mcp_set_rule(
+    app: AppHandle,
     window: WebviewWindow,
     policy: State<'_, Arc<McpPolicyStore>>,
     root: State<'_, Arc<BotsRoot>>,
@@ -95,6 +103,15 @@ pub async fn bots_mcp_set_rule(
     tools: Vec<String>,
 ) -> Result<Vec<ServerRule>, IpcError> {
     app_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &bot, || ManageRequest::McpSetRule {
+        server: server.clone(),
+        mode,
+        tools: tools.clone(),
+    })
+    .await
+    {
+        return done;
+    }
     let policy = Arc::clone(policy.inner());
     let root = Arc::clone(root.inner());
     run_blocking(move || {

@@ -9,16 +9,19 @@ use std::time::{Duration, Instant};
 
 use lynx_core::bots::bot_connections::{ConnectionAction, ConnectionKind};
 use lynx_core::bots::bot_folder::{BotDetail, BotSummary, NewBot};
+use lynx_core::bots::bot_mcp::{BotMcpReview, BotMcpServer};
 use lynx_core::bots::bot_memory::MemoryView;
 use lynx_core::bots::bot_move::{MoveRequest, transfer};
+use lynx_core::bots::bot_skills::{self, ManagedBotSkill};
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::mcp_policy_store::{RuleMode, ServerRule};
 use lynx_core::changes::change_list::ChangedFile;
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice};
 use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileText};
 use lynx_server::bot_rpc::{
-    BotChange, BotRequest, Cursor as LogCursor, HostBot, HostEvents, HostHistory, HostProject,
-    HostSetup, HostThread, HostUpdate,
+    BotChange, BotRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents, HostHistory,
+    HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
 };
 use lynx_server::protocol::{
     self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
@@ -1103,8 +1106,18 @@ for line in sys.stdin:
         done = subprocess.run([os.environ["LYNX_BIN"], "--cli", tool, json.dumps(arguments)],
                               capture_output=True, text=True)
         say(tool + " " + str(done.returncode) + ": " + done.stdout + done.stderr + "\n")
+    # A bot that has to be let into a project first, and what it does once it is.
+    if "askaccess" in content:
+        cli("bot_request", {"kind": "project", "items": ["project"], "reason": "to read it"})
+        cli("lynx_member_add", {"role": "Early", "task": "t", "criterion": "c", "target": {"projectId": "p1"}})
+        cli("bot_attach_image", {"projectId": "p1", "path": "shot.png"})
+        cli("browser_snapshot", {})
+    elif "aprovou seu acesso" in content:
+        cli("bot_attach_image", {"projectId": "p1", "path": "shot.png"})
+        cli("lynx_member_add", {"role": "Late", "task": "t", "criterion": "c", "target": {"projectId": "p1"}})
+        say("done looking")
     # A worker that never ends by itself, and the bot that starts it.
-    if "LINGERTASK" in content:
+    elif "LINGERTASK" in content:
         with open(os.environ["HOME"] + "/lingering", "w") as file:
             file.write(str(os.getpid()))
         time.sleep(600)
@@ -1684,6 +1697,7 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
             team: None,
         },
     }));
+    grant_project(home, &made.id);
     let session = format!("bot:{}:main", made.id);
     let before: HostHistory = server.rpc(bot(BotRequest::History {
         session: session.clone(),
@@ -1776,6 +1790,7 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
             team: None,
         },
     }));
+    grant_project(home, &made.id);
     let session = format!("bot:{}:main", made.id);
     let before: HostHistory = server.rpc(bot(BotRequest::History {
         session: session.clone(),
@@ -1867,6 +1882,7 @@ fn stopping_or_deleting_a_bot_on_the_host_stops_its_workers() {
             team: None,
         },
     }));
+    grant_project(home, &other.id);
     let session = format!("bot:{}:main", other.id);
     let before: HostHistory = server.rpc(bot(BotRequest::History {
         session: session.clone(),
@@ -2176,4 +2192,180 @@ fn a_conversation_the_host_cannot_open_says_why() {
             break;
         }
     }
+}
+
+/// As if the person had already let `bot` into the project `p1`.
+fn grant_project(home: &std::path::Path, bot: &str) {
+    let file = home.join(format!(".lynx-server/bots/bots/{bot}/bot.json"));
+    let mut settings: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    settings["projects"] = serde_json::json!([{ "id": "p1", "name": "project" }]);
+    fs::write(file, serde_json::to_vec(&settings).unwrap()).unwrap();
+}
+
+#[test]
+fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(&project)
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    }
+    fs::write(project.join("shot.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let project = project.canonicalize().unwrap().display().to_string();
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command
+            .env("SHELL", "/bin/sh")
+            .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+    });
+    server.hello();
+    let made: BotSummary = server.rpc(bot(BotRequest::Create {
+        bot: NewBot {
+            name: "Bia".into(),
+            color: "sky".into(),
+            face: None,
+            provider: "claude".into(),
+            model: None,
+            instructions: "Be Bia.".into(),
+            team: None,
+        },
+    }));
+    let manage = |request| {
+        bot(BotRequest::Manage {
+            id: made.id.clone(),
+            request,
+        })
+    };
+
+    let source = home.join("resumo");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: resumo\ndescription: Resume\n---\nCorpo\n",
+    )
+    .unwrap();
+    let reviewed = bot_skills::preview(&source).unwrap();
+    let installed: Vec<ManagedBotSkill> = server.rpc(manage(ManageRequest::SkillInstall {
+        package: bot_skills::pack(&source).unwrap(),
+        name: reviewed.name.clone(),
+        digest: reviewed.digest.clone(),
+    }));
+    assert_eq!(installed[0].name, "resumo");
+    assert!(installed[0].enabled);
+
+    let config = r#"{"mcpServers":{"crm":{"command":"crm","env":{"KEY":"s3cret-value"}}}}"#;
+    let review: BotMcpReview = server.rpc(manage(ManageRequest::McpReview {
+        config: config.into(),
+    }));
+    let servers: Vec<BotMcpServer> = server.rpc(manage(ManageRequest::McpAdd {
+        config: config.into(),
+        digest: review.digest,
+    }));
+    assert_eq!(servers[0].name, "crm");
+    let rules: Vec<ServerRule> = server.rpc(manage(ManageRequest::McpSetRule {
+        server: "crm".into(),
+        mode: RuleMode::All,
+        tools: Vec::new(),
+    }));
+    assert_eq!(rules[0].mode, RuleMode::All);
+    let bots_dir = home.join(".lynx-server/bots");
+    let mode = fs::metadata(bots_dir.join(format!("bots/{}/mcp.json", made.id)))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    let session = format!("bot:{}:main", made.id);
+    let before: HostHistory = server.rpc(bot(BotRequest::History {
+        session: session.clone(),
+        before: None,
+    }));
+    let mut cursor = before.cursor;
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: session.clone(),
+        text: "askaccess".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup {
+            orchestration: true,
+            projects: vec![HostProject {
+                id: "p1".into(),
+                name: "project".into(),
+                path: project,
+            }],
+        },
+    }));
+    let ended = |update: &HostUpdate| {
+        matches!(
+            update,
+            HostUpdate::Event {
+                event: ChatEvent::TurnEnded { .. }
+            }
+        )
+    };
+    let said = text_of(&events_until(&mut server, &mut cursor, ended));
+    assert!(said.contains("bot_request 0"), "{said}");
+    assert!(said.contains("lynx_member_add 1"), "{said}");
+    assert!(said.contains("bot_attach_image 1"), "{said}");
+    // No desktop is attached to this host's browser.
+    assert!(said.contains("browser_snapshot 1"), "{said}");
+    // The protected server asks first, and its secret reached only the file the CLI reads.
+    let settings = fs::read_to_string(
+        bots_dir.join(format!("bots/{}/.run/main/claude-settings.json", made.id)),
+    )
+    .unwrap();
+    assert!(settings.contains("mcp__crm"), "{settings}");
+    assert!(!settings.contains("s3cret-value"), "{settings}");
+
+    let asks: Vec<HostAsk> = server.rpc(manage(ManageRequest::Asks));
+    assert_eq!(asks.len(), 1, "{asks:?}");
+    let listed: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+    assert_eq!(listed[0].waiting, std::slice::from_ref(&session));
+    let _: Value = server.rpc(manage(ManageRequest::Decide {
+        ask: asks[0].id.clone(),
+        approve: true,
+    }));
+    let said = std::cell::RefCell::new(String::new());
+    events_until(&mut server, &mut cursor, |update| {
+        if let HostUpdate::Event {
+            event: ChatEvent::Message { text },
+        } = update
+        {
+            said.borrow_mut().push_str(text);
+        }
+        said.borrow().contains("done looking")
+    });
+    let said = said.into_inner();
+    assert!(said.contains("bot_attach_image 0"), "{said}");
+    assert!(said.contains("lynx_member_add 0"), "{said}");
+    let history: HostHistory = server.rpc(bot(BotRequest::History {
+        session,
+        before: None,
+    }));
+    assert!(
+        history.page.items.contains("shot.png"),
+        "{}",
+        history.page.items
+    );
+
+    let grants: Vec<Value> = server.rpc(manage(ManageRequest::Revoke {
+        project: "p1".into(),
+    }));
+    assert!(grants.is_empty());
 }

@@ -25,14 +25,22 @@ pub fn run_with_catalog(
     arguments: &[String],
     list: impl FnOnce(Option<&str>) -> Vec<Value>,
 ) -> Option<i32> {
+    run_over(arguments, &LoopbackTransport::from_env(None), list)
+}
+
+/// `run_with_catalog` with calls that go through `transport`.
+pub fn run_over(
+    arguments: &[String],
+    transport: &impl ToolTransport,
+    list: impl FnOnce(Option<&str>) -> Vec<Value>,
+) -> Option<i32> {
     if arguments.get(1).map(String::as_str) != Some(FLAG) {
         return None;
     }
-    let transport = LoopbackTransport::from_env(None);
     let image_dir = std::env::temp_dir().join("lynx-images");
     let code = run(
         &arguments[2..],
-        &transport,
+        transport,
         std::io::stdin().lock(),
         &image_dir,
         &mut std::io::stdout().lock(),

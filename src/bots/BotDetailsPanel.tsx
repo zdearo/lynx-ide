@@ -633,18 +633,19 @@ function BotDetails({
           />
         </div>
       )}
+      <BotSkillsSection botId={detail.id} />
       {hostLabel === null && (
-        <>
-          <BotSkillsSection botId={detail.id} />
-          <BotDefaultProject key={detail.id} botId={detail.id} />
-          {detail.provider === "chatgpt" && <BotAccess botId={detail.id} />}
-          <BotMcpSection botId={detail.id} />
-          {detail.provider === "claude" && (
-            <BotSecretsSection botId={detail.id} />
-          )}
-          {!builtin && <BotPermissions botId={detail.id} />}
-        </>
+        <BotDefaultProject key={detail.id} botId={detail.id} />
       )}
+      {/* A host's bot is let into projects one at a time, whatever answers it. */}
+      {(hostLabel !== null || detail.provider === "chatgpt") && (
+        <BotAccess botId={detail.id} />
+      )}
+      <BotMcpSection botId={detail.id} />
+      {hostLabel === null && detail.provider === "claude" && (
+        <BotSecretsSection botId={detail.id} />
+      )}
+      {!builtin && <BotPermissions botId={detail.id} />}
 
       {!builtin && (
         <div className="mt-auto grid gap-2 border-t border-border pt-4">

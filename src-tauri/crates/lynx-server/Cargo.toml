@@ -5,6 +5,7 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 lynx-browser-protocol = { path = "../browser-protocol" }
 lynx-core = { path = "../lynx-core", features = ["storage"] }

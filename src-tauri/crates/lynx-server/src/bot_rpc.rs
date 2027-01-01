@@ -3,12 +3,15 @@
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
 use lynx_core::bots::bot_move::MoveRequest;
+use lynx_core::bots::bot_skills::SkillPackage;
 use lynx_core::bots::bot_triggers::TriggerRequest;
+use lynx_core::bots::mcp_policy_store::RuleMode;
 use lynx_core::chat::chat_dispatch::PromptText;
 use lynx_core::chat::chat_queue::QueuedMessage;
 use lynx_core::chat::{ChatEvent, PromptImage};
 use lynx_core::storage::ChatPage;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -101,6 +104,17 @@ pub enum BotRequest {
     Move {
         request: MoveRequest,
     },
+    /// The bot's skills, MCP servers, projects and what it asked the person for.
+    Manage {
+        id: String,
+        request: ManageRequest,
+    },
+    /// A `bot_*` tool the daemon answers, called from the shell of a bot of this host.
+    Tool {
+        session: String,
+        tool: String,
+        arguments: Value,
+    },
     /// Ends a daemon that has nothing to do, for a newer one to take its place.
     Retire,
 }
@@ -116,6 +130,16 @@ impl BotRequest {
                 | Self::History { .. }
                 | Self::Events { .. }
                 | Self::Retire
+                | Self::Manage {
+                    request: ManageRequest::Skills
+                        | ManageRequest::SkillInspect { .. }
+                        | ManageRequest::McpServers
+                        | ManageRequest::McpReview { .. }
+                        | ManageRequest::McpRules
+                        | ManageRequest::Grants
+                        | ManageRequest::Asks,
+                    ..
+                }
                 | Self::HeldTriggers
                 | Self::Triggers {
                     request: TriggerRequest::List,
@@ -132,6 +156,71 @@ impl BotRequest {
                 }
         )
     }
+}
+
+/// `config` holds the servers' secrets: it crosses SSH only, and this type has no `Debug`.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    tag = "what",
+    rename_all_fields = "camelCase"
+)]
+pub enum ManageRequest {
+    Skills,
+    SkillInspect {
+        name: String,
+    },
+    SkillInstall {
+        package: SkillPackage,
+        name: String,
+        digest: String,
+    },
+    SkillSetEnabled {
+        name: String,
+        enabled: bool,
+    },
+    SkillRemove {
+        name: String,
+    },
+    McpServers,
+    McpReview {
+        config: String,
+    },
+    McpAdd {
+        config: String,
+        digest: String,
+    },
+    McpRemove {
+        name: String,
+    },
+    McpRules,
+    McpSetRule {
+        server: String,
+        mode: RuleMode,
+        tools: Vec<String>,
+    },
+    Grants,
+    Revoke {
+        project: String,
+    },
+    /// What the bot asked for and the person has not decided.
+    Asks,
+    Decide {
+        ask: String,
+        approve: bool,
+    },
+}
+
+/// A bot's request for access to a project of this host, waiting for the person.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HostAsk {
+    pub id: String,
+    /// The conversation it was made in, which goes on once the person approves.
+    pub session: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub reason: String,
 }
 
 /// What the desktop knows about this host and the bots on it need to delegate work.

@@ -100,7 +100,13 @@ Bots created from another computer show up once this one connects to the same ho
 
 **Workers on the host.** Ask for a change and the bot delegates it to a Claude Code worker on that machine, in a separate worktree or in the project's checkout, and answers when the report arrives, even with Lynx closed. The projects are the ones you registered on that host (the app sends them with each message), and **Settings, Orchestration** on this computer must be on. The worker runs without asking for confirmation; a question from it is answered automatically with "nobody can answer". The screen does not show a host's workers yet: the conversation only says which ones run in the background. Ask the bot to follow one; **Stop** stops the conversation's workers, and so does deleting the conversation or the bot. New worktrees live in `~/.lynx-server/bots/worktrees`.
 
-For now a bot on a host has no Codex or OpenCode workers, background commands (`bot_start_command`), access requests, channels, Work, Files, Connections, Browser, image sending by the bot, skills, MCP servers or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
+**Skills and MCP on the host.** The bot's settings have **Skills** and **MCP** as a local bot's do. You pick a skill folder on this computer, review it and it is copied to the host. An MCP server's secrets travel only over SSH and stay on the host in a file only your account reads; the server's command has to exist on the host, and there is no test button. Under **Permissions**, approval rules make the bot ask before calling protected tools, and the request shows in the chat and in the **Inbox**.
+
+**Projects on the host.** Before delegating into a project or attaching its files, the bot asks for access to it; the card shows in the conversation and, once approved, the bot goes on by itself. You take access back in the bot's settings, under **Projects**. With access, it can also attach to the chat a PNG that already exists in the project (up to 4 MiB).
+
+**Browser.** A host bot's pages run on the host and show in your Lynx, which has to be connected. The host needs the browser engine: install it from the Browser tab of a project on that host.
+
+For now a bot on a host has no Codex or OpenCode workers, background commands (`bot_start_command`), keys as environment variables, channels, Work, Files, Connections or notices while Lynx is closed. Triggers work, as reports only (see [Triggers](triggers.md)).
 
 ### Moving a bot
 

@@ -146,6 +146,8 @@ pub fn builder() -> Builder<tauri::Wry> {
             bots::bots_delete,
             bots::bots_delete_impact,
             bots::bots_grants,
+            bots::bots_host_asks,
+            bots::bots_host_decide,
             bots::bots_approve_access,
             bots::bots_deny_access,
             bots::bots_revoke_access,

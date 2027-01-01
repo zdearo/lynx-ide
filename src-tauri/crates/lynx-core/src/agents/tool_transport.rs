@@ -37,7 +37,7 @@ pub struct LoopbackTransport {
 }
 
 impl LoopbackTransport {
-    pub(crate) fn from_env(agent: Option<String>) -> Self {
+    pub fn from_env(agent: Option<String>) -> Self {
         Self {
             session: env::var(SESSION_ENV).ok(),
             agent,

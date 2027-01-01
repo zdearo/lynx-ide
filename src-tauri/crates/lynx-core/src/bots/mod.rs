@@ -9,6 +9,7 @@ pub mod base_instructions;
 pub mod bot_connections;
 pub mod bot_execution_policy;
 pub mod bot_folder;
+pub mod bot_image_file;
 pub mod bot_mcp;
 pub mod bot_memory;
 pub mod bot_memory_capture;
@@ -17,6 +18,7 @@ pub mod bot_move;
 pub mod bot_profile;
 pub mod bot_recall;
 pub mod bot_secrets;
+pub mod bot_skills;
 #[cfg(feature = "storage")]
 pub mod bot_team;
 pub mod bot_topics;

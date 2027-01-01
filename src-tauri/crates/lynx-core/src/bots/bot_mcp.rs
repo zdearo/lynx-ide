@@ -83,7 +83,7 @@ pub fn add(bot_dir: &Path, text: &str) -> Result<Vec<BotMcpServer>, BotError> {
     write_reviewed(bot_dir, &incoming, None)
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BotMcpReview {
     pub servers: Vec<BotMcpServer>,

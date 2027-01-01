@@ -51,6 +51,17 @@ use super::web_address::normalize;
 use crate::agents::hook_hub::ToolHandler;
 use crate::remote::server_connection::Endpoint;
 use lynx_browser_protocol::remote::HostTool;
+use lynx_core::chat::conversation_key::SessionKey;
+
+/// The bot of a host that `session` is a conversation of; its pages are its own, not a worktree's.
+fn host_owner(host_id: &str, session: &str) -> Option<PageOwner> {
+    match session.parse::<SessionKey>() {
+        Ok(key @ SessionKey::Thread { .. }) => Some(PageOwner::Bot {
+            id: format!("{}@{host_id}", key.bot()),
+        }),
+        _ => None,
+    }
+}
 
 /// The agent's own page load, while it runs: the ask ends when the guard drops, however the call ends.
 pub struct AgentLoading<'a> {
@@ -1419,16 +1430,19 @@ impl BrowserService {
         self: &Arc<Self>,
         owner: &PageOwner,
     ) -> Result<Option<(Arc<RemoteLink>, String)>, BrowserError> {
-        let PageOwner::Workspace { worktree_path } = owner else {
-            return Ok(None);
-        };
         let Some(remotes) = self.remotes.get() else {
             return Ok(None);
         };
-        let Some(engine) = remotes
-            .resolve(worktree_path)
-            .map_err(BrowserError::Remote)?
-        else {
+        let engine = match owner {
+            PageOwner::Workspace { worktree_path } => remotes.resolve(worktree_path),
+            // `<bot>@<host>` is a bot that lives there.
+            PageOwner::Bot { id } => match id.split_once('@') {
+                Some((_, host)) => remotes.host(host),
+                None => return Ok(None),
+            },
+            PageOwner::Personal => return Ok(None),
+        };
+        let Some(engine) = engine.map_err(BrowserError::Remote)? else {
             return Ok(None);
         };
         let link = self.attach_host(engine.host_id, engine.host_name, engine.endpoint)?;
@@ -1478,16 +1492,17 @@ impl BrowserService {
         if !tool.name.starts_with("browser_") {
             return refuse("Only the browser_* tools run on the desktop.");
         }
-        let key = self
-            .remotes
-            .get()
-            .and_then(|remotes| remotes.worktree_key(host_id, &tool.worktree));
-        let (Some(worktree_path), Some((tools, owners))) = (key, self.host_tools.get()) else {
+        let owner = host_owner(host_id, &tool.session).or_else(|| {
+            let remotes = self.remotes.get()?;
+            let worktree_path = remotes.worktree_key(host_id, &tool.worktree)?;
+            Some(PageOwner::Workspace { worktree_path })
+        });
+        let (Some(owner), Some((tools, owners))) = (owner, self.host_tools.get()) else {
             return refuse("Open this worktree in Lynx on your computer to use its browser.");
         };
         // The host names its sessions; the prefix keeps one from passing as a local one.
         let session = format!("host:{host_id}:{}", tool.session);
-        owners.set(&session, PageOwner::Workspace { worktree_path });
+        owners.set(&session, owner);
         tools.call(&session, &tool.agent, &tool.name, tool.arguments)
     }
 

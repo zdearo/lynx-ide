@@ -1,9 +1,13 @@
 fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().collect();
-    use lynx_core::agents::{hook_relay, tool_cli};
-    if let Some(code) =
-        hook_relay::run_if_requested(&args).or_else(|| tool_cli::run_if_requested(&args))
-    {
+    use lynx_core::agents::hook_relay;
+    #[cfg(not(target_os = "linux"))]
+    use lynx_core::agents::tool_cli;
+    #[cfg(target_os = "linux")]
+    let cli = lynx_server::bot_tools::run_if_requested;
+    #[cfg(not(target_os = "linux"))]
+    let cli = tool_cli::run_if_requested;
+    if let Some(code) = hook_relay::run_if_requested(&args).or_else(|| cli(&args)) {
         return std::process::ExitCode::from(code as u8);
     }
     match &args[1..] {

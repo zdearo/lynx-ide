@@ -112,6 +112,20 @@ impl crate::browser::engine_link::RemoteEngines for RemoteState {
         }))
     }
 
+    fn host(
+        &self,
+        host_id: &str,
+    ) -> Result<Option<crate::browser::engine_link::RemoteEngine>, String> {
+        let host = self.hosts.get(host_id)?;
+        Ok(Some(crate::browser::engine_link::RemoteEngine {
+            endpoint: self.endpoint(&host)?,
+            host_id: host.id,
+            host_name: host.alias,
+            // A bot's pages belong to no worktree.
+            path: String::new(),
+        }))
+    }
+
     fn worktree_key(&self, host_id: &str, path: &str) -> Option<String> {
         self.checkouts()
             .ok()?

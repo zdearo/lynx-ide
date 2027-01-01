@@ -26,6 +26,11 @@ pub trait RemoteEngines: Send + Sync + 'static {
     /// None for a worktree on this computer.
     fn resolve(&self, worktree_key: &str) -> Result<Option<RemoteEngine>, String>;
 
+    /// The browser of a registered host itself, for the pages of its bots.
+    fn host(&self, _host_id: &str) -> Result<Option<RemoteEngine>, String> {
+        Ok(None)
+    }
+
     /// The key of the worktree the host has at `path`, if it is open here.
     fn worktree_key(&self, host_id: &str, path: &str) -> Option<String>;
 }

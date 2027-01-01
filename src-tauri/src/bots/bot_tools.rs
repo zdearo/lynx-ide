@@ -1,6 +1,7 @@
 //! The tools a bot calls through Lynx's MCP server. It can inspect and adjust its own safe
 //! configuration, request project or command access, and propose changes that need owner approval.
 
+use lynx_core::bots::bot_image_file as image_file;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -26,8 +27,6 @@ use super::conversation_key::SessionKey;
 
 #[path = "bot_builder_tools.rs"]
 mod builder;
-#[path = "bot_tool_image_file.rs"]
-mod image_file;
 
 /// The prefix of every tool a bot has, which the hub uses to send the call to the bots.
 pub const PREFIX: &str = "bot_";

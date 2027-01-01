@@ -2732,6 +2732,8 @@ export type QueuedMessage = {
 	id: number,
 	text: string,
 	images: PromptImage[],
+	/**  Waits on this computer for its machine to answer, not for the turn to end. */
+	held?: boolean,
 };
 
 /**  What happened to a host's conversation can no longer be replayed: the screen reads it again. */

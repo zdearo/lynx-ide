@@ -28,7 +28,6 @@ use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
 use crate::bots::host_bridge;
-use crate::bots::host_channels;
 use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
@@ -96,7 +95,10 @@ impl ChatHost for AppChatHost {
         }
     }
 
-    fn queue(&self, session: &str, queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+    fn queue(&self, session: &str, mut queue: Vec<QueuedMessage>, sent: Option<PromptText>) {
+        if let Some(bridge) = self.0.try_state::<Arc<host_bridge::HostBridge>>() {
+            queue.extend(bridge.waiting(session));
+        }
         let event = ChatQueueEvent {
             session: session.to_owned(),
             queue,
@@ -540,6 +542,11 @@ pub fn enqueue(app: &AppHandle, session: &str, message: &Outgoing) -> Result<(),
     Ok(dispatcher(app).enqueue(session, message)?)
 }
 
+/// Says again what waits for a conversation.
+pub fn announce_queue(app: &AppHandle, session: &str) {
+    dispatcher(app).announce_queue(session, None);
+}
+
 /// Queues what workers reported, with the agent and model the conversation already uses.
 pub fn submit_report(
     app: &AppHandle,
@@ -625,28 +632,14 @@ pub async fn chat_send(
                 text: message.text,
                 images: message.images,
                 capture: app.state::<Arc<ConfigStore>>().config().bots.memory.capture,
-                setup: lynx_server::bot_rpc::HostSetup {
-                    orchestration: app
-                        .state::<Arc<ConfigStore>>()
-                        .config()
-                        .orchestration
-                        .enabled,
-                    projects: app
-                        .state::<Arc<crate::remote::RemoteState>>()
-                        .projects_on(&host)
-                        .map_err(AppError::TaskFailed)?,
-                    peers: host_bridge::peers(&app, &host),
-                    desktop_projects: crate::bots::host_projects_app::projects(&app),
-                    desktop_accounts: host_bridge::accounts(&app, &host),
-                },
+                setup: host_bridge::host_setup(&app, &host).map_err(AppError::TaskFailed)?,
             };
-            host_channels::before_send(&app, &host, &session)?;
-            if let Some(bot) = lynx_core::chat::conversation_key::bot_of_session(&session) {
-                bot_private_app::person_spoke(&app, &[&format!("{bot}@{host}")]);
+            let failed = AppError::TaskFailed;
+            if let Some(request) =
+                host_bridge::hold_message(&app, &host, &message_session, request).map_err(failed)?
+            {
+                host_bridge::send_message(&app, &host, &session, request).map_err(failed)?;
             }
-            host_bots::act(&app, &host, &session, request)?;
-            // What the person says lets a pair that hit its limit talk again.
-            host_bots::private_changed(&app);
             return Ok(());
         }
         if let Some(id) = channel {
@@ -676,6 +669,9 @@ pub async fn chat_send(
 #[specta::specta]
 pub async fn chat_unqueue(app: AppHandle, session: String, message: u32) -> Result<(), IpcError> {
     run_blocking(move || {
+        if host_bridge::unhold(&app, &session, message) {
+            return Ok(());
+        }
         if let Some((host, session)) = host_bots::route(&session) {
             let request = BotRequest::Unqueue {
                 session: session.clone(),

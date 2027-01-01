@@ -94,6 +94,8 @@ Gatilhos de um bot com ChatGPT ou OpenCode só relatam o que chegou, sem ferrame
 
 Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o motor escolhido (Claude Code, Codex ou OpenCode), instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**. Os pedidos dele são respondidos também no detalhe do **Inbox**, e um arquivo de texto anexado é copiado para o host.
 
+Se a máquina do bot não responde, o que você escreve fica na fila daquela conversa com **Waiting for its machine** e sai sozinho quando ela voltar, também depois de fechar o Lynx; o **×** desiste. A vez de um bot dessa máquina num canal daqui espera do mesmo jeito.
+
 Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. O motor e o modelo vêm do que o host tem instalado. A lista mostra a última mensagem de cada um.
 
 Os bots criados por outro computador aparecem quando este se conecta ao mesmo host.

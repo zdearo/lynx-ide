@@ -634,6 +634,11 @@ const Composer = memo(function Composer({
               <span className="min-w-0 flex-1 truncate">
                 {message.text || copy.chat.imageTitle}
               </span>
+              {message.held && (
+                <span className="shrink-0 text-meta">
+                  {copy.chat.waitingMachine}
+                </span>
+              )}
               <TooltipIconButton
                 size="icon-xs"
                 label={copy.chat.unqueue(message.text.split("\n")[0]!)}

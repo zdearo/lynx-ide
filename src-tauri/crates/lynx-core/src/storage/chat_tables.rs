@@ -1033,6 +1033,7 @@ fn queued(connection: &Connection) -> Result<HashMap<String, Vec<QueuedMessage>>
     while let Some(row) = rows.next()? {
         if let Ok(message) = serde_json::from_str::<Outgoing>(&row.get::<_, String>(2)?) {
             found.entry(row.get(0)?).or_default().push(QueuedMessage {
+                held: false,
                 id: row.get(1)?,
                 text: message.text,
                 images: message.images,

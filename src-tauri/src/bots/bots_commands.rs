@@ -91,6 +91,14 @@ pub async fn bots_activity(
             ConversationKey::Thread { bot, thread } => {
                 chat.activity(&bot, &thread, after, &reply_ids)?
             }
+            // A host's channel has no trace to read from here.
+            ConversationKey::Channel { id } if host_channels::split(&id).is_some() => {
+                super::bot_activity::ActivitySnapshot {
+                    revision: 0,
+                    runs: Vec::new(),
+                    removed_replies: Vec::new(),
+                }
+            }
             ConversationKey::Channel { id } => {
                 super::bot_activity::snapshot(&channels.folder(&id)?.0, after, &reply_ids)?
             }

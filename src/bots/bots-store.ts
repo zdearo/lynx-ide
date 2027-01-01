@@ -205,9 +205,11 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     // Their sidebar lines came with the answer.
     useBotPreviewStore.getState().invalidate("");
     // What waits on a host is read, so it reaches the Inbox.
+    await get().loadChannels();
     for (const session of waiting) {
-      const [, bot, thread] = session.split(":");
-      if (bot && thread) void useChatStore.getState().openBot(bot, thread);
+      const [kind, id, thread] = session.split(":");
+      if (kind === "channel") void useChatStore.getState().openChannel(id);
+      else if (id && thread) void useChatStore.getState().openBot(id, thread);
     }
   },
 

@@ -881,7 +881,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       await listen();
       try {
         const waiting = await unwrap(commands.channelsOpenChat(channel));
-        set(({ queue }) => ({ queue: { ...queue, [id]: waiting } }));
+        // A host's queue comes with its history and its events.
+        if (!channel.includes("@"))
+          set(({ queue }) => ({ queue: { ...queue, [id]: waiting } }));
       } catch (error) {
         report(copy.chat.readFailed)(error);
         return;

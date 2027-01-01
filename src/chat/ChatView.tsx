@@ -534,7 +534,7 @@ const Composer = memo(function Composer({
   // A host bot's workers have no screen of their own: Stop stays while they run.
   const hostWorking = useChatStore(
     (state) =>
-      chat.startsWith("bot:") &&
+      (chat.startsWith("bot:") || chat.startsWith("channel:")) &&
       chat.includes("@") &&
       !!state.transcripts[chat]?.background?.length,
   );

@@ -189,11 +189,10 @@ Ordem por dependência. Tudo numa branch; só é lançado quando a seção 5 pas
 
 - A organização do `lynx-core` (`storage/`, `team/`, `orchestration/`, `chat/`, `bots/`) e o daemon são os da `feat/improve-bots`, já juntada aqui (até `f754b92`) sem passar pela `main`.
 - Desta branch: corpo binário e conexão de volume (protocolo 8), motor ARM64, anexos remotos, chat de projeto dentro do daemon, browser no host, tela de máquinas e contas. O musl no CI é o da branch de bots (`zig`).
-- `chat_host.rs` e `chat_workers.rs` continuam, agora dentro do daemon. Falta trocar os workers do chat de projeto pelo `WorkerRuns` que os bots usam.
+- `chat_host.rs` continua, agora dentro do daemon. Os workers do chat de projeto usam o mesmo `WorkerRuns` e `WorkerHost` dos bots.
 - Depois: o que falta nos bots do host e os testes de falha e carga.
 
 ### 7.2 O que falta
 
-- Workers do chat de projeto pelo `WorkerRuns`, com worktree próprio; workers Codex e OpenCode nos bots do host.
 - Bots do host: skills, MCP, ferramentas `browser_*`, ver e parar workers, canais, Work/Files/Connections.
 - Etapa 7: os testes de falha e de carga da seção 5.

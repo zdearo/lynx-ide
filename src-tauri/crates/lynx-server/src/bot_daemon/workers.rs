@@ -1,9 +1,10 @@
-//! What lets a bot of this host delegate: the `lynx_*` and `bot_*` tools its shell reaches, and the
-//! orchestration's view of this machine, with git worktrees and workers that are chats of the daemon.
+//! What lets a bot or a project conversation of this host delegate: the tools its shell reaches, and
+//! the orchestration's view of this machine, with git worktrees and workers that are chats of the daemon.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, Weak};
 
+use lynx_browser_protocol::remote::HostTool;
 use lynx_core::agents::activity::AgentStatus;
 use lynx_core::agents::harness::{HarnessId, harness_named};
 use lynx_core::agents::hook_hub::{HookHub, ToolHandler};
@@ -11,6 +12,7 @@ use lynx_core::agents::skill_file;
 use lynx_core::bots::bot_profile::BotTools;
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{bot_folder, bot_memory, bot_topics};
+use lynx_core::chat::chat_dispatch::ChatDispatch;
 use lynx_core::chat::chat_sessions::{ChatAgent, Opener};
 use lynx_core::chat::conversation_key::{SessionKey, bot_of_session};
 use lynx_core::chat::worker_runs::{self, WorkerSpec};
@@ -25,13 +27,15 @@ use serde_json::{Value, json};
 
 use super::Daemon;
 use crate::bot_rpc::{HostProject, HostSetup};
+use crate::{browser_tools, chat_host};
 
 const SETUP: &str = "host-setup.json";
 const LIST: &str = "bot_list_workspaces";
+const BROWSER: &str = "browser_";
 /// What a worker is answered when it asks: no screen shows its questions.
 const NOBODY: &str = "Nobody can answer a question on this host. Decide yourself, or say what you need in your final answer.";
 
-const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. Este bot mora num host SSH: os projetos são os registrados nessa máquina, os workers são só Claude Code (para delegar, chame lynx_member_add com target.projectId, de bot_list_workspaces) e não há navegador, emulador, terminais nem pedidos de acesso. Não altere código diretamente: delegue aos workers. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
+const INSTRUCTIONS: &str = "Chame as ferramentas bot_* e lynx_* pelo Bash, com o comando desta skill. Este bot mora num host SSH: os projetos são os registrados nessa máquina, os workers são Claude Code, Codex ou OpenCode (para delegar, chame lynx_member_add com target.projectId, de bot_list_workspaces) e não há navegador, emulador, terminais nem pedidos de acesso. Não altere código diretamente: delegue aos workers. Quando uma ferramenta recusar, diga o motivo e o que falta para resolver.";
 
 pub(super) fn saved_setup(dir: &Path) -> HostSetup {
     std::fs::read(dir.join(SETUP))
@@ -89,6 +93,12 @@ struct Open(HookHub, String);
 impl Drop for Open {
     fn drop(&mut self) {
         self.0.unregister(&self.1);
+    }
+}
+
+impl Tools {
+    pub(super) fn hub(&self) -> HookHub {
+        self.hub.clone()
     }
 }
 
@@ -183,6 +193,30 @@ pub(super) fn without_cards(items: &str) -> Result<String, serde_json::Error> {
     serde_json::to_string(&items)
 }
 
+/// The project conversation `session` is, or whose worker it is.
+fn project_chat(daemon: &Daemon, session: &str) -> Option<String> {
+    let known = |id: &str| chat_host::dir(id).is_some_and(|dir| dir.is_dir());
+    if known(session) {
+        return Some(session.to_owned());
+    }
+    if !session.starts_with(worker_runs::PREFIX) {
+        return None;
+    }
+    let parent = daemon.chat.history.database().chat_parent(session);
+    let (parent, _) = parent.ok().flatten()?;
+    known(&parent).then_some(parent)
+}
+
+/// The agents of each harness that has a chat protocol.
+fn chat_agent(harness: HarnessId) -> Option<ChatAgent> {
+    match harness {
+        HarnessId::Claude => Some(ChatAgent::Claude),
+        HarnessId::Codex => Some(ChatAgent::Codex),
+        HarnessId::Opencode => Some(ChatAgent::Opencode),
+        _ => None,
+    }
+}
+
 /// Stops and deletes the workers of a conversation that is going away.
 pub(super) fn forget(daemon: &Daemon, session: &str) -> Result<(), crate::rpc::RpcFailure> {
     for worker in workers_of(daemon, session).map_err(super::failure)? {
@@ -252,6 +286,35 @@ fn worktrees(project: &HostProject) -> Result<Vec<String>, String> {
 }
 
 impl Daemon {
+    /// The chat loop `session` runs in: its project conversation's, or the bots'.
+    fn chat_of(self: &Arc<Self>, session: &str) -> Result<ChatDispatch, String> {
+        match project_chat(self, session) {
+            Some(parent) => self
+                .projects
+                .open(self, &parent)
+                .map(|host| host.chat.clone())
+                .map_err(|error| error.to_string()),
+            None => Ok(self.chat.clone()),
+        }
+    }
+
+    /// Whether the user lets an agent coordinate workers.
+    pub(crate) fn orchestrates(&self) -> bool {
+        let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
+        setup.orchestration
+    }
+
+    pub(crate) fn set_orchestration(&self, enabled: bool) -> Result<(), String> {
+        if self.orchestrates() == enabled {
+            return Ok(());
+        }
+        let setup = HostSetup {
+            orchestration: enabled,
+            projects: self.projects(),
+        };
+        keep_setup(self, setup)
+    }
+
     fn projects(&self) -> Vec<HostProject> {
         let setup = self.setup.lock().unwrap_or_else(PoisonError::into_inner);
         setup.projects.clone()
@@ -287,21 +350,20 @@ impl Workers {
     }
 }
 
-const NO_TERMINALS: &str = "Workers on this host are chats of Claude Code; there are no terminals.";
+const NO_TERMINALS: &str =
+    "Workers on this host are chats of Claude Code, Codex or OpenCode; there are no terminals.";
 
 impl WorkerHost for Workers {
     fn settings(&self) -> OrchestrationConfig {
         OrchestrationConfig {
-            enabled: self.daemon().is_ok_and(|daemon| {
-                let setup = daemon.setup.lock().unwrap_or_else(PoisonError::into_inner);
-                setup.orchestration
-            }),
+            enabled: self.daemon().is_ok_and(|daemon| daemon.orchestrates()),
         }
     }
 
     fn new_worktree(&self, from: &str, name: &str) -> Result<String, String> {
         let daemon = self.daemon()?;
-        let (project, _) = daemon.project_of(from)?;
+        // A project conversation may run in a folder nobody registered: git answers for it.
+        let project = daemon.project_of(from).map(|(project, _)| project.path);
         // Out of the project's folder, and apart from what a desktop made there.
         let folder = daemon
             .dir
@@ -309,7 +371,7 @@ impl WorkerHost for Workers {
             .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
         let path = folder.join(name);
-        let repo = Path::new(&project.path);
+        let repo = project.as_deref().map_or(Path::new(from), Path::new);
         let base = worktree_manager::default_base_ref(repo);
         worktree_manager::add_worktree(
             repo,
@@ -336,18 +398,27 @@ impl WorkerHost for Workers {
     }
 
     fn ensure_agent(&self, _worktree: &str, harness: HarnessId) -> Result<bool, String> {
-        match harness {
-            HarnessId::Claude => Ok(true),
-            _ => Err("Only Claude Code workers run on this host.".to_owned()),
+        match chat_agent(harness) {
+            Some(_) => Ok(true),
+            None => Err("Only Claude Code, Codex and OpenCode work on this host.".to_owned()),
         }
     }
 
     fn runs_chat_worker(&self, caller: &str, _worktree: &str, harness: HarnessId) -> bool {
-        harness == HarnessId::Claude && bot_of_session(caller).is_some()
+        chat_agent(harness).is_some()
+            && (bot_of_session(caller).is_some()
+                || self
+                    .daemon()
+                    .is_ok_and(|daemon| project_chat(&daemon, caller).is_some()))
     }
 
-    fn allow_start(&self, _coordinator: &str, worktree: &str) -> Result<(), String> {
-        self.daemon()?.project_of(worktree).map(|_| ())
+    fn allow_start(&self, coordinator: &str, worktree: &str) -> Result<(), String> {
+        let daemon = self.daemon()?;
+        // The person opened a project conversation where they chose to.
+        if project_chat(&daemon, coordinator).is_some() {
+            return Ok(());
+        }
+        daemon.project_of(worktree).map(|_| ())
     }
 
     fn bot_target(
@@ -356,7 +427,12 @@ impl WorkerHost for Workers {
         target: Option<&ProjectTarget>,
     ) -> Result<Option<String>, String> {
         let daemon = self.daemon()?;
-        let bot = bot_of_session(caller).ok_or("Only bots delegate on this host.")?;
+        let Some(bot) = bot_of_session(caller) else {
+            return match target {
+                Some(_) => Err("A conversation delegates in its own project.".to_owned()),
+                None => Ok(None),
+            };
+        };
         let settings = bot_folder::BotFolder::existing(&daemon.bots, &bot)
             .map_err(|error| error.to_string())?
             .settings()
@@ -387,8 +463,11 @@ impl WorkerHost for Workers {
         let picks = daemon.chat.history.database().chat_picks().ok()?;
         picks
             .into_iter()
-            .filter(|(folder, agent, _)| agent == "claude" && trees.contains(folder))
-            .find_map(|(_, agent, model)| Some((harness_named(&agent)?, model)))
+            .filter(|(folder, ..)| trees.contains(folder))
+            .find_map(|(_, agent, model)| {
+                let harness = harness_named(&agent).filter(|id| chat_agent(*id).is_some())?;
+                Some((harness, model))
+            })
     }
 
     fn start_chat_worker(&self, worker: ChatWorker<'_>) -> Result<String, String> {
@@ -397,20 +476,24 @@ impl WorkerHost for Workers {
             .effort
             .and_then(|effort| serde_json::to_value(effort).ok())
             .and_then(|value| value.as_str().map(str::to_owned));
-        self.daemon()?.chat.start_worker(WorkerSpec {
-            parent: worker.caller,
-            member: worker.member_id,
-            role: worker.role,
-            worktree: worker.worktree,
-            agent: ChatAgent::Claude,
-            model: worker.setup.model.clone(),
-            effort,
-            text: worker.text,
-            instructions: worker.instructions,
-            restore: worker.setup.restore,
-            // A bot is autonomous, and so is who works for it.
-            mode: Some(ChatMode::All),
-        })
+        let agent = chat_agent(worker.harness).ok_or("This agent has no chat protocol.")?;
+        // A bot is autonomous, and so is who works for it; a conversation's workers take its mode.
+        let mode = bot_of_session(worker.caller).map(|_| ChatMode::All);
+        self.daemon()?
+            .chat_of(worker.caller)?
+            .start_worker(WorkerSpec {
+                parent: worker.caller,
+                member: worker.member_id,
+                role: worker.role,
+                worktree: worker.worktree,
+                agent,
+                model: worker.setup.model.clone(),
+                effort,
+                text: worker.text,
+                instructions: worker.instructions,
+                restore: worker.setup.restore,
+                mode,
+            })
     }
 
     fn running(&self, session: &str) -> bool {
@@ -435,7 +518,9 @@ impl WorkerHost for Workers {
     }
 
     fn send(&self, session: &str, text: &str) -> Result<(), String> {
-        self.daemon()?.chat.send_to_worker(session, text)
+        self.daemon()?
+            .chat_of(session)?
+            .send_to_worker(session, text)
     }
 
     fn send_pasted(&self, session: &str, text: &str) -> Result<(), String> {
@@ -443,8 +528,9 @@ impl WorkerHost for Workers {
     }
 
     fn stop(&self, session: &str) {
-        if let Ok(daemon) = self.daemon() {
-            daemon.chat.stop_worker(session);
+        match self.daemon().and_then(|daemon| daemon.chat_of(session)) {
+            Ok(chat) => chat.stop_worker(session),
+            Err(error) => eprintln!("could not stop a worker: {error}"),
         }
     }
 
@@ -466,13 +552,21 @@ impl WorkerHost for Workers {
                 return;
             };
             // Stored first, marked as read second: a crash in between repeats a report, never loses it.
-            match daemon
-                .chat
-                .submit_report(&session, &reports.text, ChatMode::All)
-            {
+            let stored = match project_chat(&daemon, &session) {
+                Some(chat) => daemon
+                    .projects
+                    .open(&daemon, &chat)
+                    .map_err(|error| error.to_string())
+                    .and_then(|host| host.hand_over(&reports.text)),
+                None => daemon
+                    .chat
+                    .submit_report(&session, &reports.text, ChatMode::All)
+                    .map_err(|error| error.to_string()),
+            };
+            match stored {
                 Ok(()) => orchestration.sent(&reports),
                 Err(error) => {
-                    eprintln!("could not hand reports to a bot: {error}");
+                    eprintln!("could not hand reports to a coordinator: {error}");
                     orchestration.undelivered(&reports);
                 }
             }
@@ -538,9 +632,77 @@ impl Router {
     }
 }
 
+impl Router {
+    /// The tools of a project conversation and of its workers.
+    fn project_tool(
+        &self,
+        daemon: &Arc<Daemon>,
+        chat: &str,
+        session: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Value {
+        let refuse = |text: &str| json!({"isError":true,"content":[{"type":"text","text":text}]});
+        let origin = daemon
+            .chat_of(session)
+            .ok()
+            .and_then(|loops| loops.sessions.origin(session));
+        if tool.starts_with(BROWSER) {
+            let Some((worktree, agent)) = origin else {
+                return refuse("The chat is starting.");
+            };
+            return browser_tools::call(HostTool {
+                worktree,
+                session: session.to_owned(),
+                agent: agent.name().to_owned(),
+                name: tool.to_owned(),
+                arguments,
+            });
+        }
+        if !tool.starts_with(tools::PREFIX) {
+            return refuse(
+                "Only the lynx_* and browser_* tools work in a chat on a remote machine.",
+            );
+        }
+        // The conversation takes its place in the worktree's team with its first call.
+        if session == chat
+            && let Some((worktree, agent)) = origin
+            && let Err(error) = join(daemon, session, &worktree, agent)
+        {
+            eprintln!("a chat could not join the team: {error}");
+        }
+        tools::call(&self.orchestration, session, tool, &arguments)
+    }
+}
+
+fn join(
+    daemon: &Daemon,
+    session: &str,
+    worktree: &str,
+    agent: ChatAgent,
+) -> Result<(), lynx_core::team::team_error::TeamError> {
+    let team = &daemon.team;
+    if team
+        .members()?
+        .iter()
+        .any(|member| member.session_id.as_deref() == Some(session))
+    {
+        return Ok(());
+    }
+    let harness = harness_named(agent.name());
+    let member = team.adopt_session(session, worktree, harness)?;
+    team.set_orchestrator(&member.id, true)?;
+    Ok(())
+}
+
 impl ToolHandler for Router {
     fn call(&self, session: &str, _agent: &str, tool: &str, arguments: Value) -> Value {
         let answer = |text: String, error: bool| json!({ "isError": error, "content": [{ "type": "text", "text": text }] });
+        if let Some(daemon) = self.daemon.upgrade()
+            && let Some(chat) = project_chat(&daemon, session)
+        {
+            return self.project_tool(&daemon, &chat, session, tool, arguments);
+        }
         let key = match session.parse::<SessionKey>() {
             // A run that read outside content reaches no tool: nothing that starts a free worker.
             Ok(key) if !key.is_trigger_thread() => key,

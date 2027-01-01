@@ -104,6 +104,8 @@ Os bots criados por outro computador aparecem quando este se conecta ao mesmo ho
 
 **Projetos no host.** Antes de delegar ou anexar arquivos de um projeto, o bot pede acesso a ele; o cartão aparece na conversa e, aprovado, o bot retoma sozinho. O acesso é retirado nas configurações do bot, em **Projects**. Com acesso, ele também anexa ao chat um PNG que já existe no projeto (até 4 MiB).
 
+**Configuração.** Como um bot local, ele lê as próprias configurações, ajusta as instruções e o perfil sem ampliar acessos e propõe skills, servidores MCP ou um bot novo no mesmo host. A proposta aparece num cartão na conversa e só vale depois da sua aprovação.
+
 **Comandos em segundo plano.** O bot pode deixar um comando rodando no host, como um servidor de desenvolvimento, e pará-lo depois. O comando continua com o Lynx fechado e, quando termina, o bot recebe o fim da saída e responde na mesma conversa. Como no chat deste computador, não é preciso liberar padrões. Os comandos não recebem as chaves do bot.
 
 **Browser.** As páginas de um bot do host rodam no host e aparecem no seu Lynx, que precisa estar conectado. O host precisa do motor do browser: instale-o pela aba Browser de um projeto daquele host.

@@ -1,5 +1,6 @@
 //! What the desktop asks of the bots that live on this host, and what they answer.
 
+use lynx_core::bots::bot_configuration::ConfigurationChange;
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_folder::{BotProfile, BotSetup, BotSummary, NewBot};
 use lynx_core::bots::bot_home::BotHomeFile;
@@ -323,6 +324,11 @@ pub struct HostAsk {
     pub project_id: String,
     pub project_name: String,
     pub reason: String,
+    /// A `bot_configure` proposal instead of a project, with what its card shows.
+    #[serde(default)]
+    pub items: Vec<String>,
+    #[serde(default)]
+    pub configuration: Option<ConfigurationChange>,
 }
 
 /// What the desktop knows about this host and the bots on it need to delegate work.

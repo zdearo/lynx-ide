@@ -1638,7 +1638,13 @@ pub async fn bots_host_decide(
     // The host answers with nothing.
     host_bots::managed::<()>(&app, &id, decide)
         .await
-        .unwrap_or(Ok(()))
+        .unwrap_or(Ok(()))?;
+    // An approved proposal may have made or renamed a bot there.
+    if approve && let Some((_, host)) = host_bots::split(&id) {
+        let host = host.to_owned();
+        run_blocking(move || host_bots::refresh(&app, &host).map(drop)).await?;
+    }
+    Ok(())
 }
 
 /// Takes back project access, including worker coordination. Returns the remaining projects.

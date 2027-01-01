@@ -2199,6 +2199,9 @@ export type HostAsk = {
 	projectId: string,
 	projectName: string,
 	reason: string,
+	/**  A `bot_configure` proposal instead of a project, with what its card shows. */
+	items?: string[],
+	configuration?: ConfigurationChange | null,
 };
 
 /**  The engine of the machine a worktree is on, when that is not this computer. */

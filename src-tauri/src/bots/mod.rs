@@ -11,7 +11,6 @@ pub mod bot_browser_pause;
 pub mod bot_browser_pause_store;
 pub mod bot_chat;
 pub mod bot_cli;
-mod bot_configuration;
 pub mod bot_connections;
 pub mod bot_conversation;
 pub mod bot_delete_impact;
@@ -45,6 +44,7 @@ pub use lynx_core::bots::{
     bot_processes, bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models,
     command_permissions, mcp_policy, mcp_policy_store,
 };
+use lynx_core::bots::{bot_configuration, bot_self};
 pub use lynx_core::bots::{channel, channel_chat, jev_decider, jev_key, turn_note};
 pub use lynx_core::chat::conversation_key;
 pub mod core_conversation;

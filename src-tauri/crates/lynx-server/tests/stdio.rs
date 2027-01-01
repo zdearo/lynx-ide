@@ -1166,6 +1166,9 @@ for line in sys.stdin:
     # A private message to another bot, and its answer coming back.
     elif "Mensagem privada de outro bot" in content:
         say("private answer got")
+    elif "configureme" in content:
+        cli("bot_read_self", {})
+        cli("bot_configure", {"reason": "shorter", "change": {"operation": "updateInstructions", "instructions": "Be brief."}})
     elif "tellleo" in content:
         cli("bot_list_bots", {})
         cli("bot_message", {"to": "leo", "message": "PRIVATEHI"})
@@ -3210,6 +3213,31 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
     let again: Option<String> = server.rpc(manage(ManageRequest::Identity { create: false }));
     assert!(none.is_none() && first.is_some());
     assert_eq!(first, again);
+    // A configuration is only proposed: the card applies it.
+    let session = format!("bot:{}:main", made.id);
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session,
+        text: "configureme".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: HostSetup::default(),
+    }));
+    let said = text_of(&events_until(&mut server, &mut cursor, ended));
+    assert!(said.contains("bot_read_self 0"), "{said}");
+    assert!(said.contains("bot_configure 0"), "{said}");
+    let asks: Vec<HostAsk> = server.rpc(manage(ManageRequest::Asks));
+    assert_eq!(asks[0].items, ["Be brief."]);
+    let instructions = bots_dir.join(format!("bots/{}/INSTRUCTIONS.md", made.id));
+    assert_ne!(fs::read_to_string(&instructions).unwrap(), "Be brief.");
+    let _: Value = server.rpc(manage(ManageRequest::Decide {
+        ask: asks[0].id.clone(),
+        approve: true,
+    }));
+    assert_eq!(
+        fs::read_to_string(&instructions).unwrap().trim(),
+        "Be brief."
+    );
 }
 
 #[test]

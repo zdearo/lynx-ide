@@ -15,12 +15,11 @@ use super::bot_catalog::{BotCatalog, CatalogRead};
 use super::bot_chat::{BotChat, RequestOutcome};
 use super::bot_configuration::{self, ConfigurationChange};
 use super::bot_conversation::ChatMessage;
-use super::bot_folder::{self, BotFolder, BotSelfProfile};
+use super::bot_folder::BotFolder;
 use super::bot_image::MAX_IMAGE_BYTES;
-use super::bot_mcp;
 use super::bot_private::{self, LIST_BOTS, MESSAGE, Private};
 use super::bot_processes::BotProcesses;
-use super::bot_skills;
+use super::bot_self;
 use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
@@ -34,12 +33,10 @@ mod builder;
 pub const PREFIX: &str = "bot_";
 pub const LIST: &str = "bot_list_workspaces";
 pub const REQUEST: &str = "bot_request";
-pub const CONFIGURE: &str = "bot_configure";
 pub use lynx_core::bots::bot_command_tools::{COMMANDS_STATUS, START_COMMAND, STOP_COMMAND};
+pub use lynx_core::bots::bot_configuration::TOOL as CONFIGURE;
 pub use lynx_core::bots::bot_memory::{TOOL as MEMORY, TOPIC_TOOL as MEMORY_TOPIC};
-pub const UI_CATALOG: &str = "bot_ui_catalog";
-pub const READ_SELF: &str = "bot_read_self";
-pub const ADJUST_SELF: &str = "bot_adjust_self";
+pub use lynx_core::bots::bot_self::{ADJUST_SELF, READ_SELF, UI_CATALOG};
 const GITHUB_REVIEW: &str = "bot_github_prepare_review";
 const ATTACH_IMAGE: &str = "bot_attach_image";
 
@@ -57,35 +54,6 @@ pub type Announce = Arc<dyn Fn(&str, &ChatMessage) + Send + Sync>;
 enum Prepared {
     Ask(AccessRequest, String),
     Answer(String),
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "camelCase", deny_unknown_fields)]
-enum SelfAdjustment {
-    UpdateInstructions {
-        instructions: String,
-    },
-    UpdateProfile {
-        #[serde(default)]
-        name: Option<String>,
-        #[serde(default)]
-        title: Option<String>,
-        #[serde(default)]
-        color: Option<String>,
-        #[serde(default)]
-        model: Option<String>,
-        #[serde(default)]
-        team: Option<String>,
-    },
-    RemoveSkill {
-        name: String,
-    },
-    RemoveMcpServer {
-        name: String,
-    },
-    RemoveCommand {
-        pattern: String,
-    },
 }
 
 #[derive(Deserialize)]
@@ -210,101 +178,6 @@ impl BotTools {
             );
         }
         Err("This connector tool is not available.".into())
-    }
-
-    fn read_self(&self, session: &SessionKey) -> Result<String, String> {
-        let SessionKey::Thread { .. } = session else {
-            return Err("Configurações pessoais só podem ser lidas no chat direto.".into());
-        };
-        let bot = session.bot();
-        let folder = BotFolder::existing(&self.bots_dir, bot).map_err(|error| error.to_string())?;
-        let settings = folder.settings().map_err(|error| error.to_string())?;
-        let instructions = folder.instructions().map_err(|error| error.to_string())?;
-        let skills = bot_skills::list(folder.dir());
-        let mcp_servers: Vec<Value> = bot_mcp::list(folder.dir())
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|server| json!({ "name": server.name, "transport": server.kind }))
-            .collect();
-        let commands =
-            command_permissions::allowed(&self.bots_dir, bot).map_err(|error| error.to_string())?;
-        Ok(json!({
-            "profile": {
-                "name": settings.name,
-                "title": settings.title,
-                "color": settings.color,
-                "provider": settings.provider,
-                "model": settings.model,
-                "teamLabel": settings.team,
-            },
-            "instructions": instructions,
-            "approvalMode": settings.approval_mode,
-            "projects": settings.projects,
-            "defaultProjectId": settings.default_project_id,
-            "commands": commands,
-            "skills": skills,
-            "mcpServers": mcp_servers,
-        })
-        .to_string())
-    }
-
-    fn adjust_self(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
-        let SessionKey::Thread { .. } = session else {
-            return Err("Ajustes pessoais só podem ser feitos no chat direto.".into());
-        };
-        let change: SelfAdjustment = serde_json::from_value(arguments.clone())
-            .map_err(|_| "Ajuste inválido. Confira operation e os campos aceitos.".to_owned())?;
-        let bot = session.bot();
-        let folder = BotFolder::existing(&self.bots_dir, bot).map_err(|error| error.to_string())?;
-        match change {
-            SelfAdjustment::UpdateInstructions { instructions } => {
-                bot_folder::update_instructions(&self.bots_dir, bot, &instructions)
-                    .map_err(|error| error.to_string())?;
-                Ok("Atualizei suas instruções. A mudança vale na próxima resposta.".into())
-            }
-            SelfAdjustment::UpdateProfile {
-                name,
-                title,
-                color,
-                model,
-                team,
-            } => {
-                if name.is_none()
-                    && title.is_none()
-                    && color.is_none()
-                    && model.is_none()
-                    && team.is_none()
-                {
-                    return Err("Informe pelo menos um campo de perfil para atualizar.".into());
-                }
-                bot_folder::update_self_profile(
-                    &self.bots_dir,
-                    bot,
-                    BotSelfProfile {
-                        name,
-                        title,
-                        color,
-                        model,
-                        team,
-                    },
-                )
-                .map_err(|error| error.to_string())?;
-                Ok("Atualizei seu perfil. A mudança vale na próxima resposta.".into())
-            }
-            SelfAdjustment::RemoveSkill { name } => {
-                bot_skills::remove(folder.dir(), &name).map_err(|error| error.to_string())?;
-                Ok(format!("Removi a skill {name}."))
-            }
-            SelfAdjustment::RemoveMcpServer { name } => {
-                bot_mcp::remove(folder.dir(), &name).map_err(|error| error.to_string())?;
-                Ok(format!("Removi o servidor MCP {name}."))
-            }
-            SelfAdjustment::RemoveCommand { pattern } => {
-                command_permissions::remove(&self.bots_dir, bot, &pattern)
-                    .map_err(|error| error.to_string())?;
-                Ok(format!("Removi o padrão de comando {pattern}."))
-            }
-        }
     }
 
     fn list(&self, bot: &str, arguments: &Value) -> Result<String, String> {
@@ -648,11 +521,11 @@ impl ToolHandler for BotTools {
         let outcome = match tool {
             LIST => self.list(bot, &arguments),
             LIST_BOTS | MESSAGE => self.private(&session, tool, &arguments),
-            READ_SELF => self.read_self(&session),
+            READ_SELF => bot_self::read(&self.bots_dir, &session),
             CATALOG_LIST | CATALOG_READ | GITHUB_PULL | GITHUB_REVIEW => {
                 self.connector(&session, tool, arguments)
             }
-            ADJUST_SELF => self.adjust_self(&session, &arguments),
+            ADJUST_SELF => bot_self::adjust(&self.bots_dir, &session, &arguments),
             ATTACH_IMAGE => self.attach_image(&session, &arguments),
             REQUEST => self.request(&session, &arguments),
             CONFIGURE => self.configure(&session, &arguments),
@@ -661,12 +534,7 @@ impl ToolHandler for BotTools {
             }
             MEMORY => self.memory(bot, &arguments),
             MEMORY_TOPIC => self.memory_topic(bot, &arguments),
-            UI_CATALOG => match session {
-                SessionKey::Thread { .. } => ui_catalog(&arguments),
-                SessionKey::Channel { .. } => {
-                    Err("O catálogo de UI pertence ao chat direto.".into())
-                }
-            },
+            UI_CATALOG => bot_self::ui_catalog(&session, &arguments),
             other if builder::NAMES.contains(&other) => self.build(&session, other, &arguments),
             other => Err(format!("A ferramenta {other} não existe para bots.")),
         };
@@ -827,74 +695,12 @@ fn coordinator_definitions() -> Vec<Value> {
         .collect()
 }
 
-/// The manifest comes from the same schemas the React renderer uses. Discovery never loads SDK code.
-fn ui_catalog(arguments: &Value) -> Result<String, String> {
-    let manifest: Value = serde_json::from_str(include_str!(
-        "../../../src/bots/generated-ui/catalog-manifest.json"
-    ))
-    .map_err(|_| "O catálogo de UI está indisponível.")?;
-    let components = manifest["components"]
-        .as_array()
-        .ok_or("O catálogo de UI está indisponível.")?;
-    let sdk = manifest["sdk"]
-        .as_array()
-        .ok_or("O catálogo de UI está indisponível.")?;
-    let query = arguments
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    if query.len() > 100 {
-        return Err("A busca do catálogo aceita até 100 caracteres.".into());
-    }
-    let all = query.is_empty();
-    let matches = |name: &Value| {
-        name.as_str()
-            .is_some_and(|name| name.to_ascii_lowercase().contains(&query))
-    };
-    let mut components: Vec<_> = components
-        .iter()
-        .filter(|item| {
-            all || matches(&item["name"])
-                || matches(&item["source"])
-                || matches(&item["description"])
-        })
-        .collect();
-    // A component named by the query comes before one that only mentions it.
-    components.sort_by_key(|item| !matches(&item["name"]));
-    let components: Vec<_> = components
-        .into_iter()
-        .map(|item| {
-            if all {
-                json!({ "name": item["name"], "description": item["description"] })
-            } else {
-                item.clone()
-            }
-        })
-        .collect();
-    let sdk: Vec<_> = sdk
-        .iter()
-        .filter(|item| !all && matches(&item["module"]))
-        .collect();
-    Ok(json!({
-        "format": "lynx-ui",
-        "components": components,
-        "sdkModules": sdk,
-        "sdkSearch": "Use query @ui-sdk/react para listar os módulos exportados. Um módulo com component null precisa de adaptador antes de ser usado no chat.",
-    }).to_string())
-}
-
 fn own_definitions() -> Vec<Value> {
     let [memory_tool, topic_tool] = lynx_core::bots::bot_memory::tool_definitions();
+    let [read_tool, adjust_tool, catalog_tool] = bot_self::definitions();
     vec![
-        json!({
-            "name": READ_SELF,
-            "description": "Lê suas configurações no chat direto: perfil, instruções, modo de aprovação, projetos, comandos, skills e nomes/transportes MCP. Não revela caminhos locais, URLs, comandos de inicialização, variáveis de ambiente, headers ou credenciais.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
-            "annotations": { "readOnlyHint": true, "openWorldHint": false },
-        }),
-        self_adjustment_definition(),
+        read_tool,
+        adjust_tool,
         json!({
             "name": ATTACH_IMAGE,
             "description": "Entrega ao usuário um PNG existente de um projeto já liberado, anexado no chat direto, incluindo o nó de bot do Team. Sem URL, caminho absoluto, desenho por texto ou geração de imagens. O PNG precisa ter até 4 MiB. Use para devolver uma captura ou imagem que o usuário pediu, não para anexar arquivos por conta própria.",
@@ -910,17 +716,7 @@ fn own_definitions() -> Vec<Value> {
             },
             "annotations": { "readOnlyHint": false, "openWorldHint": false },
         }),
-        json!({
-            "name": UI_CATALOG,
-            "description": "Descobre componentes de UI disponíveis na conversa direta. Sem query lista os componentes renderizáveis; com query retorna os esquemas e módulos do UI SDK correspondentes.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "maxLength": 100 },
-                },
-            },
-            "annotations": { "readOnlyHint": true, "openWorldHint": false },
-        }),
+        catalog_tool,
         json!({
             "name": LIST,
             "description": "Lista os projetos registrados, o contexto padrão e o que você pode acessar. Passe projectId para listar worktrees e hosts exatos de um projeto já aprovado. Não use nomes aproximados para delegar.",
@@ -948,43 +744,6 @@ fn own_definitions() -> Vec<Value> {
     .collect()
 }
 
-fn self_adjustment_definition() -> Value {
-    let input = |operation: &str, fields: Value, required: &[&str]| {
-        let mut properties = fields.as_object().cloned().unwrap_or_default();
-        properties.insert("operation".into(), json!({ "const": operation }));
-        let required: Vec<_> = std::iter::once("operation")
-            .chain(required.iter().copied())
-            .collect();
-        json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        })
-    };
-    let string = json!({ "type": "string" });
-    json!({
-        "name": ADJUST_SELF,
-        "description": "Ajusta apenas seu perfil, suas instruções ou reduz capacidades removendo skills, MCPs e padrões de comando. Não pode conceder acesso a projetos, adicionar comandos/skills/MCPs, mudar o modo de aprovação nem ampliar permissões. No modo Ask, esta chamada passa pela aprovação geral.",
-        "inputSchema": {
-            "type": "object",
-            "oneOf": [
-                input("updateInstructions", json!({ "instructions": { "type": "string", "maxLength": 24_000 } }), &["instructions"]),
-                input("updateProfile", json!({
-                    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
-                    "title": { "type": "string", "maxLength": 120, "description": "Use string vazia para remover a descrição curta." },
-                    "color": { "type": "string", "enum": bot_folder::COLORS },
-                    "model": { "type": "string", "maxLength": 80, "description": "Use string vazia para voltar ao modelo padrão." },
-                    "team": { "type": "string", "maxLength": 24, "description": "Use string vazia para remover o rótulo." },
-                }), &[]),
-                input("removeSkill", json!({ "name": string }), &["name"]),
-                input("removeMcpServer", json!({ "name": string }), &["name"]),
-                input("removeCommand", json!({ "pattern": string }), &["pattern"]),
-            ]
-        }
-    })
-}
-
 fn reason_of(arguments: &Value) -> Result<String, String> {
     arguments
         .get("reason")
@@ -1001,27 +760,6 @@ fn result(text: &str, is_error: bool) -> Value {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn discovers_live_lynx_and_sdk_components_without_claiming_unmapped_modules() {
-        let report: Value = serde_json::from_str(
-            &super::ui_catalog(&serde_json::json!({ "query": "checkbox" })).expect("catalog"),
-        )
-        .expect("json");
-        assert_eq!(report["components"][0]["name"], "Checkbox");
-        assert_eq!(
-            report["components"][0]["props"]["properties"]["bind"]["type"],
-            "string"
-        );
-        assert_eq!(report["sdkModules"][0]["component"], "Checkbox");
-
-        let report: Value = serde_json::from_str(
-            &super::ui_catalog(&serde_json::json!({ "query": "image-cropper" })).expect("catalog"),
-        )
-        .expect("json");
-        assert_eq!(report["components"].as_array().unwrap().len(), 0);
-        assert!(report["sdkModules"][0]["component"].is_null());
-    }
-
     use crate::bots::bot_access::AccessState;
     use std::path::PathBuf;
     use std::sync::Mutex;

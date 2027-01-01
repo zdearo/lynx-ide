@@ -6,7 +6,7 @@ use lynx_core::agents::agent_tool_definitions;
 use lynx_core::agents::tool_cli;
 use lynx_core::agents::tool_transport::{LoopbackTransport, ToolTransport};
 use lynx_core::bots::bot_private::{self, LIST_BOTS, MESSAGE};
-use lynx_core::bots::{bot_command_tools, connector_tools};
+use lynx_core::bots::{bot_command_tools, bot_configuration, bot_self, connector_tools};
 use lynx_core::chat::conversation_key::SessionKey;
 use serde_json::{Value, json};
 
@@ -17,7 +17,7 @@ pub(crate) const REQUEST: &str = "bot_request";
 pub(crate) const ATTACH_IMAGE: &str = "bot_attach_image";
 const BROWSER: &str = "browser_";
 
-pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request (contas que a pessoa liberou para você; também exigem o computador dela conectado; publicar review ainda não está disponível aqui), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
+pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_connector_list, bot_connector_read e bot_github_read_pull_request (contas que a pessoa liberou para você; também exigem o computador dela conectado; publicar review ainda não está disponível aqui), bot_list_bots, bot_message, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). bot_read_self mostra suas configurações; bot_adjust_self muda suas instruções e perfil ou remove uma skill ou um MCP, sem ampliar acessos; bot_configure propõe adicionar skills e MCPs ou criar outro bot neste host, com aprovação no chat direto; bot_ui_catalog lista os componentes de UI das respostas. Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut all = vec![
@@ -40,6 +40,8 @@ pub(crate) fn definitions() -> Vec<Value> {
             }, "required": ["projectId", "path"] },
         }),
     ];
+    all.extend(bot_self::definitions());
+    all.push(bot_configuration::definition());
     all.extend(bot_private::definitions());
     all.extend(bot_command_tools::definitions());
     all.extend(connector_tools::definitions());
@@ -79,6 +81,8 @@ impl ToolTransport for HostCli {
             }));
         }
         if [REQUEST, ATTACH_IMAGE, LIST_BOTS, MESSAGE].contains(&tool)
+            || tool == bot_configuration::TOOL
+            || bot_self::handles(tool)
             || bot_command_tools::handles(tool)
         {
             return ask(BotRequest::Tool {

@@ -6,12 +6,14 @@ use std::sync::PoisonError;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use lynx_core::bots::bot_configuration::{self, ConfigurationChange};
 use lynx_core::bots::bot_connections::{create_incarnation, read_incarnation};
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{
-    bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_skills, mcp_client,
+    bot_command_tools, bot_home, bot_image_file, bot_mcp, bot_secrets, bot_self, bot_skills,
+    mcp_client,
 };
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, PromptImage, ToolActivity};
@@ -196,6 +198,17 @@ impl Daemon {
             .into_iter()
             .find(|ask| ask.id == id)
             .ok_or("That request is not waiting any more.")?;
+        if let Some(change) = &ask.configuration {
+            let note = if approve {
+                change
+                    .apply(&self.bots, bot, &ask.id)
+                    .map_err(|error| error.to_string())?
+            } else {
+                bot_configuration::REFUSED.to_owned()
+            };
+            self.edit_asks(|asks| asks.retain(|ask| ask.id != id))?;
+            return self.hand_to(&ask.session, &note);
+        }
         if approve {
             let project = self
                 .registered()
@@ -239,6 +252,10 @@ impl Daemon {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
                 LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
+                bot_configuration::TOOL => self.configure(&key, arguments),
+                tool if bot_self::handles(tool) => {
+                    bot_self::call(&self.bots, &key, tool, arguments)
+                }
                 tool if bot_command_tools::handles(tool) => {
                     self.command_tool(&key, tool, arguments)
                 }
@@ -296,6 +313,8 @@ impl Daemon {
             project_id: project.id.clone(),
             project_name: project.name.clone(),
             reason: reason.chars().take(1000).collect(),
+            items: Vec::new(),
+            configuration: None,
         };
         self.edit_asks(|asks| {
             let waiting = asks
@@ -309,6 +328,45 @@ impl Daemon {
             "Pedi à pessoa o acesso a {}. Ela aprova no chat, e você retoma a tarefa depois da aprovação.",
             project.name
         ))
+    }
+
+    /// `bot_configure`: the proposal waits on a card, and only the person's yes applies it.
+    fn configure(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        if !matches!(session, SessionKey::Thread { .. }) {
+            return Err("Propostas de configuração precisam ser feitas no chat direto.".into());
+        }
+        let reason = arguments
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .ok_or("Informe o motivo com o campo reason.")?;
+        let mut change: ConfigurationChange = arguments
+            .get("change")
+            .cloned()
+            .and_then(|change| serde_json::from_value(change).ok())
+            .ok_or(bot_configuration::INVALID_CHANGE)?;
+        let items = change
+            .prepare(&self.bots, session.bot())
+            .map_err(|error| error.to_string())?;
+        let ask = HostAsk {
+            id: uuid::Uuid::new_v4().to_string(),
+            session: session.to_string(),
+            project_id: String::new(),
+            project_name: String::new(),
+            reason: reason.chars().take(1000).collect(),
+            items,
+            configuration: Some(change),
+        };
+        self.edit_asks(|asks| {
+            let waiting = asks
+                .iter()
+                .any(|one| one.session == ask.session && one.configuration == ask.configuration);
+            if !waiting {
+                asks.push(ask);
+            }
+        })?;
+        Ok("Pedi à pessoa: alteração de configuração. Ela aprova no chat, e você retoma a tarefa depois da aprovação.".into())
     }
 
     fn attach_image(&self, session: &str, bot: &str, arguments: &Value) -> Result<String, String> {

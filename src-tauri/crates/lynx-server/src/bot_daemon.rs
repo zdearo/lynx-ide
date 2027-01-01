@@ -895,7 +895,7 @@ impl Daemon {
         if leaving {
             std::process::exit(0);
         }
-        Ok(written?)
+        written
     }
 }
 

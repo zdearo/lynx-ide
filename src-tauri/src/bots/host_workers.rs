@@ -150,41 +150,6 @@ fn latest_turn(items: &str) -> Option<i64> {
     turn["startedAt"].as_i64()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_local_workers_card_goes_back_to_the_turn_it_began_in() {
-        let page = r#"[{"kind":"user"},{"kind":"turn","startedAt":1},{"kind":"assistant"},
-            {"kind":"user"},{"kind":"turn","startedAt":2}]"#;
-        let workers = || {
-            vec![
-                ("worker-a".to_owned(), Some(1)),
-                ("worker-old".to_owned(), Some(0)),
-                ("worker-b".to_owned(), None),
-                ("worker-host@h".to_owned(), Some(1)),
-            ]
-        };
-        let cards = |newest| {
-            let items = with_local(page, workers(), newest).expect("items");
-            let items: Vec<Value> = serde_json::from_str(&items).expect("json");
-            items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| item["kind"] == "worker")
-                .map(|(at, item)| (at, item["session"].as_str().expect("id").to_owned()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            cards(true),
-            [(3, "worker-a".to_owned()), (6, "worker-b".to_owned())]
-        );
-        assert_eq!(cards(false), [(3, "worker-a".to_owned())]);
-        assert_eq!(latest_turn(page), Some(2));
-    }
-}
-
 /// Whether these events may have changed a bot's Work view. Streaming text does not.
 pub fn changes_work(items: &[HostEvent]) -> bool {
     use lynx_core::chat::ChatEvent;
@@ -239,4 +204,39 @@ pub fn work(
         item.origin = item.origin.as_deref().map(|origin| shown(host, origin));
     }
     Ok(work)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_workers_card_goes_back_to_the_turn_it_began_in() {
+        let page = r#"[{"kind":"user"},{"kind":"turn","startedAt":1},{"kind":"assistant"},
+            {"kind":"user"},{"kind":"turn","startedAt":2}]"#;
+        let workers = || {
+            vec![
+                ("worker-a".to_owned(), Some(1)),
+                ("worker-old".to_owned(), Some(0)),
+                ("worker-b".to_owned(), None),
+                ("worker-host@h".to_owned(), Some(1)),
+            ]
+        };
+        let cards = |newest| {
+            let items = with_local(page, workers(), newest).expect("items");
+            let items: Vec<Value> = serde_json::from_str(&items).expect("json");
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item["kind"] == "worker")
+                .map(|(at, item)| (at, item["session"].as_str().expect("id").to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            cards(true),
+            [(3, "worker-a".to_owned()), (6, "worker-b".to_owned())]
+        );
+        assert_eq!(cards(false), [(3, "worker-a".to_owned())]);
+        assert_eq!(latest_turn(page), Some(2));
+    }
 }

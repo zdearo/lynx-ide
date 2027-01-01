@@ -5561,39 +5561,12 @@ await session("?mock=triggers", 1400, 800, async (p) => {
   check("a dismissed run leaves the Inbox", (await held.count()) === 0);
 });
 
-// Bots: the ChatGPT sign-in waits for the browser, comes back signed in, and signing out forgets
-// the account. The plan switch starts off and saves when it is turned on.
+// Bots settings.
 await session("?mock=full", 1400, 800, async (p) => {
   await p.keyboard.press("Control+,");
   await p.waitForTimeout(300);
   await settingsSection(p, "Bots & accounts").click();
   await p.waitForTimeout(300);
-  const signIn = p.getByRole("button", {
-    name: "Continue with ChatGPT",
-    exact: true,
-  });
-  const plan = p.getByRole("switch", { name: "Use the ChatGPT plan" });
-  check(
-    "the Bots page offers the ChatGPT sign-in, and the plan starts off",
-    (await signIn.count()) === 1 && !(await plan.isChecked()),
-  );
-
-  await signIn.click();
-  await p.waitForTimeout(300);
-  check(
-    "signing in waits for the browser",
-    (await p.getByText("Waiting for the sign-in in your browser…").count()) ===
-      1,
-  );
-
-  await p.waitForTimeout(1400);
-  check(
-    "the answer comes back signed in as the account",
-    (await p.getByText("Signed in as dev@example.com.").count()) === 1 &&
-      (await p
-        .getByRole("button", { name: "Sign out", exact: true })
-        .count()) === 1,
-  );
 
   // Jev picks who answers in a channel. It starts off, with no key, and the key is only ever written.
   const jev = p.getByRole("switch", { name: "Let Jev choose who answers" });
@@ -5632,17 +5605,6 @@ await session("?mock=full", 1400, 800, async (p) => {
     axe.length === 0,
     axe.join(" || "),
   );
-
-  await p.getByRole("button", { name: "Sign out", exact: true }).click();
-  await p.waitForTimeout(300);
-  check(
-    "signing out forgets the account",
-    (await p.getByText("Not signed in.").count()) === 1,
-  );
-
-  await plan.click();
-  await p.waitForTimeout(300);
-  check("turning the plan on sticks", await plan.isChecked());
 });
 
 // A shape drawn in Settings from the wizard is there on the way back, with the wizard as it was.
@@ -5688,11 +5650,6 @@ await session("?mock=full", 1380, 820, async (p) => {
 await session("?mock=full", 1380, 820, async (p) => {
   await p.keyboard.press("Control+,");
   await settingsSection(p, "Bots & accounts").click();
-  await p.getByRole("switch", { name: "Use the ChatGPT plan" }).click();
-  await p.getByRole("button", { name: "Continue with ChatGPT" }).click();
-  await p.getByText("Signed in as dev@example.com.", { exact: true }).waitFor();
-  await p.keyboard.press("Escape");
-
   await openBots(p);
   await p.getByRole("button", { name: "New bot", exact: true }).click();
   const wizard = p.getByRole("dialog", { name: "Create a bot", exact: true });
@@ -5720,50 +5677,10 @@ await session("?mock=full", 1380, 820, async (p) => {
   );
   await choose(wizard, "Codex (test catalog)");
   check(
-    "the wizard displays the model name returned by ChatGPT",
+    "the wizard displays the model name returned by Codex",
     (await model(wizard).textContent())?.includes("Codex (test catalog)"),
   );
 
-  // A previous account's response can arrive after sign-out. It must not repopulate the picker.
-  await p.evaluate(() => {
-    window.__lynxMock.setBotModelCatalog(
-      "chatgpt",
-      {
-        state: "ready",
-        models: [
-          { id: "old-session", name: "Old session only", description: null },
-        ],
-        detail: null,
-      },
-      500,
-    );
-  });
-  await refresh(wizard).click();
-  await p.waitForFunction(() => window.__lynxMock.pendingCommands() > 0);
-  await p.evaluate(() => window.__lynxMock.setBotModelAccount(null));
-  await wizard.getByText(/^Sign in with ChatGPT in Settings/).waitFor();
-  await p.waitForFunction(() => window.__lynxMock.pendingCommands() === 0);
-  await model(wizard).click();
-  check(
-    "a reply from the previous account can't recreate its model options",
-    (await p.getByRole("option", { name: "Old session only" }).count()) === 0 &&
-      (await p
-        .getByRole("option", { name: "ChatGPT (test catalog)" })
-        .count()) === 0,
-  );
-  await p.keyboard.press("Escape");
-
-  await p.evaluate(() => {
-    window.__lynxMock.setBotModelCatalog("chatgpt", {
-      state: "ready",
-      models: [
-        { id: "other-model", name: "New account model", description: null },
-      ],
-      detail: null,
-    });
-    window.__lynxMock.setBotModelAccount("other@example.com");
-  });
-  await choose(wizard, "New account model");
   await next.click();
   await wizard
     .getByRole("textbox", { name: /^Instructions/ })
@@ -5780,15 +5697,7 @@ await session("?mock=full", 1380, 820, async (p) => {
   await refresh(usage).waitFor();
   check(
     "the edit dialog shows the saved model's catalog name",
-    (await model(usage).textContent())?.includes("New account model"),
-  );
-  check(
-    "the Usage dialog explains which tools remain available with ChatGPT",
-    await usage
-      .getByText(
-        /^Supports Lynx and Team tools, installed bot skills, and configured MCP tools/,
-      )
-      .isVisible(),
+    (await model(usage).textContent())?.includes("Codex (test catalog)"),
   );
   await p.evaluate(() =>
     window.__lynxMock.setBotModelCatalog("chatgpt", {
@@ -5798,10 +5707,10 @@ await session("?mock=full", 1380, 820, async (p) => {
     }),
   );
   await refresh(usage).click();
-  await usage.getByText(/^Couldn't read the ChatGPT model list/).waitFor();
+  await usage.getByText(/^Couldn't read Codex's model list/).waitFor();
   check(
     "an unavailable catalog does not delete the bot's existing model",
-    (await model(usage).textContent())?.includes("other-model"),
+    (await model(usage).textContent())?.includes("Codex (test catalog)"),
   );
   await usage.getByRole("radio", { name: "Claude (CLI)", exact: true }).click();
   const providerWarning = usage.getByText(/^Saving doesn't send any messages/);

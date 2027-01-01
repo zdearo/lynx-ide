@@ -335,25 +335,7 @@ export const settingsCopy = {
     bots: {
       title: "Bots",
       intro:
-        "Bots are assistants you talk to in Lynx. Lynx runs them itself and talks to each provider directly. Sign in to a provider here.",
-      enabled: {
-        label: "Use the ChatGPT plan",
-        hint: "Bots may spend the ChatGPT plan you signed in with. Turning this on does not sign you in.",
-      },
-      chatgpt: {
-        title: "ChatGPT",
-        intro:
-          "Sign in with the ChatGPT plan you already have. You sign in on OpenAI's page; Lynx never sees your password.",
-        signedOut: "Not signed in.",
-        signingIn: "Waiting for the sign-in in your browser…",
-        signedIn: (email: string | null) =>
-          email ? `Signed in as ${email}.` : "Signed in.",
-        failed: "The last sign-in did not finish.",
-        signIn: "Continue with ChatGPT",
-        signOut: "Sign out",
-        signInFailed: "Could not start the sign-in",
-        signOutFailed: "Could not sign out",
-      },
+        "Bots are assistants you talk to in Lynx. Each one answers through Claude Code, Codex or OpenCode, with the sign-in that CLI already has.",
       lynx: {
         label: "Lynx bot",
         hint: "The built-in bot at the top of Bots. It helps with anything and builds bots, skills and channels for you.",

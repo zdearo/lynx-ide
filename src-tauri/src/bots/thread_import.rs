@@ -9,7 +9,7 @@ use lynx_core::chat::{ChatMode, PromptImage};
 use serde_json::json;
 
 use super::bot_conversation::{self, Author, ChatMessage};
-use super::bot_folder::BotError;
+use super::bot_folder::{BotError, BotFolder};
 use super::bot_turn::{self, TurnState};
 use super::confidential_ledger::{self, Ledger};
 use super::conversation_key::trigger_thread_id;
@@ -59,6 +59,17 @@ pub fn import(
     let private = |turn: &str| {
         ledger.is_marked(turn) || ledger.plan_of(turn).is_some_and(|plan| plan.confidential)
     };
+    let agent = match bot_dir
+        .parent()
+        .and_then(|bots| BotFolder::existing(bots, bot).ok())
+        .and_then(|folder| folder.settings().ok())
+        .map(|settings| settings.provider)
+        .as_deref()
+    {
+        Some("chatgpt") => ChatAgent::Codex,
+        Some("opencode") => ChatAgent::Opencode,
+        _ => ChatAgent::Claude,
+    };
     let worktree = bot_dir.display().to_string();
     let mut queued = Vec::new();
     let mut cut_short = Vec::new();
@@ -67,7 +78,7 @@ pub fn import(
         if turn.state == TurnState::Queued && !private(&turn.question.id) {
             queued.push(Outgoing {
                 worktree: worktree.clone(),
-                agent: ChatAgent::Claude,
+                agent,
                 choice: ChatChoice {
                     mode: Some(ChatMode::All),
                     ..ChatChoice::default()

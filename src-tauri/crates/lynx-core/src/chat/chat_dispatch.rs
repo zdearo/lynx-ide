@@ -376,6 +376,8 @@ mod tests {
                 worktree: "/bots/ada".to_owned(),
                 command: std::process::Command::new("claude"),
                 context: String::new(),
+                instructions: None,
+                choice: None,
                 lynx_tools: false,
                 memory: String::new(),
                 recall: None,

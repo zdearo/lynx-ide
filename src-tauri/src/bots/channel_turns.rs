@@ -11,11 +11,11 @@ use sha2::{Digest as _, Sha256};
 use tauri::{AppHandle, Manager};
 
 use super::bot_conversation::{self, Author, ChatMessage, MAX_MESSAGE};
-use super::bot_folder::{self, BotError, BotsRoot};
+use super::bot_folder::BotError;
 use super::bot_private::PrivateMessages;
 use super::bot_private_app::AppPrivate;
 use super::channel_chat::{Briefing, ChannelChat, ChannelSink};
-use super::claude_cli::{ClaudeAnswer, ClaudeCli};
+use super::claude_cli::ClaudeAnswer;
 use super::conversation_key::{ConversationKey, SessionKey};
 use crate::chat::chat_commands;
 use crate::chat::chat_history::ChatHistory;
@@ -512,11 +512,6 @@ fn speak(
         bot: bot.to_owned(),
         id: id.to_owned(),
     };
-    let claude = bot_folder::detail(&app.state::<Arc<BotsRoot>>().0, bot)
-        .is_ok_and(|bot| bot.provider == "claude");
-    if !claude {
-        return speak_on_older_engine(app, &key, &room, &briefing.whole);
-    }
     let session = key.to_string();
     let runs = app.state::<Arc<ChannelRuns>>();
     let (done, answer) = mpsc::channel();
@@ -618,27 +613,6 @@ fn send(
         history.keep_agent_session(session, &agent).map_err(text)?;
     }
     Ok(())
-}
-
-fn speak_on_older_engine(
-    app: &AppHandle,
-    key: &SessionKey,
-    room: &str,
-    prompt: &str,
-) -> ClaudeAnswer {
-    let mut written = false;
-    let answer = app
-        .state::<Arc<ClaudeCli>>()
-        .ask_streaming(key, prompt, &mut |piece| {
-            written = true;
-            let text = piece.to_owned();
-            chat_commands::relay(app, room, ChatEvent::Message { text });
-        });
-    if answer.ok && !written {
-        let text = answer.text.clone();
-        chat_commands::relay(app, room, ChatEvent::Message { text });
-    }
-    answer
 }
 
 /// The person stops a channel: who is writing, and who was waiting.

@@ -382,13 +382,6 @@ export const SETTINGS_TARGETS: readonly SettingsTarget[] = [
   target(
     "bots",
     undefined,
-    "bots-chatgpt-enabled",
-    text.bots.enabled.label,
-    "login ChatGPT provider account conta acesso",
-  ),
-  target(
-    "bots",
-    undefined,
     "bots-memory-capture",
     text.bots.memory.label,
     "bot memory memória conversas",
@@ -594,8 +587,6 @@ export function settingValue(
       return `${usage.warnAt}%`;
     case "usage-critical-at":
       return `${usage.criticalAt}%`;
-    case "bots-chatgpt-enabled":
-      return toggle(bots.chatgpt.enabled);
     case "bots-memory-capture":
       return toggle(bots.memory.capture);
     case "bots-decider-enabled":

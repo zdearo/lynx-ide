@@ -819,6 +819,7 @@ export const botsCopy = {
     providers: {
       claude: "Claude (CLI)",
       chatgpt: "ChatGPT / Codex",
+      opencode: "OpenCode",
       grok: "Grok",
     },
     wizard: {
@@ -879,19 +880,20 @@ export const botsCopy = {
     modelCatalog: {
       loading: "Checking available models…",
       reload: "Refresh models",
-      disabled:
-        "Enable Use the ChatGPT plan in Settings → Bots & accounts before using this provider.",
       signedOut: {
         claude: "Sign in with Claude Code, then refresh to load your models.",
         chatgpt:
-          "Sign in with ChatGPT in Settings → Bots & accounts to load your models. If you're already signed in, reconnect your account.",
+          "Sign in with `codex login`, then refresh to load your models.",
+        opencode: "Sign in to OpenCode, then refresh to load your models.",
         grok: "This provider does not have a model catalog in Lynx yet.",
       },
       unavailable: {
         claude:
           "Claude's model list is unavailable. Make sure Claude Code is installed and signed in, then try again.",
         chatgpt:
-          "Couldn't read the ChatGPT model list. Check the connected account and try again.",
+          "Couldn't read Codex's model list. Make sure Codex is installed and signed in, then try again.",
+        opencode:
+          "Couldn't read OpenCode's model list. Make sure OpenCode is installed, then try again.",
         grok: "This provider does not have a model catalog in Lynx yet.",
       },
       unsupported: "This provider does not have a model catalog in Lynx yet.",
@@ -985,8 +987,6 @@ export const botsCopy = {
       usage: "Usage",
       usageHint:
         "Choose the engine, model, team label and approval mode for this bot.",
-      chatgptCapabilities:
-        "Supports Lynx and Team tools, installed bot skills, and configured MCP tools. MCP connections follow this bot’s approval rules. Coding workers use their own selected provider.",
       providerChangeNote:
         "Saving doesn't send any messages. Future replies may send the bot's instructions, memory and recent messages to the new provider. Start a new thread to keep this conversation separate.",
       provider: "Engine",

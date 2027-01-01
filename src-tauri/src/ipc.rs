@@ -11,7 +11,7 @@ use crate::bots::bot_turn_ipc::{BotActivityChanged, BotTurnsChanged};
 use crate::bots::bots_commands as bots;
 use crate::bots::bots_events::{
     BotCommandsChanged, BotConnectionsChanged, BotPrivateChanged, BotReplyDelta, BotsChanged,
-    ChatGptAuthChanged, ChatMessageAdded, RemoteChatReset,
+    ChatMessageAdded, RemoteChatReset,
 };
 use crate::bots::mcp_commands::{self as mcp, McpApprovalsChanged};
 use crate::browser::page_share_commands as page_share;
@@ -104,9 +104,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             performance::performance_ui_observations,
             performance::performance_export,
             performance::performance_discard,
-            bots::bots_chatgpt_status,
-            bots::bots_chatgpt_sign_in,
-            bots::bots_chatgpt_sign_out,
             bots::bots_list,
             bots::bots_models,
             bots::bots_message_previews,
@@ -430,7 +427,6 @@ pub fn builder() -> Builder<tauri::Wry> {
             EmulatorLinksChanged,
             BrowserTabStateChanged,
             UpdateStatusChanged,
-            ChatGptAuthChanged,
             BotReplyDelta,
             BotTurnsChanged,
             BotActivityChanged,

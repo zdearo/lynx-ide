@@ -302,16 +302,12 @@ impl ChannelChat {
                 Route::Off => {}
             }
         }
-        // A channel with ChatGPT bots only should not require Claude Code just to route a message.
-        // Keep the existing routing engine in rooms that already use Claude.
+        // A channel with no Claude bot must not need Claude Code just to route a message: the
+        // first member's engine decides there.
         let router = if members.iter().any(|bot| bot.provider == "claude") {
             None
         } else {
-            members
-                .iter()
-                .find(|bot| bot.provider == "chatgpt")
-                .map(|bot| bot_folder::folder_of(&self.bots_dir, &bot.id))
-                .transpose()?
+            Some(bot_folder::folder_of(&self.bots_dir, &first.id)?)
         };
         let routed = self.claude.ask_in(
             router.as_deref().unwrap_or(dir),

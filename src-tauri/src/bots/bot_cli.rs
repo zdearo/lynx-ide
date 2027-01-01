@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::bot_folder::{self, NewBot};
 
-const USAGE: &str = "Usage: lynx-ide bot create --name NAME --instructions FILE|- [--provider claude|chatgpt] [--model ID]\n\
+const USAGE: &str = "Usage: lynx-ide bot create --name NAME --instructions FILE|- [--provider claude|chatgpt|opencode] [--model ID]\n\
                      Pass - as the instructions file to read Markdown from stdin. Prints the created bot as JSON.";
 // A bot accepts at most 8,000 Unicode characters. Even a four-byte character fits within this bound.
 const MAX_INSTRUCTIONS_BYTES: u64 = 32_000;
@@ -63,8 +63,8 @@ impl<'a> CreateArgs<'a> {
         let name = self.name.ok_or("Pass --name.")?;
         let source = self.instructions.ok_or("Pass --instructions FILE or -.")?;
         let provider = self.provider.unwrap_or("claude");
-        if !matches!(provider, "claude" | "chatgpt") {
-            return Err("Choose claude or chatgpt as the provider.".into());
+        if !matches!(provider, "claude" | "chatgpt" | "opencode") {
+            return Err("Choose claude, chatgpt or opencode as the provider.".into());
         }
         let instructions = match source {
             "-" => read_instructions(input)?,

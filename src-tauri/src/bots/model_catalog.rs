@@ -1,26 +1,35 @@
-//! Reads the models of the provider a bot uses.
+//! Reads the models of the engine a bot answers with.
 
-use super::chatgpt_bot::ChatGptBot;
 use super::claude_models::{self, ClaudeModelsError};
+use crate::chat::chat_models;
+use crate::chat::chat_sessions::ChatAgent;
 
 pub use lynx_core::bots::model_catalog::{BotModelCatalog, ModelCatalogState, ModelOption};
 
-pub fn read(provider: &str, chatgpt: &ChatGptBot) -> BotModelCatalog {
-    match provider {
-        "claude" => match claude_models::list() {
-            Ok(models) => BotModelCatalog::ready(models),
-            Err(error) => {
-                let state = match &error {
-                    ClaudeModelsError::SignedOut => ModelCatalogState::SignedOut,
-                    _ => ModelCatalogState::Unavailable,
-                };
-                BotModelCatalog::unavailable(state, error.to_string())
-            }
-        },
-        "chatgpt" => chatgpt.models(),
-        _ => BotModelCatalog::unavailable(
+pub fn read(provider: &str) -> BotModelCatalog {
+    let listed = match provider {
+        "claude" => claude_models::list().map_err(|error| {
+            let state = match &error {
+                ClaudeModelsError::SignedOut => ModelCatalogState::SignedOut,
+                _ => ModelCatalogState::Unavailable,
+            };
+            (state, error.to_string())
+        }),
+        "chatgpt" | "opencode" => {
+            let agent = if provider == "chatgpt" {
+                ChatAgent::Codex
+            } else {
+                ChatAgent::Opencode
+            };
+            chat_models::list(agent).map_err(|error| (ModelCatalogState::Unavailable, error))
+        }
+        _ => Err((
             ModelCatalogState::Unsupported,
-            "This bot provider is not available in Lynx.",
-        ),
+            "This bot provider is not available in Lynx.".to_owned(),
+        )),
+    };
+    match listed {
+        Ok(models) => BotModelCatalog::ready(models),
+        Err((state, detail)) => BotModelCatalog::unavailable(state, detail),
     }
 }

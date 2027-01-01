@@ -27,7 +27,7 @@ Bots and channels live in the **Bots** view of the side bar, with search, the la
 
 To keep a bot or channel at hand in **Home**, use the **⋯** or right click in the Bots view and choose **Pin to Home**. Pins (up to 6) show as squares above the projects, with their state (working or waiting for you), and open the chat without leaving Home. The **+** square pins another; right click a square to unpin it. With nothing pinned, Home shows none of this.
 
-Use the **+** by **Bots**, then pick a name, an engine (your installed Claude Code or your ChatGPT account), a model and instructions.
+Use the **+** by **Bots**, then pick a name, an engine (Claude Code, ChatGPT / Codex or OpenCode, whichever is installed and signed in on this computer), a model and instructions.
 
 ## Appearance and states
 
@@ -88,7 +88,7 @@ With Claude, the conversation uses the same screen as the [chat](../agents/chat.
 
 On first opening, each older thread is copied into the new history, and the original files stay as they are. What was queued stays queued and goes with your next message; an answer that was being written shows as interrupted and does not run again by itself.
 
-ChatGPT bots and triggers keep the previous screen and engine.
+Triggers of a ChatGPT or OpenCode bot only report what arrived, with no tools.
 
 ## A bot on an SSH host
 
@@ -112,7 +112,7 @@ A channel is a conversation between you and a few bots. Whoever you mention with
 
 ## Messages between bots
 
-The bots on this computer can call on each other and talk privately, one pair at a time, on Claude or ChatGPT. The sender does not wait: it goes on, and the answer comes back to the same conversation (or channel) later.
+The bots on this computer can call on each other and talk privately, one pair at a time, on any engine. The sender does not wait: it goes on, and the answer comes back to the same conversation (or channel) later.
 
 Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
 
@@ -131,4 +131,4 @@ Editing and resending a message, branching from it and searching inside the conv
 - [Permissions](./permissions.md)
 - [Projects](./projects.md)
 
-**Keys.** Under **Keys**, in a Claude bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on this computer, the bot gets them as environment variables, and the screen only shows the names.
+**Keys.** Under **Keys**, in the bot's settings, you give it API keys (for example `APIFY_TOKEN`). They stay on this computer, the bot gets them as environment variables, and the screen only shows the names.

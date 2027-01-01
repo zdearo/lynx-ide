@@ -148,6 +148,10 @@ pub struct LaunchProfile {
     pub command: Command,
     /// What the agent is told about where it runs. A conversation does not take a new one: it starts over.
     pub context: String,
+    /// What Codex gets as its instructions when they are more than `context`.
+    pub instructions: Option<String>,
+    /// Model and mode of its own, whatever the conversation asks for.
+    pub choice: Option<ChatChoice>,
     /// Whether the chat gives it the Lynx tools; a bot brings its own.
     pub lynx_tools: bool,
     /// What the agent remembers, part of its prompt when the conversation starts. Changes are told to it
@@ -369,6 +373,8 @@ impl ChatSessions {
             worktree: worktree.to_owned(),
             command,
             context: self.context_of(session),
+            instructions: None,
+            choice: None,
             // Lynx's tools can start a worker with every permission.
             lynx_tools: !restricted,
             memory: String::new(),
@@ -392,11 +398,14 @@ impl ChatSessions {
             worktree,
             mut command,
             context,
+            instructions,
+            choice: own_choice,
             lynx_tools,
             memory: _,
             recall: _,
             open,
         } = profile;
+        let choice = own_choice.unwrap_or(choice);
         let slot = self.slot(id);
         let mut conversation = lock(&slot);
         // The agent's own id of the conversation, for when a new process has to take it up.
@@ -464,7 +473,7 @@ impl ChatSessions {
                 command,
                 directory,
                 resume,
-                context.clone(),
+                instructions.unwrap_or_else(|| context.clone()),
                 emit,
             )?),
         };
@@ -627,7 +636,7 @@ impl ChatSessions {
     }
 }
 
-fn program(name: &str) -> Command {
+pub(crate) fn program(name: &str) -> Command {
     let mut command = Command::new(name);
     for variable in SESSION_VARIABLES {
         command.env_remove(variable);
@@ -677,6 +686,8 @@ mod tests {
             worktree: worktree.to_owned(),
             command,
             context: String::new(),
+            instructions: None,
+            choice: None,
             lynx_tools: false,
             memory: String::new(),
             recall: None,

@@ -16,7 +16,6 @@ pub struct ModelOption {
 #[serde(rename_all = "camelCase")]
 pub enum ModelCatalogState {
     Ready,
-    Disabled,
     SignedOut,
     Unavailable,
     Unsupported,

@@ -1382,7 +1382,7 @@ impl BotCatalog {
                 let operation = read.operation.clone();
                 let dir = self.bots.join(bot);
                 tokio::task::spawn_blocking(move || {
-                    super::chatgpt_mcp::catalog_read(
+                    super::mcp_client::catalog_read(
                         &dir,
                         app.endpoint(),
                         &grant.access_token,

@@ -26,6 +26,7 @@ use crate::bots::channel_chat::ChannelChat;
 use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
+use crate::bots::host_channels;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
 use crate::error::{AppError, IpcError};
@@ -519,6 +520,7 @@ pub async fn chat_send(
                         .map_err(AppError::TaskFailed)?,
                 },
             };
+            host_channels::before_send(&app, &host, &session)?;
             return host_bots::act(&app, &host, &session, request);
         }
         if let Some(id) = channel {

@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_channels;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
 use super::model_catalog::{self, BotModelCatalog};
@@ -1050,6 +1051,13 @@ pub async fn channels_update_members(
     let chat = Arc::clone(chat.inner());
     let bots = Arc::clone(bots.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::update_members(&app, host, id, &members);
+        }
+        // A local channel takes no bot of a host.
+        if members.iter().any(|bot| host_bots::split(bot).is_some()) {
+            return Err(BotError::InvalidChannel.into());
+        }
         let before = chat.folder(&id)?.1.members;
         let updated = chat.update_members(&id, members)?;
         // A member that left takes its session with it; if it comes back it is told everything.
@@ -1808,21 +1816,34 @@ pub async fn bots_stop(
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_list(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
 ) -> Result<Vec<ChannelSummary>, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.list()?)).await
+    run_blocking(move || {
+        let mut channels = chat.list()?;
+        channels.extend(host_channels::summaries(&app));
+        Ok::<_, AppError>(channels)
+    })
+    .await
 }
 
 /// Makes a channel with its members.
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_create(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
     channel: NewChannel,
 ) -> Result<ChannelSummary, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.create(channel)?)).await
+    run_blocking(move || {
+        if let Some(made) = host_channels::create(&app, &channel)? {
+            return Ok(made);
+        }
+        Ok::<_, AppError>(chat.create(channel)?)
+    })
+    .await
 }
 
 /// Removes a channel with its conversation. Refused while the channel is answering.
@@ -1839,6 +1860,9 @@ pub async fn channels_delete(
     let bots = Arc::clone(bots.inner());
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::delete(&app, host, id);
+        }
         // A turn a member began by itself is an answer too.
         if app.state::<Arc<ChannelRuns>>().writing(&id) {
             return Err(BotError::ChannelBusy.into());
@@ -1867,6 +1891,10 @@ pub async fn channels_open_chat(
 ) -> Result<Vec<QueuedMessage>, IpcError> {
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        // A host's queue comes with its history and its events.
+        if host_channels::split(&id).is_some() {
+            return Ok(Vec::new());
+        }
         channel_turns::import(&app, &id)?;
         let mut queued = history.database().queued_chat_messages()?;
         Ok::<_, AppError>(

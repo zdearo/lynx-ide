@@ -2920,7 +2920,12 @@ fn a_channel_of_a_hosts_bots_takes_turns_routes_asks_and_stops() {
     send(&mut server, "@Bia @Leo hello");
     let seen = events_until(&mut server, &mut cursor, ended);
     assert_eq!(speakers(&seen), ["bia", "leo"]);
-    assert_eq!(text_of(&seen), "Bia hereLeo here", "{}", serde_json::to_string(&seen).unwrap());
+    assert_eq!(
+        text_of(&seen),
+        "Bia hereLeo here",
+        "{}",
+        serde_json::to_string(&seen).unwrap()
+    );
 
     // Nobody named: the router picks.
     send(&mut server, "who can look?");

@@ -259,6 +259,9 @@ pub fn run() {
             app.manage(Arc::new(bots::host_bots::HostBots::new(
                 bots_dir.with_file_name("remote-bots.json"),
             )));
+            app.manage(Arc::new(bots::host_channels::HostChannels::new(
+                bots_dir.with_file_name("remote-channels.json"),
+            )));
             let bot_connections = Arc::new(bots::bot_connections::BotConnections::new(
                 bots_dir.with_file_name("bot-connections.json"),
             ));

@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::bot_folder::{BotDetail, BotSummary, NewBot};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
 use super::bots_events::RemoteChatReset;
+use super::host_channels;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
 use crate::error::{AppError, IpcError};
 use crate::persistence::{ChatActivity, ChatPage};
@@ -44,12 +45,19 @@ pub fn split(bot: &str) -> Option<(&str, &str)> {
 
 /// The host and its own name for a conversation of the screen; none for one of this machine.
 pub fn route(session: &str) -> Option<(String, String)> {
+    if let Some(channel) = session.strip_prefix("channel:") {
+        let (id, host) = host_channels::split(channel)?;
+        return Some((host.to_owned(), format!("channel:{id}")));
+    }
     let (id, thread) = session.strip_prefix("bot:")?.split_once(':')?;
     let (bot, host) = split(id)?;
     Some((host.to_owned(), format!("bot:{bot}:{thread}")))
 }
 
 fn shown(host: &str, session: &str) -> String {
+    if session.starts_with("channel:") {
+        return format!("{session}@{host}");
+    }
     match session
         .strip_prefix("bot:")
         .and_then(|rest| rest.split_once(':'))
@@ -318,10 +326,15 @@ pub fn delete_thread(app: &AppHandle, host: &str, bot: &str, thread: &str) -> Re
         session: session.clone(),
     };
     let _: Value = call(app, host, request)?;
-    if let Some(follow) = lock(&app.state::<Arc<HostBots>>().follows).get_mut(host) {
-        follow.after.remove(&session);
-    }
+    unfollow(app, host, &session);
     Ok(())
+}
+
+/// Stops reading a conversation that is gone.
+pub fn unfollow(app: &AppHandle, host: &str, session: &str) {
+    if let Some(follow) = lock(&app.state::<Arc<HostBots>>().follows).get_mut(host) {
+        follow.after.remove(session);
+    }
 }
 
 /// Reads again which bots each known or connected host has, so one made on another computer shows
@@ -341,6 +354,10 @@ pub fn sync(app: &AppHandle) -> Result<Vec<String>, AppError> {
         match refresh(app, &host) {
             Ok(open) => waiting.extend(open),
             Err(error) => log::info!("could not read a host's bots: {error}"),
+        }
+        match host_channels::refresh(app, &host) {
+            Ok(open) => waiting.extend(open),
+            Err(error) => log::info!("could not read a host's channels: {error}"),
         }
     }
     Ok(waiting)
@@ -452,7 +469,8 @@ pub fn history(
         session: session.to_owned(),
         before,
     };
-    let history: HostHistory = call(app, host, request)?;
+    let mut history: HostHistory = call(app, host, request)?;
+    history.page.items = host_channels::shown_items(host, history.page.items);
     if before.is_none() {
         let name = shown(host, session);
         emit_queue(app, &name, history.queue, None);
@@ -614,7 +632,10 @@ fn poll(app: &AppHandle, host: &str) {
             }
             let session = shown(host, &item.session);
             match item.update {
-                HostUpdate::Event { event } => emit(app, ChatSessionEvent { session, event }),
+                HostUpdate::Event { event } => {
+                    let event = host_channels::shown_event(host, event);
+                    emit(app, ChatSessionEvent { session, event });
+                }
                 HostUpdate::Queue { queue, sent } => emit_queue(app, &session, queue, sent),
             }
         }
@@ -637,5 +658,7 @@ mod tests {
         assert_eq!(shown(&host, &session), "bot:ada@h-1:main");
         assert!(route("bot:ada:main").is_none());
         assert!(route("channel:dev").is_none());
+        let (host, session) = route("channel:dev@h-1").expect("routed");
+        assert_eq!(shown(&host, &session), "channel:dev@h-1");
     }
 }

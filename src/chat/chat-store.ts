@@ -8,6 +8,7 @@ import {
   type ChatAgent,
   type ChatEvent,
   type ChatMode,
+  type ChatRecord,
   type ModelOption,
   type PromptImage,
   type QueuedMessage,
@@ -86,6 +87,33 @@ const modeFor = (text: string): ChatMode =>
     : useConfigStore.getState().snapshot?.config.agents.launchMode === "manual"
       ? "ask"
       : "all";
+
+/** The workers among saved conversations, by their session. */
+const workersOf = (records: ChatRecord[]): Record<string, Worker> =>
+  Object.fromEntries(
+    records.flatMap((record) =>
+      record.parent
+        ? [
+            [
+              record.id,
+              {
+                parent: shownIn(record.parent),
+                ...(shownIn(record.parent) !== record.parent && {
+                  owner: record.parent,
+                }),
+                member: record.member ?? "",
+                role: record.role ?? "",
+                task: record.title,
+                agent: toChatAgent(record.agent),
+                model: record.model,
+                worktree: record.worktree,
+                startedAt: record.startedAt,
+              },
+            ],
+          ]
+        : [],
+    ),
+  );
 
 /** What the composer's picks hang on before the first message makes the conversation. */
 const draftKey = (worktree: string) => `draft:${worktree}`;
@@ -475,14 +503,43 @@ export const useChatStore = create<ChatState>((set, get) => {
           items: [...state.items, { kind: "worker", session }],
         }));
       }),
-      // A host's conversation that missed events is read again from the start.
+      // A host's conversation that missed events is read again from the start, its workers with it.
       events.remoteChatReset.listen(({ payload: { session } }) => {
         batch.flush();
+        const gone = [
+          session,
+          ...Object.entries(get().workers).flatMap(([id, worker]) =>
+            worker?.parent === session ? [id] : [],
+          ),
+        ];
+        const cleared = Object.fromEntries(gone.map((id) => [id, undefined]));
         set(({ transcripts, history }) => ({
-          transcripts: { ...transcripts, [session]: undefined },
-          history: { ...history, [session]: undefined },
+          transcripts: { ...transcripts, ...cleared },
+          history: { ...history, ...cleared },
         }));
         void get().read(session);
+      }),
+      // Who a host's conversation put to work, sent along when it is read.
+      events.remoteChatWorkers.listen(({ payload }) => {
+        const known = workersOf(payload.workers);
+        set(({ workers, agents, choices }) => ({
+          workers: { ...workers, ...known },
+          agents: {
+            ...agents,
+            ...Object.fromEntries(
+              Object.entries(known).map(([id, worker]) => [id, worker.agent]),
+            ),
+          },
+          choices: {
+            ...Object.fromEntries(
+              payload.workers.map(({ id, model, effort }) => [
+                id,
+                { model, effort, mode: "all" as const },
+              ]),
+            ),
+            ...choices,
+          },
+        }));
       }),
       events.chatSessionEvent.listen(({ payload }) => {
         batch.push(payload.session, payload.event);
@@ -591,30 +648,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         );
         const byId = <T>(read: (record: (typeof saved)[number]) => T) =>
           Object.fromEntries(saved.map((record) => [record.id, read(record)]));
-        const workers = Object.fromEntries(
-          saved.flatMap((record) =>
-            record.parent
-              ? [
-                  [
-                    record.id,
-                    {
-                      parent: shownIn(record.parent),
-                      ...(shownIn(record.parent) !== record.parent && {
-                        owner: record.parent,
-                      }),
-                      member: record.member ?? "",
-                      role: record.role ?? "",
-                      task: record.title,
-                      agent: toChatAgent(record.agent),
-                      model: record.model,
-                      worktree: record.worktree,
-                      startedAt: record.startedAt,
-                    },
-                  ],
-                ]
-              : [],
-          ),
-        );
+        const workers = workersOf(saved);
         return {
           queue: {
             ...byId((record) => record.queue),

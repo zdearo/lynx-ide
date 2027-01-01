@@ -23,6 +23,7 @@ vi.mock("@/bindings", () => ({
     chatWorkerStarted: { listen: () => Promise.resolve(() => {}) },
     chatSessionEvent: { listen: () => Promise.resolve(() => {}) },
     remoteChatReset: { listen: () => Promise.resolve(() => {}) },
+    remoteChatWorkers: { listen: () => Promise.resolve(() => {}) },
     chatQueueEvent: {
       listen: (handler: (event: { payload: unknown }) => void) => {
         mocks.queued = (payload) => handler({ payload });

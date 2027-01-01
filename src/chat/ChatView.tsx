@@ -531,7 +531,7 @@ const Composer = memo(function Composer({
     element.style.overflowY = parseFloat(after) > limit ? "auto" : "hidden";
   }, [text]);
   const agent = useChatStore((state) => state.agents[chat] ?? "opencode");
-  // A host bot's workers have no screen of their own: Stop stays while they run.
+  // On a host, Stop reaches the workers too, so it stays while they run.
   const hostWorking = useChatStore(
     (state) =>
       chat.startsWith("bot:") &&

@@ -593,14 +593,13 @@ impl WorkerHost for AppWorkers {
         }
     }
 
-    fn runs_chat_worker(&self, caller: &str, worktree: &str, harness: HarnessId) -> bool {
+    fn runs_chat_worker(&self, caller: &str, _worktree: &str, harness: HarnessId) -> bool {
         // A bot's conversation left in the history by another run does not count without the chat core.
         let bot_outside = caller
             .parse::<SessionKey>()
             .is_ok_and(|key| !self.app.state::<Arc<BotChat>>().in_core(&key));
         !bot_outside
             && chat_agent(harness).is_some()
-            && !WorktreeTarget::is_ssh_key(worktree)
             && self
                 .app
                 .try_state::<Arc<ChatHistory>>()

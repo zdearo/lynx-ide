@@ -59,6 +59,8 @@ Daí em diante Files, Changes, commits, pull requests, **Fix with AI** e a limpe
 
 Na view Remote, escolha o host e abra a aba **Terminal**, depois **Connect**. É um shell de login comum no `$HOME` do host. Os terminais dos projetos remotos ficam nos próprios worktrees, como os locais.
 
+Um bot deste computador também pode deixar um comando rodando no worktree de um projeto remoto já liberado a ele.
+
 Os terminais remotos rodam num processo do host (`pty-daemon`), então:
 
 - A sessão **sobrevive** a uma queda do SSH e ao fechamento do app.

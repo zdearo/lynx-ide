@@ -313,6 +313,7 @@ fn real_host_chat_turn_survives_the_connection() {
             resume: None,
             text: "go".into(),
             images: Vec::new(),
+            instructions: None,
         }),
     );
     next(&says("before"));
@@ -531,6 +532,7 @@ fn real_host_typing_stays_fast_under_load() {
                 resume: None,
                 text: "go".into(),
                 images: Vec::new(),
+                instructions: None,
             }),
         );
     }

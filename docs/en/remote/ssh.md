@@ -59,6 +59,8 @@ From there Files, Changes, commits, pull requests, **Fix with AI** and cleaning 
 
 In the Remote view, pick the host, open the **Terminal** tab, then **Connect**. It is a plain login shell in the host's `$HOME`. Terminals of remote projects live in their own worktrees, like local ones.
 
+A bot on this computer can also leave a command running in a worktree of a remote project it was given access to.
+
 Remote terminals run in a process on the host (`pty-daemon`), so:
 
 - The session **survives** an SSH drop and closing the app.

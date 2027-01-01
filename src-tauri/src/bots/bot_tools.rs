@@ -24,9 +24,12 @@ use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
 use super::lynx_machines::Machines;
+use crate::bots::bot_access::target_worktree;
 use lynx_core::bots::bot_command_tools;
+use lynx_core::bots::bot_execution_policy::{self, ExecutionMode};
 use lynx_core::bots::bot_github_review::{self, PreparedGitHubReview, TOOL as GITHUB_REVIEW};
 use lynx_core::bots::connector_tools::{self, CATALOG_LIST, CATALOG_READ, GITHUB_PULL};
+use std::path::Path;
 use tauri::Manager as _;
 
 #[path = "bot_builder_tools.rs"]
@@ -442,6 +445,32 @@ impl BotTools {
         Ok("Anexei a imagem PNG a este chat.".into())
     }
 
+    /// `bot_start_command` in a worktree of a project, on this computer or on its SSH host.
+    fn start_in_project(&self, session: &SessionKey, arguments: &Value) -> Result<String, String> {
+        let bot = session.bot();
+        let field = |name: &str| arguments.get(name).and_then(Value::as_str);
+        let project = field("projectId").ok_or("Informe o projeto com o campo projectId.")?;
+        let command = field("command").ok_or("Informe o comando com o campo command.")?;
+        let grants = self.chat.grants(bot).map_err(|error| error.to_string())?;
+        if !grants.iter().any(|grant| grant.id == project) {
+            return Err("Este projeto não foi liberado para o bot.".into());
+        }
+        if !self.processes.unrestricted(session)
+            && bot_execution_policy::mode_for(&self.bots_dir, bot)? != ExecutionMode::Legacy
+        {
+            return Err("Worktree only does not run legacy background commands.".into());
+        }
+        let trees = self.repos.project_worktrees(project)?;
+        let tree = target_worktree(&trees, field("worktree"), field("hostId"))?;
+        let cwd = Path::new(&tree.path);
+        let id = self.processes.start_checked(session, Some(cwd), command)?;
+        Ok(format!(
+            "Iniciei \"{}\" em {}. Id: {id}. Use {COMMANDS_STATUS} para ver a saída e {STOP_COMMAND} para parar.",
+            command.trim(),
+            tree.path
+        ))
+    }
+
     fn named_repo(&self, query: &str) -> Result<RepoRef, String> {
         let repos = self.repos.repos();
         find_repo(&repos, query).ok_or_else(|| {
@@ -527,6 +556,9 @@ impl ToolHandler for BotTools {
             ATTACH_IMAGE => self.attach_image(&session, &arguments),
             REQUEST => self.request(&session, &arguments),
             CONFIGURE => self.configure(&session, &arguments),
+            START_COMMAND if arguments.get("projectId").is_some() => {
+                self.start_in_project(&session, &arguments)
+            }
             START_COMMAND | COMMANDS_STATUS | STOP_COMMAND => {
                 bot_command_tools::call(&self.processes, &self.bots_dir, &session, tool, &arguments)
             }
@@ -774,8 +806,19 @@ fn own_definitions() -> Vec<Value> {
     ]
     .into_iter()
     .chain(bot_private::definitions())
-    .chain(bot_command_tools::definitions())
+    .chain(bot_command_tools::definitions().into_iter().map(in_projects))
     .collect()
+}
+
+/// This computer's bots also start a command inside a project, local or on an SSH host.
+fn in_projects(mut tool: Value) -> Value {
+    if tool["name"] == START_COMMAND {
+        let fields = &mut tool["inputSchema"]["properties"];
+        fields["projectId"] = json!({ "type": "string", "description": "Roda numa worktree deste projeto (id de bot_list_workspaces), neste computador ou no host SSH dele, em vez da sua pasta." });
+        fields["worktree"] = json!({ "type": "string", "description": "Chave exata da worktree, de bot_list_workspaces. Sem ela, a principal." });
+        fields["hostId"] = json!({ "type": "string", "description": "Host exato, quando o projeto tem mais de um." });
+    }
+    tool
 }
 
 fn reason_of(arguments: &Value) -> Result<String, String> {
@@ -813,10 +856,11 @@ mod tests {
 
     /// Terminals that only exist in name: a command starts as `t1`, `t2`… and keeps running.
     #[derive(Default)]
-    struct NoTerminals(Mutex<Vec<String>>);
+    struct NoTerminals(Mutex<Vec<String>>, Arc<Mutex<Vec<String>>>);
 
     impl CommandHost for NoTerminals {
-        fn start(&self, _cwd: &std::path::Path, command: &str) -> Result<String, String> {
+        fn start(&self, cwd: &std::path::Path, command: &str) -> Result<String, String> {
+            self.1.lock().expect("lock").push(cwd.display().to_string());
             let mut started = self.0.lock().expect("lock");
             started.push(command.to_owned());
             Ok(format!("t{}", started.len()))
@@ -850,6 +894,33 @@ mod tests {
 
         fn folders_of(&self, _repo_id: &str) -> Vec<PathBuf> {
             Vec::new()
+        }
+
+        // A project on an SSH host: no folder here, and the PNG comes from the host.
+        fn remote_png(
+            &self,
+            repo_id: &str,
+            path: &str,
+            _worktree: Option<&str>,
+        ) -> Option<Result<Vec<u8>, String>> {
+            (repo_id == "ssh" && path == "shot.png").then(|| Ok(b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82".to_vec()))
+        }
+
+        fn project_worktrees(
+            &self,
+            _repo_id: &str,
+        ) -> Result<Vec<crate::workspace::workspace_models::WorktreeInfo>, String> {
+            Ok(vec![crate::workspace::workspace_models::WorktreeInfo {
+                path: "lynx-ssh://w1".into(),
+                name: "app".into(),
+                branch: Some("main".into()),
+                head: None,
+                base_ref: None,
+                is_main: true,
+                locked: false,
+                prunable: false,
+                destination: None,
+            }])
         }
     }
 
@@ -1227,6 +1298,65 @@ mod tests {
         assert!(!failed, "{stopped}");
         let (failed, _) = call(&tools, &bot, STOP_COMMAND, json!({ "id": "t9" }));
         assert!(failed, "an id the bot did not start");
+    }
+
+    #[test]
+    fn a_picture_of_a_granted_ssh_project_is_read_from_its_host() {
+        let (root, tools, bot, _announced) = setup(vec![repo("ssh", "app")]);
+        let grant = Grant {
+            id: "ssh".into(),
+            name: "app".into(),
+        };
+        bot_folder::grant(&root.path().join("bots"), &bot, grant).expect("granted");
+        let picture = json!({ "projectId": "ssh", "path": "shot.png" });
+        let thread = bot_thread::latest(&root.path().join("bots").join(&bot)).expect("thread");
+        let session = SessionKey::thread(&bot, &thread).to_string();
+        let answer = tools.call(&session, "claude", ATTACH_IMAGE, picture);
+        // Read and found valid; publishing takes a running turn, which this test has none of.
+        assert!(answer.to_string().contains("inactive turn"), "{answer}");
+    }
+
+    #[test]
+    fn a_command_in_a_granted_ssh_project_starts_in_its_worktree() {
+        let (root, _, bot, _announced) = setup(Vec::new());
+        let bots = root.path().join("bots");
+        let grant = Grant {
+            id: "r1".into(),
+            name: "app".into(),
+        };
+        bot_folder::grant(&bots, &bot, grant).expect("granted");
+        crate::bots::bot_execution_policy::set_mode(
+            &bots,
+            &bot,
+            crate::bots::bot_execution_policy::ExecutionMode::Legacy,
+        )
+        .expect("mode");
+        command_permissions::allow(&bots, &bot, &["minha-cli *".to_owned()]).expect("allowed");
+        let terminals = NoTerminals::default();
+        let folders = terminals.1.clone();
+        let chat = Arc::new(BotChat::new(
+            bots.clone(),
+            Arc::new(ClaudeCli::new(bots.clone(), root.path().to_path_buf())),
+        ));
+        let processes = Arc::new(BotProcesses::new(Arc::new(terminals), bots.clone()));
+        let repos = Arc::new(Repos(vec![repo("r1", "app")]));
+        let tools = BotTools::new(chat, repos, Arc::new(|_, _| {}), processes, bots);
+
+        let (failed, refused) = call(
+            &tools,
+            &bot,
+            START_COMMAND,
+            json!({ "command": "minha-cli serve", "projectId": "r2" }),
+        );
+        assert!(failed, "{refused}");
+        let (failed, started) = call(
+            &tools,
+            &bot,
+            START_COMMAND,
+            json!({ "command": "minha-cli serve", "projectId": "r1" }),
+        );
+        assert!(!failed, "{started}");
+        assert_eq!(*folders.lock().expect("lock"), ["lynx-ssh://w1"]);
     }
 
     #[test]

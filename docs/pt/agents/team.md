@@ -7,7 +7,7 @@ icon: users
 
 # Equipe
 
-A Equipe de um worktree é quem trabalha nele e quem orquestra quem. Um coordenador (uma conversa do [Chat](chat.md) ou um bot) divide o trabalho em tarefas e inicia um worker para cada uma. Um worker vive por uma tarefa: entregue o relatório, o processo dele é encerrado. Os workers de uma conversa do Chat, inclusive num host SSH, ou de um bot Claude aparecem dentro dela; os do OMP ou de um terminal num projeto SSH são terminais, com sessão na barra lateral. Os de um bot que mora num host SSH rodam lá e aparecem dentro da conversa dele.
+A Equipe de um worktree é quem trabalha nele e quem orquestra quem. Um coordenador (uma conversa do [Chat](chat.md) ou um bot) divide o trabalho em tarefas e inicia um worker para cada uma. Um worker vive por uma tarefa: entregue o relatório, o processo dele é encerrado. Os workers de uma conversa do Chat ou de um bot aparecem dentro dela, também em projetos de um host SSH, onde o agente roda no host; os do OMP ou de um agente num terminal são terminais, com sessão na barra lateral. Os de um bot que mora num host SSH rodam lá e aparecem dentro da conversa dele.
 
 ## Contexto e papéis de inicialização
 

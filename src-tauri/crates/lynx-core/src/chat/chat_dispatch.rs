@@ -22,6 +22,16 @@ pub struct PromptText {
     pub images: Vec<PromptImage>,
 }
 
+/// What is done with a worker whose agent runs on another machine.
+pub enum WorkerOrder<'a> {
+    Start {
+        message: Outgoing,
+        instructions: &'a str,
+    },
+    FollowUp(&'a str),
+    End,
+}
+
 /// What the loop needs from whoever runs it.
 pub trait ChatHost: Send + Sync {
     /// Something a conversation said, for the screen.
@@ -32,6 +42,10 @@ pub trait ChatHost: Send + Sync {
     fn divert(&self, session: &str, event: ChatEvent) -> Option<ChatEvent>;
     /// Gives the message back unless the host answers that conversation itself.
     fn take(&self, session: &str, message: Outgoing) -> Option<Outgoing>;
+    /// Carries out `order` when the worker's agent runs elsewhere; None when it runs here.
+    fn elsewhere(&self, _session: &str, _order: WorkerOrder) -> Option<Result<(), String>> {
+        None
+    }
     /// A worker began, in the conversation that started it.
     fn worker_started(&self, started: WorkerStarted);
     /// A worker's final words, for whoever keeps its task.
@@ -267,12 +281,13 @@ impl ChatDispatch {
         );
         let failure = match started {
             Ok(resume) => {
-                let Some(message) = self.host.take(session, message) else {
-                    return;
-                };
+                // Before `take`, which may answer on another machine and still ends in a report.
                 if session.starts_with(worker_runs::PREFIX) {
                     self.runs.taken_up(session);
                 }
+                let Some(message) = self.host.take(session, message) else {
+                    return;
+                };
                 let Outgoing {
                     worktree,
                     agent,

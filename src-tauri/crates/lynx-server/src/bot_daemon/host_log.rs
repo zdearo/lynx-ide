@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use lynx_core::chat::ChatEvent;
 use lynx_core::chat::chat_dispatch::{ChatHost, PromptText};
+use lynx_core::chat::chat_history::shown_in;
 use lynx_core::chat::chat_queue::{Outgoing, QueuedMessage};
 use lynx_core::chat::worker_runs::{self, WorkerStarted};
 use lynx_core::orchestration::service::Orchestration;
@@ -50,7 +51,11 @@ pub(super) struct HostLog {
     state: Mutex<State>,
     changed: Condvar,
     pub(super) orchestration: OnceLock<Arc<Orchestration>>,
+    pub(super) channels: OnceLock<Take>,
 }
+
+/// Answers a queued message itself, or gives it back.
+type Take = Box<dyn Fn(&str, Outgoing) -> Option<Outgoing> + Send + Sync>;
 
 impl Default for HostLog {
     fn default() -> Self {
@@ -63,6 +68,7 @@ impl Default for HostLog {
             }),
             changed: Condvar::new(),
             orchestration: OnceLock::new(),
+            channels: OnceLock::new(),
         }
     }
 }
@@ -259,22 +265,26 @@ impl ChatHost for HostLog {
         Some(event)
     }
 
-    fn take(&self, _session: &str, message: Outgoing) -> Option<Outgoing> {
-        Some(message)
+    fn take(&self, session: &str, message: Outgoing) -> Option<Outgoing> {
+        match self.channels.get() {
+            Some(take) => take(session, message),
+            None => Some(message),
+        }
     }
 
     fn worker_started(&self, started: WorkerStarted) {
         let mut state = self.state();
+        // A channel member's workers show as busy in its channel.
+        let parent = shown_in(&started.parent);
         let worker = state.live.entry(started.session.clone()).or_default();
-        worker.parent = Some(started.parent.clone());
+        worker.parent = Some(parent.clone());
         worker.busy = true;
-        let live = state.live.entry(started.parent.clone()).or_default();
+        let live = state.live.entry(parent.clone()).or_default();
         live.workers
             .retain(|(session, _)| *session != started.session);
         live.workers
             .push((started.session.clone(), started.role.clone()));
         let tasks = live.tasks();
-        let parent = started.parent.clone();
         let update = HostUpdate::Worker {
             started: Box::new(started),
         };

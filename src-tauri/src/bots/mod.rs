@@ -35,22 +35,20 @@ pub mod bot_turn;
 pub mod bot_turn_ipc;
 pub mod bots_commands;
 pub mod bots_events;
-pub mod channel;
-pub mod channel_chat;
 pub mod channel_turns;
 pub mod claude_cli;
 pub mod confidential_ledger;
 pub mod host_bots;
+pub mod host_channels;
 pub mod host_workers;
 pub use lynx_core::bots::{
     base_instructions, bot_execution_policy, bot_folder, bot_mcp, bot_memory, bot_memory_capture,
     bot_processes, bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models,
     command_permissions, mcp_policy, mcp_policy_store,
 };
+pub use lynx_core::bots::{channel, channel_chat, jev_decider, jev_key, turn_note};
 pub use lynx_core::chat::conversation_key;
 pub mod core_conversation;
-pub mod jev_decider;
-pub mod jev_key;
 pub mod mcp_approval_commands;
 pub(crate) mod mcp_client;
 pub mod mcp_commands;
@@ -61,7 +59,6 @@ mod trigger_checks;
 #[cfg(target_os = "linux")]
 pub(crate) mod trigger_headless;
 use lynx_core::bots::{trigger_webhook_payload, trigger_webhook_receiver};
-pub mod turn_note;
 pub mod worktree_command;
 
 #[cfg(test)]

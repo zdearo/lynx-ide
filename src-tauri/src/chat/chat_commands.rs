@@ -26,6 +26,7 @@ use crate::bots::channel_chat::ChannelChat;
 use crate::bots::channel_turns::{self, ChannelRuns};
 use crate::bots::conversation_key::SessionKey;
 use crate::bots::host_bots;
+use crate::bots::host_channels;
 use crate::bots::host_workers;
 use crate::bots::model_catalog::ModelOption;
 use crate::config::ConfigStore;
@@ -69,7 +70,7 @@ pub async fn chat_list(history: State<'_, Arc<ChatHistory>>) -> Result<Vec<ChatR
 }
 
 /// The conversation loop of `lynx-core`, over the app's state.
-pub(super) fn dispatcher(app: &AppHandle) -> ChatDispatch {
+pub(crate) fn dispatcher(app: &AppHandle) -> ChatDispatch {
     ChatDispatch {
         history: Arc::clone(&app.state::<Arc<ChatHistory>>()),
         sessions: Arc::clone(&app.state::<Arc<ChatSessions>>()),
@@ -520,6 +521,7 @@ pub async fn chat_send(
                         .map_err(AppError::TaskFailed)?,
                 },
             };
+            host_channels::before_send(&app, &host, &session)?;
             return host_bots::act(&app, &host, &session, request);
         }
         if let Some(id) = channel {

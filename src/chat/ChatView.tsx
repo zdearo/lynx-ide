@@ -534,7 +534,7 @@ const Composer = memo(function Composer({
   // On a host, Stop reaches the workers too, so it stays while they run.
   const hostWorking = useChatStore(
     (state) =>
-      chat.startsWith("bot:") &&
+      (chat.startsWith("bot:") || chat.startsWith("channel:")) &&
       chat.includes("@") &&
       !!state.transcripts[chat]?.background?.length,
   );

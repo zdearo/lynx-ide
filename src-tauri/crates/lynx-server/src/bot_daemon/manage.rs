@@ -10,7 +10,7 @@ use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{bot_command_tools, bot_image_file, bot_mcp, bot_secrets, bot_skills};
 use lynx_core::chat::conversation_key::SessionKey;
-use lynx_core::chat::{ChatEvent, ChatMode, PromptImage, ToolActivity};
+use lynx_core::chat::{ChatEvent, PromptImage, ToolActivity};
 use lynx_core::git::worktree_manager;
 use lynx_core::private_file;
 use serde_json::{Value, json};
@@ -176,9 +176,7 @@ impl Daemon {
                 "A pessoa aprovou seu acesso a {} para ler o contexto e coordenar workers. Retome a tarefa de onde parou.",
                 ask.project_name
             );
-            self.chat
-                .submit_report(&ask.session, &note, ChatMode::All)
-                .map_err(|error| error.to_string())?;
+            self.hand_to(&ask.session, &note)?;
         }
         Ok(())
     }
@@ -188,7 +186,7 @@ impl Daemon {
         let answer = |text: String, error: bool| json!({ "isError": error, "content": [{ "type": "text", "text": text }] });
         let done = match session.parse::<SessionKey>() {
             // A run that read outside content reaches no tool.
-            Ok(key @ SessionKey::Thread { .. }) if !key.is_trigger_thread() => match tool {
+            Ok(key) if !key.is_trigger_thread() => match tool {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
                 tool if bot_command_tools::handles(tool) => {
@@ -276,7 +274,11 @@ impl Daemon {
         if !self.granted(bot, id)? {
             return Err("Este projeto não foi liberado para o bot.".to_owned());
         }
-        if !self.log.answering(session) {
+        let answering = match session.parse::<SessionKey>() {
+            Ok(SessionKey::Channel { id, .. }) => self.speaking(&id, session),
+            _ => self.log.answering(session),
+        };
+        if !answering {
             return Err("Só dá para anexar durante uma resposta.".to_owned());
         }
         let (name, bytes) = bot_image_file::read(
@@ -296,8 +298,10 @@ impl Daemon {
             images: vec![image],
             ..Default::default()
         });
-        let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
-        self.chat.relay(session, event);
+        if !self.channel_event(session, &event) {
+            let _relay = self.relay.lock().unwrap_or_else(PoisonError::into_inner);
+            self.chat.relay(session, event);
+        }
         Ok("Anexei a imagem PNG a este chat.".to_owned())
     }
 }

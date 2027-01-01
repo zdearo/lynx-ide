@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use specta::Type;
 
 use crate::agents::skill_file;
 use crate::orchestration::tools as orchestration_tools;
@@ -57,15 +56,7 @@ const SKILL_TOOL: &str = "Skill";
 const BASH_TOOL: &str = "Bash";
 pub(crate) use lynx_core::chat::restricted::SECRET_READS;
 
-/// What a question came back as: the reply, or the reason there is none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ClaudeAnswer {
-    pub ok: bool,
-    pub text: String,
-    /// The person stopped the answer: `text` is what had been written until then.
-    pub stopped: bool,
-}
+pub use lynx_core::bots::channel_chat::ClaudeAnswer;
 
 #[derive(Debug, thiserror::Error)]
 enum ClaudeCliError {
@@ -773,6 +764,12 @@ fn automation_prompt(
         prompt.push_str("\n\nThis host can only produce a text report. It has no tools.");
     }
     prompt_sections(bot_dir, session, prompt)
+}
+
+impl lynx_core::bots::channel_chat::ChannelRouter for ClaudeCli {
+    fn ask_in(&self, dir: &Path, instructions: &str, message: &str) -> ClaudeAnswer {
+        ClaudeCli::ask_in(self, dir, instructions, message)
+    }
 }
 
 /// The engines whose conversations only the chat core runs.

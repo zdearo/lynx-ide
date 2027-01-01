@@ -9,7 +9,16 @@ import { unwrap } from "@/lib/ipc-result";
 import { copy } from "@/ui-copy";
 
 /** What a bot of a host asked for in this conversation, over the composer. */
-export function HostAsks({ bot, chat }: { bot: string; chat: string }) {
+export function HostAsks({
+  bot,
+  chat,
+  session,
+}: {
+  bot: string;
+  chat: string;
+  /** The label of the bot's session, when it is not the conversation's: a channel member's. */
+  session?: string;
+}) {
   const [asks, setAsks] = useState<HostAsk[]>([]);
   const [deciding, setDeciding] = useState<string | null>(null);
   // A request is made by a tool call, so the conversation moves when one appears.
@@ -18,7 +27,7 @@ export function HostAsks({ bot, chat }: { bot: string; chat: string }) {
     return `${transcript?.busy} ${transcript?.items.length}`;
   });
   // The host names the conversation without its own id.
-  const thread = chat.slice(chat.lastIndexOf(":") + 1);
+  const thread = session ?? chat.slice(chat.lastIndexOf(":") + 1);
 
   useEffect(() => {
     let current = true;

@@ -27,7 +27,7 @@ use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, Requ
 use super::bot_catalog::BotCatalog;
 use super::bot_chat::{BotChat, BotReply, Submitted};
 use super::bot_configuration::{self, ConfigurationChange};
-use super::bot_conversation::{Author, ChatMessage};
+use super::bot_conversation::{self, Author, ChatMessage};
 use super::bot_delete_impact::{DeleteImpact, delete_impact};
 use super::bot_folder::{
     self, ApprovalMode, BotDetail, BotError, BotFace, BotProfile, BotSetup, BotSummary, BotsRoot,
@@ -51,6 +51,7 @@ use super::command_permissions;
 use super::conversation_key::{ConversationKey, SessionKey, channel_label};
 use super::core_conversation;
 use super::host_bots;
+use super::host_channels;
 use super::host_workers;
 use super::jev_decider::{self, JevTest};
 use super::jev_key;
@@ -91,7 +92,17 @@ pub async fn bots_activity(
             ConversationKey::Thread { bot, thread } => {
                 chat.activity(&bot, &thread, after, &reply_ids)?
             }
-            ConversationKey::Channel { id } => channels.activity(&id, after, &reply_ids)?,
+            // A host's channel has no trace to read from here.
+            ConversationKey::Channel { id } if host_channels::split(&id).is_some() => {
+                super::bot_activity::ActivitySnapshot {
+                    revision: 0,
+                    runs: Vec::new(),
+                    removed_replies: Vec::new(),
+                }
+            }
+            ConversationKey::Channel { id } => {
+                super::bot_activity::snapshot(&channels.folder(&id)?.0, after, &reply_ids)?
+            }
         })
     })
     .await
@@ -132,7 +143,12 @@ pub async fn bots_conversation_page(
                 chat.history_page(&bot, &thread, before, around, after, limit)?
             }
             ConversationKey::Channel { id } => {
-                channels.history_page(&id, before, around, after, limit)?
+                let dir = channels.folder(&id)?.0;
+                match (around, after) {
+                    (Some(anchor), _) => bot_conversation::page_around(&dir, anchor, limit)?,
+                    (None, Some(cursor)) => bot_conversation::page_after(&dir, cursor, limit)?,
+                    (None, None) => bot_conversation::page(&dir, before, limit)?,
+                }
             }
         })
     })
@@ -1067,6 +1083,13 @@ pub async fn channels_update_members(
     let chat = Arc::clone(chat.inner());
     let bots = Arc::clone(bots.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::update_members(&app, host, id, &members);
+        }
+        // A local channel takes no bot of a host.
+        if members.iter().any(|bot| host_bots::split(bot).is_some()) {
+            return Err(BotError::InvalidChannel.into());
+        }
         let before = chat.folder(&id)?.1.members;
         let updated = chat.update_members(&id, members)?;
         // A member that left takes its session with it; if it comes back it is told everything.
@@ -1824,21 +1847,34 @@ pub async fn bots_stop(
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_list(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
 ) -> Result<Vec<ChannelSummary>, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.list()?)).await
+    run_blocking(move || {
+        let mut channels = chat.list()?;
+        channels.extend(host_channels::summaries(&app));
+        Ok::<_, AppError>(channels)
+    })
+    .await
 }
 
 /// Makes a channel with its members.
 #[tauri::command]
 #[specta::specta]
 pub async fn channels_create(
+    app: AppHandle,
     chat: State<'_, Arc<ChannelChat>>,
     channel: NewChannel,
 ) -> Result<ChannelSummary, IpcError> {
     let chat = Arc::clone(chat.inner());
-    run_blocking(move || Ok::<_, AppError>(chat.create(channel)?)).await
+    run_blocking(move || {
+        if let Some(made) = host_channels::create(&app, &channel)? {
+            return Ok(made);
+        }
+        Ok::<_, AppError>(chat.create(channel)?)
+    })
+    .await
 }
 
 /// Removes a channel with its conversation. Refused while the channel is answering.
@@ -1855,6 +1891,9 @@ pub async fn channels_delete(
     let bots = Arc::clone(bots.inner());
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        if let Some((id, host)) = host_channels::split(&id) {
+            return host_channels::delete(&app, host, id);
+        }
         // A turn a member began by itself is an answer too.
         if app.state::<Arc<ChannelRuns>>().writing(&id) {
             return Err(BotError::ChannelBusy.into());
@@ -1883,6 +1922,10 @@ pub async fn channels_open_chat(
 ) -> Result<Vec<QueuedMessage>, IpcError> {
     let history = Arc::clone(history.inner());
     run_blocking(move || {
+        // A host's queue comes with its history and its events.
+        if host_channels::split(&id).is_some() {
+            return Ok(Vec::new());
+        }
         channel_turns::import(&app, &id)?;
         let mut queued = history.database().queued_chat_messages()?;
         Ok::<_, AppError>(

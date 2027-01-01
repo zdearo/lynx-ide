@@ -179,6 +179,26 @@ impl HostLog {
         waiting
     }
 
+    /// Keeps a worker's events going to `parent`, also after the daemon started again.
+    pub(super) fn adopt(&self, worker: &str, parent: &str) {
+        let mut state = self.state();
+        state.live.entry(worker.to_owned()).or_default().parent = Some(parent.to_owned());
+    }
+
+    /// The workers with something to answer, of the conversations beginning with `prefix`.
+    pub(super) fn asking_workers(&self, prefix: &str) -> Vec<String> {
+        let state = self.state();
+        let mut workers: Vec<String> = state
+            .live
+            .iter()
+            .filter(|(_, live)| !live.asked.is_empty())
+            .filter(|(_, live)| live.parent.as_ref().is_some_and(|p| p.starts_with(prefix)))
+            .map(|(session, _)| session.clone())
+            .collect();
+        workers.sort();
+        workers
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.state()
             .live

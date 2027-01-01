@@ -472,7 +472,11 @@ pub async fn chat_send(
     let bot = session.starts_with("bot:");
     let channel = channel_turns::channel_of(&session).map(str::to_owned);
     // A host's folder is checked when the message is handed to it.
-    if !bot && channel.is_none() && !WorktreeTarget::is_ssh_key(&worktree) {
+    if !bot
+        && channel.is_none()
+        && host_bots::route(&session).is_none()
+        && !WorktreeTarget::is_ssh_key(&worktree)
+    {
         workspace.resolve_worktree(&worktree)?;
     }
     check_images(&images)?;
@@ -522,7 +526,10 @@ pub async fn chat_send(
                 },
             };
             host_channels::before_send(&app, &host, &session)?;
-            return host_bots::act(&app, &host, &session, request);
+            host_bots::act(&app, &host, &session, request)?;
+            // What the person says lets a pair that hit its limit talk again.
+            host_bots::private_changed(&app);
+            return Ok(());
         }
         if let Some(id) = channel {
             channel_turns::import(&app, &id)?;
@@ -607,6 +614,12 @@ pub async fn chat_pick_attachments(
         );
         if WorktreeTarget::is_ssh_key(&worktree) {
             upload(&app, &worktree, &mut found.files)?;
+        } else if let Some((host, _)) = host_bots::route(&worktree) {
+            // A host's conversation gives its own name here, having no folder on this computer.
+            for file in &mut found.files {
+                let text = read_attachment(file)?;
+                *file = host_bots::call(&app, &host, BotRequest::Upload { text })?;
+            }
         }
         Ok::<_, AppError>(found)
     })
@@ -633,12 +646,14 @@ fn attachments(worktree: &Path, picked: impl Iterator<Item = PathBuf>) -> ChatAt
 fn upload(app: &AppHandle, worktree: &str, files: &mut [String]) -> Result<(), AppError> {
     let target = WorktreeTarget::for_app(app, worktree).map_err(AppError::TaskFailed)?;
     for file in files {
-        let text = fs::read_to_string(&*file).map_err(|error| {
-            AppError::TaskFailed(format!("could not read an attachment: {error}"))
-        })?;
-        *file = target.prepare_agent_prompt(&text)?;
+        *file = target.prepare_agent_prompt(&read_attachment(file)?)?;
     }
     Ok(())
+}
+
+fn read_attachment(file: &str) -> Result<String, AppError> {
+    fs::read_to_string(file)
+        .map_err(|error| AppError::TaskFailed(format!("could not read an attachment: {error}")))
 }
 
 fn image_of(path: &Path) -> Option<PromptImage> {

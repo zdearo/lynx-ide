@@ -170,10 +170,20 @@ const PRIVATE_PREFIX = "Mensagem privada de outro bot";
 /** Whether the text is another bot's private words, which only their private conversation shows. */
 export const isPrivateNote = (text: string) => text.startsWith(PRIVATE_PREFIX);
 
-/** The two bots of a private conversation's channel id, `dm.<a>.<b>`. */
+/** The two bots of a private conversation's channel id, `dm.<a>.<b>`, `@<host>` after it. */
 export function pairOf(channel: string): [string, string] | undefined {
-  const [kind, first, second] = channel.split(".");
-  return kind === "dm" && first && second ? [first, second] : undefined;
+  const [name, host] = channel.split("@");
+  const [kind, first, second] = name.split(".");
+  if (kind !== "dm" || !first || !second) return undefined;
+  const on = host ? `@${host}` : "";
+  return [first + on, second + on];
+}
+
+/** The channel id of two bots' private conversation; host bots share their host's. */
+export function pairId(bots: readonly [string, string]) {
+  const names = bots.map((bot) => bot.split("@")[0]).sort();
+  const host = bots[0].split("@")[1];
+  return `dm.${names.join(".")}${host ? `@${host}` : ""}`;
 }
 
 /** The rows drawn: the workers' block already shows what a report sent to the agent says. */

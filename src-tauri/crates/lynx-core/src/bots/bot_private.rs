@@ -1,25 +1,54 @@
-//! Private messages between two bots of this computer. Each pair has a channel nobody lists
+//! Private messages between two bots of one machine. Each pair has a channel nobody lists
 //! (`channel::pair_id`), so the queue, the history, the permissions and the Inbox are the channel's.
 //! The bots' own conversations only get a mark that a message went or came.
 
-use lynx_core::chat::chat_history::without_widgets;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::bot_conversation::MAX_MESSAGE;
+use serde_json::{Value, json};
+
 use super::bot_folder::{self, BotError, BotSummary};
 use super::channel;
-use super::claude_cli::ClaudeAnswer;
-use super::conversation_key::SessionKey;
-use crate::persistence::PRIVATE_NOTE;
+use super::channel_chat::{ClaudeAnswer, MAX_MESSAGE};
+use crate::chat::chat_history::without_widgets;
+use crate::chat::conversation_key::SessionKey;
+use crate::storage::PRIVATE_NOTE;
+
+pub const LIST_BOTS: &str = "bot_list_bots";
+pub const MESSAGE: &str = "bot_message";
+
+/// The two tools a bot writes to another with.
+pub fn definitions() -> [Value; 2] {
+    [
+        json!({
+            "name": LIST_BOTS,
+            "description": "Lista os outros bots desta máquina, a quem você pode mandar uma mensagem privada com bot_message.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true, "openWorldHint": false },
+        }),
+        json!({
+            "name": MESSAGE,
+            "description": "Manda uma mensagem privada a outro bot e o chama. Não espera: a resposta chega depois nesta conversa, como um aviso. A pessoa só vê que vocês conversaram e pode abrir a conversa privada. No máximo 10 mensagens entre vocês dois sem a pessoa falar.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "Id ou nome do bot, de bot_list_bots." },
+                    "message": { "type": "string", "maxLength": MAX_MESSAGE, "description": "Tudo que ele precisa saber: ele não vê sua conversa, memória nem arquivos." },
+                },
+                "required": ["to", "message"],
+                "additionalProperties": false,
+            },
+        }),
+    ]
+}
 
 /// A message and its answer are one exchange: ten messages, then the person has to say something.
 const MAX_EXCHANGES: u32 = 5;
 const COUNT_FILE: &str = "exchanges";
 const LIMIT: &str = "Vocês dois chegaram ao limite de 10 mensagens sem a pessoa falar. Não envie mais nenhuma: diga à pessoa em que ponto estão e peça que ela decida.";
 
-/// What the app does with a private message.
+/// What the machine running the bots does with a private message.
 pub trait PrivateHost: Send + Sync {
     /// Shows in `owner`'s conversation that a message went to `peer` or came from it.
     fn mark(&self, owner: &SessionKey, peer: &str, sent: bool);
@@ -29,6 +58,8 @@ pub trait PrivateHost: Send + Sync {
     fn deliver(&self, origin: &SessionKey, note: &str);
     /// The pairs that wait for the person changed.
     fn changed(&self);
+    /// The conversation a click on the bot opens, where it is told about what reached it.
+    fn main_of(&self, bot: &str) -> Result<SessionKey, String>;
 }
 
 pub struct PrivateMessages {
@@ -62,10 +93,10 @@ impl PrivateMessages {
             })
             .collect();
         Ok(if others.is_empty() {
-            "Não há outro bot neste computador.".to_owned()
+            "Não há outro bot nesta máquina.".to_owned()
         } else {
             format!(
-                "Bots deste computador (os de hosts SSH ficam de fora):\n{}",
+                "Bots desta máquina (os de outras máquinas ficam de fora):\n{}",
                 others.join("\n")
             )
         })
@@ -93,7 +124,7 @@ impl PrivateMessages {
             .into_iter()
             .find(|bot| bot.id == wanted || bot.name.to_lowercase() == wanted.to_lowercase())
             .ok_or_else(|| {
-                format!("Não há outro bot \"{wanted}\" neste computador (veja bot_list_bots). Bots que moram num host SSH ainda não recebem mensagens privadas.")
+                format!("Não há outro bot \"{wanted}\" nesta máquina (veja bot_list_bots). Bots de outras máquinas ainda não recebem mensagens privadas.")
             })?;
         let failed = |error: BotError| error.to_string();
         let (pair, count) = {
@@ -109,7 +140,7 @@ impl PrivateMessages {
             (pair, count + 1)
         };
         host.mark(from, &peer.id, true);
-        host.mark(&self.main_of(&peer.id)?, from.bot(), false);
+        host.mark(&host.main_of(&peer.id)?, from.bot(), false);
         host.post(&pair, &peer.id, from, text)?;
         if count >= MAX_EXCHANGES {
             host.changed();
@@ -135,7 +166,7 @@ impl PrivateMessages {
             answer.filter(|answer| answer.ok && !answer.stopped && !answer.text.trim().is_empty());
         let mut note = match reply {
             Some(answer) => {
-                if let Ok(main) = self.main_of(to) {
+                if let Ok(main) = host.main_of(to) {
                     host.mark(&main, from, true);
                 }
                 host.mark(origin, to, false);
@@ -201,13 +232,6 @@ impl PrivateMessages {
             .collect())
     }
 
-    /// The conversation a click on the bot opens, where it is told about what reached it.
-    fn main_of(&self, bot: &str) -> Result<SessionKey, String> {
-        let dir = bot_folder::folder_of(&self.bots_dir, bot).map_err(|error| error.to_string())?;
-        let thread = super::bot_thread::main_of(&dir).map_err(|error| error.to_string())?;
-        Ok(SessionKey::thread(bot, &thread))
-    }
-
     fn count(&self, pair: &str) -> u32 {
         fs::read_to_string(self.count_file(pair))
             .ok()
@@ -232,13 +256,13 @@ pub struct Private {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use crate::bots::bot_folder::NewBot;
 
     /// Keeps what the app would have done.
     #[derive(Default)]
-    pub struct Seen(pub Mutex<Vec<String>>);
+    struct Seen(pub Mutex<Vec<String>>);
 
     impl Seen {
         fn push(&self, line: String) {
@@ -267,6 +291,10 @@ pub mod tests {
 
         fn changed(&self) {
             self.push("changed".to_owned());
+        }
+
+        fn main_of(&self, bot: &str) -> Result<SessionKey, String> {
+            Ok(SessionKey::thread(bot, "main"))
         }
     }
 
@@ -371,7 +399,7 @@ pub mod tests {
         let ada = SessionKey::thread("ada", "t1");
         for to in ["ada", "bento@host", "ninguem"] {
             let refused = messages.send(&seen, &ada, to, "oi").expect_err(to);
-            assert!(refused.contains("SSH"), "{refused}");
+            assert!(refused.contains("outras máquinas"), "{refused}");
         }
         let inside = SessionKey::of("bento", "ch-dm.ada.bento");
         assert!(messages.send(&seen, &inside, "ada", "oi").is_err());

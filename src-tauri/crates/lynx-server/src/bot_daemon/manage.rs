@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use lynx_core::bots::bot_folder::{self, Grant};
+use lynx_core::bots::bot_private::{LIST_BOTS, MESSAGE};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
 use lynx_core::bots::{bot_command_tools, bot_image_file, bot_mcp, bot_secrets, bot_skills};
 use lynx_core::chat::conversation_key::SessionKey;
@@ -182,13 +183,19 @@ impl Daemon {
     }
 
     /// A `bot_*` tool of the bot in `session`, as an MCP result.
-    pub(super) fn tool(&self, session: &str, tool: &str, arguments: &Value) -> Value {
+    pub(super) fn tool(
+        self: &std::sync::Arc<Self>,
+        session: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Value {
         let answer = |text: String, error: bool| json!({ "isError": error, "content": [{ "type": "text", "text": text }] });
         let done = match session.parse::<SessionKey>() {
             // A run that read outside content reaches no tool.
             Ok(key) if !key.is_trigger_thread() => match tool {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
+                LIST_BOTS | MESSAGE => self.private_tool(&key, tool, arguments),
                 tool if bot_command_tools::handles(tool) => {
                     self.command_tool(&key, tool, arguments)
                 }

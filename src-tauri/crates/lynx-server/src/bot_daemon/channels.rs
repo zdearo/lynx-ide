@@ -65,10 +65,10 @@ impl ChannelRouter for HostRouter {
 }
 
 pub(super) struct Channels {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     key: PathBuf,
-    chat: Arc<ChannelChat>,
-    runs: Arc<ChannelRuns>,
+    pub(super) chat: Arc<ChannelChat>,
+    pub(super) runs: Arc<ChannelRuns>,
 }
 
 impl Channels {
@@ -116,11 +116,18 @@ impl Daemon {
     }
 
     /// Answers a queued message of a channel. Gives back the message of any other conversation.
-    pub(super) fn channel_take(&self, session: &str, message: Outgoing) -> Option<Outgoing> {
+    pub(super) fn channel_take(
+        self: &Arc<Self>,
+        session: &str,
+        message: Outgoing,
+    ) -> Option<Outgoing> {
         let Some(id) = channel_of(session) else {
             return Some(message);
         };
-        self.desk().run(id, message, |_, _, _| {});
+        let daemon = self.clone();
+        self.desk().run(id, message, move |to, origin, said| {
+            daemon.private_answered(to, origin, said);
+        });
         None
     }
 
@@ -176,10 +183,12 @@ impl Daemon {
 
     /// Queues what the person wrote in a channel. Words only, as on the desktop.
     pub(super) fn send_to_channel(&self, id: &str, text: String, plan: bool) -> Response {
-        let (dir, _) = self.channels.chat.folder(id).map_err(failure)?;
+        let (dir, settings) = self.channels.chat.folder(id).map_err(failure)?;
         if channel::pair_members(id).is_some() {
             return Err(failure("Only the bots write in a private conversation."));
         }
+        let members: Vec<&str> = settings.members.iter().map(String::as_str).collect();
+        self.private.person_spoke(&members);
         let message = Outgoing {
             worktree: dir.display().to_string(),
             agent: ChatAgent::Claude,

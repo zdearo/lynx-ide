@@ -16,7 +16,8 @@ import {
 } from "@/bindings";
 import { groups, groupOf } from "@/bots/activity/activity-model";
 import { BotAvatar } from "@/bots/BotAvatar";
-import { isHostBot } from "@/bots/bots-store";
+import { isHostBot, selectedChannelOf, useBotsStore } from "@/bots/bots-store";
+import { useChatStore } from "@/chat/chat-store";
 import { WorkersBlock } from "@/chat/WorkersBlock";
 import { LiveBotAvatar } from "@/bots/LiveBotAvatar";
 import { workerSituation } from "@/bots/bot-face";
@@ -284,6 +285,22 @@ function StatusDot({ status }: { status: BotWorkStatus }) {
   );
 }
 
+/** A host's worker opens over the conversation on screen, there being no checkout here. */
+function openHostWorker(bot: string, item: BotWorkItem) {
+  if (!item.sessionId) return;
+  const channel = selectedChannelOf(useBotsStore.getState());
+  useChatStore
+    .getState()
+    .openWorker(
+      channel ? `channel:${channel.id}` : `bot:${bot}:`,
+      item.sessionId,
+    );
+  // Narrow, the area lies over the conversation.
+  const width = document.querySelector("[data-workspace-frame]")?.clientWidth;
+  if (width !== undefined && width <= 936)
+    useWorkAreaStore.getState().setOpen(false);
+}
+
 function BotWorkDetail({
   id,
   item,
@@ -441,22 +458,22 @@ function BotWorkDetail({
           </div>
         </details>
       )}
-      {/* A host's worker opens no checkout here: its card is the way into it. */}
+      {/* A host's worker has no checkout here: its card and its conversation show it. */}
       {isHostBot(bot) && item.sessionId && (
         <WorkersBlock sessions={[item.sessionId]} plain />
       )}
       <div className="flex flex-wrap gap-2">
-        {!isHostBot(bot) && (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={blocked}
-            onClick={() => void open(false)}
-          >
-            <ArrowSquareOutIcon aria-hidden="true" />
-            {text.openWorker}
-          </Button>
-        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={blocked}
+          onClick={() =>
+            isHostBot(bot) ? openHostWorker(bot, item) : void open(false)
+          }
+        >
+          <ArrowSquareOutIcon aria-hidden="true" />
+          {text.openWorker}
+        </Button>
         {item.reports.some((report) => report.hasChanges) && (
           <Button
             variant="secondary"

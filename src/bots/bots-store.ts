@@ -206,11 +206,16 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     useBotPreviewStore.getState().invalidate("");
     // What waits on a host is read, so it reaches the Inbox.
     await get().loadChannels();
-    for (const session of waiting) {
+    const opening = waiting.map((session) => {
       const [kind, id, thread] = session.split(":");
-      if (kind === "channel") void useChatStore.getState().openChannel(id);
-      else if (id && thread) void useChatStore.getState().openBot(id, thread);
-    }
+      if (kind === "channel") return useChatStore.getState().openChannel(id);
+      if (id && thread) return useChatStore.getState().openBot(id, thread);
+    });
+    // A conversation's history is what says who its workers are.
+    await Promise.all(opening);
+    for (const session of waiting)
+      if (session.startsWith("worker-"))
+        void useChatStore.getState().read(session);
   },
 
   async loadChannels() {

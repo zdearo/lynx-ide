@@ -9,14 +9,16 @@ use lynx_core::agents::activity::AgentStatus;
 use lynx_core::agents::harness::{HarnessId, harness_named};
 use lynx_core::agents::hook_hub::{HookHub, ToolHandler};
 use lynx_core::agents::skill_file;
-use lynx_core::bots::bot_profile::BotTools;
+use lynx_core::bots::bot_profile::{self, BotTools};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
-use lynx_core::bots::{bot_folder, bot_memory, bot_topics};
-use lynx_core::chat::ChatMode;
+use lynx_core::bots::{bot_folder, bot_memory, bot_move, bot_topics};
 use lynx_core::chat::chat_dispatch::ChatDispatch;
-use lynx_core::chat::chat_sessions::{ChatAgent, Opener};
+use lynx_core::chat::chat_history::shown_in;
+use lynx_core::chat::chat_queue::Outgoing;
+use lynx_core::chat::chat_sessions::{ChatAgent, ChatChoice, Opener};
 use lynx_core::chat::conversation_key::{SessionKey, bot_of_session};
 use lynx_core::chat::worker_runs::{self, WorkerSpec};
+use lynx_core::chat::{ChatMode, PromptImage};
 use lynx_core::git::{land, worktree_manager};
 use lynx_core::orchestration::bot_work::{self, BotWorkItem, WorkSessionState};
 use lynx_core::orchestration::reports::ReportSource;
@@ -199,10 +201,54 @@ pub(super) fn bot_of(daemon: &Daemon, session: &str) -> Result<String, crate::rp
         return daemon.bot_of(session);
     }
     let parent = daemon.chat.history.database().chat_parent(session);
-    match parent.map_err(super::failure)? {
-        Some((parent, _)) => daemon.bot_of(&parent),
-        None => Err(super::failure("That is not a bot's worker.")),
+    // Started by a bot's conversation or by a channel member's session.
+    let bot = parent
+        .map_err(super::failure)?
+        .and_then(|(parent, _)| bot_of_session(&parent));
+    let bot = bot.ok_or_else(|| super::failure("That is not a bot's worker."))?;
+    daemon.folder(&bot)?;
+    Ok(bot)
+}
+
+/// Queues what the person wrote to a worker, with the agent and model it was started with.
+pub(super) fn write(
+    daemon: &Daemon,
+    session: &str,
+    text: String,
+    images: Vec<PromptImage>,
+    mode: ChatMode,
+) -> super::Response {
+    let bot = bot_of(daemon, session)?;
+    if bot_move::moving(daemon.folder(&bot)?.dir()).is_some() {
+        return Err(super::failure(bot_profile::ProfileError::Moving));
     }
+    let all = daemon.chat.history.list().map_err(super::failure)?;
+    let record = all.into_iter().find(|chat| chat.id == session);
+    let record = record.ok_or_else(|| super::failure("That worker is gone."))?;
+    let agent = harness_named(&record.agent)
+        .and_then(chat_agent)
+        .ok_or_else(|| super::failure("This agent has no chat protocol."))?;
+    if let Some(parent) = &record.parent {
+        daemon.log.adopt(session, &shown_in(parent));
+    }
+    let message = Outgoing {
+        worktree: record.worktree,
+        agent,
+        choice: ChatChoice {
+            model: record.model,
+            effort: record.effort,
+            mode: Some(mode),
+        },
+        text,
+        images,
+        to: None,
+        origin: None,
+    };
+    daemon
+        .chat
+        .enqueue(session, &message)
+        .map_err(super::failure)?;
+    Ok(Value::Null)
 }
 
 /// Who a conversation put to work, for the desktop to draw them.

@@ -92,7 +92,7 @@ Gatilhos de um bot com ChatGPT ou OpenCode só relatam o que chegou, sem ferrame
 
 ## Bot num host SSH
 
-Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o motor escolhido (Claude Code, Codex ou OpenCode), instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**.
+Com um [host SSH](../remote/ssh.md) cadastrado, o passo do nome tem **Where it lives**. Um bot criado no host fica nele: pasta, memória e conversa ficam lá, e ele responde com o motor escolhido (Claude Code, Codex ou OpenCode), instalado e logado no próprio host, na pasta dele. Um turno continua com o Lynx fechado ou sem conexão; ao voltar, a conversa segue de onde parou, sem repetir nada. Uma permissão ou pergunta espera você, sem expirar, e entra no **Inbox**. Os pedidos dele são respondidos também no detalhe do **Inbox**, e um arquivo de texto anexado é copiado para o host.
 
 Um bot no host tem várias conversas (o botão **Conversations**, como no bot local), memória automática (segue a opção das configurações deste computador) e configurações editáveis: nome, descrição, instruções, modelo, equipe e memória. O motor e o modelo vêm do que o host tem instalado. A lista mostra a última mensagem de cada um.
 
@@ -126,7 +126,7 @@ Os bots deste computador podem chamar uns aos outros e conversar em privado, um 
 
 Na conversa de cada um aparece só um marcador, sem o texto: **X → Y** em quem enviou e **Y ← X** em quem recebeu. Clique nele para ler a conversa privada, ao vivo; a seta de voltar retorna. Você não escreve ali, mas responde aos pedidos de permissão e perguntas que surgirem nela, na própria tela ou no **Inbox**.
 
-Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro, e bots de um host SSH ainda não participam.
+Depois de 10 mensagens entre os dois sem você, elas param e o par aparece no **Inbox**. Escreva para um dos dois para continuarem. Apagar um bot apaga as conversas privadas dele. Um bot não ganha acesso à memória, às conversas ou aos arquivos do outro, Bots de um host SSH fazem o mesmo entre os que moram na mesma máquina; entre máquinas ainda não.
 
 ## Memória
 

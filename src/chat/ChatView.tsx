@@ -590,9 +590,10 @@ const Composer = memo(function Composer({
     setImages((own) => [...own, ...more].slice(0, MAX_IMAGES));
   const attach = async () => {
     setAttachFailed(false);
-    const picked = await unwrap(commands.chatPickAttachments(worktree)).catch(
-      () => null,
-    );
+    // A bot's conversation has no folder; its name tells where the files are to go.
+    const picked = await unwrap(
+      commands.chatPickAttachments(worktree || chat),
+    ).catch(() => null);
     if (!picked) return setAttachFailed(true);
     add(picked.images);
     if (picked.files.length > 0) {

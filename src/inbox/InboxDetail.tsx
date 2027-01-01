@@ -5,6 +5,7 @@ import { useEffect, useRef } from "react";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 
 import { BotDecisions } from "@/bots/BotDecisions";
+import { HostAsks } from "@/bots/HostAsks";
 import { botOfChat, channelOfChat } from "@/chat/chat-store";
 import { pairOf } from "@/chat/chat-transcript";
 import { PermissionCard } from "@/chat/PermissionCard";
@@ -102,6 +103,13 @@ export function InboxDetail({ selected }: { selected: string }) {
             <p className="text-ui text-muted-foreground">
               {copy.inbox.privateLimit.explain}
             </p>
+          ) : item.hostAsk ? (
+            <HostAsks
+              key={item.key}
+              bot={item.hostAsk.bot}
+              chat={item.hostAsk.chat}
+              session={item.hostAsk.session}
+            />
           ) : item.decisions ? (
             <BotDecisions
               bot={botOfChat(item.chatId!)!}

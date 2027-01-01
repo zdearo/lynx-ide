@@ -1114,7 +1114,13 @@ pub async fn bots_delete(
     let handle = app.clone();
     if let Some((bot, host)) = host_bots::split(&id) {
         let (bot, host) = (bot.to_owned(), host.to_owned());
-        return run_blocking(move || host_bots::delete(&handle, &host, &bot)).await;
+        return run_blocking(move || {
+            host_bots::delete(&handle, &host, &bot)?;
+            // Its private conversations went with it.
+            host_bots::private_changed(&handle);
+            Ok::<_, AppError>(())
+        })
+        .await;
     }
     let team_changed = run_blocking(move || remove_local_bot(&handle, &chat, &id)).await?;
     if team_changed {
@@ -1149,10 +1155,16 @@ fn forget_pairs(app: &AppHandle, chat: &BotChat, id: &str, pairs: &[String]) {
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_private_stopped(
+    app: AppHandle,
     messages: State<'_, Arc<PrivateMessages>>,
 ) -> Result<Vec<String>, IpcError> {
     let messages = Arc::clone(messages.inner());
-    run_blocking(move || Ok::<_, AppError>(messages.stopped())).await
+    run_blocking(move || {
+        let mut stopped = messages.stopped();
+        stopped.extend(host_bots::private_stopped(&app));
+        Ok::<_, AppError>(stopped)
+    })
+    .await
 }
 
 /// What deleting a bot takes with it, for the confirmation. Changes nothing.

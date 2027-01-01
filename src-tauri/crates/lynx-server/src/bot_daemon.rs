@@ -7,6 +7,7 @@ mod commands;
 mod host_log;
 mod manage;
 mod memory_capture;
+mod private;
 mod triggers;
 mod workers;
 
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 use lynx_core::agents::hook_hub::HookHub;
 use lynx_core::bots::bot_connections::ConnectionAction;
 use lynx_core::bots::bot_move::{self, BotMoves, MoveRequest};
+use lynx_core::bots::bot_private::PrivateMessages;
 use lynx_core::bots::bot_profile::BotTools;
 use lynx_core::bots::bot_triggers::TriggerRequest;
 use lynx_core::bots::channel_turns::channel_of;
@@ -31,6 +33,7 @@ use lynx_core::chat::chat_history::{ChatHistory, shown_in};
 use lynx_core::chat::chat_queue::Outgoing;
 use lynx_core::chat::chat_sessions::{ChatChoice, ChatSessions, Opener};
 use lynx_core::chat::conversation_key::SessionKey;
+use lynx_core::chat::worker_runs;
 use lynx_core::chat::{ChatEvent, ChatMode, PromptImage};
 use lynx_core::private_file;
 use lynx_core::storage::Database;
@@ -40,7 +43,7 @@ use serde_json::{Value, json};
 use sha2::Digest;
 
 use crate::bot_rpc::{
-    BotChange, BotRequest, HostBot, HostHistory, HostPreview, HostSetup, HostThread,
+    BotChange, BotRequest, ChannelRequest, HostBot, HostHistory, HostPreview, HostSetup, HostThread,
 };
 use crate::chat_host::ProjectChats;
 use crate::rpc::{FailureKind, RpcFailure};
@@ -282,6 +285,7 @@ pub(crate) struct Daemon {
     /// Held while an event is kept and logged, so a read sees it in both or in neither.
     relay: Mutex<()>,
     channels: channels::Channels,
+    private: PrivateMessages,
     touched: Mutex<Instant>,
 }
 
@@ -370,6 +374,7 @@ impl Daemon {
             home: user_home,
             relay: Mutex::default(),
             channels,
+            private: PrivateMessages::new(dir.join("bots"), dir.join("channels")),
             touched: Mutex::new(Instant::now()),
         });
         let _ = slot.set(Arc::downgrade(&daemon));
@@ -557,7 +562,7 @@ impl Daemon {
         }
     }
 
-    fn handle(&self, request: BotRequest) -> Response {
+    fn handle(self: &Arc<Self>, request: BotRequest) -> Response {
         self.staying(&request)?;
         let database = self.chat.history.database();
         let value = match request {
@@ -567,6 +572,7 @@ impl Daemon {
                     .into_iter()
                     .map(|bot| HostBot {
                         waiting: self.waiting(&bot.id),
+                        asking_workers: self.log.asking_workers(&format!("bot:{}:", bot.id)),
                         latest: self.latest(&bot.id).unwrap_or_default(),
                         bot,
                     })
@@ -587,8 +593,12 @@ impl Daemon {
                         "The bot is answering: delete it once its reply is written.",
                     ));
                 }
+                let pairs = self.pairs_to_delete(&id)?;
                 for chat in database.chats_starting_with(&prefix).map_err(failure)? {
                     self.forget(&chat)?;
+                }
+                for pair in pairs {
+                    self.channel_request(ChannelRequest::Delete { id: pair })?;
                 }
                 if let Some(orchestration) = self.log.orchestration.get() {
                     orchestration.remove_bot_members(&id).map_err(failure)?;
@@ -706,7 +716,17 @@ impl Daemon {
                 if let Some(id) = channel_of(&session) {
                     return self.send_to_channel(id, text, plan);
                 }
+                let accepted =
+                    |image: &PromptImage| PromptImage::accepted(&image.mime, &image.data).is_some();
+                if images.len() > MAX_IMAGES || !images.iter().all(accepted) {
+                    return Err(failure("That image cannot be sent."));
+                }
+                let mode = if plan { ChatMode::Plan } else { ChatMode::All };
+                if session.starts_with(worker_runs::PREFIX) {
+                    return workers::write(self, &session, text, images, mode);
+                }
                 let bot = self.bot_of(&session)?;
+                self.private.person_spoke(&[&bot]);
                 if session
                     .parse::<SessionKey>()
                     .is_ok_and(|key| key.is_trigger_thread())
@@ -714,11 +734,6 @@ impl Daemon {
                     return Err(failure(bot_profile::ProfileError::TriggerRun));
                 }
                 self.capture.on.store(capture, Ordering::Relaxed);
-                let accepted =
-                    |image: &PromptImage| PromptImage::accepted(&image.mime, &image.data).is_some();
-                if images.len() > MAX_IMAGES || !images.iter().all(accepted) {
-                    return Err(failure("That image cannot be sent."));
-                }
                 let message = Outgoing {
                     worktree: self.bots.join(&bot).display().to_string(),
                     agent: bot_profile::agent_of(
@@ -728,7 +743,7 @@ impl Daemon {
                     choice: ChatChoice {
                         model: None,
                         effort: None,
-                        mode: Some(if plan { ChatMode::Plan } else { ChatMode::All }),
+                        mode: Some(mode),
                     },
                     text,
                     images,
@@ -798,6 +813,8 @@ impl Daemon {
                 Duration::from_millis(u64::from(wait_ms.min(20_000))),
             )),
             BotRequest::Channel { request } => return self.channel_request(request),
+            BotRequest::Private => serde_json::to_value(self.private_state()),
+            BotRequest::Upload { text } => serde_json::to_value(self.upload(&text)?),
             BotRequest::Move { request } => return self.move_step(request),
             BotRequest::Triggers { id, request } => {
                 self.folder(&id)?;
@@ -818,6 +835,15 @@ impl Daemon {
             BotRequest::Retire => Ok(json!(!self.busy())),
         };
         value.map_err(failure)
+    }
+
+    /// Keeps a file the person attached where the agents of this host can read it.
+    fn upload(&self, text: &str) -> Result<String, RpcFailure> {
+        let dir = self.dir.join("attachments");
+        std::fs::create_dir_all(&dir).map_err(failure)?;
+        let path = dir.join(format!("{}.md", uuid::Uuid::new_v4().simple()));
+        private_file::write(&path, text.as_bytes()).map_err(failure)?;
+        Ok(path.display().to_string())
     }
 
     fn busy(&self) -> bool {

@@ -24,7 +24,7 @@ use lynx_core::files::{directory_listing::DirectoryListing, file_content::FileTe
 use lynx_core::orchestration::bot_work::{BotWorkItem, BotWorkStatus};
 use lynx_server::bot_rpc::{
     BotChange, BotRequest, ChannelRequest, Cursor as LogCursor, HostAsk, HostBot, HostEvents,
-    HostHistory, HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
+    HostHistory, HostPrivate, HostProject, HostSetup, HostThread, HostUpdate, ManageRequest,
 };
 use lynx_server::protocol::{
     self, ChatAction, ChatCommand, Frame, Message, ProtocolError, STREAM_WINDOW, ServerEvent,
@@ -1146,6 +1146,12 @@ for line in sys.stdin:
             out({"type": "control_response", "response": {"subtype": "success", "request_id": interrupt["request_id"]}})
         else:
             say(me + " here")
+    # A private message to another bot, and its answer coming back.
+    elif "Mensagem privada de outro bot" in content:
+        say("private answer got")
+    elif "tellleo" in content:
+        cli("bot_list_bots", {})
+        cli("bot_message", {"to": "leo", "message": "PRIVATEHI"})
     # A bot whose worker asks for a permission and then a question, and what comes back.
     elif "PERMITDONE" in content:
         say("the worker was answered")
@@ -1878,6 +1884,8 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         unreachable!()
     };
     assert_eq!(waiting(&mut server), std::slice::from_ref(&session));
+    let bots: Vec<HostBot> = server.rpc(bot(BotRequest::List));
+    assert_eq!(bots[0].asking_workers, std::slice::from_ref(&worker));
     let open: HostHistory = server.rpc(bot(BotRequest::History {
         session: worker.clone(),
         before: None,
@@ -1930,6 +1938,132 @@ fn a_bot_on_the_host_delegates_to_a_worker_of_its_own_machine() {
         said.borrow()
     );
     assert!(waiting(&mut server).is_empty());
+
+    // The person opens the first worker, done long ago, and writes to it.
+    let first = history.workers[0].id.clone();
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: first.clone(),
+        text: "WORKERTASK again".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: Default::default(),
+    }));
+    // Its events name the conversation that started it, which is how the desktop follows them.
+    let answered = (0..200).any(|_| {
+        let events: HostEvents = server.rpc(bot(BotRequest::Events {
+            epoch: Some(cursor.epoch),
+            after: cursor.seq,
+            wait_ms: 100,
+        }));
+        cursor = events.cursor;
+        events.items.iter().any(|item| {
+            let ended = matches!(
+                item.update,
+                HostUpdate::Event {
+                    event: ChatEvent::TurnEnded { .. }
+                }
+            );
+            ended && item.session == first && item.parent.as_deref() == Some(session.as_str())
+        })
+    });
+    assert!(answered, "the worker never answered");
+    let again: HostHistory = server.rpc(bot(BotRequest::History {
+        session: first,
+        before: None,
+    }));
+    assert!(again.page.items.contains("WORKERTASK again"));
+    assert_eq!(again.page.items.matches("WORKERDONE in").count(), 2);
+}
+
+#[test]
+fn bots_of_a_host_write_to_each_other_in_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let guard = RetireBots(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (journal, home) = (guard.0.path(), guard.1.path());
+    fs::create_dir(home.join("bin")).unwrap();
+    let claude = home.join("bin/claude");
+    fs::write(&claude, FAKE_CLAUDE).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join(".profile"), "PATH=\"$HOME/bin:$PATH\"\n").unwrap();
+    let mut server = Server::start_configured(journal, Some(home), |command| {
+        command
+            .env("SHELL", "/bin/sh")
+            .env("LYNX_BIN", env!("CARGO_BIN_EXE_lynx-server"));
+    });
+    server.hello();
+    for name in ["Bia", "Leo"] {
+        let _: BotSummary = server.rpc(bot(BotRequest::Create {
+            bot: NewBot {
+                name: name.into(),
+                color: "sky".into(),
+                face: None,
+                provider: "claude".into(),
+                model: None,
+                instructions: "Help.".into(),
+                team: None,
+            },
+        }));
+    }
+    let history = |server: &mut Server, session: &str| -> HostHistory {
+        server.rpc(bot(BotRequest::History {
+            session: session.into(),
+            before: None,
+        }))
+    };
+    let mut cursor = history(&mut server, "bot:bia:main").cursor;
+    let _: Value = server.rpc(bot(BotRequest::Send {
+        session: "bot:bia:main".into(),
+        text: "tellleo".into(),
+        images: Vec::new(),
+        plan: false,
+        capture: false,
+        setup: Default::default(),
+    }));
+    let said = std::cell::RefCell::new(String::new());
+    let seen = events_until(&mut server, &mut cursor, |update| {
+        if let HostUpdate::Event {
+            event: ChatEvent::Message { text },
+        } = update
+        {
+            said.borrow_mut().push_str(text);
+        }
+        said.borrow().contains("private answer got")
+    });
+    assert!(said.borrow().contains("bot_message 0"), "{}", said.borrow());
+    assert!(seen.iter().any(|update| matches!(
+        update,
+        HostUpdate::Event { event: ChatEvent::Private { peer, sent: true, .. } } if peer == "leo"
+    )));
+    let pair = history(&mut server, "channel:dm.bia.leo").page.items;
+    assert!(pair.contains("PRIVATEHI"), "{pair}");
+    assert!(pair.contains("Leo here"), "{pair}");
+    // Only the bots write there.
+    let refused = server.answered(
+        uuid::Uuid::new_v4(),
+        bot(BotRequest::Send {
+            session: "channel:dm.bia.leo".into(),
+            text: "hi".into(),
+            images: Vec::new(),
+            plan: false,
+            capture: false,
+            setup: Default::default(),
+        }),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let private: HostPrivate = server.rpc(bot(BotRequest::Private));
+    assert!(private.stopped.is_empty() && private.waiting.is_empty());
+
+    // Deleting a bot takes its private conversations.
+    let _: Value = server.rpc(bot(BotRequest::Delete { id: "leo".into() }));
+    let gone = server.answered(
+        uuid::Uuid::new_v4(),
+        bot(BotRequest::History {
+            session: "channel:dm.bia.leo".into(),
+            before: None,
+        }),
+    );
+    assert!(gone.is_err(), "{gone:?}");
 }
 
 #[test]

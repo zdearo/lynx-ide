@@ -211,6 +211,11 @@ pub fn shown_event(host: &str, event: ChatEvent) -> ChatEvent {
         ChatEvent::Speaker { bot } => ChatEvent::Speaker {
             bot: format!("{bot}@{host}"),
         },
+        ChatEvent::Private { bot, peer, sent } => ChatEvent::Private {
+            bot: format!("{bot}@{host}"),
+            peer: format!("{peer}@{host}"),
+            sent,
+        },
         event => event,
     }
 }
@@ -222,11 +227,14 @@ pub fn shown_items(host: &str, items: String) -> String {
     };
     let mut changed = false;
     for item in &mut parsed {
-        if item["kind"] == "speaker"
-            && let Some(bot) = item["bot"].as_str()
-        {
-            item["bot"] = format!("{bot}@{host}").into();
-            changed = true;
+        if item["kind"] != "speaker" && item["kind"] != "private" {
+            continue;
+        }
+        for field in ["bot", "peer"] {
+            if let Some(bot) = item[field].as_str() {
+                item[field] = format!("{bot}@{host}").into();
+                changed = true;
+            }
         }
     }
     if !changed {
@@ -260,5 +268,8 @@ mod tests {
         let items = r#"[{"kind":"speaker","bot":"ada"},{"kind":"assistant","text":"hi"}]"#;
         let shown = shown_items("h", items.to_owned());
         assert!(shown.contains(r#""bot":"ada@h""#), "{shown}");
+        let mark = r#"[{"kind":"private","bot":"ada","peer":"bento","sent":true}]"#;
+        let shown = shown_items("h", mark.to_owned());
+        assert!(shown.contains(r#""peer":"bento@h""#), "{shown}");
     }
 }

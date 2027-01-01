@@ -14,8 +14,8 @@ use lynx_core::bots::bot_triggers::{BotTriggerView, HeldTrigger, TriggerRequest}
 use lynx_core::chat::worker_runs;
 use lynx_core::private_file;
 use lynx_server::bot_rpc::{
-    BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostThread,
-    HostUpdate, ManageRequest,
+    BotChange, BotRequest, Cursor, HostBot, HostEvents, HostHistory, HostPreview, HostPrivate,
+    HostThread, HostUpdate, ManageRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::bot_folder::{BotDetail, BotSummary, NewBot};
 use super::bot_thread::{self, BotMessagePreview, ThreadSummary};
-use super::bots_events::RemoteChatReset;
+use super::bots_events::{BotPrivateChanged, RemoteChatReset};
 use super::host_channels;
 use super::host_workers;
 use crate::chat::chat_commands::{ChatQueueEvent, ChatSessionEvent};
@@ -124,7 +124,7 @@ impl HostBots {
     }
 }
 
-pub(super) fn call<T: serde::de::DeserializeOwned>(
+pub(crate) fn call<T: serde::de::DeserializeOwned>(
     app: &AppHandle,
     host: &str,
     request: BotRequest,
@@ -367,6 +367,7 @@ pub fn sync(app: &AppHandle) -> Result<Vec<String>, AppError> {
             Err(error) => log::info!("could not read a host's channels: {error}"),
         }
     }
+    private_changed(app);
     Ok(waiting)
 }
 
@@ -377,13 +378,17 @@ pub fn refresh(app: &AppHandle, host: &str) -> Result<Vec<String>, AppError> {
     let mut known = lock(&store.known);
     known.retain(|known| known.host != host);
     let mut waiting = Vec::new();
+    let mut workers = Vec::new();
     for HostBot {
         bot,
         waiting: open,
+        asking_workers,
         latest,
     } in bots
     {
+        // After their conversations, which is what makes the screen know them.
         waiting.extend(open.iter().map(|session| shown(host, session)));
+        workers.extend(asking_workers.iter().map(|session| shown(host, session)));
         known.push(Known {
             host: host.to_owned(),
             bot,
@@ -392,7 +397,61 @@ pub fn refresh(app: &AppHandle, host: &str) -> Result<Vec<String>, AppError> {
         });
     }
     store.save(&known)?;
+    let has_bots = known.iter().any(|known| known.host == host);
+    drop(known);
+    if has_bots {
+        match private_state(app, host) {
+            Ok(state) => waiting.extend(state.waiting.iter().map(|pair| pair_shown(host, pair))),
+            Err(error) => log::info!("could not read a host's private conversations: {error}"),
+        }
+    }
+    waiting.extend(workers);
     Ok(waiting)
+}
+
+fn private_state(app: &AppHandle, host: &str) -> Result<HostPrivate, AppError> {
+    call(app, host, BotRequest::Private)
+}
+
+fn pair_shown(host: &str, pair: &str) -> String {
+    shown(host, &format!("channel:{pair}"))
+}
+
+/// The pairs of host bots stopped at their limit, as the screen names them; only of the hosts
+/// already connected, so no connection is opened for this.
+pub fn private_stopped(app: &AppHandle) -> Vec<String> {
+    connected_with_bots(app)
+        .into_iter()
+        .flat_map(|host| match private_state(app, &host) {
+            Ok(state) => state
+                .stopped
+                .iter()
+                .map(|pair| format!("{pair}@{host}"))
+                .collect(),
+            Err(error) => {
+                log::info!("could not read a host's private conversations: {error}");
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// Says the private conversations that wait for the person may have changed.
+pub fn private_changed(app: &AppHandle) {
+    if let Err(error) = (BotPrivateChanged {}).emit(app) {
+        log::error!("could not tell about a private conversation: {error}");
+    }
+}
+
+fn connected_with_bots(app: &AppHandle) -> Vec<String> {
+    let store = app.state::<Arc<HostBots>>();
+    let with_bots: Vec<String> = lock(&store.known)
+        .iter()
+        .map(|known| known.host.clone())
+        .collect();
+    let mut hosts = app.state::<Arc<RemoteState>>().connected_hosts();
+    hosts.retain(|host| with_bots.contains(host));
+    hosts
 }
 
 /// The triggers of a host's bot; its daemon keeps and runs them.
@@ -424,15 +483,8 @@ pub fn connections(
 
 /// What waits for the person on the hosts already connected; no connection is opened for this.
 pub fn held_triggers(app: &AppHandle) -> Vec<HeldTrigger> {
-    let store = app.state::<Arc<HostBots>>();
-    let with_bots: Vec<String> = lock(&store.known)
-        .iter()
-        .map(|known| known.host.clone())
-        .collect();
-    let mut hosts = app.state::<Arc<RemoteState>>().connected_hosts();
-    hosts.retain(|host| with_bots.contains(host));
     let mut held = Vec::new();
-    for host in hosts {
+    for host in connected_with_bots(app) {
         match call::<Vec<HeldTrigger>>(app, &host, BotRequest::HeldTriggers) {
             Ok(found) => held.extend(found.into_iter().map(|item| HeldTrigger {
                 bot: format!("{}@{host}", item.bot),
@@ -634,17 +686,20 @@ fn poll(app: &AppHandle, host: &str) {
             return;
         }
         let work_changed = host_workers::changes_work(&events.items);
+        let mut marked = false;
         for item in events.items {
-            if follow
-                .after
-                .get(item.parent.as_ref().unwrap_or(&item.session))
-                .is_none_or(|seen| item.seq <= *seen)
-            {
+            // A worker opened on its own is followed itself, besides its conversation.
+            let seen = follow.after.get(&item.session).or_else(|| {
+                let parent = item.parent.as_ref()?;
+                follow.after.get(parent)
+            });
+            if seen.is_none_or(|seen| item.seq <= *seen) {
                 continue;
             }
             let session = shown(host, &item.session);
             match item.update {
                 HostUpdate::Event { event } => {
+                    marked |= matches!(event, lynx_core::chat::ChatEvent::Private { .. });
                     let event = host_channels::shown_event(host, event);
                     emit(app, ChatSessionEvent { session, event });
                 }
@@ -658,6 +713,9 @@ fn poll(app: &AppHandle, host: &str) {
             }
         }
         drop(follows);
+        if marked {
+            private_changed(app);
+        }
         if work_changed {
             host_workers::announce(app);
         }

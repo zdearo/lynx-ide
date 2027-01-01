@@ -23,6 +23,7 @@ import { useWorkspaceStore } from "@/workspace/workspace-store";
 import { useWindowStore } from "@/windows/window-store";
 
 import {
+  pairId,
   pairOf,
   applyEvent,
   emptyTranscript,
@@ -216,6 +217,8 @@ interface ChatState {
   /** Two bots' private conversation on screen, over the conversation it was opened from. */
   privateChat?: { pair: string; over: string };
   openPrivate: (over: string, bots: [string, string]) => void;
+  /** A worker's conversation over a bot's or a channel's, where the person writes to it. */
+  openWorker: (over: string, session: string) => void;
   closePrivate: () => void;
 }
 
@@ -931,9 +934,10 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     openPrivate(over, bots) {
-      set({
-        privateChat: { pair: `dm.${[...bots].sort().join(".")}`, over },
-      });
+      set({ privateChat: { pair: pairId(bots), over } });
+    },
+    openWorker(over, session) {
+      set({ privateChat: { pair: session, over } });
     },
     closePrivate() {
       set({ privateChat: undefined });

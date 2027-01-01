@@ -119,6 +119,13 @@ impl PrivateHost for AppPrivate {
         BotChat::kick(chat, origin.clone());
     }
 
+    fn main_of(&self, bot: &str) -> Result<SessionKey, String> {
+        let root = self.0.state::<Arc<BotsRoot>>();
+        let dir = bot_folder::folder_of(&root.0, bot).map_err(|error| error.to_string())?;
+        let thread = bot_thread::main_of(&dir).map_err(|error| error.to_string())?;
+        Ok(SessionKey::thread(bot, &thread))
+    }
+
     fn changed(&self) {
         if let Err(error) = (BotPrivateChanged {}).emit(&self.0) {
             log::error!("could not tell about a private conversation: {error}");

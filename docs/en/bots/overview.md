@@ -92,7 +92,7 @@ Triggers of a ChatGPT or OpenCode bot only report what arrived, with no tools.
 
 ## A bot on an SSH host
 
-With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the chosen engine (Claude Code, Codex or OpenCode), installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**.
+With an [SSH host](../remote/ssh.md) registered, the name step has **Where it lives**. A bot created on a host stays there: its folder, memory and conversation are on that machine, and it answers with the chosen engine (Claude Code, Codex or OpenCode), installed and signed in on the host, in its own folder. A turn goes on with Lynx closed or disconnected; when you return, the conversation carries on from where it was, with nothing repeated. A permission or a question waits for you, with no expiry, and shows in the **Inbox**. Its requests are also answered in the **Inbox** detail, and an attached text file is copied to the host.
 
 A bot on a host has several conversations (the **Conversations** button, as on a local bot), automatic memory (following this computer's setting) and editable settings: name, description, instructions, model, team and memory. The engine and the model come from what the host has installed. The list shows the last message of each one.
 
@@ -126,7 +126,7 @@ The bots on this computer can call on each other and talk privately, one pair at
 
 Each side shows only a marker, without the words: **X → Y** for the sender and **Y ← X** for the receiver. Click it to read the private conversation, live; the back arrow returns. You do not write there, but you answer the permission requests and questions that come up in it, on that screen or in the **Inbox**.
 
-After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files, and bots on an SSH host do not take part yet.
+After 10 messages between the two without you, they stop and the pair shows up in the **Inbox**. Write to either of them to let them go on. Deleting a bot deletes its private conversations. A bot gets no access to another bot's memory, conversations or files, Bots on an SSH host do the same among those living on the same machine; not across machines yet.
 
 ## Memory
 

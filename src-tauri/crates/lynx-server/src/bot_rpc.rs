@@ -131,6 +131,12 @@ pub enum BotRequest {
     Channel {
         request: ChannelRequest,
     },
+    /// The private conversations between bots that wait for the person.
+    Private,
+    /// A text file the person attached, kept where this host's agents can read it.
+    Upload {
+        text: String,
+    },
     /// Ends a daemon that has nothing to do, for a newer one to take its place.
     Retire,
 }
@@ -146,6 +152,7 @@ impl BotRequest {
                 | Self::History { .. }
                 | Self::Work { .. }
                 | Self::Events { .. }
+                | Self::Private
                 | Self::Retire
                 | Self::Manage {
                     request: ManageRequest::Skills
@@ -349,7 +356,18 @@ pub struct HostBot {
     pub bot: BotSummary,
     /// Its conversations waiting for an answer of the person.
     pub waiting: Vec<String>,
+    /// The workers of its conversations that wait for an answer.
+    #[serde(default)]
+    pub asking_workers: Vec<String>,
     pub latest: Option<HostPreview>,
+}
+
+/// Pair ids (`dm.<a>.<b>`), as this host names them.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPrivate {
+    pub stopped: Vec<String>,
+    pub waiting: Vec<String>,
 }
 
 /// A page of a conversation and, for the newest one, what is not in it yet.

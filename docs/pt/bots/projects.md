@@ -31,7 +31,7 @@ O Lynx confere o registro e a autorização antes de montar o Team. Não adivinh
 
 ## Acompanhar
 
-Em **Work**, cada item mostra projeto, checkout e host. Abrindo um item você lê o relatório, e **Open** leva à conversa do worker. Num bot de host, o item aberto mostra o cartão do worker no lugar do **Open**.
+Em **Work**, cada item mostra projeto, checkout e host. Abrindo um item você lê o relatório, e **Open** leva à conversa do worker. Num bot de host, o item mostra também o cartão do worker, e a conversa dele abre por cima da do bot; você lê e escreve nela.
 
 ## Veja também
 

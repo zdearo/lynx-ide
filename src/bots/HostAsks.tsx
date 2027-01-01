@@ -3,6 +3,7 @@ import { toast } from "sonner";
 
 import { commands, type HostAsk } from "@/bindings";
 import { AccessRequestCard } from "@/bots/AccessRequestCard";
+import { useBotPreviewStore } from "@/bots/bot-preview-store";
 import { useChatStore } from "@/chat/chat-store";
 import { errorMessage } from "@/lib/error-message";
 import { unwrap } from "@/lib/ipc-result";
@@ -48,6 +49,8 @@ export function HostAsks({
     try {
       await unwrap(commands.botsHostDecide(bot, ask.id, approve));
       setAsks((found) => found.filter((one) => one.id !== ask.id));
+      // The Inbox reads who still waits.
+      useBotPreviewStore.getState().invalidate(bot);
     } catch (error) {
       toast.error(copy.bots.access.failed, {
         description: errorMessage(error),

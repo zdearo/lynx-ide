@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from "react";
 
 import { useBotPreviewStore } from "@/bots/bot-preview-store";
-import { useBotsStore } from "@/bots/bots-store";
+import { isHostBot, useBotsStore } from "@/bots/bots-store";
 import { usePrivateLimitStore } from "@/bots/private-limit-store";
 import { useHeldTriggerStore } from "@/bots/triggers/held-triggers-store";
 import {
@@ -11,6 +11,7 @@ import {
   useChatStore,
 } from "@/chat/chat-store";
 import { pairOf } from "@/chat/chat-transcript";
+import { useHostAsksStore } from "@/inbox/host-asks-store";
 import { inboxItems, type InboxItem } from "@/inbox/inbox-items";
 import { useTerminalStore } from "@/terminal/terminal-store";
 import { copy } from "@/ui-copy";
@@ -57,6 +58,30 @@ export function useInboxItems() {
         // The runner says again when it holds another.
       });
   }, []);
+  // A host's bot asks by a tool call, so its asks are read again as its turns end. Only bots whose
+  // host is already being read are asked.
+  const hostKey = useChatStore((state) =>
+    (bots ?? [])
+      .filter((bot) => isHostBot(bot.id))
+      .map((bot) => {
+        const open = Object.entries(state.transcripts).filter(([id]) =>
+          id.startsWith(`bot:${bot.id}:`),
+        );
+        const pending = previews?.find((entry) => entry.bot === bot.id);
+        if (!open.length && !pending?.pending.length) return "";
+        const turns = open.map(([id, turn]) => `${id}=${turn?.busy}`);
+        return `${bot.id} ${turns.join(",")} ${pending?.pending.join(",")}`;
+      })
+      .filter(Boolean)
+      .join("\n"),
+  );
+  useEffect(() => {
+    const asked = hostKey.split("\n").flatMap((line) => line.split(" ", 1));
+    void useHostAsksStore
+      .getState()
+      .load(`${revision}\n${hostKey}`, asked.filter(Boolean));
+  }, [hostKey, revision]);
+  const hostAsks = useHostAsksStore((state) => state.asks);
   const repos = useWorkspaceStore((state) => state.repos);
   const worktrees = useWorkspaceStore((state) => state.worktrees);
   return useMemo(() => {
@@ -116,18 +141,28 @@ export function useInboxItems() {
       repos,
       worktrees,
     );
-    const cards: InboxItem[] = (previews ?? []).flatMap((preview) =>
-      preview.pending.map((thread) => ({
-        key: `request:${thread}`,
-        kind: "needsYou",
-        worktree: "",
-        place: botName(preview.bot),
-        harness: "claude",
-        title: null,
-        chatId: thread,
-        decisions: true,
+    const card = (bot: string, chat: string): InboxItem => ({
+      key: `request:${chat}`,
+      kind: "needsYou",
+      worktree: "",
+      place: botName(bot),
+      harness: "claude",
+      title: null,
+      chatId: chat,
+      decisions: true,
+    });
+    // A host's permissions and questions are read with its conversations and listed themselves.
+    const cards = [
+      ...(previews ?? [])
+        .filter((preview) => !isHostBot(preview.bot))
+        .flatMap((preview) =>
+          preview.pending.map((thread) => card(preview.bot, thread)),
+        ),
+      ...hostAsks.map((ask) => ({
+        ...card(ask.bot, ask.chat),
+        hostAsk: ask,
       })),
-    );
+    ];
     const waiting: InboxItem[] = held.map((run) => ({
       key: `trigger:${run.id}`,
       kind: "needsYou",
@@ -156,6 +191,7 @@ export function useInboxItems() {
     unseen,
     workers,
     previews,
+    hostAsks,
     held,
     stopped,
     repos,

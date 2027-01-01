@@ -31,7 +31,7 @@ Lynx checks the registry and the authorization before building the Team. It does
 
 ## Follow along
 
-In **Work**, each item shows the project, checkout and host. Open an item to read its report; **Open** goes to the worker's conversation. For a bot on a host, the open item shows the worker's card instead of **Open**.
+In **Work**, each item shows the project, checkout and host. Open an item to read its report; **Open** goes to the worker's conversation. For a bot on a host, the item also shows the worker's card, and its conversation opens over the bot's; you read it and write in it.
 
 ## See also
 

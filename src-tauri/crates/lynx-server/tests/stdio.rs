@@ -2151,3 +2151,29 @@ done
         thread::sleep(Duration::from_millis(50));
     }
 }
+
+#[test]
+fn a_conversation_the_host_cannot_open_says_why() {
+    let home = tempfile::tempdir().unwrap();
+    let _daemon = KillDaemon(home.path().to_path_buf());
+    let journal = tempfile::tempdir().unwrap();
+    // A directory where the database belongs: it cannot be opened.
+    fs::create_dir_all(home.path().join(".lynx-server/team.db")).unwrap();
+    let mut server = Server::start_configured(journal.path(), Some(home.path()), |command| {
+        command.env("SHELL", "/bin/sh");
+    });
+    server.hello();
+    server.send(
+        1,
+        Message::ChatAttach {
+            session: "chat-1".into(),
+            after_seq: 0,
+        },
+    );
+    loop {
+        if let Message::Event(ServerEvent::ChatUnavailable { message }) = server.reply().body {
+            assert!(!message.is_empty());
+            break;
+        }
+    }
+}

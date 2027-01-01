@@ -21,6 +21,8 @@ use crate::chat_workers::{HostTools, Note, Workers};
 use crate::protocol::{ChatAction, ChatCommand, ChatRecord};
 
 const LOG: &str = "events.jsonl";
+/// Starts the one line that is not a record: why the conversation cannot open.
+pub(crate) const UNAVAILABLE: char = '!';
 /// How long a finished conversation with nobody watching keeps its agent process.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const INTERRUPTED: &str = "The host stopped this conversation's process during a turn. \
@@ -164,7 +166,7 @@ impl ProjectChats {
     pub(crate) fn serve(
         &self,
         session: &str,
-        stream: UnixStream,
+        mut stream: UnixStream,
         reader: BufReader<UnixStream>,
     ) -> io::Result<()> {
         let dir = dir(session).ok_or(io::ErrorKind::InvalidInput)?;
@@ -173,7 +175,14 @@ impl ProjectChats {
             match hosts.get(session) {
                 Some(host) => Arc::clone(host),
                 None => {
-                    let host = Host::open(&dir, session)?;
+                    let host = match Host::open(&dir, session) {
+                        Ok(host) => host,
+                        Err(error) => {
+                            // Said, not just hung up on: the client would retry forever.
+                            writeln!(stream, "{UNAVAILABLE}{error}")?;
+                            return Err(error);
+                        }
+                    };
                     hosts.insert(session.to_owned(), Arc::clone(&host));
                     host
                 }

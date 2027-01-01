@@ -47,6 +47,7 @@ const SOCKET: &str = "daemon.sock";
 const TOKEN: &str = "token";
 const LOCK: &str = "daemon.lock";
 const VERSION_FILE: &str = "version";
+const ERRORS: &str = "daemon.log";
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 /// An agent process with nothing to do ends; the next message resumes it.
 const IDLE_PROCESS: Duration = Duration::from_secs(30 * 60);
@@ -167,7 +168,10 @@ fn ensure(dir: &Path) -> Result<(), String> {
         .envs(terminal_daemon::claude_token_env())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        // The daemon has no terminal: this is where its failures can be read.
+        .stderr(
+            std::fs::File::create(dir.join(ERRORS)).map_or_else(|_| Stdio::null(), Stdio::from),
+        );
     terminal_daemon::detach(&mut command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     std::thread::spawn(move || {

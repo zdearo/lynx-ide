@@ -255,6 +255,7 @@ if command -v claude >/dev/null && ! grep -q lynx-test-chat ~/.local/bin/claude;
 cat > ~/.local/bin/claude <<'SCRIPT'
 #!/bin/sh
 # lynx-test-chat
+[ "$1" = auth ] && exit 1
 read -r init
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
 read -r prompt

@@ -480,11 +480,16 @@ fn chat_proxy(
         let output = Arc::clone(&output);
         thread::spawn(move || {
             for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                let Ok(record) = serde_json::from_str(&line) else {
-                    break;
-                };
-                let event = ServerEvent::Chat {
-                    record: Box::new(record),
+                let event = match line.strip_prefix(crate::chat_host::UNAVAILABLE) {
+                    Some(message) => ServerEvent::ChatUnavailable {
+                        message: message.to_owned(),
+                    },
+                    None => match serde_json::from_str(&line) {
+                        Ok(record) => ServerEvent::Chat {
+                            record: Box::new(record),
+                        },
+                        Err(_) => break,
+                    },
                 };
                 if !send_event(&output, channel, event) {
                     break;

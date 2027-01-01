@@ -151,7 +151,7 @@ state() {
     command -v "$1" >/dev/null 2>&1 || { echo missing; return; }
     if "$2"; then echo ready; else echo signedOut; fi
 }
-in_claude() { claude auth status </dev/null 2>/dev/null | grep -q '"loggedIn": *true'; }
+in_claude() { timeout 10 claude auth status </dev/null 2>/dev/null | grep -q '"loggedIn": *true'; }
 in_codex() { codex login status </dev/null >/dev/null 2>&1; }
 in_opencode() { grep -q '"type"' "${XDG_DATA_HOME:-$HOME/.local/share}/opencode/auth.json" 2>/dev/null; }
 gh=signedOut

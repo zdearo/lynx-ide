@@ -531,7 +531,7 @@ function BotDetails({
       </Dialog>
 
       <BotMemorySection botId={detail.id} />
-      {detail.provider === "claude" && !builtin && (
+      {!builtin && (
         <BotMoveSection
           botId={detail.id}
           name={detail.name}

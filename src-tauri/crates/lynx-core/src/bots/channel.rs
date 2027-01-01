@@ -143,6 +143,25 @@ pub fn create(
     Ok(ChannelSummary { id, name, members })
 }
 
+/// Makes a channel again under the id it had on another machine.
+pub fn restore(
+    channels_dir: &Path,
+    bots_dir: &Path,
+    id: &str,
+    channel: NewChannel,
+) -> Result<(), BotError> {
+    let settings = ChannelSettings {
+        name: channel.name,
+        members: checked_members(bots_dir, channel.members)?,
+    };
+    if !bot_folder::valid_id(id) {
+        return Err(BotError::InvalidChannel);
+    }
+    let dir = channels_dir.join(id);
+    fs::create_dir_all(&dir)?;
+    write_settings(&dir, &settings)
+}
+
 /// Replaces a channel's members. Its name and conversation stay as they are.
 pub fn update_members(
     channels_dir: &Path,

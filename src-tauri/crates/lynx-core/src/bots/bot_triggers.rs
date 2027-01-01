@@ -338,6 +338,16 @@ pub enum TriggerRequest {
     },
 }
 
+impl BotTriggerView {
+    pub fn configs(&self) -> impl Iterator<Item = &TriggerConfig> {
+        self.triggers.iter().map(|rule| &rule.config)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.triggers.iter().map(|rule| rule.id.as_str())
+    }
+}
+
 /// An execution that waits for the person, as the Inbox lists it.
 #[derive(Clone, Debug, Serialize, Type, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1358,20 +1368,6 @@ impl BotTriggers {
         }
         self.notify();
         Ok(())
-    }
-
-    /// Whether any trigger of the bot is on.
-    pub fn has_enabled(&self, bot: &str) -> Result<bool> {
-        let Some(owner) = self.owner(bot, false)? else {
-            return Ok(false);
-        };
-        self.db()?
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM rules WHERE bot=?1 AND owner=?2 AND enabled=1)",
-                params![bot, owner],
-                |row| row.get(0),
-            )
-            .map_err(|_| STORE)
     }
 
     /// Every bot's held executions, oldest first.

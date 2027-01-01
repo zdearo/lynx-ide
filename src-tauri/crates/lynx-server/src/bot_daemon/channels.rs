@@ -214,13 +214,6 @@ impl Daemon {
     }
 
     /// Whether `bot` sits in a channel of this host.
-    pub(super) fn in_a_channel(&self, bot: &str) -> Result<bool, crate::rpc::RpcFailure> {
-        let channels = self.channels.chat.list().map_err(failure)?;
-        Ok(channels
-            .iter()
-            .any(|channel| channel.members.iter().any(|member| member == bot)))
-    }
-
     /// The sessions of a channel's members, including of bots that had already left.
     fn member_sessions(&self, id: &str) -> Result<Vec<String>, crate::rpc::RpcFailure> {
         let database = self.chat.history.database();

@@ -16,7 +16,7 @@ use super::bot_chat::BotChat;
 use super::bot_processes::BotProcesses;
 use super::bot_thread;
 use super::bot_triggers::BotTriggers;
-use super::{channel, host_bots, thread_import};
+use super::{host_bots, thread_import};
 use crate::chat::chat_history::ChatHistory;
 use crate::chat::chat_sessions::ChatSessions;
 use crate::error::{AppError, IpcError};
@@ -63,6 +63,7 @@ fn step(
         None => BotMoves {
             bots: &bots_dir(app),
             database: app.state::<Arc<ChatHistory>>().database(),
+            triggers: Some(app.state::<Arc<BotTriggers>>().inner()),
         }
         .handle(request)
         .map_err(|error: MoveError| error.to_string()),
@@ -103,19 +104,6 @@ fn prepare(app: &AppHandle, bot: &str) -> Result<()> {
             .any(|worker| worker.running);
     if busy {
         return Err(refused("The bot is busy. Stop it before moving it."));
-    }
-    if channel::list(&root.with_file_name("channels"))?
-        .iter()
-        .any(|channel| channel.members.iter().any(|member| member == bot))
-    {
-        return Err(refused(
-            "Remove the bot from its channels before moving it.",
-        ));
-    }
-    if app.state::<Arc<BotTriggers>>().has_enabled(bot)? {
-        return Err(refused(
-            "Turn the bot's triggers off before moving it: they do not travel.",
-        ));
     }
     for thread in bot_thread::ids(folder.dir()) {
         let Ok(dir) = bot_thread::dir(folder.dir(), &thread) else {

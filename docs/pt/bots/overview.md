@@ -112,7 +112,7 @@ Por enquanto um bot no host não tem: Files, Connections e aviso com o Lynx fech
 
 ### Mover um bot
 
-Nas configurações de um bot Claude, **Where it lives** move o bot entre este computador e um host, ou entre hosts. O bot precisa estar parado, fora de canais e com os gatilhos desligados. Vão a pasta, a memória e as conversas; a origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: servidores MCP e seus segredos (configure de novo), chaves, acessos a projetos, comandos aprovados, conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
+Nas configurações do bot, **Where it lives** move o bot de qualquer motor entre este computador e um host, ou entre hosts. O bot precisa estar parado e fora de canais com outros bots. Vão a pasta, a memória, as conversas, os servidores MCP (com os segredos, só pelo SSH) e as regras de aprovação deles, os canais em que ele está sozinho e os gatilhos. Os gatilhos chegam desligados e com endereço de webhook novo: aponte o remetente para ele antes de ligar; um gatilho de eventos do GitHub que vem para este computador precisa ser configurado de novo. A origem só é arquivada depois de o destino confirmar, e uma mudança interrompida pode ser repetida ou cancelada no computador que a começou. Não vão: chaves, acessos a projetos, comandos aprovados e conversas de gatilhos e de workers. O próximo turno começa com um resumo do que foi dito.
 
 ## Canais
 

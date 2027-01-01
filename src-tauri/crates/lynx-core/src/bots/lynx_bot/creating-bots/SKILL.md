@@ -5,9 +5,9 @@ description: Creates and improves Lynx bots - name, instructions, skills, model 
 
 # Criar um bot
 
-1. Veja o que já existe (bot_list_bots, bot_inspect). Um bot parecido talvez só precise de ajuste.
+1. Veja o que já existe (bot_inspect sem bot lista as máquinas e os bots de todas; os de outra máquina são `<bot>@<máquina>`). Um bot parecido talvez só precise de ajuste.
 2. Pergunte no máximo o que muda o resultado, numa mensagem só: para que serve, com o que ele lida (projetos, sites, ferramentas) e o tom. O que der para presumir, presuma e diga.
-3. Escreva as instruções e crie com bot_create. Não peça confirmação.
+3. Escreva as instruções e crie com bot_create (com machine, se a pessoa quiser o bot num host SSH). Não peça confirmação.
 4. Acrescente skills (skill `writing-skills`) só para o que ele precisa saber fazer e um modelo não sabe sozinho.
 5. Dê um rosto que combine (skill `designing-avatars`).
 6. Diga em poucas linhas o que criou e sugira um primeiro pedido para testar.

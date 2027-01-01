@@ -38,6 +38,7 @@ pub mod confidential_ledger;
 pub mod host_bots;
 pub mod host_channels;
 pub mod host_workers;
+pub mod lynx_machines;
 pub use lynx_core::bots::bot_private;
 pub use lynx_core::bots::{
     base_instructions, bot_execution_policy, bot_folder, bot_mcp, bot_memory, bot_memory_capture,

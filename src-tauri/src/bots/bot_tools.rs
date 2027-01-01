@@ -23,6 +23,7 @@ use super::bot_self;
 use super::bot_thread;
 use super::command_permissions;
 use super::conversation_key::SessionKey;
+use super::lynx_machines::Machines;
 use lynx_core::bots::bot_command_tools;
 use lynx_core::bots::connector_tools::{self, CATALOG_LIST, CATALOG_READ, GITHUB_PULL};
 
@@ -71,6 +72,8 @@ pub struct BotTools {
     processes: Arc<BotProcesses>,
     bots_dir: PathBuf,
     catalog: Option<Arc<BotCatalog>>,
+    /// The SSH hosts, for the Lynx bot.
+    machines: Option<Arc<dyn Machines>>,
     private: Option<Private>,
     /// Tells the screen that bots or channels were made.
     changed: Box<dyn Fn() + Send + Sync>,
@@ -91,9 +94,15 @@ impl BotTools {
             processes,
             bots_dir,
             catalog: None,
+            machines: None,
             private: None,
             changed: Box::new(|| {}),
         }
+    }
+
+    pub fn with_machines(mut self, machines: Arc<dyn Machines>) -> Self {
+        self.machines = Some(machines);
+        self
     }
 
     pub fn on_changed(mut self, changed: Box<dyn Fn() + Send + Sync>) -> Self {

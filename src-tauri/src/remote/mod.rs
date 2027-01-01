@@ -168,6 +168,15 @@ impl RemoteState {
         self.hosts.get(id).ok().map(|host| host.label)
     }
 
+    /// Every registered host, as `(id, label)`.
+    pub(crate) fn host_labels(&self) -> Vec<(String, String)> {
+        let hosts = self.hosts.list().unwrap_or_default();
+        hosts
+            .into_iter()
+            .map(|host| (host.id, host.label))
+            .collect()
+    }
+
     pub(crate) fn host_alias(&self, id: &str) -> Result<String, String> {
         Ok(self.hosts.get(id)?.alias)
     }

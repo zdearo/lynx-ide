@@ -575,6 +575,9 @@ pub fn run() {
                     bots_dir.clone(),
                 )
                 .with_catalog(bot_catalog)
+                .with_machines(Arc::new(bots::lynx_machines::AppMachines(
+                    app.handle().clone(),
+                )))
                 .on_changed(Box::new({
                     let screen = app.handle().clone();
                     move || {

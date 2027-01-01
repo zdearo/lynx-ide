@@ -167,6 +167,7 @@ impl BotRequest {
                         | ManageRequest::McpProbe { .. }
                         | ManageRequest::Identity { create: false }
                         | ManageRequest::Grants
+                        | ManageRequest::Prepare { .. }
                         | ManageRequest::DefaultProject
                         | ManageRequest::Asks
                         | ManageRequest::Secrets
@@ -287,6 +288,14 @@ pub enum ManageRequest {
     },
     Grants,
     DefaultProject,
+    /// What the card of a change proposed from the desktop shows; nothing is written.
+    Prepare {
+        change: ConfigurationChange,
+    },
+    /// A change the person approved on the desktop.
+    Apply {
+        change: ConfigurationChange,
+    },
     /// One of the projects the bot was given, or none.
     SetDefaultProject {
         project: Option<String>,

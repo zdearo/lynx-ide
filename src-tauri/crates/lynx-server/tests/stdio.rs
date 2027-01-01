@@ -1,5 +1,6 @@
 #![cfg(target_os = "linux")]
 
+use lynx_core::bots::bot_configuration::ConfigurationChange;
 use lynx_core::bots::bot_home::{
     BotHomeDocument, BotHomeFailure, BotHomeFailureKind, BotHomeFile, BotHomeIndex,
 };
@@ -3237,6 +3238,20 @@ fn a_bot_on_the_host_gets_skills_servers_and_the_projects_the_person_approves() 
     assert_eq!(
         fs::read_to_string(&instructions).unwrap().trim(),
         "Be brief."
+    );
+
+    // The same, proposed from the desktop by the Lynx bot and approved there.
+    let change = ConfigurationChange::UpdateInstructions {
+        instructions: "Be kind.".into(),
+    };
+    let items: Vec<String> = server.rpc(manage(ManageRequest::Prepare {
+        change: change.clone(),
+    }));
+    assert_eq!(items, ["Be kind."]);
+    let _: String = server.rpc(manage(ManageRequest::Apply { change }));
+    assert_eq!(
+        fs::read_to_string(&instructions).unwrap().trim(),
+        "Be kind."
     );
 }
 

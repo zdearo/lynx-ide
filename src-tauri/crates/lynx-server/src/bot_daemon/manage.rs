@@ -140,6 +140,13 @@ impl Daemon {
                 }
                 .map_err(failure)?,
             ),
+            ManageRequest::Prepare { mut change } => {
+                serde_json::to_value(change.prepare(&self.bots, id).map_err(failure)?)
+            }
+            ManageRequest::Apply { change } => {
+                let request = uuid::Uuid::new_v4().to_string();
+                serde_json::to_value(change.apply(&self.bots, id, &request).map_err(failure)?)
+            }
             ManageRequest::Grants => {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
             }

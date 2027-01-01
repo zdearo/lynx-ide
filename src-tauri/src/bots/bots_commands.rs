@@ -21,7 +21,7 @@ use lynx_core::bots::avatar_look;
 use lynx_core::bots::avatar_shape;
 use lynx_core::changes::draft_preferences::CommitMessageAgent;
 use lynx_core::error::WorktreeError;
-use lynx_server::bot_rpc::{HostAsk, ManageRequest};
+use lynx_server::bot_rpc::{BotRequest, HostAsk, ManageRequest};
 
 use super::bot_access::{AccessRequest, AccessState, Grant, RegisteredRepos, RequestKind};
 use super::bot_catalog::BotCatalog;
@@ -1396,8 +1396,8 @@ pub async fn bots_approve_access(
 fn applied_by_the_app(change: &ConfigurationChange) -> bool {
     match change {
         ConfigurationChange::SetSetting { .. } => true,
-        ConfigurationChange::ForBot { change, .. } => {
-            matches!(**change, ConfigurationChange::DeleteBot {})
+        ConfigurationChange::ForBot { bot, change } => {
+            bot.contains('@') || matches!(**change, ConfigurationChange::DeleteBot {})
         }
         _ => false,
     }
@@ -1410,6 +1410,21 @@ fn apply_in_app(
     change: ConfigurationChange,
 ) -> Result<String, String> {
     match change {
+        ConfigurationChange::ForBot { bot, change } if bot.contains('@') => {
+            let (id, host) = host_bots::split(&bot).ok_or("bot sem máquina")?;
+            if matches!(*change, ConfigurationChange::DeleteBot {}) {
+                host_bots::delete(app, host, id).map_err(|error| error.to_string())?;
+                return Ok(format!("O bot {bot} foi apagado."));
+            }
+            let request = BotRequest::Manage {
+                id: id.to_owned(),
+                request: ManageRequest::Apply { change: *change },
+            };
+            let note: String =
+                host_bots::call(app, host, request).map_err(|error| error.to_string())?;
+            host_bots::refresh(app, host).map_err(|error| error.to_string())?;
+            Ok(note)
+        }
         ConfigurationChange::ForBot { bot, .. } => {
             let team_changed = remove_local_bot(app, chat, &bot).map_err(|e| e.to_string())?;
             if team_changed {

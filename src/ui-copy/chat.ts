@@ -59,6 +59,13 @@ export const chatCopy = {
     sendFailed: "Could not send the message",
     answerFailed: "Could not answer",
     stopFailed: "Could not stop the agent",
+    context: {
+      label: (percent: number) => `Context: ${percent}% used`,
+      title: "Context",
+      cacheHit: (percent: number) => `Cache hit ${percent}%`,
+      overTime: "Added over time",
+      compact: "Compact",
+    },
     readFailed: "Could not read the conversation",
     workers: {
       label: "Workers",

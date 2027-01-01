@@ -282,6 +282,11 @@ impl Client {
         })
     }
 
+    /// A second writing end, for a thread that sends while this one waits for messages.
+    pub fn writer(&self) -> Connection {
+        self.writer.clone()
+    }
+
     pub fn send(&mut self, request: &Request) -> io::Result<()> {
         write_request(&mut self.writer, request)
     }

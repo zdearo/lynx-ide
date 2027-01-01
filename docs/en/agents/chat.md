@@ -55,6 +55,7 @@ The conversation starts at 600 px and never goes below 450 px; drag the divider 
 - When the agent asks for permission, the request shows in the conversation, with what an edit removes and adds.
 - Each answer starts with a **Worked for** line, with the time and the number of steps. Thoughts and tools taken in a row share a one-line block, between the agent's replies, showing the step in course; click it to see them all.
 - The stop button cancels the answer in progress.
+- At the top right of the conversation, the ring shows the tokens in its **context**. Click it for the percentage used, the cache hit, what fills it (Claude Code only), how it grew and **Compact**, which asks the agent to summarise the conversation and free room (the same as sending `/compact`). It shows once the agent has said how much it uses.
 - **New session** opens another conversation; the previous one stays in the list.
 
 ## Workers, browser and emulator

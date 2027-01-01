@@ -2346,6 +2346,21 @@ export function installMockTauri(scenario: string): void {
               text: "I will create **hello.txt**.\n\n![The mockup](docs/mockup.png)",
             });
             say({ type: "tool", ...tool });
+            const used = /^\/compact/.test(String(args.text))
+              ? 24_000
+              : 109_000;
+            say({
+              type: "usage",
+              used,
+              size: 200_000,
+              cacheHit: 88,
+              categories: [
+                { name: "Messages", tokens: used - 21_000 },
+                { name: "Skills", tokens: 9_900 },
+                { name: "System tools", tokens: 7_500 },
+                { name: "System prompt", tokens: 3_600 },
+              ],
+            });
             say({
               type: "tool",
               id: "edit",

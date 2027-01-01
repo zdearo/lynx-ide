@@ -11,9 +11,10 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-use super::chat_session::tool_images;
 use super::chat_session::{START_TIMEOUT, Sink, stop};
+use super::chat_session::{percent, tokens, tool_images};
 use super::{ChatError, ChatEvent, FileChange, PermissionChoice, ToolActivity};
+use super::{ContextCategory, ContextUsage};
 use super::{Prompt, Question, QuestionOption};
 use crate::process::app_image_environment::clean_command;
 
@@ -31,6 +32,7 @@ pub const PROTOCOL_ARGUMENTS: [&str; 9] = [
 ];
 
 const STDERR_LINES: usize = 5;
+const CONTEXT: &str = "context";
 
 struct Ask {
     request_id: String,
@@ -303,7 +305,21 @@ impl Shared {
                     choices,
                 });
             }
+            Some("control_response") => {
+                let response = &message["response"];
+                if response["request_id"] == CONTEXT
+                    && let Some(usage) = usage_of(&response["response"])
+                {
+                    sink(ChatEvent::Usage(usage));
+                }
+            }
             Some("result") => {
+                // Asked after every turn; the answer comes as a `control_response`.
+                let _ = self.write(&json!({
+                    "type": "control_request",
+                    "request_id": CONTEXT,
+                    "request": { "subtype": "get_context_usage" },
+                }));
                 self.busy.store(false, Ordering::SeqCst);
                 lock(&self.pending).clear();
                 sink(if self.cancelled.swap(false, Ordering::SeqCst) {
@@ -342,6 +358,30 @@ impl Shared {
             _ => events_of(message).into_iter().for_each(|event| sink(event)),
         }
     }
+}
+
+/// The answer to `get_context_usage`; deferred tools and free space are not in the context.
+fn usage_of(response: &Value) -> Option<ContextUsage> {
+    let count = |value: &Value| value.as_u64().unwrap_or_default();
+    let last = &response["apiUsage"];
+    let read = count(&last["cache_read_input_tokens"]);
+    let input = read + count(&last["input_tokens"]) + count(&last["cache_creation_input_tokens"]);
+    Some(ContextUsage {
+        used: tokens(response["totalTokens"].as_u64()?),
+        size: tokens(response["maxTokens"].as_u64()?),
+        cache_hit: percent(read, input),
+        categories: response["categories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|category| category["kind"] == "used")
+            .map(|category| ContextCategory {
+                name: category["name"].as_str().unwrap_or_default().to_owned(),
+                tokens: tokens(count(&category["tokens"])),
+            })
+            .filter(|category| category.tokens > 0)
+            .collect(),
+    })
 }
 
 /// Plain text stays a string; images make it a list of blocks.
@@ -513,6 +553,24 @@ mod tests {
         echo "{\"type\":\"result\",\"is_error\":$error,\"result\":\"denied\"}"
         read -r rest
     "#;
+
+    #[test]
+    fn context_usage_counts_what_is_used() {
+        let usage = usage_of(&json!({
+            "totalTokens": 30, "maxTokens": 100,
+            "apiUsage": { "input_tokens": 1, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 8 },
+            "categories": [
+                { "name": "System prompt", "tokens": 30, "kind": "used" },
+                { "name": "MCP tools (deferred)", "tokens": 9, "kind": "deferred" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            (usage.used, usage.size, usage.cache_hit),
+            (30, 100, Some(80))
+        );
+        assert_eq!(usage.categories.len(), 1);
+    }
 
     #[test]
     fn an_image_a_tool_returns_is_kept() {

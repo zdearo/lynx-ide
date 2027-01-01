@@ -511,6 +511,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE chats ADD COLUMN parent TEXT;
      ALTER TABLE chats ADD COLUMN member TEXT;
      ALTER TABLE chats ADD COLUMN role TEXT;",
+    "ALTER TABLE chats ADD COLUMN usage TEXT;",
     // Messages waiting for the conversation to be free. No foreign key: the first message queues
     // before its conversation exists.
     "CREATE TABLE chat_queue (
@@ -530,6 +531,14 @@ const MIGRATIONS: &[&str] = &[
     // A conversation on an SSH host: the last record taken from it, and whether a turn was running.
     "ALTER TABLE chats ADD COLUMN remote_seq INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE chats ADD COLUMN remote_busy INTEGER NOT NULL DEFAULT 0;",
+    // What the person sent to a conversation on a host, until the host says it has it. No foreign
+    // key: closing a conversation is one of these, and it outlives the row.
+    "CREATE TABLE chat_outbox (
+         id       TEXT PRIMARY KEY,
+         chat_id  TEXT NOT NULL,
+         worktree TEXT NOT NULL,
+         command  TEXT NOT NULL
+     );",
 ];
 
 const REMOTE_REGISTRY: &str = "CREATE TABLE remote_hosts (

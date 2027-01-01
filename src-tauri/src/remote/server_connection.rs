@@ -302,6 +302,11 @@ impl Endpoint {
                 Err(ConnectionError::Protocol(ProtocolError::Version { .. })) => {
                     slot.installed = None;
                 }
+                // Nothing to install while SSH itself cannot get there: trying would add two
+                // more handshakes to each retry and delay the one that finds the network back.
+                Err(error @ ConnectionError::Install(InstallError::Offline(_))) => {
+                    return Err(error);
+                }
                 Err(_) => {}
             }
         }
@@ -517,7 +522,7 @@ impl Connection {
                 mpsc::RecvTimeoutError::Timeout => ConnectionError::Timeout,
                 mpsc::RecvTimeoutError::Disconnected => ConnectionError::Disconnected,
             })??
-            .ok_or(ConnectionError::Disconnected)?
+            .ok_or_else(|| child.ended())?
             .check_hello()?
             .ok_or(ProtocolError::InvalidFrame)?;
 
@@ -825,6 +830,18 @@ impl Outgoing {
 }
 
 struct SshChild(Child);
+
+impl SshChild {
+    /// Why it hung up before the handshake: OpenSSH exits with 255 when it is the one that failed.
+    fn ended(&mut self) -> ConnectionError {
+        match self.0.wait().ok().and_then(|status| status.code()) {
+            Some(255) => ConnectionError::Install(InstallError::Offline(
+                "Could not reach the host over SSH.".into(),
+            )),
+            _ => ConnectionError::Disconnected,
+        }
+    }
+}
 
 impl Drop for SshChild {
     fn drop(&mut self) {

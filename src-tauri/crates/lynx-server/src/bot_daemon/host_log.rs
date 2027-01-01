@@ -214,6 +214,7 @@ impl ChatHost for HostLog {
                 live.asked.clear();
             }
             ChatEvent::Background { tasks } => live.background = tasks.clone(),
+            ChatEvent::Usage(_) => {}
             ChatEvent::Tool(_)
             | ChatEvent::Speaker { .. }
             | ChatEvent::Private { .. }

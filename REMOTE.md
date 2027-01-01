@@ -160,6 +160,23 @@ Host de referência: `oracle-a1-lynx` (ARM64, Ubuntu 24.04, 4 núcleos, 23 GB). 
 - Ida e volta pelo SSH desta máquina: mediana de 14 ms, p90 de 16 ms (30 amostras).
 - `lynx-browser-host` compila em ARM64 com o CEF `linuxarm64` e, sob `xvfb-run`, o `probe` entrega 60 frames/s e 44 verificações ok. Sem tela virtual o Chromium não sobe.
 
+### Falhas e carga (31/12/2026, etapa 7)
+
+Código real do app (`real_host_tests.rs`) contra a Oracle, com o `lynx-server` ARM64 da branch e agentes `claude` de mentira (cada um escreve 20 trechos por segundo). Os 100 ms são `netem` na saída do host (86 ms somados aos 14 a 16 ms reais). Mediana / p95, 60 teclas; "rede" é uma linha até um `cat` pelo mesmo SSH.
+
+| Medida                           | Sem latência somada | Com ~100 ms de RTT    |
+| -------------------------------- | ------------------- | --------------------- |
+| Rede                             | 16 / 20 ms          | 102 / 114 ms          |
+| Tecla até o eco, host parado     | 22 / 36 ms          | 106 / 110 ms          |
+| Com 10 agentes e 3 bots          | 23 / 29 ms          | 107 / 113 ms          |
+| E transferindo um arquivo grande | 22 / 32 ms (60 MB)  | 107 / 115 ms (200 MB) |
+
+- A meta "rede + 10 ms" passa pela mediana. Antes desta etapa a digitação ficava 30 ms acima da rede (45 contra 14 a 18 ms).
+- Reconexão a ~100 ms, depois que a rede volta: 0,6 s (queda de 4 s), 1,6 s (20 s) e 1,7 a 2,1 s (45 s, três vezes). Antes da correção, 45 s levavam 4,9 a 5,4 s. Meta: menos de 3 s.
+- Queda no meio do turno, app fechado, dois clientes (vale a primeira resposta), daemon morto (no lugar do reboot) e atualização com turno vivo têm testes em `crates/lynx-server/tests/stdio.rs`.
+- Não medido: abrir um projeto já visto em menos de 100 ms, um reboot de verdade, Codex e OpenCode, e a digitação no browser do host.
+- Ainda não atende: um chat de projeto não aparece num segundo computador (a lista de conversas é de cada desktop; bots, terminais e a tela de máquinas aparecem), e o cartão respondido num computador continua visível no outro até o turno acabar.
+
 ### Achados que mudam o trabalho
 
 - Browser no host precisa de: pacote ARM64 no CI e no manifesto, tela virtual (ou `--ozone-platform=headless`, não testado), bibliotecas do sistema e um perfil AppArmor para o sandbox (hoje roda sem).

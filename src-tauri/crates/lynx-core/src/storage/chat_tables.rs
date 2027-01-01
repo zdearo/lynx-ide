@@ -1,7 +1,7 @@
 //! Chat conversations: a row per conversation, per message and per part of an answer.
 
 use crate::chat::chat_history::without_widgets;
-use crate::chat::{ChatMode, PromptImage};
+use crate::chat::{ChatMode, ContextUsage, PromptImage};
 use std::collections::HashMap;
 
 use crate::chat::ToolActivity;
@@ -67,6 +67,8 @@ pub struct ChatRecord {
     pub parent: Option<String>,
     pub member: Option<String>,
     pub role: Option<String>,
+    /// How full its context last was.
+    pub usage: Option<ContextUsage>,
     pub archived: bool,
 }
 
@@ -515,6 +517,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_chat_usage(&self, chat: &str, usage: &ContextUsage) -> Result<(), DatabaseError> {
+        let data = serde_json::to_string(usage)
+            .map_err(|error| DatabaseError::InvalidData(error.to_string()))?;
+        self.lock().execute(
+            "UPDATE chats SET usage = ?2 WHERE id = ?1",
+            params![chat, data],
+        )?;
+        Ok(())
+    }
+
     pub fn set_chat_title(&self, chat: &str, title: &str) -> Result<(), DatabaseError> {
         self.lock()
             .execute("UPDATE chats SET title = ?2 WHERE id = ?1", [chat, title])?;
@@ -722,7 +734,8 @@ impl Database {
             "SELECT id, worktree, agent, title, started_at, model, effort, mode, parent, member, role,
                  archived,
                  COALESCE((SELECT MAX(COALESCE(ended_at, created_at)) / 1000 FROM chat_messages
-                           WHERE chat_id = chats.id), started_at)
+                           WHERE chat_id = chats.id), started_at),
+                 usage
              FROM chats WHERE id NOT LIKE 'bot:%' AND id NOT LIKE 'channel:%' ORDER BY started_at, rowid",
         )?;
         let mut queued = queued(&connection)?;
@@ -744,6 +757,9 @@ impl Database {
                 role: row.get(10)?,
                 archived: row.get(11)?,
                 updated_at: row.get(12)?,
+                usage: row
+                    .get::<_, Option<String>>(13)?
+                    .and_then(|data| serde_json::from_str(&data).ok()),
             })
         })?;
         Ok(chats.collect::<Result<_, _>>()?)
@@ -944,6 +960,35 @@ impl Database {
         Ok(())
     }
 
+    pub fn keep_outgoing(
+        &self,
+        id: &str,
+        chat: &str,
+        worktree: &str,
+        command: &str,
+    ) -> Result<(), DatabaseError> {
+        self.lock().execute(
+            "INSERT OR IGNORE INTO chat_outbox (id, chat_id, worktree, command) VALUES (?1, ?2, ?3, ?4)",
+            params![id, chat, worktree, command],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_outgoing(&self, id: &str) -> Result<(), DatabaseError> {
+        self.lock()
+            .execute("DELETE FROM chat_outbox WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// What no host has confirmed yet, oldest first, as `(chat, worktree, command)`.
+    pub fn outgoing(&self) -> Result<Vec<(String, String, String)>, DatabaseError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT chat_id, worktree, command FROM chat_outbox ORDER BY rowid")?;
+        let found = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Conversations whose turn was running on a host, as `(id, worktree, last record)`.
     pub fn busy_remote_chats(&self) -> Result<Vec<(String, String, u64)>, DatabaseError> {
         let connection = self.lock();
@@ -1025,6 +1070,27 @@ fn merged(last: ToolActivity, next: ToolActivity) -> ToolActivity {
 #[cfg(test)]
 mod tests {
     use crate::storage::{Database, NewChatMessage};
+
+    #[test]
+    fn what_was_not_delivered_is_kept_in_order_past_its_conversation() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("app.db");
+        let database = Database::open(&path).unwrap();
+        database.keep_outgoing("b", "chat", "host", "send").unwrap();
+        database
+            .keep_outgoing("a", "chat", "host", "close")
+            .unwrap();
+        database.delete_chat("chat").unwrap();
+        drop(database);
+        let database = Database::open(&path).unwrap();
+        let kept = |database: &Database| {
+            let rows = database.outgoing().unwrap();
+            rows.into_iter().map(|row| row.2).collect::<Vec<_>>()
+        };
+        assert_eq!(kept(&database), ["send", "close"]);
+        database.drop_outgoing("b").unwrap();
+        assert_eq!(kept(&database), ["close"]);
+    }
 
     #[test]
     fn an_archived_conversation_is_kept_until_something_is_said_in_it() {

@@ -585,7 +585,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     async load() {
       await listen();
       const records = await unwrap(commands.chatList());
-      set(({ chats, agents, choices }) => {
+      set(({ chats, agents, choices, transcripts }) => {
         const saved = records.filter(
           (record) => !chats.some((chat) => chat.id === record.id),
         );
@@ -621,6 +621,17 @@ export const useChatStore = create<ChatState>((set, get) => {
             ...get().queue,
           },
           workers: { ...workers, ...get().workers },
+          // The items come later, on open; how full the context was is known now.
+          transcripts: {
+            ...Object.fromEntries(
+              saved.flatMap((record) =>
+                record.usage
+                  ? [[record.id, { ...emptyTranscript, usage: record.usage }]]
+                  : [],
+              ),
+            ),
+            ...transcripts,
+          },
           chats: [
             ...saved
               .filter((record) => !record.parent)

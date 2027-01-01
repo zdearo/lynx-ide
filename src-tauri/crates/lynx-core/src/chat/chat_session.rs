@@ -76,11 +76,39 @@ pub enum ChatEvent {
     TurnEnded {
         stop_reason: String,
     },
+    /// How full the agent's context is, as it last said.
+    Usage(ContextUsage),
     Failed {
         message: String,
     },
     /// The agent is gone; the session takes no more commands.
     Closed,
+}
+
+/// Tokens in the context window, and what they are where the agent tells.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsage {
+    pub used: u32,
+    pub size: u32,
+    /// Percent of the last request's input that the provider had cached.
+    pub cache_hit: Option<u8>,
+    pub categories: Vec<ContextCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextCategory {
+    pub name: String,
+    pub tokens: u32,
+}
+
+pub(super) fn percent(part: u64, whole: u64) -> Option<u8> {
+    (whole > 0).then(|| (part.min(whole) * 100 / whole) as u8)
+}
+
+pub(super) fn tokens(count: u64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// A tool call, or an update to one: absent fields keep their last value.
@@ -567,6 +595,11 @@ fn event_from(update: SessionUpdate) -> Option<ChatEvent> {
                 diffs: diffs(content),
             }))
         }
+        SessionUpdate::UsageUpdate(usage) => Some(ChatEvent::Usage(ContextUsage {
+            used: tokens(usage.used),
+            size: tokens(usage.size),
+            ..ContextUsage::default()
+        })),
         _ => None,
     }
 }

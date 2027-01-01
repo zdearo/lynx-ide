@@ -20,7 +20,7 @@ use lynx_core::chat::chat_history::{self, ChatHistory};
 use lynx_core::chat::chat_queue::{Outgoing, QueuedMessage};
 use lynx_core::chat::chat_sessions::{ChatSessions, SessionTools};
 use lynx_core::chat::worker_runs::WorkerStarted;
-use lynx_core::chat::{ChatEvent, ChatMode};
+use lynx_core::chat::{ChatError, ChatEvent, ChatMode};
 use uuid::Uuid;
 
 use crate::bot_daemon::Daemon;
@@ -175,6 +175,14 @@ fn said(event: ChatEvent) -> ChatRecord {
 
 fn lock(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
     log.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Two desktops may answer the same card: the first answer counts, a later one changes nothing.
+fn first_wins(outcome: Result<(), ChatError>) -> Result<(), String> {
+    match outcome {
+        Err(ChatError::UnknownPermission) => Ok(()),
+        outcome => outcome.map_err(|error| error.to_string()),
+    }
 }
 
 /// One conversation: its agents and the log of what they said.
@@ -560,12 +568,12 @@ impl Host {
                         .map_err(|error| error.to_string())
                 }),
             ChatAction::Cancel => sessions.cancel(session).map_err(|error| error.to_string()),
-            ChatAction::Answer { permission, choice } => sessions
-                .answer(session, permission, choice)
-                .map_err(|error| error.to_string()),
-            ChatAction::Reply { question, answers } => sessions
-                .reply(session, question, answers)
-                .map_err(|error| error.to_string()),
+            ChatAction::Answer { permission, choice } => {
+                first_wins(sessions.answer(session, permission, choice))
+            }
+            ChatAction::Reply { question, answers } => {
+                first_wins(sessions.reply(session, question, answers))
+            }
             ChatAction::Close => {
                 if let Err(error) = self.close() {
                     eprintln!("could not remove a closed chat's history: {error}");

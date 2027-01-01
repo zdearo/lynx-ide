@@ -1535,7 +1535,11 @@ export type ChatEvent = ({ type: "message"; text: string }) & { bot?: never; cho
 /**  The agent began a turn nobody asked for, as when a background task it left ends. */
 ({ type: "turnStarted" }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  What the agent has running in the background now, by description; empty when nothing. */
-({ type: "background"; tasks: string[] }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; tasks?: never; text?: never; tool?: never } | ({ type: "failed"; message: string }) & { bot?: never; choices?: never; id?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
+({ type: "background"; tasks: string[] }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; text?: never; tool?: never } | ({ type: "turnEnded"; stopReason: string }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; tasks?: never; text?: never; tool?: never } | 
+/**  How full the agent's context is, as it last said. */
+{
+	type: "usage",
+} & ContextUsage | ({ type: "failed"; message: string }) & { bot?: never; choices?: never; id?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never } | 
 /**  The agent is gone; the session takes no more commands. */
 ({ type: "closed" }) & { bot?: never; choices?: never; id?: never; message?: never; peer?: never; questions?: never; sent?: never; stopReason?: never; tasks?: never; text?: never; tool?: never };
 
@@ -1667,6 +1671,8 @@ export type ChatRecord = {
 	parent: string | null,
 	member: string | null,
 	role: string | null,
+	/**  How full its context last was. */
+	usage: ContextUsage | null,
 	archived: boolean,
 };
 
@@ -1815,6 +1821,20 @@ export type ConnectionView_Serialize = {
 	shared?: boolean | null,
 	needsRepositoryAccess?: boolean | null,
 	needsReconfiguration?: boolean | null,
+};
+
+export type ContextCategory = {
+	name: string,
+	tokens: number,
+};
+
+/**  Tokens in the context window, and what they are where the agent tells. */
+export type ContextUsage = {
+	used: number,
+	size: number,
+	/**  Percent of the last request's input that the provider had cached. */
+	cacheHit: number | null,
+	categories: ContextCategory[],
 };
 
 export type ConversationKind = "thread" | "channel";

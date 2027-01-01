@@ -1,5 +1,6 @@
 import type {
   ChatEvent,
+  ContextUsage,
   FileChange,
   PermissionChoice,
   PromptImage,
@@ -34,6 +35,9 @@ export interface Transcript {
   busy: boolean;
   /** What the agent left running in the background, by description. */
   background?: string[];
+  usage?: ContextUsage;
+  /** Tokens in context at each change since the app opened. */
+  usageHistory?: number[];
   /** Text streamed in the answer and the time it took; pauses for tools and permissions do not count. */
   stream?: { at: number; chars: number; ms: number };
 }
@@ -238,6 +242,9 @@ function merged(last: ToolActivity, next: ToolActivity): ToolActivity {
   };
 }
 
+/** How many points of the context's growth are kept. */
+const HISTORY = 30;
+
 /** A longer silence than this is the agent doing something else than writing. */
 const PAUSE_MS = 2000;
 
@@ -339,6 +346,17 @@ export function applyEvent(
         items: [...items, { kind: "turn", startedAt: now }],
         busy: true,
       };
+    case "usage": {
+      const history = state.usageHistory ?? [];
+      return {
+        ...state,
+        usage: event,
+        usageHistory:
+          history.at(-1) === event.used
+            ? history
+            : [...history, event.used].slice(-HISTORY),
+      };
+    }
     case "background":
       return { ...state, background: event.tasks };
     case "turnEnded":
@@ -351,6 +369,8 @@ export function applyEvent(
       };
     case "closed":
       return {
+        usage: state.usage,
+        usageHistory: state.usageHistory,
         items: [...settled(items, now), { kind: "notice", text: "closed" }],
         busy: false,
       };

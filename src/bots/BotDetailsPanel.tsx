@@ -555,10 +555,9 @@ function BotDetails({
       {/* A host's bot is let into projects one at a time, whatever answers it. */}
       {hostLabel !== null && <BotAccess botId={detail.id} />}
       <BotMcpSection botId={detail.id} />
-      {hostLabel === null &&
-        REACHABLE_PROVIDERS.includes(detail.provider as BotProvider) && (
-          <BotSecretsSection botId={detail.id} />
-        )}
+      {REACHABLE_PROVIDERS.includes(detail.provider as BotProvider) && (
+        <BotSecretsSection botId={detail.id} />
+      )}
       {!builtin && <BotPermissions botId={detail.id} />}
 
       {!builtin && (

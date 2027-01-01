@@ -8,7 +8,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use lynx_core::bots::bot_folder::{self, Grant};
 use lynx_core::bots::bot_team::ensure_bot_worktree_team;
-use lynx_core::bots::{bot_image_file, bot_mcp, bot_skills};
+use lynx_core::bots::{bot_command_tools, bot_image_file, bot_mcp, bot_secrets, bot_skills};
 use lynx_core::chat::conversation_key::SessionKey;
 use lynx_core::chat::{ChatEvent, ChatMode, PromptImage, ToolActivity};
 use lynx_core::git::worktree_manager;
@@ -130,6 +130,14 @@ impl Daemon {
                 serde_json::to_value(bot_folder::grants(&self.bots, id).map_err(failure)?)
             }
             ManageRequest::Asks => serde_json::to_value(self.asks_of(id)),
+            ManageRequest::Secrets => serde_json::to_value(bot_secrets::names(dir)),
+            ManageRequest::SecretSet { name, value } => serde_json::to_value(
+                bot_secrets::set(dir, &name, value.as_deref()).map_err(failure)?,
+            ),
+            ManageRequest::Commands => serde_json::to_value(self.commands.status(id)),
+            ManageRequest::CommandStop { session } => {
+                serde_json::to_value(self.commands.stop(id, &session).map_err(failure)?)
+            }
             ManageRequest::Decide { ask, approve } => {
                 self.decide(id, &ask, approve).map_err(failure)?;
                 Ok(Value::Null)
@@ -183,6 +191,9 @@ impl Daemon {
             Ok(key @ SessionKey::Thread { .. }) if !key.is_trigger_thread() => match tool {
                 REQUEST => self.request(session, key.bot(), arguments),
                 ATTACH_IMAGE => self.attach_image(session, key.bot(), arguments),
+                tool if bot_command_tools::handles(tool) => {
+                    self.command_tool(&key, tool, arguments)
+                }
                 _ => Err("This tool is not available to a bot on a host.".to_owned()),
             },
             _ => Err("This session has no tools.".to_owned()),

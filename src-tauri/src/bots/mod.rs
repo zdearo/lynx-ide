@@ -22,7 +22,6 @@ mod bot_image;
 pub mod bot_move_commands;
 pub mod bot_private;
 pub mod bot_private_app;
-pub mod bot_processes;
 pub mod bot_tab_commands;
 pub mod bot_tab_effects;
 pub mod bot_tab_route;
@@ -40,13 +39,12 @@ pub mod channel;
 pub mod channel_chat;
 pub mod channel_turns;
 pub mod claude_cli;
-pub mod command_permissions;
 pub mod confidential_ledger;
 pub mod host_bots;
 pub use lynx_core::bots::{
     base_instructions, bot_execution_policy, bot_folder, bot_mcp, bot_memory, bot_memory_capture,
-    bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models, mcp_policy,
-    mcp_policy_store,
+    bot_processes, bot_profile, bot_recall, bot_skills, bot_topics, claude_launch, claude_models,
+    command_permissions, mcp_policy, mcp_policy_store,
 };
 pub use lynx_core::chat::conversation_key;
 pub mod core_conversation;

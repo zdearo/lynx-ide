@@ -603,9 +603,13 @@ pub async fn bots_disallow_command(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_running_commands(
+    app: AppHandle,
     processes: State<'_, Arc<BotProcesses>>,
     id: String,
 ) -> Result<Vec<RunningCommand>, IpcError> {
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Commands).await {
+        return done;
+    }
     let processes = Arc::clone(processes.inner());
     run_blocking(move || Ok::<_, AppError>(processes.status(&id))).await
 }
@@ -614,10 +618,17 @@ pub async fn bots_running_commands(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_stop_command(
+    app: AppHandle,
     processes: State<'_, Arc<BotProcesses>>,
     id: String,
     session: String,
 ) -> Result<(), IpcError> {
+    let stop = || ManageRequest::CommandStop {
+        session: session.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, stop).await {
+        return done;
+    }
     let processes = Arc::clone(processes.inner());
     run_blocking(move || Ok::<_, AppError>(processes.stop(&id, &session)?)).await
 }
@@ -996,11 +1007,15 @@ pub async fn bots_mcp_remove(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_secrets(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
 ) -> Result<Vec<String>, IpcError> {
     main_window(&window)?;
+    if let Some(done) = host_bots::managed(&app, &id, || ManageRequest::Secrets).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;
@@ -1013,6 +1028,7 @@ pub async fn bots_secrets(
 #[tauri::command]
 #[specta::specta]
 pub async fn bots_secret_set(
+    app: AppHandle,
     window: WebviewWindow,
     root: State<'_, Arc<BotsRoot>>,
     id: String,
@@ -1020,6 +1036,13 @@ pub async fn bots_secret_set(
     value: Option<String>,
 ) -> Result<Vec<String>, IpcError> {
     main_window(&window)?;
+    let set = || ManageRequest::SecretSet {
+        name: name.clone(),
+        value: value.clone(),
+    };
+    if let Some(done) = host_bots::managed(&app, &id, set).await {
+        return done;
+    }
     let root = Arc::clone(root.inner());
     run_blocking(move || {
         let dir = bot_folder::folder_of(&root.0, &id)?;

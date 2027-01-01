@@ -5,6 +5,7 @@ use lynx_browser_protocol::remote::HostTool;
 use lynx_core::agents::agent_tool_definitions;
 use lynx_core::agents::tool_cli;
 use lynx_core::agents::tool_transport::{LoopbackTransport, ToolTransport};
+use lynx_core::bots::bot_command_tools;
 use lynx_core::chat::conversation_key::SessionKey;
 use serde_json::{Value, json};
 
@@ -15,7 +16,7 @@ pub(crate) const REQUEST: &str = "bot_request";
 pub(crate) const ATTACH_IMAGE: &str = "bot_attach_image";
 const BROWSER: &str = "browser_";
 
-pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request e bot_attach_image. Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
+pub(crate) const INSTRUCTIONS: &str = "Você também tem as ferramentas browser_* (o navegador aparece no computador da pessoa, que precisa estar conectado), bot_request, bot_attach_image, bot_start_command, bot_commands_status e bot_stop_command (aqui o bot_start_command roda qualquer comando, sem padrão liberado). Antes de delegar ou anexar arquivos de um projeto, ele precisa estar liberado para você: peça com bot_request e a pessoa aprova no chat.";
 
 pub(crate) fn definitions() -> Vec<Value> {
     let mut all = vec![
@@ -38,6 +39,7 @@ pub(crate) fn definitions() -> Vec<Value> {
             }, "required": ["projectId", "path"] },
         }),
     ];
+    all.extend(bot_command_tools::definitions());
     all.extend(agent_tool_definitions::list());
     all
 }
@@ -73,7 +75,7 @@ impl ToolTransport for HostCli {
                 arguments: arguments.clone(),
             }));
         }
-        if tool == REQUEST || tool == ATTACH_IMAGE {
+        if tool == REQUEST || tool == ATTACH_IMAGE || bot_command_tools::handles(tool) {
             return ask(BotRequest::Tool {
                 session: session.to_owned(),
                 tool: tool.to_owned(),

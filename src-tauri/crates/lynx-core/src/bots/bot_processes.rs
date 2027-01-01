@@ -16,7 +16,7 @@ use specta::Type;
 
 use super::bot_folder::{self, BotError};
 use super::command_permissions;
-use super::conversation_key::SessionKey;
+use crate::chat::conversation_key::SessionKey;
 
 /// How many commands one bot may have running at once.
 const MAX_RUNNING: usize = 5;
@@ -221,6 +221,15 @@ impl BotProcesses {
         drop(started);
         self.notify(bot);
         Ok(())
+    }
+
+    /// Whether any bot, or `bot` alone, has a command still running.
+    pub fn any_running(&self, bot: Option<&str>) -> bool {
+        self.lock()
+            .iter()
+            .filter(|(owner, _)| bot.is_none_or(|bot| bot == owner.as_str()))
+            .flat_map(|(_, list)| list)
+            .any(|one| self.host.running(&one.session))
     }
 
     /// Stops everything a bot has running, for when the bot is deleted.

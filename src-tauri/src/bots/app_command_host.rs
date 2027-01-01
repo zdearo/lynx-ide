@@ -5,9 +5,9 @@ use std::path::Path;
 use tauri::{AppHandle, Manager};
 
 use super::bot_processes::CommandHost;
-use crate::orchestration::host::visible_text;
 use crate::terminal::session_members::Owner;
 use crate::terminal::terminal_manager::TerminalManager;
+use lynx_core::process::visible_text;
 
 pub struct AppCommandHost {
     app: AppHandle,
